@@ -232,6 +232,7 @@ pub fn start_fullscreen_watcher(app: &AppHandle) {
             if changed {
                 last_fullscreen = Some(event.is_fullscreen);
                 let _ = window_pos::set_top_pill_fullscreen_hidden(&app_handle, event.is_fullscreen);
+                let _ = window_pos::set_bottom_dock_fullscreen_hidden(&app_handle, event.is_fullscreen);
                 let _ = app_handle.emit(FULLSCREEN_CHANGED_EVENT, &event);
             } else if last_fullscreen.is_none() {
                 last_fullscreen = Some(false);

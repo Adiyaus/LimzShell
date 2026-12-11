@@ -1,8 +1,14 @@
 import { create } from "zustand";
-import type { MediaState, PomodoroPhase, PomodoroState } from "@/types/ipc";
+import type {
+  BatteryDevice,
+  MediaState,
+  PomodoroPhase,
+  PomodoroState,
+  StashItem,
+} from "@/types/ipc";
 
 export type ShellTheme = "dark" | "light";
-export type TopPillTab = "media" | "pomodoro";
+export type TopPillTab = "media" | "pomodoro" | "stash" | "battery";
 
 export const DEFAULT_MEDIA_STATE: MediaState = {
   hasSession: false,
@@ -31,12 +37,16 @@ interface ShellState {
   activePillTab: TopPillTab;
   media: MediaState;
   pomodoro: PomodoroState;
+  stashItems: StashItem[];
+  batteryDevices: BatteryDevice[];
   setFullscreenHidden: (hidden: boolean) => void;
   setActiveTheme: (theme: ShellTheme) => void;
   setPillExpanded: (expanded: boolean) => void;
   togglePillExpanded: () => void;
   setActivePillTab: (tab: TopPillTab) => void;
   setMedia: (media: MediaState) => void;
+  setStashItems: (items: StashItem[]) => void;
+  setBatteryDevices: (devices: BatteryDevice[]) => void;
   setPomodoro: (
     updater: PomodoroState | ((prev: PomodoroState) => PomodoroState),
   ) => void;
@@ -50,6 +60,8 @@ export const useShellStore = create<ShellState>((set) => ({
   activePillTab: "media",
   media: DEFAULT_MEDIA_STATE,
   pomodoro: DEFAULT_POMODORO_STATE,
+  stashItems: [],
+  batteryDevices: [],
   setFullscreenHidden: (hidden) => set({ isFullscreenHidden: hidden }),
   setActiveTheme: (theme) => set({ activeTheme: theme }),
   setPillExpanded: (expanded) => set({ isPillExpanded: expanded }),
@@ -57,6 +69,8 @@ export const useShellStore = create<ShellState>((set) => ({
     set((state) => ({ isPillExpanded: !state.isPillExpanded })),
   setActivePillTab: (tab) => set({ activePillTab: tab }),
   setMedia: (media) => set({ media }),
+  setStashItems: (stashItems) => set({ stashItems }),
+  setBatteryDevices: (batteryDevices) => set({ batteryDevices }),
   setPomodoro: (updater) =>
     set((state) => ({
       pomodoro:

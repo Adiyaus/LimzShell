@@ -1,0 +1,132 @@
+import {
+  BatteryCharging,
+  Bluetooth,
+  Gamepad2,
+  Headphones,
+  Keyboard,
+  Laptop,
+  Mouse,
+  RefreshCw,
+  Zap,
+} from "lucide-react";
+import type { BatteryDevice } from "@/types/ipc";
+import { formatEtaMinutes, getBatteryColorClass } from "./topPillHelpers";
+
+interface BatteryViewProps {
+  devices: BatteryDevice[];
+  onRefresh: () => void;
+}
+
+function DeviceIcon({ device }: { device: BatteryDevice }) {
+  if (device.source === "laptop") {
+    return device.isCharging ? (
+      <BatteryCharging className="h-4 w-4 text-emerald-300" />
+    ) : (
+      <Laptop className="h-4 w-4 text-sky-300" />
+    );
+  }
+  const lower = device.name.toLowerCase();
+  if (lower.includes("mouse")) {
+    return <Mouse className="h-4 w-4 text-sky-300" />;
+  }
+  if (lower.includes("keyboard") || lower.includes("keychron")) {
+    return <Keyboard className="h-4 w-4 text-indigo-300" />;
+  }
+  if (lower.includes("controller") || lower.includes("xbox") || lower.includes("dualsense")) {
+    return <Gamepad2 className="h-4 w-4 text-purple-300" />;
+  }
+  if (
+    lower.includes("buds") ||
+    lower.includes("pods") ||
+    lower.includes("wh-") ||
+    lower.includes("wf-") ||
+    lower.includes("head") ||
+    lower.includes("audio")
+  ) {
+    return <Headphones className="h-4 w-4 text-emerald-300" />;
+  }
+  return <Bluetooth className="h-4 w-4 text-sky-300" />;
+}
+
+export function BatteryView({ devices, onRefresh }: BatteryViewProps) {
+  return (
+    <div className="flex flex-col gap-2">
+      <div className="flex items-center justify-between px-0.5">
+        <span className="text-[10px] font-medium text-white/55">
+          Power &amp; Bluetooth ({devices.length})
+        </span>
+        <button
+          type="button"
+          onClick={onRefresh}
+          title="Refresh battery devices"
+          aria-label="Refresh battery devices"
+          className="flex items-center gap-1 rounded-md border border-white/10 bg-white/5 px-1.5 py-0.5 text-[10px] font-medium text-white/70 transition hover:bg-white/15 hover:text-white"
+        >
+          <RefreshCw className="h-2.5 w-2.5" />
+          <span>Scan</span>
+        </button>
+      </div>
+
+      {devices.length === 0 ? (
+        <div className="rounded-xl border border-white/10 bg-white/[0.04] px-3 py-4 text-center">
+          <p className="text-[11px] font-medium text-white/80">No Battery Sensors Found</p>
+          <p className="mt-0.5 text-[10px] text-white/50">
+            Desktop power or no Bluetooth battery devices connected
+          </p>
+        </div>
+      ) : (
+        <div className="flex max-h-[156px] flex-col gap-1.5 overflow-y-auto pr-0.5">
+          {devices.map((device) => {
+            const eta = formatEtaMinutes(device.estimatedMinutesRemaining);
+            const barClass = getBatteryColorClass(device.percentage, device.isCharging);
+
+            return (
+              <div
+                key={device.id}
+                className="rounded-xl border border-white/10 bg-white/[0.05] px-2.5 py-2"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex min-w-0 items-center gap-2">
+                    <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-white/10 bg-white/6">
+                      <DeviceIcon device={device} />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5">
+                        <p className="truncate text-[11px] font-medium text-white/92">
+                          {device.name}
+                        </p>
+                        {device.isCharging && (
+                          <Zap className="h-3 w-3 shrink-0 fill-emerald-300 text-emerald-300" />
+                        )}
+                      </div>
+                      <p className="text-[10px] text-white/50">
+                        {device.source === "laptop"
+                          ? device.isCharging
+                            ? "AC Charging"
+                            : eta ?? "On Battery"
+                          : device.source === "bluetoothLe"
+                            ? "Bluetooth LE"
+                            : "Bluetooth"}
+                      </p>
+                    </div>
+                  </div>
+
+                  <span className="text-xs font-semibold text-white/95 tabular-nums">
+                    {device.percentage}%
+                  </span>
+                </div>
+
+                <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-white/12">
+                  <div
+                    className={`h-full rounded-full transition-[width] duration-300 ${barClass}`}
+                    style={{ width: `${Math.min(100, Math.max(0, device.percentage))}%` }}
+                  />
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}

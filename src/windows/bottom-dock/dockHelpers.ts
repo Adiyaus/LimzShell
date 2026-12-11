@@ -1,0 +1,240 @@
+import type { PinnedAppConfig, RunningApp } from "../../types/ipc.ts";
+
+export const PINNED_APPS_STORAGE_KEY = "limzshell:pinned-apps:v1";
+export const WEATHER_CONFIG_STORAGE_KEY = "limzshell:weather-config:v1";
+
+export const DEFAULT_PINNED_APPS: PinnedAppConfig[] = [
+  {
+    id: "pin-explorer",
+    appKey: "explorer",
+    name: "File Explorer",
+    launchPath: "explorer.exe",
+  },
+  {
+    id: "pin-powershell",
+    appKey: "powershell",
+    name: "PowerShell",
+    launchPath: "powershell.exe",
+  },
+  {
+    id: "pin-notepad",
+    appKey: "notepad",
+    name: "Notepad",
+    launchPath: "notepad.exe",
+  },
+];
+
+export interface WeatherConfig {
+  enabled: boolean;
+  city: string;
+  latitude: number;
+  longitude: number;
+}
+
+export const DEFAULT_WEATHER_CONFIG: WeatherConfig = {
+  enabled: true,
+  city: "Jakarta",
+  latitude: -6.2088,
+  longitude: 106.8456,
+};
+
+export const WEATHER_CITY_PRESETS: Array<{
+  city: string;
+  latitude: number;
+  longitude: number;
+}> = [
+  { city: "Jakarta", latitude: -6.2088, longitude: 106.8456 },
+  { city: "Bandung", latitude: -6.9175, longitude: 107.6191 },
+  { city: "Surabaya", latitude: -7.2575, longitude: 112.7521 },
+  { city: "Singapore", latitude: 1.3521, longitude: 103.8198 },
+  { city: "Tokyo", latitude: 35.6762, longitude: 139.6503 },
+];
+
+export interface DockDisplayItem {
+  key: string;
+  appKey: string;
+  name: string;
+  launchPath: string;
+  args?: string;
+  hwnd: number | null;
+  iconBase64: string | null;
+  isPinned: boolean;
+  isRunning: boolean;
+  isFocused: boolean;
+  isMinimized: boolean;
+  windowCount: number;
+}
+
+export type WeatherIconKind = "sun" | "moon" | "cloud" | "rain" | "snow" | "storm";
+
+export function buildDockItems(
+  pinned: PinnedAppConfig[],
+  running: RunningApp[],
+): {
+  pinnedItems: DockDisplayItem[];
+  runningUnpinnedItems: DockDisplayItem[];
+} {
+  const pinnedKeys = new Set(pinned.map((p) => p.appKey.toLowerCase()));
+
+  const runningByKey = new Map<string, RunningApp[]>();
+  for (const win of running) {
+    const k = win.appKey.toLowerCase();
+    const bucket = runningByKey.get(k);
+    if (bucket) {
+      bucket.push(win);
+    } else {
+      runningByKey.set(k, [win]);
+    }
+  }
+
+  const pinnedItems: DockDisplayItem[] = pinned.map((pin) => {
+    const matches = runningByKey.get(pin.appKey.toLowerCase()) ?? [];
+    const primary =
+      matches.find((m) => m.isFocused) ??
+      matches.find((m) => !m.isMinimized) ??
+      matches[0] ??
+      null;
+
+    return {
+      key: `pin:${pin.id}`,
+      appKey: pin.appKey,
+      name: primary?.title ? `${pin.name} — ${primary.title}` : pin.name,
+      launchPath: primary?.executablePath ?? pin.launchPath,
+      args: pin.args,
+      hwnd: primary ? primary.hwnd : null,
+      iconBase64: primary?.iconBase64 ?? null,
+      isPinned: true,
+      isRunning: matches.length > 0,
+      isFocused: matches.some((m) => m.isFocused),
+      isMinimized: matches.length > 0 && matches.every((m) => m.isMinimized),
+      windowCount: matches.length,
+    };
+  });
+
+  const runningUnpinnedItems: DockDisplayItem[] = running
+    .filter((win) => !pinnedKeys.has(win.appKey.toLowerCase()))
+    .map((win) => ({
+      key: `win:${win.hwnd}`,
+      appKey: win.appKey,
+      name: win.title || win.processName,
+      launchPath: win.executablePath ?? win.processName,
+      hwnd: win.hwnd,
+      iconBase64: win.iconBase64,
+      isPinned: false,
+      isRunning: true,
+      isFocused: win.isFocused,
+      isMinimized: win.isMinimized,
+      windowCount: 1,
+    }));
+
+  return { pinnedItems, runningUnpinnedItems };
+}
+
+export function togglePinnedApp(
+  pinned: PinnedAppConfig[],
+  candidate: PinnedAppConfig,
+): PinnedAppConfig[] {
+  const targetKey = candidate.appKey.toLowerCase();
+  const exists = pinned.some((p) => p.appKey.toLowerCase() === targetKey);
+  if (exists) {
+    return pinned.filter((p) => p.appKey.toLowerCase() !== targetKey);
+  }
+  return [...pinned, candidate];
+}
+
+export function mapWeatherCode(
+  code: number,
+  isDay: boolean,
+): { label: string; iconKind: WeatherIconKind } {
+  if (code === 0) {
+    return { label: "Clear", iconKind: isDay ? "sun" : "moon" };
+  }
+  if (code >= 1 && code <= 3) {
+    return { label: "Cloudy", iconKind: "cloud" };
+  }
+  if (code === 45 || code === 48) {
+    return { label: "Fog", iconKind: "cloud" };
+  }
+  if ((code >= 51 && code <= 67) || (code >= 80 && code <= 82)) {
+    return { label: "Rain", iconKind: "rain" };
+  }
+  if ((code >= 71 && code <= 77) || code === 85 || code === 86) {
+    return { label: "Snow", iconKind: "snow" };
+  }
+  if (code >= 95) {
+    return { label: "Storm", iconKind: "storm" };
+  }
+  return { label: "Fair", iconKind: isDay ? "sun" : "moon" };
+}
+
+export function formatUptime(secs: number): string {
+  if (!Number.isFinite(secs) || secs <= 0) {
+    return "0m";
+  }
+  const totalMins = Math.floor(secs / 60);
+  const days = Math.floor(totalMins / (60 * 24));
+  const hours = Math.floor((totalMins % (60 * 24)) / 60);
+  const mins = totalMins % 60;
+  if (days > 0) {
+    return `${days}d ${hours}h`;
+  }
+  if (hours > 0) {
+    return `${hours}h ${mins}m`;
+  }
+  return `${mins}m`;
+}
+
+export function loadPinnedApps(): PinnedAppConfig[] {
+  try {
+    const raw = window.localStorage.getItem(PINNED_APPS_STORAGE_KEY);
+    if (!raw) return DEFAULT_PINNED_APPS;
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return DEFAULT_PINNED_APPS;
+    return parsed.filter(
+      (item): item is PinnedAppConfig =>
+        Boolean(item && typeof item.id === "string" && typeof item.appKey === "string" && typeof item.launchPath === "string"),
+    );
+  } catch {
+    return DEFAULT_PINNED_APPS;
+  }
+}
+
+export function savePinnedApps(items: PinnedAppConfig[]): void {
+  try {
+    window.localStorage.setItem(PINNED_APPS_STORAGE_KEY, JSON.stringify(items));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function loadWeatherConfig(): WeatherConfig {
+  try {
+    const raw = window.localStorage.getItem(WEATHER_CONFIG_STORAGE_KEY);
+    if (!raw) return DEFAULT_WEATHER_CONFIG;
+    const parsed = JSON.parse(raw) as Partial<WeatherConfig>;
+    if (
+      typeof parsed.enabled === "boolean" &&
+      typeof parsed.city === "string" &&
+      typeof parsed.latitude === "number" &&
+      typeof parsed.longitude === "number"
+    ) {
+      return {
+        enabled: parsed.enabled,
+        city: parsed.city,
+        latitude: parsed.latitude,
+        longitude: parsed.longitude,
+      };
+    }
+    return DEFAULT_WEATHER_CONFIG;
+  } catch {
+    return DEFAULT_WEATHER_CONFIG;
+  }
+}
+
+export function saveWeatherConfig(config: WeatherConfig): void {
+  try {
+    window.localStorage.setItem(WEATHER_CONFIG_STORAGE_KEY, JSON.stringify(config));
+  } catch {
+    // Ignore storage quota errors
+  }
+}

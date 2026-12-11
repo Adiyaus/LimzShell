@@ -42,7 +42,7 @@ pub enum BatterySourceKind {
     BluetoothClassic,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BatteryDevice {
     pub id: String,
@@ -54,15 +54,27 @@ pub struct BatteryDevice {
     pub connected: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StashItem {
     pub id: String,
     pub name: String,
     pub path: String,
+    pub extension: String,
+    pub is_dir: bool,
     pub size_bytes: u64,
     pub mime_hint: Option<String>,
+    pub thumbnail_base64: Option<String>,
     pub added_at_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProcessUsage {
+    pub pid: u32,
+    pub name: String,
+    pub cpu_percent: f32,
+    pub memory_mb: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -73,6 +85,42 @@ pub struct SystemStats {
     pub memory_total_mb: u64,
     pub memory_usage_percent: f32,
     pub uptime_secs: u64,
+    pub top_processes: Vec<ProcessUsage>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunningApp {
+    pub hwnd: isize,
+    pub title: String,
+    pub process_name: String,
+    pub executable_path: Option<String>,
+    pub icon_base64: Option<String>,
+    pub is_minimized: bool,
+    pub is_focused: bool,
+    pub app_key: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct QuickControlsState {
+    pub volume_percent: u8,
+    pub is_muted: bool,
+    pub brightness_supported: bool,
+    pub brightness_percent: Option<u8>,
+    pub wifi_connected: bool,
+    pub wifi_enabled: bool,
+    pub bluetooth_enabled: bool,
+    pub network_label: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DockRect {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -134,5 +182,40 @@ mod tests {
         assert!(fs.get("isFullscreen").is_some());
         assert!(fs.get("foregroundHwnd").is_some());
         assert!(fs.get("bypassHooks").is_some());
+
+        let stash = serde_json::to_value(StashItem {
+            id: "s-1".into(),
+            name: "photo.png".into(),
+            path: "C:\\photo.png".into(),
+            extension: "png".into(),
+            is_dir: false,
+            size_bytes: 2048,
+            mime_hint: Some("image/png".into()),
+            thumbnail_base64: None,
+            added_at_ms: 100,
+        })
+        .unwrap();
+        assert!(stash.get("isDir").is_some());
+        assert!(stash.get("thumbnailBase64").is_some());
+
+        let app = serde_json::to_value(RunningApp {
+            hwnd: 42,
+            title: "Editor".into(),
+            process_name: "code.exe".into(),
+            executable_path: Some("C:\\code.exe".into()),
+            icon_base64: None,
+            is_minimized: false,
+            is_focused: true,
+            app_key: "code".into(),
+        })
+        .unwrap();
+        assert!(app.get("processName").is_some());
+        assert!(app.get("isFocused").is_some());
+        assert!(app.get("appKey").is_some());
+
+        let controls = serde_json::to_value(QuickControlsState::default()).unwrap();
+        assert!(controls.get("volumePercent").is_some());
+        assert!(controls.get("brightnessSupported").is_some());
+        assert!(controls.get("bluetoothEnabled").is_some());
     }
 }

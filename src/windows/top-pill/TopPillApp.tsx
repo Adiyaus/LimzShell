@@ -1,18 +1,33 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { AnimatePresence, motion } from "framer-motion";
-import { Clock, Disc3, Music2, Timer } from "lucide-react";
+import {
+  Battery,
+  BatteryWarning,
+  Bluetooth,
+  Clock,
+  Disc3,
+  FolderArchive,
+  Music2,
+  Timer,
+  UploadCloud,
+} from "lucide-react";
 import { GLASS_SPRING_TRANSITION, GlassSurface } from "@/components/glass/GlassSurface";
 import { useShellStore } from "@/stores/useShellStore";
 import {
   SHELL_EVENTS,
+  type BatteryDevice,
   type FullscreenEvent,
   type MediaState,
   type PomodoroPhase,
+  type StashItem,
 } from "@/types/ipc";
+import { BatteryView } from "./BatteryView";
 import { MediaView } from "./MediaView";
 import { PomodoroView } from "./PomodoroView";
+import { StashView } from "./StashView";
 import {
   computeProgressRatio,
   computeRemainingFromEnd,
@@ -20,13 +35,17 @@ import {
   playCompletionChime,
   warmUpAudioContext,
 } from "./pomodoro";
+import { detectBatteryToastEvent, type PillToastPayload } from "./topPillHelpers";
 
 const WINDOW_PAD_X = 20;
 const WINDOW_PAD_Y = 20;
-const EXPANDED_PILL_WIDTH = 344;
-const EXPANDED_MIN_HEIGHT = 178;
-const HOVER_CLOSE_DEBOUNCE_MS = 200;
+const EXPANDED_PILL_WIDTH = 368;
+const EXPANDED_MIN_HEIGHT = 196;
+const DROP_ZONE_WIDTH = 296;
+const DROP_ZONE_HEIGHT = 86;
+const HOVER_CLOSE_DEBOUNCE_MS = 220;
 const COLLAPSE_RESIZE_SETTLE_MS = 230;
+const TOAST_DURATION_MS = 3500;
 
 function formatClock(date: Date): string {
   return date.toLocaleTimeString([], {
@@ -110,6 +129,9 @@ function MiniProgressRing({
 export function TopPillApp() {
   const [now, setNow] = useState<Date>(() => new Date());
   const [isCustomInputFocused, setIsCustomInputFocused] = useState(false);
+  const [isDragHovering, setIsDragHovering] = useState(false);
+  const [dragHoverCount, setDragHoverCount] = useState(0);
+  const [activeToast, setActiveToast] = useState<PillToastPayload | null>(null);
 
   const {
     isFullscreenHidden,
@@ -117,10 +139,14 @@ export function TopPillApp() {
     activePillTab,
     media,
     pomodoro,
+    stashItems,
+    batteryDevices,
     setFullscreenHidden,
     setPillExpanded,
     setActivePillTab,
     setMedia,
+    setStashItems,
+    setBatteryDevices,
     setPomodoro,
     setPomodoroPreset,
   } = useShellStore();
@@ -128,8 +154,12 @@ export function TopPillApp() {
   const pillRef = useRef<HTMLDivElement | null>(null);
   const closeTimerRef = useRef<number | null>(null);
   const shrinkTimerRef = useRef<number | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
   const endAtMsRef = useRef<number | null>(null);
   const openedAtRef = useRef<number>(0);
+  const isDraggingOutRef = useRef(false);
+  const prevBatteryRef = useRef<BatteryDevice[]>([]);
+  const hadBatterySnapshotRef = useRef(false);
 
   const syncWindowBounds = useCallback((width: number, height: number) => {
     void invoke("set_top_pill_bounds", {
@@ -137,6 +167,34 @@ export function TopPillApp() {
       height: Math.ceil(height) + WINDOW_PAD_Y,
     }).catch(() => {});
   }, []);
+
+  const showLiveToast = useCallback((payload: PillToastPayload) => {
+    setActiveToast(payload);
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = window.setTimeout(() => {
+      toastTimerRef.current = null;
+      setActiveToast(null);
+    }, TOAST_DURATION_MS);
+  }, []);
+
+  const applyBatterySnapshot = useCallback(
+    (devices: BatteryDevice[]) => {
+      const toast = detectBatteryToastEvent(
+        prevBatteryRef.current,
+        devices,
+        hadBatterySnapshotRef.current,
+      );
+      prevBatteryRef.current = devices;
+      hadBatterySnapshotRef.current = true;
+      setBatteryDevices(devices);
+      if (toast) {
+        showLiveToast(toast);
+      }
+    },
+    [setBatteryDevices, showLiveToast],
+  );
 
   // Clock tick (1s)
   useEffect(() => {
@@ -146,7 +204,7 @@ export function TopPillApp() {
     return () => window.clearInterval(timer);
   }, []);
 
-  // Backend IPC hydration & event listeners (media + fullscreen)
+  // Backend IPC hydration & event listeners (media, fullscreen, stash, battery)
   useEffect(() => {
     let active = true;
     const unlisteners: Array<() => void> = [];
@@ -163,24 +221,73 @@ export function TopPillApp() {
       })
       .catch(() => {});
 
-    void listen<MediaState>(SHELL_EVENTS.MEDIA_CHANGED, (event) => {
-      if (active) setMedia(event.payload);
-    })
-      .then((unlisten) => {
-        if (active) unlisteners.push(unlisten);
-        else unlisten();
+    void invoke<StashItem[]>("get_stash_items")
+      .then((initial) => {
+        if (active) setStashItems(initial);
       })
       .catch(() => {});
 
-    void listen<FullscreenEvent>(SHELL_EVENTS.FULLSCREEN_CHANGED, (event) => {
-      if (!active) return;
-      const hidden = event.payload.isFullscreen;
+    void invoke<BatteryDevice[]>("get_battery_devices")
+      .then((initial) => {
+        if (active) applyBatterySnapshot(initial);
+      })
+      .catch(() => {});
+
+    const register = <T,>(eventName: string, handler: (payload: T) => void) => {
+      void listen<T>(eventName, (event) => {
+        if (active) handler(event.payload);
+      })
+        .then((unlisten) => {
+          if (active) unlisteners.push(unlisten);
+          else unlisten();
+        })
+        .catch(() => {});
+    };
+
+    register<MediaState>(SHELL_EVENTS.MEDIA_CHANGED, setMedia);
+    register<StashItem[]>(SHELL_EVENTS.STASH_UPDATED, setStashItems);
+    register<BatteryDevice[]>(SHELL_EVENTS.BATTERY_UPDATED, applyBatterySnapshot);
+    register<FullscreenEvent>(SHELL_EVENTS.FULLSCREEN_CHANGED, (payload) => {
+      const hidden = payload.isFullscreen;
       setFullscreenHidden(hidden);
       if (hidden) {
         setPillExpanded(false);
         setIsCustomInputFocused(false);
+        setIsDragHovering(false);
       }
-    })
+    });
+
+    // Native OS drag-in listener from Explorer onto Top Pill
+    void getCurrentWebview()
+      .onDragDropEvent((event) => {
+        if (!active || useShellStore.getState().isFullscreenHidden) return;
+        const payload = event.payload;
+        if (payload.type === "enter") {
+          setIsDragHovering(true);
+          setDragHoverCount(payload.paths.length);
+        } else if (payload.type === "over") {
+          setIsDragHovering(true);
+        } else if (payload.type === "leave") {
+          setIsDragHovering(false);
+          setDragHoverCount(0);
+        } else if (payload.type === "drop") {
+          setIsDragHovering(false);
+          setDragHoverCount(0);
+          const droppedPaths = payload.paths;
+          if (droppedPaths.length > 0) {
+            void Promise.allSettled(
+              droppedPaths.map((path) => invoke<StashItem>("add_stash_item", { path })),
+            ).then(() => invoke<StashItem[]>("get_stash_items"))
+              .then((fresh) => {
+                if (!active) return;
+                setStashItems(fresh);
+                setActivePillTab("stash");
+                setPillExpanded(true);
+              })
+              .catch(() => {});
+          }
+        }
+      })
       .then((unlisten) => {
         if (active) unlisteners.push(unlisten);
         else unlisten();
@@ -193,7 +300,14 @@ export function TopPillApp() {
         unlisten();
       }
     };
-  }, [setFullscreenHidden, setMedia, setPillExpanded]);
+  }, [
+    applyBatterySnapshot,
+    setActivePillTab,
+    setFullscreenHidden,
+    setMedia,
+    setPillExpanded,
+    setStashItems,
+  ]);
 
   // Pomodoro accurate countdown loop driven by target end timestamp
   useEffect(() => {
@@ -236,7 +350,7 @@ export function TopPillApp() {
     return () => window.clearInterval(timer);
   }, [pomodoro.isRunning, setPomodoro]);
 
-  // Dynamic OS window sizing synchronized with capsule & expansion animations
+  // Dynamic OS window sizing synchronized with capsule, drag drop-zone, toast & expansion
   useEffect(() => {
     if (shrinkTimerRef.current !== null) {
       window.clearTimeout(shrinkTimerRef.current);
@@ -250,7 +364,9 @@ export function TopPillApp() {
     const el = pillRef.current;
     if (!el) return;
 
-    if (isPillExpanded) {
+    if (isDragHovering) {
+      syncWindowBounds(DROP_ZONE_WIDTH, DROP_ZONE_HEIGHT);
+    } else if (isPillExpanded) {
       const rect = el.getBoundingClientRect();
       syncWindowBounds(
         Math.max(EXPANDED_PILL_WIDTH, rect.width),
@@ -266,7 +382,12 @@ export function TopPillApp() {
       const targetW = Math.max(box.width, width);
       const targetH = Math.max(box.height, height);
 
-      if (isPillExpanded) {
+      if (isDragHovering) {
+        syncWindowBounds(
+          Math.max(DROP_ZONE_WIDTH, targetW),
+          Math.max(DROP_ZONE_HEIGHT, targetH),
+        );
+      } else if (isPillExpanded) {
         syncWindowBounds(
           Math.max(EXPANDED_PILL_WIDTH, targetW),
           Math.max(EXPANDED_MIN_HEIGHT, targetH),
@@ -278,7 +399,7 @@ export function TopPillApp() {
 
     observer.observe(el);
 
-    if (!isPillExpanded) {
+    if (!isPillExpanded && !isDragHovering) {
       shrinkTimerRef.current = window.setTimeout(() => {
         shrinkTimerRef.current = null;
         const currentEl = pillRef.current;
@@ -298,10 +419,14 @@ export function TopPillApp() {
   }, [
     isFullscreenHidden,
     isPillExpanded,
+    isDragHovering,
+    activeToast,
     activePillTab,
     media.hasSession,
     media.isPlaying,
     pomodoro.phase,
+    stashItems.length,
+    batteryDevices.length,
     syncWindowBounds,
   ]);
 
@@ -309,6 +434,9 @@ export function TopPillApp() {
     return () => {
       if (closeTimerRef.current !== null) {
         window.clearTimeout(closeTimerRef.current);
+      }
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
       }
     };
   }, []);
@@ -322,7 +450,7 @@ export function TopPillApp() {
 
   const handleMouseEnter = () => {
     clearPendingClose();
-    if (isFullscreenHidden || isPillExpanded) return;
+    if (isFullscreenHidden || isPillExpanded || isDragHovering) return;
     openedAtRef.current = Date.now();
     if (!media.hasSession && pomodoro.phase !== "idle") {
       setActivePillTab("pomodoro");
@@ -332,10 +460,12 @@ export function TopPillApp() {
 
   const handleMouseLeave = () => {
     clearPendingClose();
-    if (isCustomInputFocused) return;
+    if (isCustomInputFocused || isDraggingOutRef.current || isDragHovering) return;
     closeTimerRef.current = window.setTimeout(() => {
       closeTimerRef.current = null;
-      setPillExpanded(false);
+      if (!isDraggingOutRef.current) {
+        setPillExpanded(false);
+      }
     }, HOVER_CLOSE_DEBOUNCE_MS);
   };
 
@@ -347,7 +477,7 @@ export function TopPillApp() {
   };
 
   const handleHeaderClick = () => {
-    if (isFullscreenHidden) return;
+    if (isFullscreenHidden || isDragHovering) return;
     if (!isPillExpanded) {
       openedAtRef.current = Date.now();
       setPillExpanded(true);
@@ -402,12 +532,46 @@ export function TopPillApp() {
     });
   };
 
+  const handleOpenStashItem = (path: string) => {
+    void invoke("open_stash_item", { path }).catch(() => {});
+  };
+
+  const handleCopyStashItem = async (path: string, mode: "file" | "path") => {
+    await invoke("copy_stash_item_to_clipboard", { path, mode });
+  };
+
+  const handleRemoveStashItem = (id: string) => {
+    void invoke<boolean>("remove_stash_item", { id }).catch(() => {});
+  };
+
+  const handleClearStash = () => {
+    void invoke("clear_stash").catch(() => {});
+  };
+
+  const handleStartDragOut = useCallback((path: string) => {
+    isDraggingOutRef.current = true;
+    clearPendingClose();
+    void invoke<string>("start_stash_drag", { paths: [path] })
+      .catch(() => {})
+      .finally(() => {
+        isDraggingOutRef.current = false;
+      });
+  }, []);
+
+  const handleRefreshBatteries = () => {
+    void invoke<BatteryDevice[]>("get_battery_devices")
+      .then((devices) => applyBatterySnapshot(devices))
+      .catch(() => {});
+  };
+
   const showIdleMedia = media.hasSession && media.isPlaying;
   const showIdlePomodoro = pomodoro.phase !== "idle";
   const pomodoroRatio = computeProgressRatio(
     pomodoro.remainingSecs,
     pomodoro.totalSecs,
   );
+  const laptopBat = batteryDevices.find((d) => d.source === "laptop");
+  const isLowBattery = Boolean(laptopBat && !laptopBat.isCharging && laptopBat.percentage <= 20);
 
   return (
     <div
@@ -427,130 +591,274 @@ export function TopPillApp() {
             onMouseEnter={handleMouseEnter}
             onMouseLeave={handleMouseLeave}
             style={{
-              width: isPillExpanded ? EXPANDED_PILL_WIDTH : "auto",
+              width: isDragHovering
+                ? DROP_ZONE_WIDTH
+                : isPillExpanded
+                  ? EXPANDED_PILL_WIDTH
+                  : "auto",
               transformOrigin: "top center",
             }}
             className={`px-3.5 py-1.5 ${
-              isPillExpanded ? "rounded-2xl" : "rounded-full"
+              isDragHovering
+                ? "rounded-2xl border-emerald-400/60 bg-emerald-950/70 shadow-[0_0_24px_rgba(52,211,153,0.28)]"
+                : isPillExpanded || activeToast
+                  ? "rounded-2xl"
+                  : "rounded-full"
             }`}
           >
-            {/* Idle Header Row */}
-            <div
-              onClick={handleHeaderClick}
-              className="flex cursor-pointer items-center justify-between gap-2.5 whitespace-nowrap"
-            >
-              {/* Left: Mini Album Art + Visualizer when playing */}
-              {showIdleMedia ? (
-                <div className="flex items-center gap-1.5 pr-1">
-                  <div className="h-5 w-5 shrink-0 overflow-hidden rounded-full border border-white/15 bg-white/10">
-                    {media.thumbnailBase64 ? (
-                      <img
-                        src={media.thumbnailBase64}
-                        alt={media.title || "Track art"}
-                        className="h-full w-full object-cover"
-                        draggable={false}
-                      />
-                    ) : (
-                      <div className="flex h-full w-full items-center justify-center text-emerald-300">
-                        <Disc3 className="h-3 w-3" />
-                      </div>
-                    )}
-                  </div>
-                  <AudioVisualizer />
-                  <span className="ml-1 h-3 w-px bg-white/15" />
+            {isDragHovering ? (
+              <motion.div
+                initial={{ opacity: 0.6, scale: 0.96 }}
+                animate={{ opacity: 1, scale: 1 }}
+                className="flex items-center justify-center gap-2.5 rounded-xl border border-dashed border-emerald-300/60 bg-emerald-400/10 px-4 py-3 text-emerald-100"
+              >
+                <UploadCloud className="h-5 w-5 animate-bounce text-emerald-300" />
+                <div className="text-left">
+                  <p className="text-xs font-semibold">Drop to File Stash</p>
+                  <p className="text-[10px] text-emerald-200/80">
+                    {dragHoverCount > 1
+                      ? `${dragHoverCount} items ready to stage`
+                      : "Keep original file in place"}
+                  </p>
                 </div>
-              ) : (
-                <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.75)]" />
-              )}
-
-              {/* Center: Clock & Date */}
-              <div className="flex items-center gap-2">
-                <div className="flex items-center gap-1.5 text-xs font-medium tracking-wide text-white/95 tabular-nums">
-                  <Clock className="h-3.5 w-3.5 text-white/65" />
-                  <span>{formatClock(now)}</span>
-                </div>
-                <span className="text-[11px] text-white/60">
-                  {formatDate(now)}
-                </span>
-              </div>
-
-              {/* Right: Compact Pomodoro countdown + progress ring when active */}
-              {showIdlePomodoro && (
-                <div className="flex items-center gap-1.5 pl-0.5">
-                  <span className="mr-0.5 h-3 w-px bg-white/15" />
-                  <MiniProgressRing ratio={pomodoroRatio} phase={pomodoro.phase} />
-                  <span
-                    className={`text-[11px] font-medium tabular-nums ${
-                      pomodoro.isRunning ? "text-white/95" : "text-white/60"
-                    }`}
-                  >
-                    {formatDurationSecs(pomodoro.remainingSecs)}
-                  </span>
-                </div>
-              )}
-            </div>
-
-            {/* Expanded Panel */}
-            <AnimatePresence initial={false}>
-              {isPillExpanded && (
-                <motion.div
-                  initial={{ opacity: 0, height: 0 }}
-                  animate={{ opacity: 1, height: "auto" }}
-                  exit={{ opacity: 0, height: 0 }}
-                  transition={GLASS_SPRING_TRANSITION}
-                  onClick={(e) => e.stopPropagation()}
-                  className="overflow-hidden"
+              </motion.div>
+            ) : (
+              <>
+                {/* Idle Header Row */}
+                <div
+                  onClick={handleHeaderClick}
+                  className="flex cursor-pointer items-center justify-between gap-2.5 whitespace-nowrap"
                 >
-                  <div className="mt-2 border-t border-white/12 pt-2.5">
-                    {/* Compact Tab Switch */}
-                    <div className="mb-2.5 grid grid-cols-2 gap-1 rounded-xl border border-white/10 bg-white/5 p-0.5">
-                      <button
-                        type="button"
-                        onClick={() => setActivePillTab("media")}
-                        className={`flex items-center justify-center gap-1.5 rounded-lg py-1 text-[11px] font-medium transition ${
-                          activePillTab === "media"
-                            ? "bg-white/16 text-white shadow-xs"
-                            : "text-white/60 hover:text-white/85"
-                        }`}
-                      >
-                        <Music2 className="h-3 w-3" />
-                        <span>Media</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => setActivePillTab("pomodoro")}
-                        className={`flex items-center justify-center gap-1.5 rounded-lg py-1 text-[11px] font-medium transition ${
-                          activePillTab === "pomodoro"
-                            ? "bg-white/16 text-white shadow-xs"
-                            : "text-white/60 hover:text-white/85"
-                        }`}
-                      >
-                        <Timer className="h-3 w-3" />
-                        <span>Pomodoro</span>
-                      </button>
+                  {/* Left: Mini Album Art + Visualizer when playing */}
+                  {showIdleMedia ? (
+                    <div className="flex items-center gap-1.5 pr-1">
+                      <div className="h-5 w-5 shrink-0 overflow-hidden rounded-full border border-white/15 bg-white/10">
+                        {media.thumbnailBase64 ? (
+                          <img
+                            src={media.thumbnailBase64}
+                            alt={media.title || "Track art"}
+                            className="h-full w-full object-cover"
+                            draggable={false}
+                          />
+                        ) : (
+                          <div className="flex h-full w-full items-center justify-center text-emerald-300">
+                            <Disc3 className="h-3 w-3" />
+                          </div>
+                        )}
+                      </div>
+                      <AudioVisualizer />
+                      <span className="ml-1 h-3 w-px bg-white/15" />
                     </div>
+                  ) : (
+                    <span
+                      className={`h-2 w-2 shrink-0 rounded-full ${
+                        isLowBattery
+                          ? "bg-rose-400 shadow-[0_0_8px_rgba(251,113,133,0.85)]"
+                          : "bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.75)]"
+                      }`}
+                    />
+                  )}
 
-                    {activePillTab === "media" ? (
-                      <MediaView
-                        media={media}
-                        onPlayPause={() => sendMediaAction("media_play_pause")}
-                        onNext={() => sendMediaAction("media_next")}
-                        onPrevious={() => sendMediaAction("media_previous")}
-                      />
-                    ) : (
-                      <PomodoroView
-                        pomodoro={pomodoro}
-                        onSelectPreset={handleSelectPreset}
-                        onToggleRun={handleTogglePomodoro}
-                        onReset={handleResetPomodoro}
-                        onCustomInputFocusChange={handleCustomInputFocusChange}
-                      />
-                    )}
+                  {/* Center: Clock & Date */}
+                  <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-1.5 text-xs font-medium tracking-wide text-white/95 tabular-nums">
+                      <Clock className="h-3.5 w-3.5 text-white/65" />
+                      <span>{formatClock(now)}</span>
+                    </div>
+                    <span className="text-[11px] text-white/60">
+                      {formatDate(now)}
+                    </span>
                   </div>
-                </motion.div>
-              )}
-            </AnimatePresence>
+
+                  {/* Right: Compact Pomodoro or Stash/Battery indicators */}
+                  {(showIdlePomodoro || stashItems.length > 0 || isLowBattery) && (
+                    <div className="flex items-center gap-1.5 pl-0.5">
+                      <span className="mr-0.5 h-3 w-px bg-white/15" />
+                      {showIdlePomodoro && (
+                        <>
+                          <MiniProgressRing ratio={pomodoroRatio} phase={pomodoro.phase} />
+                          <span
+                            className={`text-[11px] font-medium tabular-nums ${
+                              pomodoro.isRunning ? "text-white/95" : "text-white/60"
+                            }`}
+                          >
+                            {formatDurationSecs(pomodoro.remainingSecs)}
+                          </span>
+                        </>
+                      )}
+                      {stashItems.length > 0 && !isPillExpanded && (
+                        <span className="flex items-center gap-0.5 rounded-full bg-sky-400/18 px-1.5 py-0.5 text-[10px] font-medium text-sky-200 tabular-nums">
+                          <FolderArchive className="h-2.5 w-2.5" />
+                          {stashItems.length}
+                        </span>
+                      )}
+                      {isLowBattery && laptopBat && !isPillExpanded && (
+                        <span className="flex items-center gap-0.5 rounded-full bg-rose-500/22 px-1.5 py-0.5 text-[10px] font-medium text-rose-200 tabular-nums">
+                          {laptopBat.percentage}%
+                        </span>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                {/* Live Toast Morphing (Bluetooth Connected / Low Battery) */}
+                <AnimatePresence initial={false}>
+                  {activeToast && !isPillExpanded && (
+                    <motion.div
+                      initial={{ opacity: 0, height: 0 }}
+                      animate={{ opacity: 1, height: "auto" }}
+                      exit={{ opacity: 0, height: 0 }}
+                      transition={GLASS_SPRING_TRANSITION}
+                      className="overflow-hidden"
+                    >
+                      <div className="mt-1.5 flex items-center justify-between gap-2 border-t border-white/10 pt-1.5">
+                        <div className="flex min-w-0 items-center gap-2">
+                          <span
+                            className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full ${
+                              activeToast.kind === "low-battery"
+                                ? "bg-rose-500/20 text-rose-300"
+                                : "bg-sky-500/20 text-sky-300"
+                            }`}
+                          >
+                            {activeToast.kind === "low-battery" ? (
+                              <BatteryWarning className="h-3.5 w-3.5" />
+                            ) : (
+                              <Bluetooth className="h-3.5 w-3.5" />
+                            )}
+                          </span>
+                          <div className="min-w-0">
+                            <p className="truncate text-[11px] font-medium text-white/95">
+                              {activeToast.title}
+                            </p>
+                            <p className="truncate text-[10px] text-white/60">
+                              {activeToast.subtitle}
+                            </p>
+                          </div>
+                        </div>
+                        <span
+                          className={`shrink-0 text-[11px] font-semibold tabular-nums ${
+                            activeToast.kind === "low-battery"
+                              ? "text-rose-300"
+                              : "text-emerald-300"
+                          }`}
+                        >
+                          {activeToast.percentage}%
+                        </span>
+                      </div>
+                    </motion.div>
+                  )}
+                </AnimatePresence>
+
+                {/* Expanded Panel */}
+                <AnimatePresence initial={false}>
+                  {isPillExpanded && (
+                    <motion.div
+                      initial={{ opacity: 0, height: 0 }}
+                      animate={{ opacity: 1, height: "auto" }}
+                      exit={{ opacity: 0, height: 0 }}
+                      transition={GLASS_SPRING_TRANSITION}
+                      onClick={(e) => e.stopPropagation()}
+                      className="overflow-hidden"
+                    >
+                      <div className="mt-2 border-t border-white/12 pt-2.5">
+                        <div className="mb-2.5 grid grid-cols-4 gap-1 rounded-xl border border-white/10 bg-white/5 p-0.5">
+                          <button
+                            type="button"
+                            onClick={() => setActivePillTab("media")}
+                            className={`flex items-center justify-center gap-1 rounded-lg py-1 text-[11px] font-medium transition ${
+                              activePillTab === "media"
+                                ? "bg-white/16 text-white shadow-xs"
+                                : "text-white/60 hover:text-white/85"
+                            }`}
+                          >
+                            <Music2 className="h-3 w-3" />
+                            <span>Media</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => setActivePillTab("pomodoro")}
+                            className={`flex items-center justify-center gap-1 rounded-lg py-1 text-[11px] font-medium transition ${
+                              activePillTab === "pomodoro"
+                                ? "bg-white/16 text-white shadow-xs"
+                                : "text-white/60 hover:text-white/85"
+                            }`}
+                          >
+                            <Timer className="h-3 w-3" />
+                            <span>Focus</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => setActivePillTab("stash")}
+                            className={`flex items-center justify-center gap-1 rounded-lg py-1 text-[11px] font-medium transition ${
+                              activePillTab === "stash"
+                                ? "bg-white/16 text-white shadow-xs"
+                                : "text-white/60 hover:text-white/85"
+                            }`}
+                          >
+                            <FolderArchive className="h-3 w-3" />
+                            <span>Stash</span>
+                            {stashItems.length > 0 && (
+                              <span className="rounded-full bg-sky-400/25 px-1 text-[9px] text-sky-200 tabular-nums">
+                                {stashItems.length}
+                              </span>
+                            )}
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => setActivePillTab("battery")}
+                            className={`flex items-center justify-center gap-1 rounded-lg py-1 text-[11px] font-medium transition ${
+                              activePillTab === "battery"
+                                ? "bg-white/16 text-white shadow-xs"
+                                : "text-white/60 hover:text-white/85"
+                            }`}
+                          >
+                            <Battery className="h-3 w-3" />
+                            <span>Power</span>
+                          </button>
+                        </div>
+
+                        {activePillTab === "media" && (
+                          <MediaView
+                            media={media}
+                            onPlayPause={() => sendMediaAction("media_play_pause")}
+                            onNext={() => sendMediaAction("media_next")}
+                            onPrevious={() => sendMediaAction("media_previous")}
+                          />
+                        )}
+                        {activePillTab === "pomodoro" && (
+                          <PomodoroView
+                            pomodoro={pomodoro}
+                            onSelectPreset={handleSelectPreset}
+                            onToggleRun={handleTogglePomodoro}
+                            onReset={handleResetPomodoro}
+                            onCustomInputFocusChange={handleCustomInputFocusChange}
+                          />
+                        )}
+                        {activePillTab === "stash" && (
+                          <StashView
+                            items={stashItems}
+                            onOpenItem={handleOpenStashItem}
+                            onCopyItem={handleCopyStashItem}
+                            onRemoveItem={handleRemoveStashItem}
+                            onClearAll={handleClearStash}
+                            onStartDragOut={handleStartDragOut}
+                          />
+                        )}
+                        {activePillTab === "battery" && (
+                          <BatteryView
+                            devices={batteryDevices}
+                            onRefresh={handleRefreshBatteries}
+                          />
+                        )}
+                      </div>
+                    </motion.div>
+                  )}
+                </AnimatePresence>
+              </>
+            )}
           </GlassSurface>
         )}
       </AnimatePresence>

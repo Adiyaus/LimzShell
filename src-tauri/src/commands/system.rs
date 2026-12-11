@@ -1,33 +1,841 @@
-use sysinfo::System;
+use std::collections::HashMap;
+use std::env;
+use std::mem::size_of;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
-use crate::models::{SystemStats, WindowInfo};
+use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
+use tauri::{AppHandle, Emitter, Manager};
+use tokio::sync::Notify;
+use windows::Win32::Foundation::{CloseHandle, BOOL, HANDLE, HWND, LPARAM, WPARAM};
+use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
+use windows::Win32::Graphics::Gdi::{MonitorFromWindow, MONITOR_DEFAULTTONEAREST};
+use windows::Win32::Storage::FileSystem::FILE_FLAGS_AND_ATTRIBUTES;
+use windows::Win32::System::Threading::{
+    AttachThreadInput, GetCurrentThreadId, OpenProcess, QueryFullProcessImageNameW,
+    PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+};
+use windows::Win32::UI::Shell::{SHGetFileInfoW, ShellExecuteW, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON};
+use windows::Win32::UI::WindowsAndMessaging::{
+    AllowSetForegroundWindow, BringWindowToTop, DestroyIcon, EnumChildWindows,
+    EnumWindows, GetClassLongPtrW, GetClassNameW, GetForegroundWindow, GetWindow, GetWindowLongW,
+    GetWindowRect, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
+    IsWindow, IsWindowVisible, PostMessageW, SendMessageTimeoutW, SetForegroundWindow, ShowWindow,
+    ASFW_ANY, GCLP_HICON, GCLP_HICONSM, GWL_EXSTYLE, GW_OWNER, HICON, ICON_BIG, ICON_SMALL,
+    ICON_SMALL2, SMTO_ABORTIFHUNG, SW_MINIMIZE, SW_RESTORE, SW_SHOW, SW_SHOWNORMAL, WM_CLOSE,
+    WM_GETICON, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
+};
+use windows::core::{w, PCWSTR, PWSTR};
 
-/// Collects lightweight CPU, memory, and uptime metrics via `sysinfo`.
-#[tauri::command]
-pub async fn get_system_stats() -> Result<SystemStats, String> {
-    let mut sys = System::new();
-    sys.refresh_memory();
-    sys.refresh_cpu_all();
+use crate::models::{ProcessUsage, RunningApp, SystemStats, WindowInfo};
+use crate::os::wic::{hicon_to_png_data_uri, to_wide_null};
 
-    let memory_total_mb = sys.total_memory() / (1024 * 1024);
-    let memory_used_mb = sys.used_memory() / (1024 * 1024);
-    let memory_usage_percent = if memory_total_mb > 0 {
-        (memory_used_mb as f32 / memory_total_mb as f32) * 100.0
-    } else {
-        0.0
-    };
+pub const RUNNING_APPS_CHANGED_EVENT: &str = "running-apps-changed";
+const APPS_POLL_INTERVAL_MS: u64 = 1200;
+const ICON_CACHE_LIMIT: usize = 256;
+const TOP_PROCESSES_LIMIT: usize = 5;
 
-    Ok(SystemStats {
-        cpu_usage_percent: sys.global_cpu_usage(),
-        memory_used_mb,
-        memory_total_mb,
-        memory_usage_percent,
-        uptime_secs: System::uptime(),
-    })
+pub struct SystemSharedState {
+    sys: Mutex<System>,
 }
 
-/// Enumerates visible top-level desktop windows for the Dock and Switcher (Phase 2/4).
+impl Default for SystemSharedState {
+    fn default() -> Self {
+        let mut sys = System::new();
+        sys.refresh_cpu_usage();
+        sys.refresh_memory();
+        Self {
+            sys: Mutex::new(sys),
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct AppsSharedState {
+    icon_cache: Mutex<HashMap<String, Option<String>>>,
+    last_apps: Mutex<Vec<RunningApp>>,
+    refresh_notify: Arc<Notify>,
+}
+
+struct HandleGuard(HANDLE);
+
+impl Drop for HandleGuard {
+    fn drop(&mut self) {
+        if !self.0.is_invalid() {
+            unsafe {
+                let _ = CloseHandle(self.0);
+            }
+        }
+    }
+}
+
+struct OwnedIconGuard(HICON);
+
+impl Drop for OwnedIconGuard {
+    fn drop(&mut self) {
+        if !self.0.is_invalid() {
+            unsafe {
+                let _ = DestroyIcon(self.0);
+            }
+        }
+    }
+}
+
+pub fn rank_top_processes(mut rows: Vec<ProcessUsage>, limit: usize) -> Vec<ProcessUsage> {
+    rows.retain(|p| p.pid != 0 && !p.name.trim().is_empty());
+    rows.sort_by(|a, b| {
+        b.cpu_percent
+            .partial_cmp(&a.cpu_percent)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| b.memory_mb.cmp(&a.memory_mb))
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    rows.truncate(limit);
+    rows
+}
+
+pub fn should_include_window_flags(
+    visible: bool,
+    ex_style: i32,
+    has_owner: bool,
+    cloaked: u32,
+    same_pid: bool,
+    class_name: &str,
+    title: &str,
+) -> bool {
+    if !visible || same_pid || cloaked != 0 || title.trim().is_empty() {
+        return false;
+    }
+    if matches!(
+        class_name,
+        "Progman"
+            | "WorkerW"
+            | "Shell_TrayWnd"
+            | "Shell_SecondaryTrayWnd"
+            | "Windows.UI.Core.CoreWindow"
+            | "DV2ControlHost"
+            | "TopLevelWindowForOverflowXamlIsland"
+    ) {
+        return false;
+    }
+    let is_tool_window = (ex_style & (WS_EX_TOOLWINDOW.0 as i32)) != 0;
+    let is_app_window = (ex_style & (WS_EX_APPWINDOW.0 as i32)) != 0;
+    if is_tool_window && !is_app_window {
+        return false;
+    }
+    if has_owner && !is_app_window {
+        return false;
+    }
+    true
+}
+
+pub fn normalize_app_key(process_or_path: &str) -> String {
+    let base = Path::new(process_or_path.trim())
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(process_or_path.trim());
+    let lower = base.to_ascii_lowercase();
+    lower.strip_suffix(".exe").unwrap_or(&lower).to_string()
+}
+
+fn read_window_class(hwnd: HWND) -> String {
+    let mut buf = [0u16; 128];
+    let len = unsafe { GetClassNameW(hwnd, &mut buf) };
+    if len <= 0 {
+        return String::new();
+    }
+    String::from_utf16_lossy(&buf[..len as usize])
+}
+
+fn read_window_title(hwnd: HWND) -> String {
+    let len = unsafe { GetWindowTextLengthW(hwnd) };
+    if len <= 0 {
+        return String::new();
+    }
+    let mut buf = vec![0u16; (len as usize) + 1];
+    let read_len = unsafe { GetWindowTextW(hwnd, &mut buf) };
+    if read_len <= 0 {
+        return String::new();
+    }
+    String::from_utf16_lossy(&buf[..read_len as usize])
+}
+
+fn resolve_process_exe_path(pid: u32) -> Option<String> {
+    if pid == 0 {
+        return None;
+    }
+    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()? };
+    let _guard = HandleGuard(handle);
+    let mut buf = vec![0u16; 1024];
+    let mut size = buf.len() as u32;
+    let ok = unsafe {
+        QueryFullProcessImageNameW(handle, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut size)
+            .is_ok()
+    };
+    if !ok || size == 0 {
+        return None;
+    }
+    Some(String::from_utf16_lossy(&buf[..size as usize]))
+}
+
+fn resolve_uwp_child_pid(frame_hwnd: HWND, frame_pid: u32) -> u32 {
+    struct SearchState {
+        frame_pid: u32,
+        found_pid: u32,
+    }
+
+    unsafe extern "system" fn enum_child_cb(child: HWND, lparam: LPARAM) -> BOOL {
+        let state = &mut *(lparam.0 as *mut SearchState);
+        let mut child_pid = 0u32;
+        GetWindowThreadProcessId(child, Some(&mut child_pid));
+        if child_pid != 0 && child_pid != state.frame_pid {
+            state.found_pid = child_pid;
+            return BOOL(0);
+        }
+        BOOL(1)
+    }
+
+    let mut state = SearchState {
+        frame_pid,
+        found_pid: frame_pid,
+    };
+    unsafe {
+        let _ = EnumChildWindows(
+            frame_hwnd,
+            Some(enum_child_cb),
+            LPARAM(&mut state as *mut SearchState as isize),
+        );
+    }
+    state.found_pid
+}
+
+fn resolve_executable_on_path(raw: &str) -> Option<PathBuf> {
+    let trimmed = raw.trim().trim_matches('"');
+    if trimmed.is_empty() {
+        return None;
+    }
+    let direct = Path::new(trimmed);
+    if direct.is_file() {
+        return Some(direct.to_path_buf());
+    }
+
+    let path_env = env::var_os("PATH")?;
+    for dir in env::split_paths(&path_env) {
+        let candidate = dir.join(trimmed);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+
+    // Standard Windows locations (WindowsApps / System32)
+    if let Ok(local_app) = env::var("LOCALAPPDATA") {
+        let wa = Path::new(&local_app)
+            .join("Microsoft")
+            .join("WindowsApps")
+            .join(trimmed);
+        if wa.is_file() {
+            return Some(wa);
+        }
+    }
+    if let Ok(win_dir) = env::var("SystemRoot") {
+        let root_candidate = Path::new(&win_dir).join(trimmed);
+        if root_candidate.is_file() {
+            return Some(root_candidate);
+        }
+        let sys32_candidate = Path::new(&win_dir).join("System32").join(trimmed);
+        if sys32_candidate.is_file() {
+            return Some(sys32_candidate);
+        }
+    }
+    None
+}
+
+fn extract_shell_icon_base64(path: &str) -> Option<String> {
+    let resolved = resolve_executable_on_path(path);
+    let target = resolved
+        .as_deref()
+        .and_then(|p| p.to_str())
+        .unwrap_or(path);
+    let wide = to_wide_null(target);
+    let mut shfi = SHFILEINFOW::default();
+    let ok = unsafe {
+        SHGetFileInfoW(
+            PCWSTR(wide.as_ptr()),
+            FILE_FLAGS_AND_ATTRIBUTES(0),
+            Some(&mut shfi),
+            size_of::<SHFILEINFOW>() as u32,
+            SHGFI_ICON | SHGFI_LARGEICON,
+        )
+    };
+    if ok == 0 || shfi.hIcon.is_invalid() {
+        return None;
+    }
+    let _icon_guard = OwnedIconGuard(shfi.hIcon);
+    hicon_to_png_data_uri(shfi.hIcon, 48)
+}
+
+fn extract_hwnd_borrowed_icon_base64(hwnd: HWND) -> Option<String> {
+    for icon_kind in [ICON_BIG, ICON_SMALL2, ICON_SMALL] {
+        let mut result: usize = 0;
+        let sent = unsafe {
+            SendMessageTimeoutW(
+                hwnd,
+                WM_GETICON,
+                WPARAM(icon_kind as usize),
+                LPARAM(0),
+                SMTO_ABORTIFHUNG,
+                40,
+                Some(&mut result),
+            )
+        };
+        if sent.0 != 0 && result != 0 {
+            let hicon = HICON(result as *mut _);
+            if let Some(uri) = hicon_to_png_data_uri(hicon, 48) {
+                return Some(uri);
+            }
+        }
+    }
+
+    for gclp in [GCLP_HICON, GCLP_HICONSM] {
+        let raw = unsafe { GetClassLongPtrW(hwnd, gclp) };
+        if raw != 0 {
+            let hicon = HICON(raw as *mut _);
+            if let Some(uri) = hicon_to_png_data_uri(hicon, 48) {
+                return Some(uri);
+            }
+        }
+    }
+    None
+}
+
+fn get_or_extract_icon(
+    cache_opt: Option<&Mutex<HashMap<String, Option<String>>>>,
+    hwnd: Option<HWND>,
+    exe_path: Option<&str>,
+) -> Option<String> {
+    let cache_key = exe_path
+        .filter(|p| !p.trim().is_empty())
+        .map(|p| p.to_ascii_lowercase());
+
+    if let (Some(cache), Some(key)) = (cache_opt, cache_key.as_ref()) {
+        if let Ok(guard) = cache.lock() {
+            if let Some(cached) = guard.get(key) {
+                if cached.is_some() {
+                    return cached.clone();
+                }
+            }
+        }
+    }
+
+    let extracted = exe_path
+        .and_then(extract_shell_icon_base64)
+        .or_else(|| hwnd.and_then(extract_hwnd_borrowed_icon_base64));
+
+    if let (Some(cache), Some(key)) = (cache_opt, cache_key) {
+        if let Ok(mut guard) = cache.lock() {
+            if guard.len() >= ICON_CACHE_LIMIT {
+                guard.clear();
+            }
+            guard.insert(key, extracted.clone());
+        }
+    }
+
+    extracted
+}
+
+fn collect_running_apps(app: Option<&AppHandle>) -> Vec<RunningApp> {
+    struct EnumContext<'a> {
+        current_pid: u32,
+        foreground: HWND,
+        icon_cache: Option<&'a Mutex<HashMap<String, Option<String>>>>,
+        apps: Vec<RunningApp>,
+    }
+
+    unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let ctx = &mut *(lparam.0 as *mut EnumContext<'_>);
+        let visible = IsWindowVisible(hwnd).as_bool();
+        if !visible {
+            return BOOL(1);
+        }
+
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        let same_pid = pid == ctx.current_pid;
+
+        let ex_style = GetWindowLongW(hwnd, GWL_EXSTYLE);
+        let has_owner = GetWindow(hwnd, GW_OWNER).is_ok_and(|o| !o.0.is_null());
+
+        let mut cloaked = 0u32;
+        let _ = DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_CLOAKED,
+            &mut cloaked as *mut u32 as *mut _,
+            size_of::<u32>() as u32,
+        );
+
+        let class_name = read_window_class(hwnd);
+        let title = read_window_title(hwnd);
+
+        if !should_include_window_flags(
+            visible,
+            ex_style,
+            has_owner,
+            cloaked,
+            same_pid,
+            &class_name,
+            &title,
+        ) {
+            return BOOL(1);
+        }
+
+        let is_minimized = IsIconic(hwnd).as_bool();
+        if !is_minimized {
+            let mut rect = windows::Win32::Foundation::RECT::default();
+            if GetWindowRect(hwnd, &mut rect).is_ok() {
+                if rect.right - rect.left <= 0 || rect.bottom - rect.top <= 0 {
+                    return BOOL(1);
+                }
+            }
+        }
+
+        let effective_pid = if class_name == "ApplicationFrameWindow" {
+            resolve_uwp_child_pid(hwnd, pid)
+        } else {
+            pid
+        };
+
+        let executable_path = resolve_process_exe_path(effective_pid)
+            .or_else(|| resolve_process_exe_path(pid));
+
+        let process_name = executable_path
+            .as_deref()
+            .and_then(|p| Path::new(p).file_name().and_then(|n| n.to_str()))
+            .unwrap_or("app")
+            .to_string();
+
+        let app_key = normalize_app_key(executable_path.as_deref().unwrap_or(&process_name));
+        let icon_base64 =
+            get_or_extract_icon(ctx.icon_cache, Some(hwnd), executable_path.as_deref());
+
+        ctx.apps.push(RunningApp {
+            hwnd: hwnd.0 as isize,
+            title,
+            process_name,
+            executable_path,
+            icon_base64,
+            is_minimized,
+            is_focused: hwnd == ctx.foreground,
+            app_key,
+        });
+
+        BOOL(1)
+    }
+
+    let apps_state = app.and_then(|a| a.try_state::<AppsSharedState>());
+    let icon_cache = apps_state.as_ref().map(|s| &s.icon_cache);
+
+    let mut ctx = EnumContext {
+        current_pid: std::process::id(),
+        foreground: unsafe { GetForegroundWindow() },
+        icon_cache,
+        apps: Vec::new(),
+    };
+
+    unsafe {
+        let _ = EnumWindows(
+            Some(enum_proc),
+            LPARAM(&mut ctx as *mut EnumContext<'_> as isize),
+        );
+    }
+
+    ctx.apps
+}
+
+fn trigger_apps_refresh(app: &AppHandle) {
+    if let Some(state) = app.try_state::<AppsSharedState>() {
+        state.refresh_notify.notify_one();
+    }
+}
+
+/// Starts a lightweight watcher emitting `running-apps-changed` only when open app state differs.
+pub fn start_running_apps_watcher(app: &AppHandle) {
+    let app_handle = app.clone();
+    let notify = app
+        .try_state::<AppsSharedState>()
+        .map(|s| Arc::clone(&s.refresh_notify))
+        .unwrap_or_else(|| Arc::new(Notify::new()));
+
+    tauri::async_runtime::spawn(async move {
+        loop {
+            let app_clone = app_handle.clone();
+            if let Ok(apps) =
+                tokio::task::spawn_blocking(move || collect_running_apps(Some(&app_clone))).await
+            {
+                let mut changed = false;
+                if let Some(state) = app_handle.try_state::<AppsSharedState>() {
+                    if let Ok(mut guard) = state.last_apps.lock() {
+                        if *guard != apps {
+                            *guard = apps.clone();
+                            changed = true;
+                        }
+                    }
+                }
+                if changed {
+                    let _ = app_handle.emit(RUNNING_APPS_CHANGED_EVENT, &apps);
+                }
+            }
+
+            tokio::select! {
+                _ = tokio::time::sleep(Duration::from_millis(APPS_POLL_INTERVAL_MS)) => {}
+                _ = notify.notified() => {
+                    tokio::time::sleep(Duration::from_millis(90)).await;
+                }
+            }
+        }
+    });
+}
+
+/// Collects CPU, memory, uptime, and optionally top 5 resource-consuming processes via `sysinfo`.
 #[tauri::command]
-pub async fn list_open_windows() -> Result<Vec<WindowInfo>, String> {
-    Ok(Vec::new())
+pub async fn get_system_stats(
+    app: AppHandle,
+    include_processes: Option<bool>,
+) -> Result<SystemStats, String> {
+    let include_procs = include_processes.unwrap_or(false);
+
+    tokio::task::spawn_blocking(move || {
+        let state = app
+            .try_state::<SystemSharedState>()
+            .ok_or_else(|| String::from("System state is not initialized"))?;
+        let mut sys = state
+            .sys
+            .lock()
+            .map_err(|_| String::from("System state lock poisoned"))?;
+
+        sys.refresh_memory();
+        sys.refresh_cpu_usage();
+
+        let top_processes = if include_procs {
+            sys.refresh_processes_specifics(
+                ProcessesToUpdate::All,
+                true,
+                ProcessRefreshKind::nothing().with_cpu().with_memory(),
+            );
+            let cpu_count = sys.cpus().len().max(1) as f32;
+            let rows: Vec<ProcessUsage> = sys
+                .processes()
+                .iter()
+                .map(|(pid, proc_info)| ProcessUsage {
+                    pid: pid.as_u32(),
+                    name: proc_info.name().to_string_lossy().into_owned(),
+                    cpu_percent: ((proc_info.cpu_usage() / cpu_count) * 10.0).round() / 10.0,
+                    memory_mb: proc_info.memory() / (1024 * 1024),
+                })
+                .collect();
+            rank_top_processes(rows, TOP_PROCESSES_LIMIT)
+        } else {
+            Vec::new()
+        };
+
+        let memory_total_mb = sys.total_memory() / (1024 * 1024);
+        let memory_used_mb = sys.used_memory() / (1024 * 1024);
+        let memory_usage_percent = if memory_total_mb > 0 {
+            (memory_used_mb as f32 / memory_total_mb as f32) * 100.0
+        } else {
+            0.0
+        };
+
+        Ok(SystemStats {
+            cpu_usage_percent: sys.global_cpu_usage(),
+            memory_used_mb,
+            memory_total_mb,
+            memory_usage_percent,
+            uptime_secs: System::uptime(),
+            top_processes,
+        })
+    })
+    .await
+    .map_err(|e| format!("System stats task failed: {e}"))?
+}
+
+/// Enumerates visible top-level desktop apps with cached PNG icons for the Bottom Dock.
+#[tauri::command]
+pub async fn get_running_apps(app: AppHandle) -> Result<Vec<RunningApp>, String> {
+    let app_clone = app.clone();
+    let apps = tokio::task::spawn_blocking(move || collect_running_apps(Some(&app_clone)))
+        .await
+        .map_err(|e| format!("Running apps enumeration failed: {e}"))?;
+
+    if let Some(state) = app.try_state::<AppsSharedState>() {
+        if let Ok(mut guard) = state.last_apps.lock() {
+            *guard = apps.clone();
+        }
+    }
+    Ok(apps)
+}
+
+/// Resolves and caches an icon PNG data URI for a pinned executable path or name.
+#[tauri::command]
+pub async fn get_app_icon(app: AppHandle, path: String) -> Result<Option<String>, String> {
+    tokio::task::spawn_blocking(move || {
+        let state = app.try_state::<AppsSharedState>();
+        let cache = state.as_ref().map(|s| &s.icon_cache);
+        get_or_extract_icon(cache, None, Some(&path))
+    })
+    .await
+    .map_err(|e| format!("App icon extraction failed: {e}"))
+}
+
+/// Focuses an existing window (restoring if minimized) or minimizes it if already foreground.
+#[tauri::command]
+pub async fn focus_or_toggle_window(app: AppHandle, hwnd: isize) -> Result<(), String> {
+    let target = HWND(hwnd as *mut _);
+    if !unsafe { IsWindow(target).as_bool() } {
+        trigger_apps_refresh(&app);
+        return Err(String::from("Window no longer exists"));
+    }
+
+    unsafe {
+        let fg = GetForegroundWindow();
+        if fg == target && !IsIconic(target).as_bool() {
+            let _ = ShowWindow(target, SW_MINIMIZE);
+        } else {
+            if IsIconic(target).as_bool() {
+                let _ = ShowWindow(target, SW_RESTORE);
+            } else {
+                let _ = ShowWindow(target, SW_SHOW);
+            }
+            let _ = AllowSetForegroundWindow(ASFW_ANY);
+            let fg_tid = if fg.0.is_null() {
+                0
+            } else {
+                GetWindowThreadProcessId(fg, None)
+            };
+            let cur_tid = GetCurrentThreadId();
+            let attached = fg_tid != 0 && fg_tid != cur_tid
+                && AttachThreadInput(cur_tid, fg_tid, true).as_bool();
+            let _ = SetForegroundWindow(target);
+            let _ = BringWindowToTop(target);
+            if attached {
+                let _ = AttachThreadInput(cur_tid, fg_tid, false);
+            }
+        }
+    }
+
+    trigger_apps_refresh(&app);
+    Ok(())
+}
+
+/// Requests a graceful close (`WM_CLOSE`) on the target window.
+#[tauri::command]
+pub async fn close_window(app: AppHandle, hwnd: isize) -> Result<(), String> {
+    let target = HWND(hwnd as *mut _);
+    if !unsafe { IsWindow(target).as_bool() } {
+        trigger_apps_refresh(&app);
+        return Err(String::from("Window no longer exists"));
+    }
+    unsafe {
+        PostMessageW(target, WM_CLOSE, WPARAM(0), LPARAM(0))
+            .map_err(|e| format!("Failed to send WM_CLOSE: {e}"))?;
+    }
+    trigger_apps_refresh(&app);
+    Ok(())
+}
+
+/// Launches an application or executable path via Windows `ShellExecuteW`.
+#[tauri::command]
+pub async fn launch_app(
+    app: AppHandle,
+    path: String,
+    args: Option<String>,
+) -> Result<(), String> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return Err(String::from("Launch path is empty"));
+    }
+    let file_wide = to_wide_null(trimmed);
+    let args_wide = args
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(to_wide_null);
+
+    let instance = unsafe {
+        ShellExecuteW(
+            HWND::default(),
+            w!("open"),
+            PCWSTR(file_wide.as_ptr()),
+            args_wide
+                .as_ref()
+                .map_or(PCWSTR::null(), |v| PCWSTR(v.as_ptr())),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    if (instance.0 as isize) <= 32 {
+        return Err(format!("Failed to launch '{trimmed}'"));
+    }
+    trigger_apps_refresh(&app);
+    Ok(())
+}
+
+/// Enumerates visible top-level desktop windows (Phase 0/4 `WindowInfo` contract).
+#[tauri::command]
+pub async fn list_open_windows(app: AppHandle) -> Result<Vec<WindowInfo>, String> {
+    let apps = get_running_apps(app).await?;
+    Ok(apps
+        .into_iter()
+        .map(|a| {
+            let monitor = unsafe {
+                let hmon = MonitorFromWindow(HWND(a.hwnd as *mut _), MONITOR_DEFAULTTONEAREST);
+                if hmon.is_invalid() {
+                    None
+                } else {
+                    Some(format!("{:?}", hmon.0))
+                }
+            };
+            WindowInfo {
+                hwnd: a.hwnd,
+                title: a.title,
+                process_name: a.process_name,
+                executable_path: a.executable_path,
+                is_minimized: a.is_minimized,
+                is_focused: a.is_focused,
+                monitor_id: monitor,
+            }
+        })
+        .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn should_include_window_flags_filters_ghost_tool_cloaked_and_self_windows() {
+        assert!(should_include_window_flags(
+            true,
+            0,
+            false,
+            0,
+            false,
+            "Notepad",
+            "notes.txt"
+        ));
+        assert!(!should_include_window_flags(
+            false,
+            0,
+            false,
+            0,
+            false,
+            "Notepad",
+            "notes.txt"
+        ));
+        assert!(!should_include_window_flags(
+            true,
+            0,
+            false,
+            1,
+            false,
+            "ApplicationFrameWindow",
+            "Settings"
+        ));
+        assert!(!should_include_window_flags(
+            true,
+            WS_EX_TOOLWINDOW.0 as i32,
+            false,
+            0,
+            false,
+            "Popup",
+            "Helper"
+        ));
+        assert!(!should_include_window_flags(
+            true,
+            0,
+            true,
+            0,
+            false,
+            "Dialog",
+            "Owned"
+        ));
+        assert!(should_include_window_flags(
+            true,
+            WS_EX_APPWINDOW.0 as i32,
+            true,
+            0,
+            false,
+            "App",
+            "Forced AppWindow"
+        ));
+        assert!(!should_include_window_flags(
+            true,
+            0,
+            false,
+            0,
+            true,
+            "WebView",
+            "LimzShell"
+        ));
+        assert!(!should_include_window_flags(
+            true,
+            0,
+            false,
+            0,
+            false,
+            "Shell_TrayWnd",
+            "Taskbar"
+        ));
+        assert!(!should_include_window_flags(
+            true,
+            0,
+            false,
+            0,
+            false,
+            "Notepad",
+            "   "
+        ));
+    }
+
+    #[test]
+    fn rank_top_processes_sorts_by_cpu_then_memory_and_excludes_idle_pid_zero() {
+        let rows = vec![
+            ProcessUsage {
+                pid: 0,
+                name: "System Idle Process".into(),
+                cpu_percent: 90.0,
+                memory_mb: 0,
+            },
+            ProcessUsage {
+                pid: 100,
+                name: "chrome.exe".into(),
+                cpu_percent: 12.5,
+                memory_mb: 600,
+            },
+            ProcessUsage {
+                pid: 200,
+                name: "code.exe".into(),
+                cpu_percent: 12.5,
+                memory_mb: 950,
+            },
+            ProcessUsage {
+                pid: 300,
+                name: "rust-analyzer.exe".into(),
+                cpu_percent: 28.0,
+                memory_mb: 400,
+            },
+        ];
+
+        let top = rank_top_processes(rows, 2);
+        assert_eq!(top.len(), 2);
+        assert_eq!(top[0].pid, 300);
+        assert_eq!(top[1].pid, 200);
+    }
+
+    #[test]
+    fn normalize_app_key_extracts_lowercase_stem() {
+        assert_eq!(normalize_app_key("C:\\Windows\\explorer.EXE"), "explorer");
+        assert_eq!(normalize_app_key("wt.exe"), "wt");
+        assert_eq!(normalize_app_key("Spotify"), "spotify");
+    }
 }

@@ -1,6 +1,9 @@
 export const SHELL_EVENTS = {
   MEDIA_CHANGED: "media-changed",
   FULLSCREEN_CHANGED: "fullscreen-changed",
+  BATTERY_UPDATED: "battery-updated",
+  STASH_UPDATED: "stash-updated",
+  RUNNING_APPS_CHANGED: "running-apps-changed",
 } as const;
 
 export interface MediaState {
@@ -41,9 +44,19 @@ export interface StashItem {
   id: string;
   name: string;
   path: string;
+  extension: string;
+  isDir: boolean;
   sizeBytes: number;
   mimeHint: string | null;
+  thumbnailBase64: string | null;
   addedAtMs: number;
+}
+
+export interface ProcessUsage {
+  pid: number;
+  name: string;
+  cpuPercent: number;
+  memoryMb: number;
 }
 
 export interface SystemStats {
@@ -52,6 +65,44 @@ export interface SystemStats {
   memoryTotalMb: number;
   memoryUsagePercent: number;
   uptimeSecs: number;
+  topProcesses: ProcessUsage[];
+}
+
+export interface RunningApp {
+  hwnd: number;
+  title: string;
+  processName: string;
+  executablePath: string | null;
+  iconBase64: string | null;
+  isMinimized: boolean;
+  isFocused: boolean;
+  appKey: string;
+}
+
+export interface QuickControlsState {
+  volumePercent: number;
+  isMuted: boolean;
+  brightnessSupported: boolean;
+  brightnessPercent: number | null;
+  wifiConnected: boolean;
+  wifiEnabled: boolean;
+  bluetoothEnabled: boolean;
+  networkLabel: string;
+}
+
+export interface DockRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface PinnedAppConfig {
+  id: string;
+  appKey: string;
+  name: string;
+  launchPath: string;
+  args?: string;
 }
 
 export interface WindowInfo {

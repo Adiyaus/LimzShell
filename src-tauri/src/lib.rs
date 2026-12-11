@@ -8,8 +8,13 @@ pub mod os;
 pub fn run() {
     tauri::Builder::default()
         .manage(os::window_pos::TopPillLayoutState::default())
+        .manage(os::window_pos::BottomDockLayoutState::default())
         .manage(Arc::new(commands::media::MediaSharedState::default()))
         .manage(os::fullscreen::FullscreenSharedState::default())
+        .manage(commands::stash::StashSharedState::default())
+        .manage(commands::battery::BatterySharedState::default())
+        .manage(commands::system::SystemSharedState::default())
+        .manage(commands::system::AppsSharedState::default())
         .setup(|app| {
             os::init_os_subsystems(app.handle());
             Ok(())
@@ -22,14 +27,30 @@ pub fn run() {
             commands::media::get_media_state,
             commands::media::media_control,
             os::window_pos::set_top_pill_bounds,
+            os::window_pos::set_bottom_dock_layout,
             os::fullscreen::get_fullscreen_state,
             commands::battery::get_battery_devices,
             commands::system::get_system_stats,
             commands::system::list_open_windows,
+            commands::system::get_running_apps,
+            commands::system::get_app_icon,
+            commands::system::focus_or_toggle_window,
+            commands::system::close_window,
+            commands::system::launch_app,
+            commands::controls::get_quick_controls_state,
+            commands::controls::set_master_volume,
+            commands::controls::set_master_mute,
+            commands::controls::set_brightness,
+            commands::controls::toggle_bluetooth_radio,
+            commands::controls::open_windows_settings,
+            commands::controls::trigger_quick_settings,
             commands::stash::get_stash_items,
             commands::stash::add_stash_item,
             commands::stash::remove_stash_item,
             commands::stash::clear_stash,
+            commands::stash::open_stash_item,
+            commands::stash::copy_stash_item_to_clipboard,
+            commands::stash::start_stash_drag,
         ])
         .run(tauri::generate_context!())
         .expect("error while running LimzShell application");

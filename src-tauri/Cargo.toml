@@ -1,0 +1,38 @@
+[package]
+name = "limzshell"
+version = "0.1.0"
+description = "LimzShell — Modern Windows 11 glassmorphic desktop shell overlay"
+authors = ["LimzShell"]
+edition = "2021"
+
+[lib]
+name = "limzshell_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
+sysinfo = "0.33"
+
+[dependencies.windows]
+version = "0.58"
+features = [
+  "Foundation",
+  "Media_Control",
+  "Devices_Bluetooth",
+  "Devices_Bluetooth_GenericAttributeProfile",
+  "Graphics_Capture",
+  "Win32_Foundation",
+  "Win32_Graphics_Gdi",
+  "Win32_UI_WindowsAndMessaging",
+  "Win32_UI_Shell",
+  "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_UI_Accessibility",
+  "Win32_System_Power",
+  "Win32_Devices_Properties",
+]

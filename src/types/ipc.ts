@@ -1,3 +1,8 @@
+export const SHELL_EVENTS = {
+  MEDIA_CHANGED: "media-changed",
+  FULLSCREEN_CHANGED: "fullscreen-changed",
+} as const;
+
 export interface MediaState {
   hasSession: boolean;
   isPlaying: boolean;

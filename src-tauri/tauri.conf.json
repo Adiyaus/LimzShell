@@ -15,14 +15,15 @@
         "label": "top-pill",
         "title": "LimzShell Top Pill",
         "url": "windows/top-pill.html",
-        "width": 360,
-        "height": 120,
+        "width": 240,
+        "height": 50,
         "transparent": true,
         "decorations": false,
         "shadow": false,
         "alwaysOnTop": true,
         "skipTaskbar": true,
-        "resizable": false
+        "resizable": false,
+        "focus": false
       }
     ],
     "security": {

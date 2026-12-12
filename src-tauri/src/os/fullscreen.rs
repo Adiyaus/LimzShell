@@ -10,11 +10,9 @@ use windows::Win32::Graphics::Dwm::{
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
 };
-use windows::Win32::UI::Shell::{
-    SHQueryUserNotificationState, QUNS_BUSY, QUNS_RUNNING_D3D_FULL_SCREEN,
-};
+use windows::Win32::UI::Shell::{SHQueryUserNotificationState, QUNS_RUNNING_D3D_FULL_SCREEN};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetClassNameW, GetForegroundWindow, GetWindowLongW, GetWindowRect, GetWindowThreadProcessId,
+    GetClassNameW, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId,
     IsIconic, IsWindow, IsWindowVisible, IsZoomed, GWL_EXSTYLE, GWL_STYLE, WS_CAPTION,
     WS_EX_APPWINDOW, WS_EX_TOOLWINDOW, WS_THICKFRAME,
 };
@@ -57,10 +55,10 @@ pub fn is_ignored_shell_class(class_name: &str) -> bool {
 }
 
 pub fn is_normal_or_maximized_window_style(style: u32, is_zoomed: bool) -> bool {
-    let has_caption = (style & WS_CAPTION.0) == WS_CAPTION.0;
+    let has_caption_bits = (style & WS_CAPTION.0) != 0;
     let has_thickframe = (style & WS_THICKFRAME.0) != 0;
-    // Normal desktop / maximized windows keep WS_CAPTION, or WS_THICKFRAME while zoomed.
-    has_caption || (is_zoomed && has_thickframe)
+    // Maximized windows (even frameless browsers) and windows retaining caption/thickframe are not fullscreen.
+    is_zoomed || has_caption_bits || has_thickframe
 }
 
 pub fn is_window_fullscreen_rect(
@@ -121,31 +119,52 @@ fn not_fullscreen(foreground_hwnd: Option<isize>) -> FullscreenEvent {
     }
 }
 
-/// Inspects `SHQueryUserNotificationState` and foreground window bounds against `GetMonitorInfoW`.
-pub fn detect_fullscreen_state() -> FullscreenEvent {
+struct FullscreenDetection {
+    event: FullscreenEvent,
+    is_zoomed: bool,
+    style: u32,
+    quns_val: Option<i32>,
+}
+
+fn detect_fullscreen_detail() -> FullscreenDetection {
     let hwnd = unsafe { GetForegroundWindow() };
     if hwnd.0.is_null() || !unsafe { IsWindow(hwnd).as_bool() } {
-        return FullscreenEvent::default();
+        return FullscreenDetection {
+            event: FullscreenEvent::default(),
+            is_zoomed: false,
+            style: 0,
+            quns_val: None,
+        };
     }
     let foreground_hwnd = Some(hwnd.0 as isize);
+    let is_zoomed = unsafe { IsZoomed(hwnd).as_bool() };
+    let style = unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) as u32 };
 
+    let detail_false = |quns_val: Option<i32>| FullscreenDetection {
+        event: not_fullscreen(foreground_hwnd),
+        is_zoomed,
+        style,
+        quns_val,
+    };
+
+    // Rule 1: Ignore LimzShell's own windows and Windows desktop/taskbar shell classes.
     let mut pid: u32 = 0;
     unsafe {
         GetWindowThreadProcessId(hwnd, Some(&mut pid));
     }
     if pid == 0 || pid == std::process::id() {
-        return not_fullscreen(foreground_hwnd);
+        return detail_false(None);
     }
 
     let class_name = foreground_window_class(hwnd);
     if is_ignored_shell_class(&class_name) {
-        return not_fullscreen(foreground_hwnd);
+        return detail_false(None);
     }
 
     let is_visible_unminimized =
         unsafe { IsWindowVisible(hwnd).as_bool() && !IsIconic(hwnd).as_bool() };
     if !is_visible_unminimized {
-        return not_fullscreen(foreground_hwnd);
+        return detail_false(None);
     }
 
     let mut cloaked: u32 = 0;
@@ -158,41 +177,46 @@ pub fn detect_fullscreen_state() -> FullscreenEvent {
         )
     };
     if cloaked != 0 {
-        return not_fullscreen(foreground_hwnd);
+        return detail_false(None);
     }
 
     let Some(rect) = extended_or_window_rect(hwnd) else {
-        return not_fullscreen(foreground_hwnd);
+        return detail_false(None);
     };
     if rect.right <= rect.left || rect.bottom <= rect.top {
-        return not_fullscreen(foreground_hwnd);
+        return detail_false(None);
     }
 
-    if let Ok(quns) = unsafe { SHQueryUserNotificationState() } {
-        if quns == QUNS_RUNNING_D3D_FULL_SCREEN {
-            return FullscreenEvent {
+    // Only exclusive Direct3D fullscreen (`QUNS_RUNNING_D3D_FULL_SCREEN`) bypasses style/zoom checks.
+    // Never treat `QUNS_BUSY` as fullscreen: Win11 reports `QUNS_BUSY` for maximized frameless browsers when taskbar is hidden.
+    let quns_raw = unsafe { SHQueryUserNotificationState() }.ok();
+    let quns_val = quns_raw.map(|q| q.0);
+    if quns_raw == Some(QUNS_RUNNING_D3D_FULL_SCREEN) {
+        return FullscreenDetection {
+            event: FullscreenEvent {
                 is_fullscreen: true,
                 reason: Some(String::from("QUNS_RUNNING_D3D_FULL_SCREEN")),
                 foreground_hwnd,
                 bypass_hooks: true,
-            };
-        }
-        if quns == QUNS_BUSY {
-            return FullscreenEvent {
-                is_fullscreen: true,
-                reason: Some(String::from("QUNS_BUSY")),
-                foreground_hwnd,
-                bypass_hooks: true,
-            };
-        }
+            },
+            is_zoomed,
+            style,
+            quns_val,
+        };
     }
 
-    let ex_style = unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 };
+    let ex_style = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32 };
     let is_tool_only = (ex_style & WS_EX_TOOLWINDOW.0) != 0 && (ex_style & WS_EX_APPWINDOW.0) == 0;
     if is_tool_only {
-        return not_fullscreen(foreground_hwnd);
+        return detail_false(quns_val);
     }
 
+    // Rule 2: Maximized (`SW_SHOWMAXIMIZED`) desktop windows are never fullscreen.
+    if is_zoomed {
+        return detail_false(quns_val);
+    }
+
+    // Rule 3: Borderless fullscreen requires `!is_zoomed`, full monitor coverage, and no normal frame bits.
     let monitor = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
     let mut monitor_info = MONITORINFO {
         cbSize: size_of::<MONITORINFO>() as u32,
@@ -201,8 +225,6 @@ pub fn detect_fullscreen_state() -> FullscreenEvent {
     let has_monitor = unsafe { GetMonitorInfoW(monitor, &mut monitor_info).as_bool() };
 
     let is_rect_fullscreen = if has_monitor {
-        let style = unsafe { GetWindowLongW(hwnd, GWL_STYLE) as u32 };
-        let is_zoomed = unsafe { IsZoomed(hwnd).as_bool() };
         let is_normal_or_maximized = is_normal_or_maximized_window_style(style, is_zoomed);
         is_window_fullscreen_rect(
             rect,
@@ -214,16 +236,26 @@ pub fn detect_fullscreen_state() -> FullscreenEvent {
         false
     };
 
-    FullscreenEvent {
-        is_fullscreen: is_rect_fullscreen,
-        reason: if is_rect_fullscreen {
-            Some(String::from("FOREGROUND_MONITOR_RECT"))
-        } else {
-            None
+    FullscreenDetection {
+        event: FullscreenEvent {
+            is_fullscreen: is_rect_fullscreen,
+            reason: if is_rect_fullscreen {
+                Some(String::from("FOREGROUND_MONITOR_RECT"))
+            } else {
+                None
+            },
+            foreground_hwnd,
+            bypass_hooks: is_rect_fullscreen,
         },
-        foreground_hwnd,
-        bypass_hooks: is_rect_fullscreen,
+        is_zoomed,
+        style,
+        quns_val,
     }
+}
+
+/// Inspects `SHQueryUserNotificationState`, window zoom/style flags, and monitor bounds.
+pub fn detect_fullscreen_state() -> FullscreenEvent {
+    detect_fullscreen_detail().event
 }
 
 /// Returns the latest detected fullscreen state so the frontend can sync on mount.
@@ -248,7 +280,8 @@ pub fn start_fullscreen_watcher(app: &AppHandle) {
         let mut last_fullscreen: Option<bool> = None;
 
         loop {
-            let event = detect_fullscreen_state();
+            let detected = detect_fullscreen_detail();
+            let event = detected.event;
 
             if let Some(state) = app_handle.try_state::<FullscreenSharedState>() {
                 if let Ok(mut guard) = state.last_event.lock() {
@@ -277,9 +310,14 @@ pub fn start_fullscreen_watcher(app: &AppHandle) {
                                 .clone()
                                 .unwrap_or_else(|| String::from("none"))
                         });
+                    let quns_val = detected.quns_val.unwrap_or_else(|| {
+                        unsafe { SHQueryUserNotificationState() }
+                            .map(|q| q.0)
+                            .unwrap_or(-1)
+                    });
                     eprintln!(
-                        "[FULLSCREEN] State changed -> {} (title: {})",
-                        event.is_fullscreen, title
+                        "[FULLSCREEN] State changed -> {} (title: {}, zoomed={}, style=0x{:X}, quns={})",
+                        event.is_fullscreen, title, detected.is_zoomed, detected.style, quns_val
                     );
                 }
                 hooks::set_fullscreen_bypass(Some(&app_handle), event.is_fullscreen);
@@ -363,13 +401,15 @@ mod tests {
             WS_CAPTION.0 | WS_THICKFRAME.0,
             true
         ));
+        // Maximized custom-frameless browser (no WS_CAPTION, no WS_THICKFRAME, IsZoomed)
+        assert!(is_normal_or_maximized_window_style(0x9400_0000, true));
         // Window with WS_CAPTION only (e.g. non-resizable or snapped to full monitor)
         assert!(is_normal_or_maximized_window_style(WS_CAPTION.0, false));
         // Custom-chrome maximized window with WS_THICKFRAME without WS_CAPTION
         assert!(is_normal_or_maximized_window_style(WS_THICKFRAME.0, true));
-        // Borderless fullscreen (video / game): no WS_CAPTION, not zoomed
+        // Non-maximized window retaining WS_THICKFRAME is still framed, not fullscreen
+        assert!(is_normal_or_maximized_window_style(WS_THICKFRAME.0, false));
+        // True borderless fullscreen (video / F11 / borderless game): no WS_CAPTION, no WS_THICKFRAME, not zoomed
         assert!(!is_normal_or_maximized_window_style(0x9400_0000, false));
-        // Borderless window with WS_THICKFRAME only when not zoomed still shouldn't block unless zoomed
-        assert!(!is_normal_or_maximized_window_style(WS_THICKFRAME.0, false));
     }
 }

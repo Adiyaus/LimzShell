@@ -9,6 +9,8 @@ pub fn run() {
     os::taskbar::install_panic_restore_hook();
 
     let app = tauri::Builder::default()
+        // Disable tao Raw Input registration so Windows keeps delivering WH_KEYBOARD_LL events when LimzShell windows hold focus.
+        .device_event_filter(tauri::DeviceEventFilter::Always)
         .manage(os::window_pos::TopPillLayoutState::default())
         .manage(os::window_pos::BottomDockLayoutState::default())
         .manage(os::taskbar::TaskbarSharedState::default())

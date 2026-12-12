@@ -150,7 +150,8 @@ export function SearchOverlayApp() {
       if (Date.now() - openedAtRef.current < BLUR_GRACE_MS) {
         return;
       }
-      closeOverlay();
+      // Rust rejects blur dismissal during the 200ms post-open grace window (prevents double open).
+      void invoke("hide_search_overlay", { fromBlur: true }).catch(() => {});
     };
 
     const onWindowKeyDown = (e: globalThis.KeyboardEvent) => {

@@ -350,6 +350,15 @@ pub struct EmergencyRestoreEvent {
     pub message: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccurateLocation {
+    pub city: String,
+    pub latitude: f64,
+    pub longitude: f64,
+    pub source: String,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -596,5 +605,15 @@ mod tests {
         assert_eq!(notif_state["items"][0]["timestampMs"], 1_765_540_000_000u64);
         assert_eq!(notif_state["items"][0]["source"], "internal");
         assert_eq!(notif_state["items"][0]["isRead"], false);
+
+        let loc = serde_json::to_value(AccurateLocation {
+            city: "Bandung".into(),
+            latitude: -6.9175,
+            longitude: 107.6191,
+            source: "windows_location".into(),
+        })
+        .unwrap();
+        assert_eq!(loc["city"], "Bandung");
+        assert_eq!(loc["source"], "windows_location");
     }
 }

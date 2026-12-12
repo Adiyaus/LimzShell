@@ -259,3 +259,12 @@ export interface DockVisibilityEvent {
 export interface EmergencyRestoreEvent {
   message: string;
 }
+
+export type LocationSource = "windows_location" | "ip" | "manual";
+
+export interface AccurateLocation {
+  city: string;
+  latitude: number;
+  longitude: number;
+  source: "windows_location" | "ip";
+}

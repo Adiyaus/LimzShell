@@ -538,6 +538,14 @@ pub fn show_and_focus_overlay(app: &AppHandle, label: &str) -> Result<(), String
         if let Ok(raw_hwnd) = win.hwnd() {
             let hwnd = HWND(raw_hwnd.0);
             unsafe {
+                let current_ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+                if (current_ex as u32 & WS_EX_NOACTIVATE.0) != 0 {
+                    SetWindowLongPtrW(
+                        hwnd,
+                        GWL_EXSTYLE,
+                        ((current_ex as u32) & !WS_EX_NOACTIVATE.0) as isize,
+                    );
+                }
                 let _ = AllowSetForegroundWindow(ASFW_ANY);
                 let fg = GetForegroundWindow();
                 let fg_tid = if fg.0.is_null() {
@@ -562,13 +570,15 @@ pub fn show_and_focus_overlay(app: &AppHandle, label: &str) -> Result<(), String
                 let _ = SetForegroundWindow(hwnd);
                 let _ = BringWindowToTop(hwnd);
                 let _ = SetFocus(hwnd);
+                let _ = win.set_focus();
 
                 if attached {
                     let _ = AttachThreadInput(cur_tid, fg_tid, false);
                 }
             }
+        } else {
+            let _ = win.set_focus();
         }
-        let _ = win.set_focus();
     })
     .map_err(|e| format!("failed to show and focus {label}: {e}"))
 }

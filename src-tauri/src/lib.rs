@@ -51,6 +51,7 @@ pub fn run() {
             commands::system::focus_or_toggle_window,
             commands::system::close_window,
             commands::system::launch_app,
+            commands::weather::get_accurate_location,
             commands::search::get_installed_apps,
             commands::search::launch_search_app,
             commands::search::execute_system_command,

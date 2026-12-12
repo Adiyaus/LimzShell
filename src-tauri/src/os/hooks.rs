@@ -1,8 +1,8 @@
 use std::mem::size_of;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, SyncSender};
 use std::sync::{Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use tauri::{AppHandle, Emitter};
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
@@ -36,6 +36,15 @@ pub const SWITCHER_CANCEL_EVENT: &str = "switcher-cancel";
 const MASK_VK_LCONTROL: u16 = VK_LCONTROL.0;
 const HOOK_CHANNEL_CAPACITY: usize = 128;
 const ALT_RELEASE_POLL_INTERVAL_MS: u64 = 40;
+const ALT_RELEASE_CONFIRM_DELAY_MS: u64 = 15;
+const SWITCHER_BLUR_GRACE_MS: u64 = 250;
+
+fn current_epoch_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
 
 static HOOK_STARTED: AtomicBool = AtomicBool::new(false);
 static HOOK_THREAD_ID: AtomicU32 = AtomicU32::new(0);
@@ -68,6 +77,7 @@ pub struct HookAtomics {
     pub switcher_active: AtomicBool,
     pub switcher_ui_open: AtomicBool,
     pub switcher_sticky: AtomicBool,
+    pub switcher_opened_at_ms: AtomicU64,
     pub search_open: AtomicBool,
     pub swallow_next_tab_up: AtomicBool,
     pub swallow_next_esc_up: AtomicBool,
@@ -85,6 +95,7 @@ impl HookAtomics {
             switcher_active: AtomicBool::new(false),
             switcher_ui_open: AtomicBool::new(false),
             switcher_sticky: AtomicBool::new(false),
+            switcher_opened_at_ms: AtomicU64::new(0),
             search_open: AtomicBool::new(false),
             swallow_next_tab_up: AtomicBool::new(false),
             swallow_next_esc_up: AtomicBool::new(false),
@@ -107,6 +118,7 @@ impl HookAtomics {
         self.switcher_active.store(false, Ordering::SeqCst);
         self.switcher_ui_open.store(false, Ordering::SeqCst);
         self.switcher_sticky.store(false, Ordering::SeqCst);
+        self.switcher_opened_at_ms.store(0, Ordering::SeqCst);
         self.search_open.store(false, Ordering::SeqCst);
     }
 }
@@ -278,7 +290,7 @@ pub fn process_key_event(
         return (HookKeyDecision::PassThrough, None);
     }
 
-    let alt_held = state.alt_down.load(Ordering::SeqCst) || llkhf_altdown;
+    let alt_held = state.alt_down.load(Ordering::SeqCst) || llkhf_altdown || async_alt_down;
     let switcher_open = state.switcher_active.load(Ordering::SeqCst);
 
     // Strictly swallow all Tab events (Down, repeat, and Up) while Alt is held or switcher is active.
@@ -286,6 +298,9 @@ pub fn process_key_event(
         if alt_held || switcher_open {
             if is_down {
                 let reverse = state.shift_down.load(Ordering::SeqCst) || async_shift_down;
+                if alt_held {
+                    state.alt_down.store(true, Ordering::SeqCst);
+                }
                 state.swallow_next_tab_up.store(true, Ordering::SeqCst);
                 state.switcher_active.store(true, Ordering::SeqCst);
                 state.search_open.store(false, Ordering::SeqCst);
@@ -423,7 +438,7 @@ unsafe extern "system" fn low_level_keyboard_proc(
     }
 
     let llkhf_altdown = (kbd.flags.0 & LLKHF_ALTDOWN.0) != 0;
-    let async_alt_down = is_vk_pressed(VK_MENU);
+    let async_alt_down = is_any_alt_physically_down();
     let async_win_down = is_vk_pressed(VK_LWIN) || is_vk_pressed(VK_RWIN);
     let async_ctrl_down = is_vk_pressed(VK_CONTROL);
     let async_shift_down = is_vk_pressed(VK_SHIFT);
@@ -559,6 +574,9 @@ fn handle_hook_action(app: &AppHandle, action: HookAction) -> bool {
 
             let was_open = HOOK_STATE.switcher_ui_open.swap(true, Ordering::SeqCst);
             if !was_open {
+                HOOK_STATE
+                    .switcher_opened_at_ms
+                    .store(current_epoch_ms(), Ordering::SeqCst);
                 HOOK_STATE.search_open.store(false, Ordering::SeqCst);
                 let _ = window_pos::hide_overlay_window(app, "search-overlay");
 
@@ -654,7 +672,12 @@ pub fn set_switcher_overlay_state(open: bool, sticky: bool) {
     HOOK_STATE.switcher_active.store(open, Ordering::SeqCst);
     HOOK_STATE.switcher_ui_open.store(open, Ordering::SeqCst);
     HOOK_STATE.switcher_sticky.store(sticky, Ordering::SeqCst);
-    if !open {
+    if open {
+        HOOK_STATE
+            .switcher_opened_at_ms
+            .store(current_epoch_ms(), Ordering::SeqCst);
+    } else {
+        HOOK_STATE.switcher_opened_at_ms.store(0, Ordering::SeqCst);
         HOOK_STATE
             .swallow_next_tab_up
             .store(false, Ordering::SeqCst);
@@ -663,6 +686,34 @@ pub fn set_switcher_overlay_state(open: bool, sticky: bool) {
             .store(false, Ordering::SeqCst);
         clear_switcher_backend_state();
     }
+}
+
+pub fn should_ignore_switcher_blur(ui_open: bool, alt_held: bool, within_open_grace: bool) -> bool {
+    !ui_open || alt_held || within_open_grace
+}
+
+pub fn is_switcher_alt_held() -> bool {
+    HOOK_STATE.alt_down.load(Ordering::SeqCst) || is_any_alt_physically_down()
+}
+
+pub fn is_within_switcher_open_grace() -> bool {
+    let opened = HOOK_STATE.switcher_opened_at_ms.load(Ordering::SeqCst);
+    opened != 0 && current_epoch_ms().saturating_sub(opened) < SWITCHER_BLUR_GRACE_MS
+}
+
+/// Closes switcher on blur/focus-loss ONLY after Alt is physically released and open grace has elapsed.
+pub fn dismiss_switcher_on_blur(app: &AppHandle) {
+    let ui_open = HOOK_STATE.switcher_ui_open.load(Ordering::SeqCst);
+    if should_ignore_switcher_blur(
+        ui_open,
+        is_switcher_alt_held(),
+        is_within_switcher_open_grace(),
+    ) {
+        return;
+    }
+    set_switcher_overlay_state(false, false);
+    let _ = window_pos::hide_overlay_window(app, "switcher-overlay");
+    let _ = app.emit_to("switcher-overlay", SWITCHER_CANCEL_EVENT, ());
 }
 
 pub fn set_switcher_sticky_flag(sticky: bool) {
@@ -747,7 +798,25 @@ pub fn install_keyboard_hook(app: &AppHandle) -> Result<(), String> {
                             && !HOOK_STATE.switcher_sticky.load(Ordering::SeqCst)
                             && !is_any_alt_physically_down()
                         {
-                            commit_and_close_switcher(&worker_app, "FailsafePoller");
+                            // Yield briefly so normal HookKeyUp always wins before UIPI failsafe commit runs.
+                            match rx.recv_timeout(Duration::from_millis(ALT_RELEASE_CONFIRM_DELAY_MS))
+                            {
+                                Ok(action) => {
+                                    if !handle_hook_action(&worker_app, action) {
+                                        break;
+                                    }
+                                }
+                                Err(RecvTimeoutError::Timeout) => {
+                                    if HOOK_STATE.switcher_active.load(Ordering::SeqCst)
+                                        && HOOK_STATE.switcher_ui_open.load(Ordering::SeqCst)
+                                        && !HOOK_STATE.switcher_sticky.load(Ordering::SeqCst)
+                                        && !is_any_alt_physically_down()
+                                    {
+                                        commit_and_close_switcher(&worker_app, "FailsafePoller");
+                                    }
+                                }
+                                Err(RecvTimeoutError::Disconnected) => break,
+                            }
                         }
                     }
                     Err(RecvTimeoutError::Disconnected) => break,
@@ -1132,5 +1201,15 @@ mod tests {
         );
         assert_eq!(d_emg, HookKeyDecision::PassThrough);
         assert_eq!(a_emg, None);
+    }
+
+    #[test]
+    fn switcher_blur_guard_blocks_reset_while_alt_held_or_in_grace() {
+        assert!(should_ignore_switcher_blur(false, false, false));
+        assert!(should_ignore_switcher_blur(true, true, false));
+        assert!(should_ignore_switcher_blur(true, true, true));
+        assert!(should_ignore_switcher_blur(true, false, true));
+        // Only dismisses on blur when UI is open, Alt is released, and grace window has elapsed.
+        assert!(!should_ignore_switcher_blur(true, false, false));
     }
 }

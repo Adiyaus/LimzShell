@@ -402,7 +402,11 @@ pub fn hide_search_overlay(app: AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn hide_switcher_overlay(app: AppHandle) -> Result<(), String> {
+pub fn hide_switcher_overlay(app: AppHandle, from_blur: Option<bool>) -> Result<(), String> {
+    if from_blur.unwrap_or(false) {
+        hooks::dismiss_switcher_on_blur(&app);
+        return Ok(());
+    }
     hooks::set_switcher_overlay_state(false, false);
     window_pos::hide_overlay_window(&app, "switcher-overlay")
 }

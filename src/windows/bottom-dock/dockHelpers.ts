@@ -1,12 +1,14 @@
 import type {
   DockRect,
+  LocationSource,
   MaximizedDockBehavior,
   PinnedAppConfig,
   RunningApp,
 } from "../../types/ipc.ts";
 
 export const PINNED_APPS_STORAGE_KEY = "limzshell:pinned-apps:v1";
-export const WEATHER_CONFIG_STORAGE_KEY = "limzshell:weather-config:v1";
+const LEGACY_WEATHER_CONFIG_STORAGE_KEY = "limzshell:weather-config:v1";
+export const WEATHER_CONFIG_STORAGE_KEY = "limzshell_weather_loc_v2";
 
 export const DEFAULT_PINNED_APPS: PinnedAppConfig[] = [
   {
@@ -63,6 +65,7 @@ export interface WeatherConfig {
   city: string;
   latitude: number;
   longitude: number;
+  source?: LocationSource;
   updatedAtMs?: number;
 }
 
@@ -70,6 +73,7 @@ export interface WeatherLocation {
   city: string;
   latitude: number;
   longitude: number;
+  source?: LocationSource;
 }
 
 export interface HourlyForecastSlot {
@@ -122,6 +126,17 @@ export function parseGeoJsLocation(raw: unknown): WeatherLocation | null {
   if (!raw || typeof raw !== "object") return null;
   const obj = raw as Record<string, unknown>;
   return sanitizeLocation(obj.city, obj.region, obj.latitude, obj.longitude);
+}
+
+export function parseOpenMeteoGeocodingResult(raw: unknown): WeatherLocation | null {
+  if (!raw || typeof raw !== "object") return null;
+  const obj = raw as { results?: unknown };
+  if (!Array.isArray(obj.results) || obj.results.length === 0) return null;
+  const first = obj.results[0];
+  if (!first || typeof first !== "object") return null;
+  const item = first as Record<string, unknown>;
+  const loc = sanitizeLocation(item.name, item.admin1, item.latitude, item.longitude);
+  return loc ? { ...loc, source: "manual" } : null;
 }
 
 function toLocalHourIsoPrefix(nowMs: number): string {
@@ -603,6 +618,7 @@ export function hasStoredWeatherConfig(): boolean {
 
 export function loadWeatherConfig(): WeatherConfig {
   try {
+    window.localStorage.removeItem(LEGACY_WEATHER_CONFIG_STORAGE_KEY);
     const raw = window.localStorage.getItem(WEATHER_CONFIG_STORAGE_KEY);
     if (!raw) return DEFAULT_WEATHER_CONFIG;
     const parsed = JSON.parse(raw) as Partial<WeatherConfig>;
@@ -612,11 +628,18 @@ export function loadWeatherConfig(): WeatherConfig {
       typeof parsed.latitude === "number" &&
       typeof parsed.longitude === "number"
     ) {
+      const source =
+        parsed.source === "windows_location" ||
+        parsed.source === "ip" ||
+        parsed.source === "manual"
+          ? parsed.source
+          : undefined;
       return {
         enabled: parsed.enabled,
         city: parsed.city,
         latitude: parsed.latitude,
         longitude: parsed.longitude,
+        ...(source ? { source } : {}),
         ...(typeof parsed.updatedAtMs === "number" ? { updatedAtMs: parsed.updatedAtMs } : {}),
       };
     }

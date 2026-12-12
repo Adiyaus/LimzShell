@@ -21,6 +21,7 @@ import {
   mergeSyncedWindowsPins,
   parseGeoJsLocation,
   parseIpWhoLocation,
+  parseOpenMeteoGeocodingResult,
   togglePinnedApp,
 } from "./dockHelpers.ts";
 
@@ -266,6 +267,14 @@ test("parseIpWhoLocation and parseGeoJsLocation parse valid coordinates and reje
     { city: "Banjarmasin", latitude: -3.2844, longitude: 114.5631 },
   );
   assert.equal(parseGeoJsLocation({ city: "", latitude: "nan", longitude: "114" }), null);
+
+  assert.deepEqual(
+    parseOpenMeteoGeocodingResult({
+      results: [{ name: "Bandung", admin1: "West Java", latitude: -6.9222, longitude: 107.6069 }],
+    }),
+    { city: "Bandung", latitude: -6.9222, longitude: 107.6069, source: "manual" },
+  );
+  assert.equal(parseOpenMeteoGeocodingResult({ results: [] }), null);
 });
 
 test("extractUpcomingHourlyWeather slices 6 upcoming hours including midnight rollover", () => {

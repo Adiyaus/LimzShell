@@ -21,7 +21,7 @@ import {
   stepSelectionIndex,
 } from "./switcherHelpers";
 
-const BLUR_GRACE_MS = 200;
+const BLUR_GRACE_MS = 250;
 const PREVIEW_CHUNK_SIZE = 8;
 
 export function SwitcherOverlayApp() {
@@ -314,7 +314,8 @@ export function SwitcherOverlayApp() {
       if (Date.now() - openedAtRef.current < BLUR_GRACE_MS) {
         return;
       }
-      cancelSwitcher();
+      // Rust rejects blur dismissal while physical Alt is still held (prevents Alt+Tab session reset).
+      void invoke("hide_switcher_overlay", { fromBlur: true }).catch(() => {});
     };
 
     window.addEventListener("keydown", onKeyDown);

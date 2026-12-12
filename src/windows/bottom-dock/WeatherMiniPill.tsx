@@ -1,5 +1,7 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import {
+  Check,
   Cloud,
   CloudLightning,
   CloudOff,
@@ -8,16 +10,20 @@ import {
   Droplets,
   MapPin,
   Moon,
+  Pencil,
   RefreshCw,
   Sun,
+  X,
 } from "lucide-react";
 import { GlassSurface } from "@/components/glass/GlassSurface";
+import type { AccurateLocation } from "@/types/ipc";
 import {
   extractUpcomingHourlyWeather,
   hasStoredWeatherConfig,
   mapWeatherCode,
   parseGeoJsLocation,
   parseIpWhoLocation,
+  parseOpenMeteoGeocodingResult,
   type HourlyForecastSlot,
   type WeatherConfig,
   type WeatherIconKind,
@@ -38,7 +44,7 @@ async function fetchJsonWithTimeout(url: string, timeoutMs: number): Promise<unk
   const controller = new AbortController();
   const timer = window.setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const res = await fetch(url, { signal: controller.signal });
+    const res = await fetch(url, { signal: controller.signal, cache: "no-store" });
     if (!res.ok) return null;
     return (await res.json()) as unknown;
   } catch {
@@ -51,13 +57,39 @@ async function fetchJsonWithTimeout(url: string, timeoutMs: number): Promise<unk
 export async function detectIpWeatherLocation(): Promise<WeatherLocation | null> {
   const ipWhoRaw = await fetchJsonWithTimeout("https://ipwho.is/", GEO_TIMEOUT_MS);
   const ipWho = parseIpWhoLocation(ipWhoRaw);
-  if (ipWho) return ipWho;
+  if (ipWho) return { ...ipWho, source: "ip" };
 
   const geoJsRaw = await fetchJsonWithTimeout(
     "https://get.geojs.io/v1/ip/geo.json",
     GEO_TIMEOUT_MS,
   );
-  return parseGeoJsLocation(geoJsRaw);
+  const geoJs = parseGeoJsLocation(geoJsRaw);
+  return geoJs ? { ...geoJs, source: "ip" } : null;
+}
+
+export async function detectAccurateWeatherLocation(): Promise<WeatherLocation | null> {
+  try {
+    const loc = await invoke<AccurateLocation>("get_accurate_location");
+    if (
+      loc &&
+      typeof loc.city === "string" &&
+      loc.city.trim().length > 0 &&
+      Number.isFinite(loc.latitude) &&
+      Number.isFinite(loc.longitude)
+    ) {
+      return {
+        city: loc.city.trim(),
+        latitude: loc.latitude,
+        longitude: loc.longitude,
+        source: loc.source === "windows_location" ? "windows_location" : "ip",
+      };
+    }
+  } catch {
+    if ("__TAURI_INTERNALS__" in window) {
+      return null;
+    }
+  }
+  return detectIpWeatherLocation();
 }
 
 export function useOpenMeteoWeather(
@@ -110,9 +142,9 @@ export function useOpenMeteoWeather(
     [],
   );
 
-  // Auto-detect location on startup when cache is absent or stale
+  // Auto-detect location on startup when cache is absent/stale (respecting manual pin)
   useEffect(() => {
-    if (!config.enabled) return;
+    if (!config.enabled || config.source === "manual") return;
     const isStale =
       !hasStoredWeatherConfig() ||
       !config.updatedAtMs ||
@@ -120,7 +152,7 @@ export function useOpenMeteoWeather(
     if (!isStale) return;
 
     let active = true;
-    void detectIpWeatherLocation().then((loc) => {
+    void detectAccurateWeatherLocation().then((loc) => {
       if (active && loc) {
         onLocationDetected(loc);
       }
@@ -128,7 +160,7 @@ export function useOpenMeteoWeather(
     return () => {
       active = false;
     };
-  }, [config.enabled, config.updatedAtMs, onLocationDetected]);
+  }, [config.enabled, config.source, config.updatedAtMs, onLocationDetected]);
 
   // Fetch weather immediately from cached/detected coordinates and refresh every 15 min
   useEffect(() => {
@@ -151,7 +183,7 @@ export function useOpenMeteoWeather(
     setRefreshing(true);
     void (async () => {
       try {
-        const loc = await detectIpWeatherLocation();
+        const loc = await detectAccurateWeatherLocation();
         if (loc) {
           onLocationDetected(loc);
           await fetchForecast(loc.latitude, loc.longitude);
@@ -244,38 +276,175 @@ export function WeatherPopover({
   onRefresh: () => void;
   onChangeConfig: (next: WeatherConfig) => void;
 }) {
+  const [editingCity, setEditingCity] = useState(false);
+  const [cityInput, setCityInput] = useState("");
+  const [searchingCity, setSearchingCity] = useState(false);
+  const [cityError, setCityError] = useState<string | null>(null);
+  const cityInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (editingCity) {
+      cityInputRef.current?.focus();
+      cityInputRef.current?.select();
+    }
+  }, [editingCity]);
+
+  const startCityEdit = () => {
+    setCityInput(config.city);
+    setCityError(null);
+    setEditingCity(true);
+  };
+
+  const cancelCityEdit = () => {
+    setEditingCity(false);
+    setCityError(null);
+  };
+
+  const handleSubmitCity = async (e: FormEvent) => {
+    e.preventDefault();
+    const trimmed = cityInput.trim();
+    if (!trimmed || searchingCity) return;
+
+    setSearchingCity(true);
+    setCityError(null);
+    try {
+      const url = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(
+        trimmed,
+      )}&count=1&language=en&format=json`;
+      const raw = await fetchJsonWithTimeout(url, 5000);
+      const loc = parseOpenMeteoGeocodingResult(raw);
+      if (!loc) {
+        setCityError("City not found");
+        return;
+      }
+      onChangeConfig({
+        ...config,
+        city: loc.city,
+        latitude: loc.latitude,
+        longitude: loc.longitude,
+        source: "manual",
+        updatedAtMs: Date.now(),
+      });
+      setEditingCity(false);
+    } finally {
+      setSearchingCity(false);
+    }
+  };
+
+  const handleUseAutoLocation = () => {
+    setEditingCity(false);
+    setCityError(null);
+    onRefresh();
+  };
+
+  const sourceHint =
+    config.source === "windows_location"
+      ? "Windows Location"
+      : config.source === "manual"
+        ? "Manual pin"
+        : config.source === "ip"
+          ? "IP fallback"
+          : "Auto";
+
   return (
     <GlassSurface className="w-[316px] rounded-2xl p-3 text-xs">
       <div className="mb-2.5 flex items-center justify-between gap-2">
-        <div className="flex min-w-0 items-center gap-1.5 font-semibold text-white/95">
-          <MapPin className="h-3.5 w-3.5 shrink-0 text-amber-300" />
-          <span className="truncate">{config.city}</span>
-        </div>
+        {editingCity ? (
+          <form
+            onSubmit={(e) => {
+              void handleSubmitCity(e);
+            }}
+            className="flex min-w-0 flex-1 items-center gap-1"
+          >
+            <input
+              ref={cityInputRef}
+              type="text"
+              value={cityInput}
+              onChange={(e) => {
+                setCityInput(e.target.value);
+                if (cityError) setCityError(null);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Escape") {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  cancelCityEdit();
+                }
+              }}
+              placeholder="City name..."
+              aria-label="Manual city name"
+              className="h-6 min-w-0 flex-1 rounded-lg border border-white/15 bg-[#111114] px-2 text-[11px] font-medium text-white outline-none placeholder:text-white/35 focus:border-amber-300/60"
+            />
+            <button
+              type="submit"
+              disabled={searchingCity || cityInput.trim().length === 0}
+              title="Pin city"
+              aria-label="Pin city"
+              className="oled-interactive flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-lg text-emerald-300 hover:text-emerald-200 disabled:opacity-40"
+            >
+              <Check className="h-3 w-3" />
+            </button>
+            <button
+              type="button"
+              onClick={handleUseAutoLocation}
+              title="Revert to automatic location detection"
+              className="oled-interactive h-6 shrink-0 cursor-pointer rounded-lg px-1.5 text-[10px] font-medium text-sky-300 hover:text-sky-200"
+            >
+              Auto
+            </button>
+            <button
+              type="button"
+              onClick={cancelCityEdit}
+              title="Cancel"
+              aria-label="Cancel city edit"
+              className="oled-interactive flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-lg text-white/55 hover:text-white"
+            >
+              <X className="h-3 w-3" />
+            </button>
+          </form>
+        ) : (
+          <button
+            type="button"
+            onClick={startCityEdit}
+            title={`${config.city} (${sourceHint}) — click to pin city manually`}
+            className="group flex min-w-0 cursor-pointer items-center gap-1.5 rounded-lg px-1 py-0.5 text-left font-semibold text-white/95 transition-colors hover:bg-white/[0.06]"
+          >
+            <MapPin className="h-3.5 w-3.5 shrink-0 text-amber-300" />
+            <span className="truncate">{config.city}</span>
+            <Pencil className="h-2.5 w-2.5 shrink-0 text-white/40 transition-colors group-hover:text-white/80" />
+          </button>
+        )}
 
-        <div className="flex shrink-0 items-center gap-1.5">
-          <button
-            type="button"
-            onClick={onRefresh}
-            disabled={refreshing}
-            title="Detect location & refresh weather"
-            aria-label="Detect location and refresh weather"
-            className="oled-interactive flex h-6 w-6 cursor-pointer items-center justify-center rounded-lg text-white/75 hover:text-white disabled:opacity-45"
-          >
-            <RefreshCw className={`h-3 w-3 ${refreshing ? "animate-spin" : ""}`} />
-          </button>
-          <button
-            type="button"
-            onClick={() => onChangeConfig({ ...config, enabled: !config.enabled })}
-            className={`cursor-pointer rounded-full border px-2 py-0.5 text-[10px] font-medium transition-colors ${
-              config.enabled
-                ? "border-emerald-400/35 bg-[#102019] text-emerald-200"
-                : "border-white/12 bg-[#141418] text-white/60"
-            }`}
-          >
-            {config.enabled ? "On" : "Off"}
-          </button>
-        </div>
+        {!editingCity && (
+          <div className="flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              onClick={onRefresh}
+              disabled={refreshing}
+              title="Detect location & refresh weather"
+              aria-label="Detect location and refresh weather"
+              className="oled-interactive flex h-6 w-6 cursor-pointer items-center justify-center rounded-lg text-white/75 hover:text-white disabled:opacity-45"
+            >
+              <RefreshCw className={`h-3 w-3 ${refreshing ? "animate-spin" : ""}`} />
+            </button>
+            <button
+              type="button"
+              onClick={() => onChangeConfig({ ...config, enabled: !config.enabled })}
+              className={`cursor-pointer rounded-full border px-2 py-0.5 text-[10px] font-medium transition-colors ${
+                config.enabled
+                  ? "border-emerald-400/35 bg-[#102019] text-emerald-200"
+                  : "border-white/12 bg-[#141418] text-white/60"
+              }`}
+            >
+              {config.enabled ? "On" : "Off"}
+            </button>
+          </div>
+        )}
       </div>
+
+      {editingCity && cityError && (
+        <p className="mb-2 text-[10px] text-rose-300">{cityError}</p>
+      )}
 
       {config.enabled ? (
         <>

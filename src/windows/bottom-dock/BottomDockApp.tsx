@@ -143,6 +143,7 @@ export function BottomDockApp() {
         city: loc.city,
         latitude: loc.latitude,
         longitude: loc.longitude,
+        source: loc.source ?? prev.source,
         updatedAtMs: Date.now(),
       };
       saveWeatherConfig(next);
@@ -370,7 +371,7 @@ export function BottomDockApp() {
       closeHoverPreviewImmediately();
     };
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
+      if (e.key === "Escape" && !e.defaultPrevented) {
         closeAll();
       }
     };

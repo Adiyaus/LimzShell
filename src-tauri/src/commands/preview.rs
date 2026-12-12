@@ -25,7 +25,7 @@ use crate::os::wic::encode_bgra_slice_to_jpeg_data_uri;
 const PREVIEW_MAX_WIDTH: u32 = 280;
 const PREVIEW_MAX_HEIGHT: u32 = 220;
 const PREVIEW_JPEG_QUALITY: f32 = 0.78;
-const PREVIEW_CACHE_LIMIT: usize = 64;
+const PREVIEW_CACHE_LIMIT: usize = 16;
 const PREVIEW_CACHE_TTL: Duration = Duration::from_millis(1800);
 const PREVIEW_BATCH_LIMIT: usize = 8;
 const MAX_CAPTURE_DIM: i32 = 16384;

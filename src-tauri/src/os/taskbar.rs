@@ -2,7 +2,7 @@ use std::ffi::c_void;
 use std::fs;
 use std::mem::size_of;
 use std::os::windows::process::CommandExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, Once, OnceLock};
@@ -380,6 +380,22 @@ fn show_all_taskbar_windows() {
     }
 }
 
+/// Resolves `limzshell-watchdog.exe` adjacent to the main binary (`tauri dev` and NSIS install dir).
+pub(crate) fn resolve_watchdog_path_from_exe(current_exe: &Path) -> Result<PathBuf, String> {
+    let exe_dir = current_exe
+        .parent()
+        .ok_or_else(|| String::from("current_exe has no parent directory"))?;
+    let direct = exe_dir.join("limzshell-watchdog.exe");
+    if direct.is_file() {
+        return Ok(direct);
+    }
+    let fallback = exe_dir.join("resources").join("limzshell-watchdog.exe");
+    if fallback.is_file() {
+        return Ok(fallback);
+    }
+    Err(format!("watchdog binary not found at {}", direct.display()))
+}
+
 /// Ensures the standalone `limzshell-watchdog.exe` is running against the current PID.
 pub fn ensure_watchdog_running() -> Result<(), String> {
     let mut guard = watchdog_cell()
@@ -397,16 +413,7 @@ pub fn ensure_watchdog_running() -> Result<(), String> {
 
     let current_exe =
         std::env::current_exe().map_err(|e| format!("failed to resolve current_exe: {e}"))?;
-    let exe_dir = current_exe
-        .parent()
-        .ok_or_else(|| String::from("current_exe has no parent directory"))?;
-    let watchdog_path = exe_dir.join("limzshell-watchdog.exe");
-    if !watchdog_path.is_file() {
-        return Err(format!(
-            "watchdog binary not found at {}",
-            watchdog_path.display()
-        ));
-    }
+    let watchdog_path = resolve_watchdog_path_from_exe(&current_exe)?;
 
     let pid_arg = std::process::id().to_string();
     let work_arg = read_original_work_area()
@@ -1310,5 +1317,46 @@ mod tests {
         assert!(persisted_off.enable_custom_hooks);
         assert!(!restored_off);
         assert!(!effective_off.hide_taskbar);
+    }
+
+    #[test]
+    fn resolve_watchdog_path_handles_dev_and_installed_layouts() {
+        let base = std::env::temp_dir().join(format!(
+            "limzshell_wd_test_{}",
+            std::process::id()
+        ));
+        let dev_dir = base.join("target").join("debug");
+        let prod_dir = base.join("install");
+        let res_dir = base.join("install_res").join("resources");
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&dev_dir).unwrap();
+        fs::create_dir_all(&prod_dir).unwrap();
+        fs::create_dir_all(&res_dir).unwrap();
+
+        let dev_watchdog = dev_dir.join("limzshell-watchdog.exe");
+        let prod_watchdog = prod_dir.join("limzshell-watchdog.exe");
+        let res_watchdog = res_dir.join("limzshell-watchdog.exe");
+        fs::write(&dev_watchdog, b"").unwrap();
+        fs::write(&prod_watchdog, b"").unwrap();
+        fs::write(&res_watchdog, b"").unwrap();
+
+        assert_eq!(
+            resolve_watchdog_path_from_exe(&dev_dir.join("limzshell.exe")).unwrap(),
+            dev_watchdog
+        );
+        assert_eq!(
+            resolve_watchdog_path_from_exe(&prod_dir.join("limzshell.exe")).unwrap(),
+            prod_watchdog
+        );
+        assert_eq!(
+            resolve_watchdog_path_from_exe(
+                &base.join("install_res").join("limzshell.exe")
+            )
+            .unwrap(),
+            res_watchdog
+        );
+        assert!(resolve_watchdog_path_from_exe(&base.join("missing").join("limzshell.exe")).is_err());
+
+        let _ = fs::remove_dir_all(&base);
     }
 }

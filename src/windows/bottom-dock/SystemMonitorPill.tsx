@@ -170,10 +170,11 @@ export function SystemMonitorPanel({ stats }: { stats: SystemStats }) {
   );
 }
 
-export function useSystemStatsPolling(includeProcesses: boolean) {
+export function useSystemStatsPolling(includeProcesses: boolean, paused = false) {
   const [stats, setStats] = useState<SystemStats>(DEFAULT_STATS);
 
   useEffect(() => {
+    if (paused) return;
     let active = true;
     const poll = () => {
       void invoke<SystemStats>("get_system_stats", { includeProcesses })
@@ -183,12 +184,12 @@ export function useSystemStatsPolling(includeProcesses: boolean) {
         .catch(() => {});
     };
     poll();
-    const timer = window.setInterval(poll, includeProcesses ? 2000 : 2800);
+    const timer = window.setInterval(poll, includeProcesses ? 2000 : 6000);
     return () => {
       active = false;
       window.clearInterval(timer);
     };
-  }, [includeProcesses]);
+  }, [includeProcesses, paused]);
 
   return stats;
 }

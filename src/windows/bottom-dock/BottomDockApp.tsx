@@ -197,7 +197,7 @@ export function BottomDockApp() {
     });
   }, []);
 
-  const systemStats = useSystemStatsPolling(leftMode === "system");
+  const systemStats = useSystemStatsPolling(leftMode === "system", isDockHidden);
   const {
     reading: weatherReading,
     refreshing: weatherRefreshing,
@@ -208,6 +208,7 @@ export function BottomDockApp() {
       rightMode === "wifi" ||
       rightMode === "bluetooth" ||
       rightMode === "sound",
+    isDockHidden,
   );
 
   const clearPreviewTimers = useCallback(() => {
@@ -784,6 +785,18 @@ export function BottomDockApp() {
       setSwitcherSelectedIndex(0);
     }
   }, [centerOverlayMode, filteredSwitcherWindows.length, switcherSelectedIndex]);
+
+  // Release JS preview thumbnail maps immediately when Center Island returns to idle
+  useEffect(() => {
+    if (centerMode !== "idle") return;
+    switcherPreviewSeqRef.current += 1;
+    if (hoverPreviewRef.current !== null) {
+      closeHoverPreviewImmediately();
+    }
+    setSwitcherPreviewsByHwnd((prev) =>
+      Object.keys(prev).length === 0 ? prev : {},
+    );
+  }, [centerMode, closeHoverPreviewImmediately]);
 
   // Mark notifications read whenever Notification Center is open and unread > 0
   useEffect(() => {

@@ -59,6 +59,23 @@ export function formatHeaderTime(date: Date): string {
   return `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
 }
 
+export function shouldUpdateClockSnapshot(
+  prev: Date,
+  next: Date,
+  includeSubMinute: boolean,
+): boolean {
+  if (includeSubMinute) {
+    return next.getTime() !== prev.getTime();
+  }
+  return (
+    prev.getMinutes() !== next.getMinutes() ||
+    prev.getHours() !== next.getHours() ||
+    prev.getDate() !== next.getDate() ||
+    prev.getMonth() !== next.getMonth() ||
+    prev.getFullYear() !== next.getFullYear()
+  );
+}
+
 export function formatRelativeClipboardTime(timestampMs: number, nowMs: number): string {
   const diffSecs = Math.max(0, Math.floor((nowMs - timestampMs) / 1000));
   if (diffSecs < 60) return "now";

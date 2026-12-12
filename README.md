@@ -1,78 +1,69 @@
-# LimzShell
+# LimzShell v1.0.0
 
-Modern Windows 11 (64-bit) desktop shell overlay dengan konsep *split layout* (**Top Floating Pill** + **Bottom Floating Hybrid Dock**), **Polished Search Launcher** (`Win`), dan **Alt+Tab Switcher** berbasis Tauri v2, Rust (Win32/WinRT), React 19, TypeScript, Tailwind CSS v4, dan Framer Motion.
+Modern Windows 11 (64-bit) desktop shell overlay dengan **Top Dynamic Island Pill** dan **3-Zone Seamless Morphing Bottom Dock**, terintegrasi dengan Unified Search Launcher, Window Switcher, dan penggantian taskbar Windows secara native.
 
-> Dokumentasi spesifikasi lengkap tersedia pada [PRD.md](./PRD.md).
+> Spesifikasi lengkap tersedia di [PRD.md](./PRD.md).
 
-## Struktur Proyek
+## Fitur Utama v1.0
 
-```text
-LimzShell/
-├── PRD.md                        # Product Requirements Document & Roadmap
-├── README.md                     # Dokumentasi ringkas & perintah kerja
-├── .gitignore
-├── package.json                  # Konfigurasi & dependencies frontend (React 19 + Vite + Tailwind v4)
-├── tsconfig.json                 # TypeScript strict config + path alias (@/* -> src/*)
-├── vite.config.ts                # Vite multi-entry Rollup inputs untuk 4 window Tauri
-├── windows/                      # HTML entry points transparan untuk masing-masing window
-│   ├── top-pill.html
-│   ├── bottom-dock.html
-│   ├── search-overlay.html
-│   └── switcher-overlay.html
-├── src/
-│   ├── styles/globals.css        # Tailwind v4 + glassmorphism utilities
-│   ├── types/ipc.ts              # Shared TypeScript IPC types (1:1 dengan Rust models)
-│   ├── stores/useShellStore.ts   # Zustand global shell UI state
-│   ├── components/glass/
-│   │   └── GlassSurface.tsx      # Komponen dasar Glassmorphism + Framer Motion spring
-│   └── windows/
-│       ├── top-pill/             # Entry & shell UI Top Floating Pill
-│       ├── bottom-dock/          # Stub Bottom Floating Hybrid Dock
-│       ├── search-overlay/       # Stub Search Launcher (Win key)
-│       └── switcher-overlay/     # Stub Alt+Tab Window Switcher
-└── src-tauri/
-    ├── Cargo.toml                # Rust crate config (Tauri v2, windows-rs, sysinfo, tokio)
-    ├── build.rs                  # Tauri build script
-    ├── tauri.conf.json           # Konfigurasi aplikasi & window transparan
-    ├── capabilities/default.json # Tauri v2 ACL permissions
-    ├── icons/                    # App icons
-    └── src/
-        ├── main.rs               # Binary entry point
-        ├── lib.rs                # Tauri builder & command registration
-        ├── models/mod.rs         # Shared IPC Rust structs
-        ├── commands/             # Typed Tauri command stubs (media, battery, system, stash)
-        └── os/                   # OS integration stubs (window_pos, fullscreen, taskbar, hooks)
-```
+- **Top Dynamic Island Pill (`top-pill`):**
+  - Jam & tanggal adaptif, Pomodoro Timer presisi dengan alarm chime, Media Player & controls (WinRT SMTC), File Stash (drag-in & native drag-out) + Clipboard History, serta Multi-Device Battery Monitor (Laptop + Bluetooth LE/Classic) dengan live toast morphing.
+- **3 Seamless Morphing Islands Bottom Dock (`bottom-dock`):**
+  - **Left Island:** System Monitor (CPU/RAM live + detail RAM per-aplikasi saat dibuka) & Weather Widget (WinRT Geolocator + Open-Meteo).
+  - **Center Island:** Dock aplikasi pinned & berjalan dengan hover magnification, window thumbnail preview (`PrintWindow` + WIC JPEG cache), context menu, serta Unified **Search Launcher** (`Win`) dan **Window Switcher** (`Alt+Tab`).
+  - **Right Island:** Control Center (Wi-Fi, Bluetooth, Display Brightness, Master Volume, Sound Output & App Volume Mixer), Notification Center (Windows + internal alerts + DND), serta **Shell & Taskbar Settings** (Hide Windows Taskbar, Custom Win/Alt+Tab Hooks, Maximized Behavior, Launch at Windows Startup via `HKCU`).
+- **Reliabilitas & Keamanan OS:**
+  - Single-instance Win32 mutex guard (`Local\LimzShell_SingleInstance_Mutex`), Smart Fullscreen Auto-Hide (bypass hooks untuk game/fullscreen), serta double-layer taskbar failsafe (`std::panic::set_hook` + `limzshell-watchdog.exe`).
+
+## Pintasan Keyboard
+
+| Pintasan | Aksi |
+| :--- | :--- |
+| `Win` (single tap) | Buka/tutup Unified Search Launcher (`Win+<key>` tetap diteruskan ke Windows) |
+| `Alt + Tab` / `Alt + Shift + Tab` | Buka/navigasi Window Switcher dengan live preview & type-to-filter |
+| `Ctrl + Alt + Shift + R` | Emergency restore Windows Taskbar kapan saja |
 
 ## Prasyarat
 
-* **OS:** Windows 11 (64-bit)
-* **Node.js:** v20+ & npm
-* **Rust Toolchain:** `rustup` + `cargo` (MSVC target `x86_64-pc-windows-msvc`) + Visual Studio Build Tools C++ & Windows 11 SDK
-* **WebView2 Runtime:** Terpasang secara bawaan di Windows 11
+- **OS:** Windows 11 (64-bit, `x86_64-pc-windows-msvc`)
+- **Node.js:** v20+ & npm
+- **Rust Toolchain:** `rustup` + `cargo` + Visual Studio C++ Build Tools & Windows 11 SDK
+- **WebView2 Runtime:** Bawaan Windows 11 (atau diunduh otomatis oleh installer NSIS)
 
-## Perintah Pengembangan & Build
+## Menjalankan Mode Development
 
-```bash
-# 1. Install dependencies frontend
+```powershell
+# 1. Aktivasi toolchain lokal (jika menggunakan .toolchain/)
+. .\use-env.ps1
+
+# 2. Install dependencies frontend
 npm install
 
-# 2. Jalankan mode development desktop (Vite + Tauri)
+# 3. Jalankan LimzShell (Vite + Tauri + limzshell-watchdog.exe debug)
 npm run tauri dev
+```
 
-# 3. Build bundle produksi (frontend + executable Windows)
+## Build Installer Production (NSIS)
+
+```powershell
+. .\use-env.ps1
 npm run tauri build
 ```
 
-## Verifikasi Kode
+Perintah di atas otomatis mengompilasi `limzshell-watchdog.exe` (`--release`), mem-build bundle Vite (`top-pill` & `bottom-dock`), dan menghasilkan installer Windows NSIS di:
 
-```bash
-# Cek tipe TypeScript
+```text
+src-tauri/target/release/bundle/nsis/LimzShell_1.0.0_x64-setup.exe
+```
+
+## Verifikasi Kode & Unit Test
+
+```powershell
+. .\use-env.ps1
 npx tsc --noEmit
-
-# Build multi-entry frontend
 npm run build
-
-# Cek kompilasi backend Rust
-cargo check --manifest-path src-tauri/Cargo.toml
+node --experimental-strip-types --test src/windows/top-pill/*.test.ts src/windows/bottom-dock/*.test.ts
+cargo test --manifest-path src-tauri/Cargo.toml
+cargo check --manifest-path src-tauri/Cargo.toml --bins
+cargo build --release --manifest-path src-tauri/Cargo.toml --bin limzshell-watchdog
 ```

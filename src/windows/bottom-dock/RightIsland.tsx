@@ -96,7 +96,7 @@ export function RightIsland({
 
   const fallbackExpandedHeight =
     mode === "shell"
-      ? 392
+      ? 446
       : mode === "sound"
         ? 356
         : mode === "notifications"

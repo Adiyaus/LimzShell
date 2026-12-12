@@ -16,6 +16,7 @@ import {
   PILL_TAB_TITLES,
   PILL_TABS,
   resolveIdleOpenTab,
+  shouldUpdateClockSnapshot,
   stepPillTab,
 } from "./topPillHelpers.ts";
 
@@ -164,4 +165,14 @@ test("resolveIdleOpenTab prioritizes pomodoro when running even if media session
   assert.equal(resolveIdleOpenTab("media", false, "focus", false), "pomodoro");
   assert.equal(resolveIdleOpenTab("stash", true, "focus", false), "stash");
   assert.equal(resolveIdleOpenTab("battery", false, "idle", false), "battery");
+});
+
+test("shouldUpdateClockSnapshot updates only on minute change unless sub-minute precision is needed", () => {
+  const t0 = new Date(2026, 11, 12, 19, 33, 5);
+  const sameMinute = new Date(2026, 11, 12, 19, 33, 25);
+  const nextMinute = new Date(2026, 11, 12, 19, 34, 0);
+
+  assert.equal(shouldUpdateClockSnapshot(t0, sameMinute, false), false);
+  assert.equal(shouldUpdateClockSnapshot(t0, nextMinute, false), true);
+  assert.equal(shouldUpdateClockSnapshot(t0, sameMinute, true), true);
 });

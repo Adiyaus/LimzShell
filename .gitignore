@@ -11,6 +11,7 @@ dist-ssr/
 # Rust / Tauri & Project-local Toolchain
 .toolchain/
 src-tauri/target/
+src-tauri/bundle-bin/
 src-tauri/WixTools/
 src-tauri/gen/schemas/
 

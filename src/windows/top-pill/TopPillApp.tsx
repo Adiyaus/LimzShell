@@ -52,6 +52,7 @@ import {
   formatExpandedHeaderDate,
   formatHeaderTime,
   resolveIdleOpenTab,
+  shouldUpdateClockSnapshot,
   stepPillTab,
   type PillTabId,
   type PillToastPayload,
@@ -390,13 +391,41 @@ export function TopPillApp() {
     [setBatteryDevices, showLiveToast],
   );
 
-  // Clock tick (1s)
+  // Clock tick aligned to minute boundaries when idle (or 15s while Stash relative ages are visible)
+  const needSubMinuteClock = isPillExpanded && activePillTab === "stash";
   useEffect(() => {
-    const timer = window.setInterval(() => {
-      setNow(new Date());
-    }, 1000);
-    return () => window.clearInterval(timer);
-  }, []);
+    if (isFullscreenHidden) return;
+    let cancelled = false;
+    let timerId: number | null = null;
+
+    const nextDelayMs = (refDate: Date) =>
+      needSubMinuteClock
+        ? 15_000
+        : Math.max(
+            500,
+            (60 - refDate.getSeconds()) * 1000 - refDate.getMilliseconds() + 30,
+          );
+
+    const syncAndSchedule = () => {
+      if (cancelled) return;
+      const current = new Date();
+      setNow((prev) =>
+        shouldUpdateClockSnapshot(prev, current, needSubMinuteClock) ? current : prev,
+      );
+      timerId = window.setTimeout(syncAndSchedule, nextDelayMs(current));
+    };
+
+    const initial = new Date();
+    setNow((prev) =>
+      shouldUpdateClockSnapshot(prev, initial, needSubMinuteClock) ? initial : prev,
+    );
+    timerId = window.setTimeout(syncAndSchedule, nextDelayMs(initial));
+
+    return () => {
+      cancelled = true;
+      if (timerId !== null) window.clearTimeout(timerId);
+    };
+  }, [isFullscreenHidden, needSubMinuteClock]);
 
   // Backend IPC hydration & event listeners (media, fullscreen, stash, clipboard, battery)
   useEffect(() => {
@@ -971,7 +1000,7 @@ export function TopPillApp() {
                                     </div>
                                   )}
                                 </div>
-                                <AudioVisualizerBars active />
+                                <AudioVisualizerBars active={showIdleMedia && !isFullscreenHidden} />
                                 <span className="ml-0.5 h-3 w-px bg-white/15" />
                               </div>
                             ) : (
@@ -1129,7 +1158,7 @@ export function TopPillApp() {
                     aria-label="Open Media view"
                     title={media.hasSession ? media.title || "Media" : "Media"}
                   >
-                    <AudioVisualizerBars active={showIdleMedia} />
+                    <AudioVisualizerBars active={showIdleMedia && !isFullscreenHidden} />
                   </button>
                 </div>
 

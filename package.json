@@ -1,13 +1,13 @@
 {
   "name": "limzshell",
   "private": true,
-  "version": "0.1.0",
+  "version": "1.0.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "build:watchdog": "cargo build --manifest-path src-tauri/Cargo.toml --bin limzshell-watchdog",
-    "build:watchdog:release": "cargo build --release --manifest-path src-tauri/Cargo.toml --bin limzshell-watchdog",
+    "build:watchdog": "cargo build --manifest-path src-tauri/Cargo.toml --bin limzshell-watchdog && node -e \"require('fs').rmSync('src-tauri/bundle-bin/limzshell-watchdog.exe', { force: true })\"",
+    "build:watchdog:release": "cargo build --release --manifest-path src-tauri/Cargo.toml --bin limzshell-watchdog && node -e \"const fs=require('fs'); fs.mkdirSync('src-tauri/bundle-bin',{recursive:true}); fs.copyFileSync('src-tauri/target/release/limzshell-watchdog.exe','src-tauri/bundle-bin/limzshell-watchdog.exe')\"",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
     "tauri": "tauri"

@@ -54,7 +54,7 @@ const DEFAULT_CONTROLS: QuickControlsState = {
   networkLabel: "Offline",
 };
 
-export function useQuickControlsState(isOpen: boolean) {
+export function useQuickControlsState(isOpen: boolean, paused = false) {
   const [controls, setControls] = useState<QuickControlsState>(DEFAULT_CONTROLS);
 
   const refresh = useCallback(() => {
@@ -64,10 +64,11 @@ export function useQuickControlsState(isOpen: boolean) {
   }, []);
 
   useEffect(() => {
+    if (paused) return;
     refresh();
-    const timer = window.setInterval(refresh, isOpen ? 2500 : 8000);
+    const timer = window.setInterval(refresh, isOpen ? 2500 : 15000);
     return () => window.clearInterval(timer);
-  }, [isOpen, refresh]);
+  }, [isOpen, paused, refresh]);
 
   return { controls, setControls, refresh };
 }
@@ -138,6 +139,10 @@ export function QuickControlsPanel({
   const [loadingSound, setLoadingSound] = useState(false);
   const [soundNotice, setSoundNotice] = useState<string | null>(null);
 
+  const [autostartEnabled, setAutostartEnabled] = useState(false);
+  const [loadingAutostart, setLoadingAutostart] = useState(false);
+  const [autostartNotice, setAutostartNotice] = useState<string | null>(null);
+
   const loadWifiList = useCallback((triggerScan: boolean) => {
     setLoadingWifi(true);
     setWifiNotice(null);
@@ -191,6 +196,13 @@ export function QuickControlsPanel({
       loadBluetoothList();
     } else if (subView === "sound") {
       loadSoundPanel();
+    } else if (subView === "shell") {
+      setAutostartNotice(null);
+      setLoadingAutostart(true);
+      void invoke<boolean>("get_autostart_enabled")
+        .then((enabled) => setAutostartEnabled(enabled))
+        .catch(() => {})
+        .finally(() => setLoadingAutostart(false));
     }
   }, [
     subView,
@@ -359,6 +371,24 @@ export function QuickControlsPanel({
 
   const openSettings = (uri: string) => {
     void invoke("open_windows_settings", { uri }).catch(() => {});
+  };
+
+  const handleToggleAutostart = () => {
+    if (loadingAutostart) return;
+    const prev = autostartEnabled;
+    const next = !prev;
+    setAutostartEnabled(next);
+    setAutostartNotice(null);
+    setLoadingAutostart(true);
+    void invoke<boolean>("set_autostart_enabled", { enabled: next })
+      .then((confirmed) => setAutostartEnabled(confirmed))
+      .catch((err) => {
+        setAutostartEnabled(prev);
+        setAutostartNotice(
+          typeof err === "string" ? err : "Failed to update Windows Startup",
+        );
+      })
+      .finally(() => setLoadingAutostart(false));
   };
 
   return (
@@ -1109,6 +1139,30 @@ export function QuickControlsPanel({
               }
             />
           </div>
+
+          {/* Launch at Windows Startup Toggle */}
+          <div className="oled-card mb-2 flex items-center justify-between gap-2.5 rounded-xl p-2.5">
+            <div className="min-w-0">
+              <p className="text-[11px] font-medium text-white/95">
+                Launch at Windows Startup
+              </p>
+              <p className="text-[10px] text-[#8E8E93]">
+                Auto-start LimzShell on sign-in
+              </p>
+            </div>
+            <PillSwitch
+              checked={autostartEnabled}
+              ariaLabel="Launch at Windows Startup"
+              accent="emerald"
+              onToggle={handleToggleAutostart}
+            />
+          </div>
+
+          {autostartNotice && (
+            <p className="mb-2 rounded-lg border border-amber-400/25 bg-[#19140c] px-2 py-1 text-[10px] text-amber-200">
+              {autostartNotice}
+            </p>
+          )}
 
           {/* Maximized Behavior Selector */}
           <div className="oled-card mb-2 rounded-xl p-2.5">

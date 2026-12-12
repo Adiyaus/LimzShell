@@ -4,8 +4,47 @@ pub mod commands;
 pub mod models;
 pub mod os;
 
+struct SingleInstanceGuard(windows::Win32::Foundation::HANDLE);
+
+impl Drop for SingleInstanceGuard {
+    fn drop(&mut self) {
+        if !self.0.is_invalid() {
+            unsafe {
+                let _ = windows::Win32::Foundation::CloseHandle(self.0);
+            }
+        }
+    }
+}
+
+fn try_acquire_named_mutex(name: windows::core::PCWSTR) -> Option<SingleInstanceGuard> {
+    use windows::Win32::Foundation::{
+        CloseHandle, GetLastError, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, HANDLE,
+    };
+    use windows::Win32::System::Threading::CreateMutexW;
+
+    unsafe {
+        match CreateMutexW(None, false, name) {
+            Ok(handle) => {
+                if GetLastError() == ERROR_ALREADY_EXISTS {
+                    let _ = CloseHandle(handle);
+                    return None;
+                }
+                Some(SingleInstanceGuard(handle))
+            }
+            Err(err) if err.code() == ERROR_ACCESS_DENIED.into() => None,
+            Err(_) => Some(SingleInstanceGuard(HANDLE::default())),
+        }
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let Some(_instance_guard) =
+        try_acquire_named_mutex(windows::core::w!("Local\\LimzShell_SingleInstance_Mutex"))
+    else {
+        return;
+    };
+
     os::taskbar::install_panic_restore_hook();
 
     let app = tauri::Builder::default()
@@ -53,6 +92,8 @@ pub fn run() {
             commands::system::focus_or_toggle_window,
             commands::system::close_window,
             commands::system::launch_app,
+            commands::system::get_autostart_enabled,
+            commands::system::set_autostart_enabled,
             commands::weather::get_accurate_location,
             commands::search::get_installed_apps,
             commands::search::launch_search_app,
@@ -114,4 +155,25 @@ pub fn run() {
             os::taskbar::shutdown_and_restore(Some(app_handle));
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn single_instance_mutex_blocks_second_handle_until_first_drops() {
+        let wide: Vec<u16> = format!("Local\\LimzShell_Test_Mutex_{}\0", std::process::id())
+            .encode_utf16()
+            .collect();
+        let name = windows::core::PCWSTR(wide.as_ptr());
+
+        let first = try_acquire_named_mutex(name);
+        assert!(first.is_some());
+        assert!(try_acquire_named_mutex(name).is_none());
+
+        drop(first);
+        let reacquired = try_acquire_named_mutex(name);
+        assert!(reacquired.is_some());
+    }
 }

@@ -11,7 +11,9 @@ use std::time::Duration;
 use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::Notify;
-use windows::Win32::Foundation::{CloseHandle, BOOL, HANDLE, HWND, LPARAM, WPARAM};
+use windows::Win32::Foundation::{
+    CloseHandle, BOOL, ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, HANDLE, HWND, LPARAM, WPARAM,
+};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
 use windows::Win32::Graphics::Gdi::{MonitorFromWindow, MONITOR_DEFAULTTONEAREST};
 use windows::Win32::Storage::FileSystem::FILE_FLAGS_AND_ATTRIBUTES;
@@ -20,6 +22,11 @@ use windows::Win32::System::Com::{
     STGM_READ,
 };
 use windows::Win32::System::Environment::ExpandEnvironmentStringsW;
+use windows::Win32::System::Registry::{
+    RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW,
+    RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE, REG_OPTION_NON_VOLATILE,
+    REG_SZ, REG_VALUE_TYPE,
+};
 use windows::Win32::System::Threading::{
     AttachThreadInput, GetCurrentThreadId, OpenProcess, QueryFullProcessImageNameW,
     CREATE_NO_WINDOW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
@@ -53,7 +60,7 @@ const PKEY_APP_USER_MODEL_ID: PROPERTYKEY = PROPERTYKEY {
 };
 
 pub const RUNNING_APPS_CHANGED_EVENT: &str = "running-apps-changed";
-const APPS_POLL_INTERVAL_MS: u64 = 1200;
+const APPS_POLL_INTERVAL_MS: u64 = 1500;
 const ICON_CACHE_LIMIT: usize = 256;
 
 pub struct SystemSharedState {
@@ -1248,6 +1255,160 @@ pub async fn list_open_windows(app: AppHandle) -> Result<Vec<WindowInfo>, String
         .collect())
 }
 
+const AUTOSTART_RUN_SUBKEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
+const AUTOSTART_VALUE_NAME: PCWSTR = w!("LimzShell");
+
+struct RegKeyGuard(HKEY);
+
+impl Drop for RegKeyGuard {
+    fn drop(&mut self) {
+        if !self.0.is_invalid() {
+            unsafe {
+                let _ = RegCloseKey(self.0);
+            }
+        }
+    }
+}
+
+pub(crate) fn format_autostart_command(exe_path: &Path) -> String {
+    format!("\"{}\"", exe_path.display())
+}
+
+pub(crate) fn autostart_utf16_bytes(command: &str) -> Vec<u8> {
+    to_wide_null(command)
+        .into_iter()
+        .flat_map(u16::to_le_bytes)
+        .collect()
+}
+
+/// Checks whether LimzShell is configured to launch on Windows sign-in (`HKCU\...\Run`).
+#[tauri::command]
+pub fn get_autostart_enabled() -> Result<bool, String> {
+    let mut hkey = HKEY::default();
+    let open_err = unsafe {
+        RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            AUTOSTART_RUN_SUBKEY,
+            0,
+            KEY_READ,
+            &mut hkey,
+        )
+    };
+    if open_err == ERROR_FILE_NOT_FOUND {
+        return Ok(false);
+    }
+    if open_err != ERROR_SUCCESS {
+        return Err(format!("Failed to open Windows Run key: {open_err:?}"));
+    }
+    let guard = RegKeyGuard(hkey);
+
+    let mut val_type = REG_VALUE_TYPE::default();
+    let mut byte_len: u32 = 0;
+    let query_err = unsafe {
+        RegQueryValueExW(
+            guard.0,
+            AUTOSTART_VALUE_NAME,
+            None,
+            Some(&mut val_type),
+            None,
+            Some(&mut byte_len),
+        )
+    };
+    if query_err == ERROR_FILE_NOT_FOUND {
+        return Ok(false);
+    }
+    if query_err != ERROR_SUCCESS {
+        return Err(format!("Failed to query LimzShell Run entry: {query_err:?}"));
+    }
+    if byte_len < 2 {
+        return Ok(false);
+    }
+
+    let mut buf = vec![0u16; (byte_len as usize).div_ceil(2)];
+    let mut read_bytes = byte_len;
+    let read_err = unsafe {
+        RegQueryValueExW(
+            guard.0,
+            AUTOSTART_VALUE_NAME,
+            None,
+            Some(&mut val_type),
+            Some(buf.as_mut_ptr().cast::<u8>()),
+            Some(&mut read_bytes),
+        )
+    };
+    if read_err == ERROR_FILE_NOT_FOUND {
+        return Ok(false);
+    }
+    if read_err != ERROR_SUCCESS {
+        return Err(format!("Failed to read LimzShell Run entry: {read_err:?}"));
+    }
+
+    Ok(!wide_buf_to_string(&buf).is_empty())
+}
+
+/// Enables or disables LimzShell startup via `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`.
+#[tauri::command]
+pub fn set_autostart_enabled(enabled: bool) -> Result<bool, String> {
+    if enabled {
+        let exe_path = std::env::current_exe()
+            .map_err(|e| format!("Failed to resolve current executable: {e}"))?;
+        let command = format_autostart_command(&exe_path);
+        let bytes = autostart_utf16_bytes(&command);
+
+        let mut hkey = HKEY::default();
+        let create_err = unsafe {
+            RegCreateKeyExW(
+                HKEY_CURRENT_USER,
+                AUTOSTART_RUN_SUBKEY,
+                0,
+                None,
+                REG_OPTION_NON_VOLATILE,
+                KEY_SET_VALUE,
+                None,
+                &mut hkey,
+                None,
+            )
+        };
+        if create_err != ERROR_SUCCESS {
+            return Err(format!("Failed to open/create Windows Run key: {create_err:?}"));
+        }
+        let guard = RegKeyGuard(hkey);
+
+        let set_err = unsafe {
+            RegSetValueExW(guard.0, AUTOSTART_VALUE_NAME, 0, REG_SZ, Some(&bytes))
+        };
+        if set_err != ERROR_SUCCESS {
+            return Err(format!("Failed to write LimzShell Run entry: {set_err:?}"));
+        }
+        return Ok(true);
+    }
+
+    let mut hkey = HKEY::default();
+    let open_err = unsafe {
+        RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            AUTOSTART_RUN_SUBKEY,
+            0,
+            KEY_SET_VALUE,
+            &mut hkey,
+        )
+    };
+    if open_err == ERROR_FILE_NOT_FOUND {
+        return Ok(false);
+    }
+    if open_err != ERROR_SUCCESS {
+        return Err(format!("Failed to open Windows Run key: {open_err:?}"));
+    }
+    let guard = RegKeyGuard(hkey);
+
+    let del_err = unsafe { RegDeleteValueW(guard.0, AUTOSTART_VALUE_NAME) };
+    if del_err == ERROR_SUCCESS || del_err == ERROR_FILE_NOT_FOUND {
+        Ok(false)
+    } else {
+        Err(format!("Failed to delete LimzShell Run entry: {del_err:?}"))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1523,5 +1684,20 @@ mod tests {
         assert_eq!(grouped[1].memory_mb, 1024);
         assert_eq!(grouped[1].process_count, 3);
         assert_eq!(grouped[1].icon_base64.as_deref(), Some("data:image/png;base64,chrome"));
+    }
+
+    #[test]
+    fn format_autostart_command_quotes_path_and_encodes_null_terminated_utf16() {
+        let cmd = format_autostart_command(Path::new(
+            r"C:\Users\Dev User\AppData\Local\LimzShell\limzshell.exe",
+        ));
+        assert_eq!(
+            cmd,
+            r#""C:\Users\Dev User\AppData\Local\LimzShell\limzshell.exe""#
+        );
+
+        let bytes = autostart_utf16_bytes(&cmd);
+        assert_eq!(bytes.len(), (cmd.encode_utf16().count() + 1) * 2);
+        assert_eq!(&bytes[bytes.len() - 2..], &[0, 0]);
     }
 }

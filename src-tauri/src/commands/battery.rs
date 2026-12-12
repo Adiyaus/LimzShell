@@ -29,7 +29,7 @@ use windows::core::GUID;
 use crate::models::{BatteryDevice, BatterySourceKind};
 
 pub const BATTERY_UPDATED_EVENT: &str = "battery-updated";
-const BATTERY_POLL_INTERVAL_SECS: u64 = 12;
+const BATTERY_POLL_INTERVAL_SECS: u64 = 15;
 
 /// Win32 PnP DEVPKEY_Bluetooth_Battery: `{104EA319-6EE2-4701-BD47-8DDBF425BBE5}`, pid 2.
 const DEVPKEY_BLUETOOTH_BATTERY: DEVPROPKEY = DEVPROPKEY {

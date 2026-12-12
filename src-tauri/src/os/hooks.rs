@@ -594,14 +594,21 @@ fn take_switcher_selected_hwnd() -> Option<isize> {
         })
 }
 
+fn reset_switcher_atomics_for_commit(state: &HookAtomics, alt_physically_down: bool) -> bool {
+    let was_open = state.switcher_ui_open.swap(false, Ordering::SeqCst);
+    state.switcher_active.store(false, Ordering::SeqCst);
+    state.switcher_sticky.store(false, Ordering::SeqCst);
+    state.switcher_opened_at_ms.store(0, Ordering::SeqCst);
+    if !alt_physically_down {
+        state.alt_down.store(false, Ordering::SeqCst);
+    }
+    state.swallow_next_tab_up.store(false, Ordering::SeqCst);
+    state.swallow_next_esc_up.store(false, Ordering::SeqCst);
+    was_open
+}
+
 fn commit_and_close_switcher(app: &AppHandle, source: &str) {
-    let was_open = HOOK_STATE.switcher_ui_open.swap(false, Ordering::SeqCst);
-    HOOK_STATE.switcher_active.store(false, Ordering::SeqCst);
-    HOOK_STATE.switcher_sticky.store(false, Ordering::SeqCst);
-    HOOK_STATE.switcher_opened_at_ms.store(0, Ordering::SeqCst);
-    HOOK_STATE.alt_down.store(false, Ordering::SeqCst);
-    HOOK_STATE.swallow_next_tab_up.store(false, Ordering::SeqCst);
-    HOOK_STATE.swallow_next_esc_up.store(false, Ordering::SeqCst);
+    let was_open = reset_switcher_atomics_for_commit(&HOOK_STATE, is_any_alt_physically_down());
 
     let target_hwnd = take_switcher_selected_hwnd();
     if !was_open && target_hwnd.is_none() {
@@ -1737,5 +1744,33 @@ mod tests {
             assert_eq!(scan_input.Anonymous.ki.wScan, 0x4B);
             assert_eq!(scan_input.Anonymous.ki.dwFlags, KEYEVENTF_EXTENDEDKEY);
         }
+    }
+
+    #[test]
+    fn reset_switcher_atomics_for_commit_preserves_re_pressed_alt_down() {
+        let st = HookAtomics::new();
+        st.switcher_ui_open.store(true, Ordering::SeqCst);
+        st.switcher_active.store(true, Ordering::SeqCst);
+        st.switcher_sticky.store(true, Ordering::SeqCst);
+        st.switcher_opened_at_ms.store(1234, Ordering::SeqCst);
+        st.alt_down.store(true, Ordering::SeqCst);
+        st.swallow_next_tab_up.store(true, Ordering::SeqCst);
+        st.swallow_next_esc_up.store(true, Ordering::SeqCst);
+
+        // User already pressed Alt again for the next Alt+Tab before worker finished committing.
+        assert!(reset_switcher_atomics_for_commit(&st, true));
+        assert!(st.alt_down.load(Ordering::SeqCst));
+        assert!(!st.switcher_ui_open.load(Ordering::SeqCst));
+        assert!(!st.switcher_active.load(Ordering::SeqCst));
+        assert!(!st.switcher_sticky.load(Ordering::SeqCst));
+        assert_eq!(st.switcher_opened_at_ms.load(Ordering::SeqCst), 0);
+        assert!(!st.swallow_next_tab_up.load(Ordering::SeqCst));
+        assert!(!st.swallow_next_esc_up.load(Ordering::SeqCst));
+
+        // Normal release (Alt not physically held) clears alt_down cleanly.
+        st.switcher_ui_open.store(true, Ordering::SeqCst);
+        st.alt_down.store(true, Ordering::SeqCst);
+        assert!(reset_switcher_atomics_for_commit(&st, false));
+        assert!(!st.alt_down.load(Ordering::SeqCst));
     }
 }

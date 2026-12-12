@@ -1083,7 +1083,7 @@ pub fn start_top_pill_hit_tester(app: &AppHandle) {
                 ) {
                     if state.core.is_hidden() {
                         last_ignore = None;
-                        std::thread::sleep(Duration::from_millis(PILL_HIT_TEST_IDLE_MS));
+                        std::thread::sleep(Duration::from_millis(120));
                         continue;
                     }
 
@@ -1167,7 +1167,7 @@ pub fn start_bottom_dock_hit_tester(app: &AppHandle) {
                     if state.core.is_hidden() {
                         last_ignore = None;
                         prev_mouse_down = false;
-                        std::thread::sleep(Duration::from_millis(HIT_TEST_IDLE_MS));
+                        std::thread::sleep(Duration::from_millis(120));
                         continue;
                     }
 

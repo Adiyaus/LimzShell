@@ -4,6 +4,7 @@ import type { BatteryDevice } from "../../types/ipc.ts";
 import {
   computeActivePillInteractiveRect,
   computeCarouselDirection,
+  computeIdlePillWidth,
   createEmergencyRestoreToast,
   detectBatteryToastEvent,
   formatBytes,
@@ -14,6 +15,7 @@ import {
   getBatteryColorClass,
   PILL_TAB_TITLES,
   PILL_TABS,
+  resolveIdleOpenTab,
   stepPillTab,
 } from "./topPillHelpers.ts";
 
@@ -144,4 +146,22 @@ test("computeActivePillInteractiveRect expands immediately on open and stays tig
   assert.equal(expanding.x, 20);
   assert.equal(expanding.width, 436);
   assert.equal(expanding.height, 204);
+});
+
+test("computeIdlePillWidth computes compact symmetric numeric widths for standard and exclusive pomodoro modes", () => {
+  assert.equal(computeIdlePillWidth(0, false), 188);
+  assert.equal(computeIdlePillWidth(Number.NaN, true), 136);
+  assert.equal(computeIdlePillWidth(84, true), 136);
+  assert.equal(computeIdlePillWidth(120, true), 150);
+  assert.equal(computeIdlePillWidth(150, false), 188);
+  assert.equal(computeIdlePillWidth(220, false), 250);
+  assert.equal(computeIdlePillWidth(408, false), 340);
+});
+
+test("resolveIdleOpenTab prioritizes pomodoro when running even if media session exists", () => {
+  assert.equal(resolveIdleOpenTab("media", true, "focus", true), "pomodoro");
+  assert.equal(resolveIdleOpenTab("stash", true, "shortBreak", true), "pomodoro");
+  assert.equal(resolveIdleOpenTab("media", false, "focus", false), "pomodoro");
+  assert.equal(resolveIdleOpenTab("stash", true, "focus", false), "stash");
+  assert.equal(resolveIdleOpenTab("battery", false, "idle", false), "battery");
 });

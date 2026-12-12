@@ -1,4 +1,10 @@
-import type { BatteryDevice, DockRect } from "../../types/ipc.ts";
+import type { BatteryDevice, DockRect, PomodoroPhase } from "../../types/ipc.ts";
+
+export const DEFAULT_IDLE_PILL_WIDTH = 200;
+export const STANDARD_IDLE_MIN_WIDTH = 188;
+export const EXCLUSIVE_POMODORO_MIN_WIDTH = 136;
+export const MAX_IDLE_PILL_WIDTH = 340;
+export const IDLE_PILL_HORIZONTAL_CHROME = 30; // px-3.5 (28px) + 1px border each side (2px)
 
 export const PILL_TABS = ["media", "pomodoro", "stash", "battery"] as const;
 export type PillTabId = (typeof PILL_TABS)[number];
@@ -61,6 +67,32 @@ export function formatRelativeClipboardTime(timestampMs: number, nowMs: number):
   const hours = Math.floor(mins / 60);
   if (hours < 24) return `${hours}h`;
   return `${Math.floor(hours / 24)}d`;
+}
+
+export function computeIdlePillWidth(
+  contentWidth: number,
+  isExclusivePomodoro: boolean,
+): number {
+  const minWidth = isExclusivePomodoro
+    ? EXCLUSIVE_POMODORO_MIN_WIDTH
+    : STANDARD_IDLE_MIN_WIDTH;
+  if (!Number.isFinite(contentWidth) || contentWidth <= 0) {
+    return minWidth;
+  }
+  const withChrome = Math.ceil(contentWidth) + IDLE_PILL_HORIZONTAL_CHROME;
+  return Math.max(minWidth, Math.min(MAX_IDLE_PILL_WIDTH, withChrome));
+}
+
+export function resolveIdleOpenTab(
+  currentTab: PillTabId,
+  mediaHasSession: boolean,
+  pomodoroPhase: PomodoroPhase,
+  pomodoroRunning: boolean,
+): PillTabId {
+  if (pomodoroRunning || (!mediaHasSession && pomodoroPhase !== "idle")) {
+    return "pomodoro";
+  }
+  return currentTab;
 }
 
 export interface PillRectInput {

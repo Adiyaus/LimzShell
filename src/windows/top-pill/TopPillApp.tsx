@@ -40,14 +40,17 @@ import {
   warmUpAudioContext,
 } from "./pomodoro";
 import {
+  DEFAULT_IDLE_PILL_WIDTH,
   PILL_TAB_TITLES,
   PILL_TABS,
   computeActivePillInteractiveRect,
   computeCarouselDirection,
+  computeIdlePillWidth,
   createEmergencyRestoreToast,
   detectBatteryToastEvent,
   formatExpandedHeaderDate,
   formatHeaderTime,
+  resolveIdleOpenTab,
   stepPillTab,
   type PillTabId,
   type PillToastPayload,
@@ -58,7 +61,6 @@ const EXPANDED_MIN_HEIGHT = 186;
 const DROP_ZONE_WIDTH = 316;
 const DROP_ZONE_HEIGHT = 92;
 const TOAST_PILL_WIDTH = 324;
-const DEFAULT_IDLE_WIDTH = 204;
 const HOVER_CLOSE_DEBOUNCE_MS = 220;
 const TOAST_DURATION_MS = 3500;
 const WHEEL_STEP_COOLDOWN_MS = 240;
@@ -201,42 +203,57 @@ function MiniBatteryRing({
 function MiniProgressRing({
   ratio,
   phase,
+  glowing = false,
 }: {
   ratio: number;
   phase: PomodoroPhase;
+  glowing?: boolean;
 }) {
   const radius = 5.5;
   const circumference = 2 * Math.PI * radius;
   const offset = circumference * (1 - Math.min(1, Math.max(0, ratio)));
-  const strokeClass =
-    phase === "focus"
-      ? "stroke-[#FF4D5A]"
-      : phase === "shortBreak" || phase === "longBreak"
-        ? "stroke-[#22C55E]"
-        : "stroke-sky-400";
+  const isBreak = phase === "shortBreak" || phase === "longBreak";
+  const accentColor = isBreak ? "#22C55E" : "#FF4D5A";
 
   return (
-    <svg className="h-3.5 w-3.5 -rotate-90" viewBox="0 0 16 16" aria-hidden="true">
-      <circle
-        cx="8"
-        cy="8"
-        r={radius}
-        fill="none"
-        stroke="rgba(255,255,255,0.16)"
-        strokeWidth="2"
-      />
-      <circle
-        cx="8"
-        cy="8"
-        r={radius}
-        fill="none"
-        strokeWidth="2"
-        strokeLinecap="round"
-        strokeDasharray={circumference}
-        strokeDashoffset={offset}
-        className={strokeClass}
-      />
-    </svg>
+    <span className="relative flex h-3.5 w-3.5 shrink-0 items-center justify-center">
+      <svg className="h-3.5 w-3.5 -rotate-90" viewBox="0 0 16 16" aria-hidden="true">
+        <circle
+          cx="8"
+          cy="8"
+          r={radius}
+          fill="none"
+          stroke="rgba(255,255,255,0.16)"
+          strokeWidth="2"
+        />
+        <circle
+          cx="8"
+          cy="8"
+          r={radius}
+          fill="none"
+          stroke={accentColor}
+          strokeWidth="2"
+          strokeLinecap="round"
+          strokeDasharray={circumference}
+          strokeDashoffset={offset}
+          style={
+            glowing
+              ? { filter: `drop-shadow(0 0 5px ${accentColor}aa)` }
+              : undefined
+          }
+        />
+      </svg>
+      {glowing && (
+        <span
+          className="absolute h-1.5 w-1.5 rounded-full"
+          style={{
+            backgroundColor: accentColor,
+            boxShadow: `0 0 6px ${accentColor}`,
+          }}
+          aria-hidden="true"
+        />
+      )}
+    </span>
   );
 }
 
@@ -247,7 +264,7 @@ export function TopPillApp() {
   const [activeToast, setActiveToast] = useState<PillToastPayload | null>(null);
   const [slideDirection, setSlideDirection] = useState<-1 | 1>(1);
   const [stashSubTab, setStashSubTab] = useState<StashSubTab>("files");
-  const [idleWidth, setIdleWidth] = useState<number>(DEFAULT_IDLE_WIDTH);
+  const [idleWidth, setIdleWidth] = useState<number>(DEFAULT_IDLE_PILL_WIDTH);
 
   const {
     isFullscreenHidden,
@@ -558,29 +575,40 @@ export function TopPillApp() {
     return () => window.clearInterval(timer);
   }, [pomodoro.isRunning, setPomodoro]);
 
-  // Measure idle pill width cleanly whenever idle indicators update
+  // Measure intrinsic idle wrapper width (w-max) via offsetWidth + ResizeObserver
+  // so parent pill width during collapse never stretches idle measurement.
   useLayoutEffect(() => {
-    if (isPillExpanded || isDragHovering || activeToast) return;
+    if (isFullscreenHidden || isPillExpanded || isDragHovering) return;
     const el = idleRowRef.current;
     if (!el) return;
-    const measured = Math.max(184, Math.min(340, Math.ceil(el.scrollWidth) + 28));
-    setIdleWidth((prev) => (prev === measured ? prev : measured));
+
+    const exclusive = pomodoro.isRunning;
+    const updateWidth = () => {
+      const next = computeIdlePillWidth(el.offsetWidth, exclusive);
+      setIdleWidth((prev) => (prev === next ? prev : next));
+    };
+
+    updateWidth();
+    const observer = new ResizeObserver(updateWidth);
+    observer.observe(el);
+    return () => observer.disconnect();
   }, [
+    isFullscreenHidden,
     isPillExpanded,
     isDragHovering,
-    activeToast,
+    pomodoro.isRunning,
     media.hasSession,
     media.isPlaying,
     pomodoro.phase,
     stashItems.length,
-    batteryDevices,
+    batteryDevices.length,
   ]);
 
   // Report hit-tested active visual capsule rect to Rust without resizing native HWND
   useLayoutEffect(() => {
     syncInteractiveRects();
     const raf = window.requestAnimationFrame(syncInteractiveRects);
-    const settleTimer = window.setTimeout(syncInteractiveRects, 280);
+    const settleTimer = window.setTimeout(syncInteractiveRects, 450);
 
     const el = pillRef.current;
     let observer: ResizeObserver | null = null;
@@ -605,6 +633,7 @@ export function TopPillApp() {
     activePillTab,
     stashSubTab,
     idleWidth,
+    pomodoro.isRunning,
     stashItems.length,
     clipboardItems.length,
     batteryDevices.length,
@@ -628,14 +657,25 @@ export function TopPillApp() {
     }
   };
 
+  const openPillFromIdle = () => {
+    openedAtRef.current = Date.now();
+    const currentTab = useShellStore.getState().activePillTab;
+    const nextTab = resolveIdleOpenTab(
+      currentTab,
+      media.hasSession,
+      pomodoro.phase,
+      pomodoro.isRunning,
+    );
+    if (nextTab !== currentTab) {
+      selectTab(nextTab);
+    }
+    setPillExpanded(true);
+  };
+
   const handleMouseEnter = () => {
     clearPendingClose();
     if (isFullscreenHidden || isPillExpanded || isDragHovering) return;
-    openedAtRef.current = Date.now();
-    if (!media.hasSession && pomodoro.phase !== "idle") {
-      selectTab("pomodoro");
-    }
-    setPillExpanded(true);
+    openPillFromIdle();
   };
 
   const handleMouseLeave = () => {
@@ -652,8 +692,7 @@ export function TopPillApp() {
   const handleIdleClick = () => {
     if (isFullscreenHidden || isDragHovering) return;
     if (!isPillExpanded) {
-      openedAtRef.current = Date.now();
-      setPillExpanded(true);
+      openPillFromIdle();
     } else if (Date.now() - openedAtRef.current > 280) {
       setPillExpanded(false);
     }
@@ -779,6 +818,7 @@ export function TopPillApp() {
 
   const showIdleMedia = media.hasSession && media.isPlaying;
   const showIdlePomodoro = pomodoro.phase !== "idle";
+  const isExclusivePomodoro = pomodoro.isRunning;
   const pomodoroRatio = computeProgressRatio(
     pomodoro.remainingSecs,
     pomodoro.totalSecs,
@@ -822,11 +862,12 @@ export function TopPillApp() {
             onMouseEnter={handleMouseEnter}
             onMouseLeave={handleMouseLeave}
             onWheel={handleExpandedWheel}
+            onAnimationComplete={() => syncInteractiveRects()}
             style={{
               transformOrigin: "top center",
               willChange: "transform, width, height",
             }}
-            className={`pointer-events-auto overflow-hidden text-white/95 ${
+            className={`relative pointer-events-auto overflow-hidden text-white/95 ${
               isDragHovering
                 ? "border border-emerald-400/55 bg-[#05120c] px-3 py-2 shadow-[0_10px_28px_rgba(16,185,129,0.24)]"
                 : "border border-white/10 bg-black shadow-[0_14px_34px_rgba(0,0,0,0.86),inset_0_1px_0_rgba(255,255,255,0.06)]"
@@ -860,80 +901,100 @@ export function TopPillApp() {
                     exit={{ opacity: 0, scale: 0.96 }}
                     transition={DYNAMIC_ISLAND_SPRING}
                     style={{ willChange: "transform, opacity" }}
-                    className="px-3.5 py-1.5"
+                    className="flex flex-col items-center px-3.5 py-1.5"
                   >
-                    {/* Compact Idle Row */}
+                    {/* Compact Idle Row (intrinsic w-max so width never stretches from expanding parent) */}
                     <div
                       ref={idleRowRef}
                       onClick={handleIdleClick}
-                      className="flex h-[22px] cursor-pointer items-center justify-center gap-2.5 whitespace-nowrap"
+                      className="inline-flex h-[22px] w-max shrink-0 cursor-pointer items-center justify-center whitespace-nowrap"
                     >
-                      {showIdleMedia ? (
-                        <div className="flex items-center gap-1.5">
-                          <div className="h-5 w-5 shrink-0 overflow-hidden rounded-full border border-white/15 bg-[#18181b]">
-                            {media.thumbnailBase64 ? (
-                              <img
-                                src={media.thumbnailBase64}
-                                alt={media.title || "Track art"}
-                                className="h-full w-full object-cover"
-                                draggable={false}
-                              />
+                      <motion.div
+                        key={isExclusivePomodoro ? "pomo-exclusive" : "idle-standard"}
+                        initial={{ opacity: 0, scale: 0.95 }}
+                        animate={{ opacity: 1, scale: 1 }}
+                        transition={DYNAMIC_ISLAND_SPRING}
+                        className="inline-flex items-center justify-center gap-2.5"
+                      >
+                        {isExclusivePomodoro ? (
+                          <div className="inline-flex items-center gap-2">
+                            <MiniProgressRing
+                              ratio={pomodoroRatio}
+                              phase={pomodoro.phase}
+                              glowing
+                            />
+                            <Timer className="h-3.5 w-3.5 shrink-0 text-white/80" aria-hidden="true" />
+                            <span className="text-[12.5px] leading-none font-bold tracking-tight text-white tabular-nums">
+                              {formatDurationSecs(pomodoro.remainingSecs)}
+                            </span>
+                          </div>
+                        ) : (
+                          <>
+                            {showIdleMedia ? (
+                              <div className="flex items-center gap-1.5">
+                                <div className="h-5 w-5 shrink-0 overflow-hidden rounded-full border border-white/15 bg-[#18181b]">
+                                  {media.thumbnailBase64 ? (
+                                    <img
+                                      src={media.thumbnailBase64}
+                                      alt={media.title || "Track art"}
+                                      className="h-full w-full object-cover"
+                                      draggable={false}
+                                    />
+                                  ) : (
+                                    <div className="flex h-full w-full items-center justify-center text-emerald-300">
+                                      <Disc3 className="h-3 w-3" />
+                                    </div>
+                                  )}
+                                </div>
+                                <AudioVisualizerBars active />
+                                <span className="ml-0.5 h-3 w-px bg-white/15" />
+                              </div>
                             ) : (
-                              <div className="flex h-full w-full items-center justify-center text-emerald-300">
-                                <Disc3 className="h-3 w-3" />
+                              <span
+                                className={`h-2 w-2 shrink-0 rounded-full ${
+                                  isLowBattery
+                                    ? "bg-[#FF4D5A] shadow-[0_0_8px_rgba(255,77,90,0.85)]"
+                                    : "bg-[#22C55E] shadow-[0_0_8px_rgba(34,197,94,0.75)]"
+                                }`}
+                              />
+                            )}
+
+                            <div className="flex items-center gap-1.5">
+                              <span className="text-xs font-bold tracking-tight text-white tabular-nums">
+                                {formatHeaderTime(now)}
+                              </span>
+                              <span className="text-[11px] font-medium text-white/50">
+                                {formatIdleDate(now)}
+                              </span>
+                            </div>
+
+                            {(showIdlePomodoro || stashItems.length > 0 || isLowBattery) && (
+                              <div className="flex items-center gap-1.5">
+                                <span className="h-3 w-px bg-white/15" />
+                                {showIdlePomodoro && (
+                                  <>
+                                    <MiniProgressRing ratio={pomodoroRatio} phase={pomodoro.phase} />
+                                    <span className="text-[11px] font-semibold text-white/60 tabular-nums">
+                                      {formatDurationSecs(pomodoro.remainingSecs)}
+                                    </span>
+                                  </>
+                                )}
+                                {stashItems.length > 0 && (
+                                  <span className="flex items-center gap-0.5 rounded-full border border-sky-400/25 bg-[#0e1a26] px-1.5 py-0.5 text-[10px] font-medium text-sky-200 tabular-nums">
+                                    <FolderArchive className="h-2.5 w-2.5" />
+                                    {stashItems.length}
+                                  </span>
+                                )}
+                                {isLowBattery && laptopBat && (
+                                  <span className="flex items-center gap-0.5 rounded-full border border-rose-400/25 bg-[#221015] px-1.5 py-0.5 text-[10px] font-medium text-rose-200 tabular-nums">
+                                    {laptopBat.percentage}%
+                                  </span>
+                                )}
                               </div>
                             )}
-                          </div>
-                          <AudioVisualizerBars active />
-                          <span className="ml-0.5 h-3 w-px bg-white/15" />
-                        </div>
-                      ) : (
-                        <span
-                          className={`h-2 w-2 shrink-0 rounded-full ${
-                            isLowBattery
-                              ? "bg-[#FF4D5A] shadow-[0_0_8px_rgba(255,77,90,0.85)]"
-                              : "bg-[#22C55E] shadow-[0_0_8px_rgba(34,197,94,0.75)]"
-                          }`}
-                        />
-                      )}
-
-                      <div className="flex items-center gap-1.5">
-                        <span className="text-xs font-bold tracking-tight text-white tabular-nums">
-                          {formatHeaderTime(now)}
-                        </span>
-                        <span className="text-[11px] font-medium text-white/50">
-                          {formatIdleDate(now)}
-                        </span>
-                      </div>
-
-                      {(showIdlePomodoro || stashItems.length > 0 || isLowBattery) && (
-                        <div className="flex items-center gap-1.5">
-                          <span className="h-3 w-px bg-white/15" />
-                          {showIdlePomodoro && (
-                            <>
-                              <MiniProgressRing ratio={pomodoroRatio} phase={pomodoro.phase} />
-                              <span
-                                className={`text-[11px] font-semibold tabular-nums ${
-                                  pomodoro.isRunning ? "text-white" : "text-white/60"
-                                }`}
-                              >
-                                {formatDurationSecs(pomodoro.remainingSecs)}
-                              </span>
-                            </>
-                          )}
-                          {stashItems.length > 0 && (
-                            <span className="flex items-center gap-0.5 rounded-full border border-sky-400/25 bg-[#0e1a26] px-1.5 py-0.5 text-[10px] font-medium text-sky-200 tabular-nums">
-                              <FolderArchive className="h-2.5 w-2.5" />
-                              {stashItems.length}
-                            </span>
-                          )}
-                          {isLowBattery && laptopBat && (
-                            <span className="flex items-center gap-0.5 rounded-full border border-rose-400/25 bg-[#221015] px-1.5 py-0.5 text-[10px] font-medium text-rose-200 tabular-nums">
-                              {laptopBat.percentage}%
-                            </span>
-                          )}
-                        </div>
-                      )}
+                          </>
+                        )}
+                      </motion.div>
                     </div>
 
                     {/* Live Toast Morphing */}
@@ -945,6 +1006,7 @@ export function TopPillApp() {
                           exit={{ opacity: 0, height: 0 }}
                           transition={DYNAMIC_ISLAND_SPRING}
                           style={{ willChange: "transform, opacity, height" }}
+                          className="w-full"
                         >
                           <div className="mt-1.5 flex items-center justify-between gap-2 border-t border-white/10 pt-1.5">
                             <div className="flex min-w-0 items-center gap-2">

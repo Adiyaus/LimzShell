@@ -68,7 +68,7 @@ export function PomodoroView({
   };
 
   return (
-    <div className="flex items-center justify-between gap-4 px-0.5 py-0.5">
+    <div className="flex items-center justify-between gap-3 px-0.5 py-0.5">
       {/* Left: Large Circular Progress Ring */}
       <div className="relative flex h-[84px] w-[84px] shrink-0 items-center justify-center">
         <svg
@@ -107,34 +107,32 @@ export function PomodoroView({
         </div>
       </div>
 
-      {/* Right: Countdown, Reset, Status & 3 Action Capsules */}
-      <div className="flex min-w-0 flex-1 flex-col justify-center gap-1.5">
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2.5">
-            <span className="text-[33px] leading-none font-bold tracking-tight text-white tabular-nums">
-              {formatDurationSecs(pomodoro.remainingSecs)}
-            </span>
-            <motion.button
-              type="button"
-              onClick={onReset}
-              whileHover={{ scale: 1.04 }}
-              whileTap={{ scale: 0.94 }}
-              transition={MICRO_SPRING}
-              aria-label="Reset timer"
-              title="Reset timer"
-              className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full border border-white/10 bg-[#1A1A1E] text-white/75 transition-colors hover:border-white/20 hover:bg-[#232329] hover:text-white"
-            >
-              <RotateCcw className="h-3.5 w-3.5" />
-            </motion.button>
-          </div>
+      {/* Right: Center-aligned Countdown (+ right-offset Reset), Status & 3 Action Capsules */}
+      <div className="flex min-w-0 flex-1 flex-col items-center justify-center gap-1.5 text-center">
+        <div className="relative inline-flex items-center justify-center">
+          <span className="text-[33px] leading-none font-bold tracking-tight text-white tabular-nums">
+            {formatDurationSecs(pomodoro.remainingSecs)}
+          </span>
+          <motion.button
+            type="button"
+            onClick={onReset}
+            whileHover={{ scale: 1.04 }}
+            whileTap={{ scale: 0.94 }}
+            transition={MICRO_SPRING}
+            aria-label="Reset timer"
+            title="Reset timer"
+            className="absolute inset-y-0 left-full my-auto ml-2.5 flex h-7 w-7 cursor-pointer items-center justify-center rounded-full border border-white/10 bg-[#1A1A1E] text-white/75 transition-colors hover:border-white/20 hover:bg-[#232329] hover:text-white"
+          >
+            <RotateCcw className="h-3.5 w-3.5" />
+          </motion.button>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center justify-center gap-2">
           <button
             type="button"
             onClick={handleCyclePhase}
             title="Click to cycle Focus / Short break / Long break"
-            className="cursor-pointer text-left text-[11.5px] font-medium text-white/55 transition-colors hover:text-white/85"
+            className="cursor-pointer text-center text-[11.5px] font-medium text-white/55 transition-colors hover:text-white/85"
           >
             {PHASE_SUBTITLES[pomodoro.phase]}
           </button>
@@ -168,14 +166,14 @@ export function PomodoroView({
           </div>
         </div>
 
-        <div className="mt-1 flex items-center gap-1.5">
+        <div className="mt-1 grid w-full max-w-[244px] grid-cols-[1fr_auto_1fr] items-center gap-1.5">
           <motion.button
             type="button"
             onClick={() => onSelectPreset("shortBreak", POMODORO_PRESETS.shortBreak.minutes)}
             whileHover={{ scale: 1.04 }}
             whileTap={{ scale: 0.94 }}
             transition={MICRO_SPRING}
-            className={`flex h-8 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 text-[10.5px] font-medium whitespace-nowrap transition-colors ${
+            className={`flex h-8 w-full cursor-pointer items-center justify-center gap-1 rounded-full border px-2 text-[10.5px] font-medium whitespace-nowrap transition-colors ${
               isBreak
                 ? "border-[#22C55E]/40 bg-[#122619] text-emerald-300"
                 : "border-white/10 bg-[#1A1A1E] text-white/80 hover:border-white/20 hover:bg-[#232329] hover:text-white"
@@ -192,7 +190,7 @@ export function PomodoroView({
             whileTap={{ scale: 0.94 }}
             transition={MICRO_SPRING}
             aria-label={pomodoro.isRunning ? "Pause timer" : "Start timer"}
-            className="flex h-8 min-w-[48px] cursor-pointer items-center justify-center rounded-full bg-[#FF4D5A] px-3.5 text-white shadow-[0_4px_14px_rgba(255,77,90,0.36)] transition-shadow hover:shadow-[0_4px_18px_rgba(255,77,90,0.58)]"
+            className="flex h-8 min-w-[46px] cursor-pointer items-center justify-center rounded-full bg-[#FF4D5A] px-3.5 text-white shadow-[0_4px_14px_rgba(255,77,90,0.36)] transition-shadow hover:shadow-[0_4px_18px_rgba(255,77,90,0.58)]"
           >
             {pomodoro.isRunning ? (
               <Pause className="h-3.5 w-3.5 fill-current" />
@@ -207,7 +205,7 @@ export function PomodoroView({
             whileHover={{ scale: 1.04 }}
             whileTap={{ scale: 0.94 }}
             transition={MICRO_SPRING}
-            className={`flex h-8 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 text-[10.5px] font-medium whitespace-nowrap transition-colors ${
+            className={`flex h-8 w-full cursor-pointer items-center justify-center gap-1 rounded-full border px-2 text-[10.5px] font-medium whitespace-nowrap transition-colors ${
               pomodoro.phase === "focus"
                 ? "border-[#FF4D5A]/45 bg-[#291317] text-rose-200"
                 : "border-white/10 bg-[#1A1A1E] text-white/80 hover:border-white/20 hover:bg-[#232329] hover:text-white"

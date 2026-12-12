@@ -1,6 +1,6 @@
 use tauri::{AppHandle, Manager, WindowEvent};
 
-use crate::commands::{battery, media, system};
+use crate::commands::{battery, media, search, system};
 
 pub mod fullscreen;
 pub mod hooks;
@@ -12,8 +12,28 @@ pub mod window_pos;
 pub fn init_os_subsystems(app: &AppHandle) {
     window_pos::enforce_window_frameless_sync(app, "top-pill");
     window_pos::enforce_window_frameless_sync(app, "bottom-dock");
+    window_pos::enforce_hidden_overlay_frameless_sync(app, "search-overlay");
+    window_pos::enforce_hidden_overlay_frameless_sync(app, "switcher-overlay");
     let _ = window_pos::position_top_pill(app);
     let _ = window_pos::position_bottom_dock(app);
+    let _ = window_pos::position_center_overlay(app, "search-overlay");
+    let _ = window_pos::position_center_overlay(app, "switcher-overlay");
+
+    for label in ["search-overlay", "switcher-overlay"] {
+        if let Some(overlay) = app.get_webview_window(label) {
+            let app_handle = app.clone();
+            let win_label = label.to_string();
+            overlay.on_window_event(move |event| match event {
+                WindowEvent::ScaleFactorChanged { .. } => {
+                    let _ = window_pos::position_center_overlay(&app_handle, &win_label);
+                }
+                WindowEvent::Focused(true) => {
+                    window_pos::enforce_window_frameless(&app_handle, &win_label);
+                }
+                _ => {}
+            });
+        }
+    }
 
     if let Some(top_pill) = app.get_webview_window("top-pill") {
         let app_handle = app.clone();
@@ -50,4 +70,8 @@ pub fn init_os_subsystems(app: &AppHandle) {
     system::start_running_apps_watcher(app);
     window_pos::start_bottom_dock_hit_tester(app);
     taskbar::init_taskbar_subsystem(app);
+    search::start_installed_apps_prewarm(app);
+    if let Err(err) = hooks::install_keyboard_hook(app) {
+        eprintln!("[LimzShell] Keyboard hook warning: {err}");
+    }
 }

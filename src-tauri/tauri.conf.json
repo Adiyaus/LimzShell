@@ -39,6 +39,36 @@
         "skipTaskbar": true,
         "resizable": false,
         "focus": false
+      },
+      {
+        "label": "search-overlay",
+        "title": "LimzShell Search",
+        "url": "windows/search-overlay.html",
+        "width": 640,
+        "height": 440,
+        "visible": false,
+        "transparent": true,
+        "decorations": false,
+        "shadow": false,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "resizable": false,
+        "focus": false
+      },
+      {
+        "label": "switcher-overlay",
+        "title": "LimzShell Switcher",
+        "url": "windows/switcher-overlay.html",
+        "width": 920,
+        "height": 380,
+        "visible": false,
+        "transparent": true,
+        "decorations": false,
+        "shadow": false,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "resizable": false,
+        "focus": false
       }
     ],
     "security": {

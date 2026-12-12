@@ -24,6 +24,7 @@ import {
   type FullscreenEvent,
   type MediaState,
   type PomodoroPhase,
+  type StartPomodoroEvent,
   type StashItem,
 } from "@/types/ipc";
 import { BatteryView } from "./BatteryView";
@@ -258,6 +259,26 @@ export function TopPillApp() {
       setPillExpanded(false);
       showLiveToast(createEmergencyRestoreToast(payload.message));
     });
+    register<StartPomodoroEvent>(SHELL_EVENTS.START_POMODORO, (payload) => {
+      const clampedMins = Math.min(180, Math.max(1, Math.round(payload.minutes || 25)));
+      const totalSecs = clampedMins * 60;
+      const shouldRun = payload.autoStart !== false;
+      endAtMsRef.current = shouldRun ? Date.now() + totalSecs * 1000 : null;
+      setPomodoro((prev) => ({
+        ...prev,
+        phase: "focus",
+        isRunning: shouldRun,
+        remainingSecs: totalSecs,
+        totalSecs,
+      }));
+      setActivePillTab("pomodoro");
+      showLiveToast({
+        kind: "pomodoro",
+        title: "Focus Timer Started",
+        subtitle: "Triggered via Search Launcher",
+        badgeText: `${clampedMins}m`,
+      });
+    });
     register<FullscreenEvent>(SHELL_EVENTS.FULLSCREEN_CHANGED, (payload) => {
       const hidden = payload.isFullscreen;
       setFullscreenHidden(hidden);
@@ -317,6 +338,7 @@ export function TopPillApp() {
     setFullscreenHidden,
     setMedia,
     setPillExpanded,
+    setPomodoro,
     setStashItems,
     showLiveToast,
   ]);
@@ -729,13 +751,17 @@ export function TopPillApp() {
                                 ? "bg-[#221015] text-rose-300"
                                 : activeToast.kind === "emergency-restore"
                                   ? "bg-[#0d2117] text-emerald-300"
-                                  : "bg-[#0e1a26] text-sky-300"
+                                  : activeToast.kind === "pomodoro"
+                                    ? "bg-[#241117] text-rose-300"
+                                    : "bg-[#0e1a26] text-sky-300"
                             }`}
                           >
                             {activeToast.kind === "low-battery" ? (
                               <BatteryWarning className="h-3.5 w-3.5" />
                             ) : activeToast.kind === "emergency-restore" ? (
                               <RotateCcw className="h-3.5 w-3.5" />
+                            ) : activeToast.kind === "pomodoro" ? (
+                              <Timer className="h-3.5 w-3.5" />
                             ) : (
                               <Bluetooth className="h-3.5 w-3.5" />
                             )}

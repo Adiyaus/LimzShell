@@ -18,6 +18,7 @@ pub fn run() {
         .manage(commands::battery::BatterySharedState::default())
         .manage(commands::system::SystemSharedState::default())
         .manage(commands::system::AppsSharedState::default())
+        .manage(commands::search::SearchAppsState::default())
         .manage(commands::preview::WindowPreviewCache::default())
         .setup(|app| {
             os::init_os_subsystems(app.handle());
@@ -47,6 +48,15 @@ pub fn run() {
             commands::system::focus_or_toggle_window,
             commands::system::close_window,
             commands::system::launch_app,
+            commands::search::get_installed_apps,
+            commands::search::launch_search_app,
+            commands::search::execute_system_command,
+            commands::search::copy_search_result,
+            commands::search::hide_search_overlay,
+            commands::search::hide_switcher_overlay,
+            commands::search::set_switcher_sticky_mode,
+            commands::search::commit_switcher_window,
+            commands::search::get_switcher_windows,
             commands::preview::get_window_preview,
             commands::preview::get_app_window_previews,
             commands::controls::get_quick_controls_state,

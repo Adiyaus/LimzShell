@@ -1,7 +1,7 @@
 import type { BatteryDevice } from "../../types/ipc.ts";
 
 export interface PillToastPayload {
-  kind: "bt-connected" | "low-battery" | "emergency-restore";
+  kind: "bt-connected" | "low-battery" | "emergency-restore" | "pomodoro";
   title: string;
   subtitle: string;
   percentage?: number;

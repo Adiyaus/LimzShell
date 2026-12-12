@@ -68,7 +68,7 @@ impl Default for SystemSharedState {
 
 #[derive(Default)]
 pub struct AppsSharedState {
-    icon_cache: Mutex<HashMap<String, Option<String>>>,
+    pub(crate) icon_cache: Mutex<HashMap<String, Option<String>>>,
     last_apps: Mutex<Vec<RunningApp>>,
     refresh_notify: Arc<Notify>,
 }
@@ -522,6 +522,30 @@ fn collect_running_apps(app: Option<&AppHandle>) -> Vec<RunningApp> {
     ctx.apps
 }
 
+/// Places `preferred_fg` at index 0 (when present) so index 1 always represents the previous app.
+pub fn order_windows_mru(mut apps: Vec<RunningApp>, preferred_fg: Option<isize>) -> Vec<RunningApp> {
+    if let Some(fg_hwnd) = preferred_fg {
+        if let Some(pos) = apps.iter().position(|a| a.hwnd == fg_hwnd) {
+            let mut active = apps.remove(pos);
+            for item in &mut apps {
+                item.is_focused = false;
+            }
+            active.is_focused = true;
+            apps.insert(0, active);
+        }
+    }
+    apps
+}
+
+/// Enumerates visible windows in Z-order with optional foreground handle promoted to slot 0.
+pub(crate) fn collect_running_apps_ordered(
+    app: Option<&AppHandle>,
+    preferred_fg: Option<isize>,
+) -> Vec<RunningApp> {
+    let apps = collect_running_apps(app);
+    order_windows_mru(apps, preferred_fg)
+}
+
 fn trigger_apps_refresh(app: &AppHandle) {
     if let Some(state) = app.try_state::<AppsSharedState>() {
         state.refresh_notify.notify_one();
@@ -692,7 +716,7 @@ fn extract_icon_from_location(icon_path: &str, icon_index: i32) -> Option<String
     hicon_to_png_data_uri(large_icon, 48)
 }
 
-fn parse_taskbar_lnk_pin(
+pub(crate) fn parse_taskbar_lnk_pin(
     lnk_path: &Path,
     icon_cache: Option<&Mutex<HashMap<String, Option<String>>>>,
 ) -> Option<WindowsPinnedApp> {
@@ -867,6 +891,41 @@ pub async fn get_app_icon(app: AppHandle, path: String) -> Result<Option<String>
     .map_err(|e| format!("App icon extraction failed: {e}"))
 }
 
+/// Always activates/restores a target window to the foreground (never toggles to minimize).
+pub(crate) fn activate_window_hwnd(app: &AppHandle, hwnd: isize) -> Result<(), String> {
+    let target = HWND(hwnd as *mut _);
+    if !unsafe { IsWindow(target).as_bool() } {
+        trigger_apps_refresh(app);
+        return Err(String::from("Window no longer exists"));
+    }
+
+    unsafe {
+        let fg = GetForegroundWindow();
+        if IsIconic(target).as_bool() {
+            let _ = ShowWindow(target, SW_RESTORE);
+        } else {
+            let _ = ShowWindow(target, SW_SHOW);
+        }
+        let _ = AllowSetForegroundWindow(ASFW_ANY);
+        let fg_tid = if fg.0.is_null() {
+            0
+        } else {
+            GetWindowThreadProcessId(fg, None)
+        };
+        let cur_tid = GetCurrentThreadId();
+        let attached =
+            fg_tid != 0 && fg_tid != cur_tid && AttachThreadInput(cur_tid, fg_tid, true).as_bool();
+        let _ = SetForegroundWindow(target);
+        let _ = BringWindowToTop(target);
+        if attached {
+            let _ = AttachThreadInput(cur_tid, fg_tid, false);
+        }
+    }
+
+    trigger_apps_refresh(app);
+    Ok(())
+}
+
 /// Focuses an existing window (restoring if minimized) or minimizes it if already foreground.
 #[tauri::command]
 pub async fn focus_or_toggle_window(app: AppHandle, hwnd: isize) -> Result<(), String> {
@@ -880,31 +939,12 @@ pub async fn focus_or_toggle_window(app: AppHandle, hwnd: isize) -> Result<(), S
         let fg = GetForegroundWindow();
         if fg == target && !IsIconic(target).as_bool() {
             let _ = ShowWindow(target, SW_MINIMIZE);
-        } else {
-            if IsIconic(target).as_bool() {
-                let _ = ShowWindow(target, SW_RESTORE);
-            } else {
-                let _ = ShowWindow(target, SW_SHOW);
-            }
-            let _ = AllowSetForegroundWindow(ASFW_ANY);
-            let fg_tid = if fg.0.is_null() {
-                0
-            } else {
-                GetWindowThreadProcessId(fg, None)
-            };
-            let cur_tid = GetCurrentThreadId();
-            let attached = fg_tid != 0 && fg_tid != cur_tid
-                && AttachThreadInput(cur_tid, fg_tid, true).as_bool();
-            let _ = SetForegroundWindow(target);
-            let _ = BringWindowToTop(target);
-            if attached {
-                let _ = AttachThreadInput(cur_tid, fg_tid, false);
-            }
+            trigger_apps_refresh(&app);
+            return Ok(());
         }
     }
 
-    trigger_apps_refresh(&app);
-    Ok(())
+    activate_window_hwnd(&app, hwnd)
 }
 
 /// Requests a graceful close (`WM_CLOSE`) on the target window.
@@ -1153,5 +1193,46 @@ mod tests {
             resolve_pin_target_and_key("C:\\Apps\\limzshell.exe", None, "LimzShell"),
             None
         );
+    }
+
+    #[test]
+    fn order_windows_mru_promotes_preferred_foreground_to_slot_zero() {
+        let apps = vec![
+            RunningApp {
+                hwnd: 10,
+                title: "Topmost Tool".into(),
+                process_name: "tool.exe".into(),
+                executable_path: None,
+                icon_base64: None,
+                is_minimized: false,
+                is_focused: false,
+                app_key: "tool".into(),
+            },
+            RunningApp {
+                hwnd: 20,
+                title: "Previous App".into(),
+                process_name: "code.exe".into(),
+                executable_path: None,
+                icon_base64: None,
+                is_minimized: false,
+                is_focused: false,
+                app_key: "code".into(),
+            },
+            RunningApp {
+                hwnd: 30,
+                title: "Active Browser".into(),
+                process_name: "chrome.exe".into(),
+                executable_path: None,
+                icon_base64: None,
+                is_minimized: false,
+                is_focused: false,
+                app_key: "chrome".into(),
+            },
+        ];
+
+        let ordered = order_windows_mru(apps, Some(30));
+        assert_eq!(ordered.iter().map(|a| a.hwnd).collect::<Vec<_>>(), vec![30, 10, 20]);
+        assert!(ordered[0].is_focused);
+        assert!(!ordered[1].is_focused);
     }
 }

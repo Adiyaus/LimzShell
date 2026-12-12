@@ -17,7 +17,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::models::FullscreenEvent;
-use crate::os::window_pos;
+use crate::os::{hooks, window_pos};
 
 pub const FULLSCREEN_CHANGED_EVENT: &str = "fullscreen-changed";
 const FULLSCREEN_POLL_INTERVAL_MS: u64 = 350;
@@ -238,6 +238,7 @@ pub fn start_fullscreen_watcher(app: &AppHandle) {
 
             if changed {
                 last_fullscreen = Some(event.is_fullscreen);
+                hooks::set_fullscreen_bypass(Some(&app_handle), event.is_fullscreen);
                 let _ = window_pos::set_top_pill_fullscreen_hidden(&app_handle, event.is_fullscreen);
                 let _ = window_pos::set_bottom_dock_fullscreen_hidden(&app_handle, event.is_fullscreen);
                 let _ = app_handle.emit(FULLSCREEN_CHANGED_EVENT, &event);

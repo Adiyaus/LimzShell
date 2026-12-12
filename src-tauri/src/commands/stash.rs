@@ -317,6 +317,13 @@ pub async fn open_stash_item(path: String) -> Result<(), String> {
     Ok(())
 }
 
+pub(crate) fn copy_unicode_text_to_clipboard(text: &str) -> Result<(), String> {
+    let wide = to_wide_null(text);
+    let byte_slice: &[u8] =
+        unsafe { std::slice::from_raw_parts(wide.as_ptr() as *const u8, wide.len() * 2) };
+    write_bytes_to_clipboard(CF_UNICODETEXT.0 as u32, byte_slice)
+}
+
 /// Copies a stashed item to the Windows clipboard either as a file drop (`CF_HDROP`) or text path.
 #[tauri::command]
 pub async fn copy_stash_item_to_clipboard(
@@ -324,10 +331,7 @@ pub async fn copy_stash_item_to_clipboard(
     mode: Option<String>,
 ) -> Result<(), String> {
     if mode.as_deref() == Some("path") {
-        let wide = to_wide_null(&path);
-        let byte_slice: &[u8] =
-            unsafe { std::slice::from_raw_parts(wide.as_ptr() as *const u8, wide.len() * 2) };
-        return write_bytes_to_clipboard(CF_UNICODETEXT.0 as u32, byte_slice);
+        return copy_unicode_text_to_clipboard(&path);
     }
 
     if !Path::new(&path).exists() {

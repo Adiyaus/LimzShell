@@ -37,7 +37,7 @@ use crate::models::{
     DockVisibilityEvent, EmergencyRestoreEvent, MaximizedDockBehavior, TaskbarSettings,
 };
 use crate::os::fullscreen::{self, is_ignored_shell_class, RectBounds};
-use crate::os::window_pos;
+use crate::os::{hooks, window_pos};
 
 pub const TASKBAR_SETTINGS_CHANGED_EVENT: &str = "taskbar-settings-changed";
 pub const DOCK_VISIBILITY_CHANGED_EVENT: &str = "dock-visibility-changed";
@@ -104,6 +104,7 @@ pub fn resolve_effective_taskbar_settings(
     TaskbarSettings {
         hide_taskbar: persisted.hide_taskbar && !session_emergency_restored,
         maximized_behavior: persisted.maximized_behavior,
+        enable_custom_hooks: persisted.enable_custom_hooks,
     }
 }
 
@@ -112,6 +113,7 @@ pub fn apply_ui_taskbar_settings_update(
     session_emergency_restored: bool,
     requested_hide_taskbar: bool,
     requested_maximized_behavior: MaximizedDockBehavior,
+    requested_enable_custom_hooks: Option<bool>,
 ) -> (TaskbarSettings, bool, TaskbarSettings) {
     // Only an explicit UI toggle resets the in-memory emergency override or changes persisted hide_taskbar.
     let next_emergency_restored = if requested_hide_taskbar {
@@ -128,6 +130,7 @@ pub fn apply_ui_taskbar_settings_update(
             false
         },
         maximized_behavior: requested_maximized_behavior,
+        enable_custom_hooks: requested_enable_custom_hooks.unwrap_or(persisted.enable_custom_hooks),
     };
     let effective = resolve_effective_taskbar_settings(&next_persisted, next_emergency_restored);
     (next_persisted, next_emergency_restored, effective)
@@ -541,6 +544,7 @@ fn apply_settings_to_os(app: &AppHandle, settings: &TaskbarSettings) {
 
     sync_work_area_for_settings(app, settings);
     window_pos::set_bottom_dock_taskbar_hidden_flag(app, settings.hide_taskbar);
+    hooks::set_hooks_enabled(Some(app), settings.enable_custom_hooks);
 
     if settings.maximized_behavior != MaximizedDockBehavior::AutoHide {
         if let Some(state) = app.try_state::<TaskbarSharedState>() {
@@ -582,6 +586,7 @@ pub fn trigger_emergency_restore(app: &AppHandle) -> TaskbarSettings {
     let _ = restore_windows_taskbar();
     window_pos::set_bottom_dock_taskbar_hidden_flag(app, false);
     set_dock_auto_hidden(app, false, None);
+    hooks::close_all_overlays(app);
 
     if let Some(state) = app.try_state::<TaskbarSharedState>() {
         state.watcher_notify.notify_one();
@@ -898,6 +903,7 @@ pub fn init_taskbar_subsystem(app: &AppHandle) {
 /// Gracefully restores the Windows taskbar, tears down Win32 hooks/hotkey, and cleans up watchdog.
 pub fn shutdown_and_restore(_app: Option<&AppHandle>) {
     let _ = restore_windows_taskbar();
+    let _ = hooks::uninstall_keyboard_hook();
 
     if !SHUTDOWN_STARTED.swap(true, Ordering::AcqRel) {
         let tid = WIN32_THREAD_ID.swap(0, Ordering::AcqRel);
@@ -929,6 +935,7 @@ pub fn set_taskbar_settings(
     app: AppHandle,
     hide_taskbar: bool,
     maximized_behavior: MaximizedDockBehavior,
+    enable_custom_hooks: Option<bool>,
 ) -> Result<TaskbarSettings, String> {
     let effective = if let Some(state) = app.try_state::<TaskbarSharedState>() {
         let current_persisted = state
@@ -943,6 +950,7 @@ pub fn set_taskbar_settings(
             was_restored,
             hide_taskbar,
             maximized_behavior,
+            enable_custom_hooks,
         );
 
         state
@@ -958,6 +966,7 @@ pub fn set_taskbar_settings(
         TaskbarSettings {
             hide_taskbar,
             maximized_behavior,
+            enable_custom_hooks: enable_custom_hooks.unwrap_or(true),
         }
     };
 
@@ -1201,6 +1210,7 @@ mod tests {
         let persisted = TaskbarSettings {
             hide_taskbar: true,
             maximized_behavior: MaximizedDockBehavior::AutoHide,
+            enable_custom_hooks: true,
         };
 
         // Emergency restore turns effective hide off without mutating persisted preference.
@@ -1215,12 +1225,14 @@ mod tests {
                 true,
                 false,
                 MaximizedDockBehavior::WorkArea,
+                Some(false),
             );
         assert!(persisted_after_mode.hide_taskbar);
         assert_eq!(
             persisted_after_mode.maximized_behavior,
             MaximizedDockBehavior::WorkArea
         );
+        assert!(!persisted_after_mode.enable_custom_hooks);
         assert!(restored_still_on);
         assert!(!effective_after_mode.hide_taskbar);
 
@@ -1231,8 +1243,10 @@ mod tests {
                 restored_still_on,
                 true,
                 MaximizedDockBehavior::WorkArea,
+                None,
             );
         assert!(persisted_rehidden.hide_taskbar);
+        assert!(!persisted_rehidden.enable_custom_hooks);
         assert!(!restored_cleared);
         assert!(effective_rehidden.hide_taskbar);
 
@@ -1242,8 +1256,10 @@ mod tests {
             restored_cleared,
             false,
             MaximizedDockBehavior::Float,
+            Some(true),
         );
         assert!(!persisted_off.hide_taskbar);
+        assert!(persisted_off.enable_custom_hooks);
         assert!(!restored_off);
         assert!(!effective_off.hide_taskbar);
     }

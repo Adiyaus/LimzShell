@@ -944,6 +944,43 @@ export function QuickControlsPopover({
               </button>
             </div>
 
+            {/* Custom Keyboard Hook Toggle (Win Search & Alt+Tab) */}
+            <div className="oled-card mb-2 flex items-center justify-between gap-2.5 rounded-xl p-2.5">
+              <div className="min-w-0">
+                <p className="text-[11px] font-medium text-white/95">
+                  Custom Win Search &amp; Alt+Tab
+                </p>
+                <p className="text-[10px] text-white/50">
+                  Global Win &amp; Alt+Tab overlay hooks
+                </p>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={taskbarSettings.enableCustomHooks}
+                aria-label="Custom Win Search and Alt+Tab"
+                onClick={() =>
+                  onUpdateTaskbarSettings({
+                    ...taskbarSettings,
+                    enableCustomHooks: !taskbarSettings.enableCustomHooks,
+                  })
+                }
+                className={`relative h-5 w-9 shrink-0 cursor-pointer rounded-full border transition-colors ${
+                  taskbarSettings.enableCustomHooks
+                    ? "border-sky-400/50 bg-sky-500/35"
+                    : "border-white/15 bg-[#1b1b21]"
+                }`}
+              >
+                <span
+                  className={`block h-3.5 w-3.5 rounded-full transition-transform ${
+                    taskbarSettings.enableCustomHooks
+                      ? "translate-x-4 bg-sky-300"
+                      : "translate-x-0.5 bg-white/65"
+                  }`}
+                />
+              </button>
+            </div>
+
             {/* Maximized Behavior Selector */}
             <div className="oled-card mb-2 rounded-xl p-2.5">
               <p className="mb-1.5 text-[11px] font-medium text-white/95">

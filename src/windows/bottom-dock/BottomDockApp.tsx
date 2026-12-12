@@ -508,6 +508,7 @@ export function BottomDockApp() {
     void invoke<TaskbarSettings>("set_taskbar_settings", {
       hideTaskbar: next.hideTaskbar,
       maximizedBehavior: next.maximizedBehavior,
+      enableCustomHooks: next.enableCustomHooks,
     })
       .then((confirmed) => setTaskbarSettings(confirmed))
       .catch(() => {});

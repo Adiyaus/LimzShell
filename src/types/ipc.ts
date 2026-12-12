@@ -7,6 +7,12 @@ export const SHELL_EVENTS = {
   TASKBAR_SETTINGS_CHANGED: "taskbar-settings-changed",
   DOCK_VISIBILITY_CHANGED: "dock-visibility-changed",
   EMERGENCY_RESTORE_TRIGGERED: "emergency-restore-triggered",
+  SEARCH_OPEN: "search-open",
+  SWITCHER_OPEN: "switcher-open",
+  SWITCHER_STEP: "switcher-step",
+  SWITCHER_COMMIT: "switcher-commit",
+  SWITCHER_CANCEL: "switcher-cancel",
+  START_POMODORO: "start-pomodoro",
 } as const;
 
 export interface MediaState {
@@ -155,6 +161,36 @@ export type MaximizedDockBehavior = "autohide" | "workarea" | "float";
 export interface TaskbarSettings {
   hideTaskbar: boolean;
   maximizedBehavior: MaximizedDockBehavior;
+  enableCustomHooks: boolean;
+}
+
+export interface InstalledApp {
+  id: string;
+  name: string;
+  launchPath: string;
+  args?: string;
+  iconBase64: string | null;
+  source: string;
+}
+
+export interface SystemCommandResult {
+  kind: string;
+  message: string;
+}
+
+export interface StartPomodoroEvent {
+  minutes: number;
+  autoStart: boolean;
+}
+
+export interface SwitcherOpenEvent {
+  windows: RunningApp[];
+  initialIndex: number;
+  reverse: boolean;
+}
+
+export interface SwitcherStepEvent {
+  reverse: boolean;
 }
 
 export interface DockVisibilityEvent {

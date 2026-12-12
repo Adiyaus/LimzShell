@@ -14,6 +14,7 @@ export type TopPillTab = "media" | "pomodoro" | "stash" | "battery";
 export const DEFAULT_TASKBAR_SETTINGS: TaskbarSettings = {
   hideTaskbar: true,
   maximizedBehavior: "autohide",
+  enableCustomHooks: true,
 };
 
 export const DEFAULT_MEDIA_STATE: MediaState = {

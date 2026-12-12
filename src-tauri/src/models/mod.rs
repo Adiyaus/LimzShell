@@ -195,11 +195,17 @@ pub enum MaximizedDockBehavior {
     Float,
 }
 
+fn default_enable_custom_hooks() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TaskbarSettings {
     pub hide_taskbar: bool,
     pub maximized_behavior: MaximizedDockBehavior,
+    #[serde(default = "default_enable_custom_hooks")]
+    pub enable_custom_hooks: bool,
 }
 
 impl Default for TaskbarSettings {
@@ -207,8 +213,49 @@ impl Default for TaskbarSettings {
         Self {
             hide_taskbar: true,
             maximized_behavior: MaximizedDockBehavior::AutoHide,
+            enable_custom_hooks: true,
         }
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstalledApp {
+    pub id: String,
+    pub name: String,
+    pub launch_path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub args: Option<String>,
+    pub icon_base64: Option<String>,
+    pub source: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SystemCommandResult {
+    pub kind: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StartPomodoroEvent {
+    pub minutes: u32,
+    pub auto_start: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SwitcherOpenEvent {
+    pub windows: Vec<RunningApp>,
+    pub initial_index: usize,
+    pub reverse: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SwitcherStepEvent {
+    pub reverse: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -354,14 +401,34 @@ mod tests {
         let tb = serde_json::to_value(TaskbarSettings::default()).unwrap();
         assert_eq!(tb["hideTaskbar"], true);
         assert_eq!(tb["maximizedBehavior"], "autohide");
+        assert_eq!(tb["enableCustomHooks"], true);
 
         let tb_workarea = serde_json::to_value(TaskbarSettings {
             hide_taskbar: false,
             maximized_behavior: MaximizedDockBehavior::WorkArea,
+            enable_custom_hooks: false,
         })
         .unwrap();
         assert_eq!(tb_workarea["hideTaskbar"], false);
         assert_eq!(tb_workarea["maximizedBehavior"], "workarea");
+        assert_eq!(tb_workarea["enableCustomHooks"], false);
+
+        // Legacy Phase 3 config JSON without `enableCustomHooks` must default it to `true`.
+        let legacy: TaskbarSettings =
+            serde_json::from_str(r#"{"hideTaskbar":true,"maximizedBehavior":"float"}"#).unwrap();
+        assert!(legacy.enable_custom_hooks);
+
+        let app_item = serde_json::to_value(InstalledApp {
+            id: "app-1".into(),
+            name: "Visual Studio Code".into(),
+            launch_path: "C:\\Code.exe".into(),
+            args: None,
+            icon_base64: None,
+            source: "startMenu".into(),
+        })
+        .unwrap();
+        assert_eq!(app_item["launchPath"], "C:\\Code.exe");
+        assert!(app_item.get("args").is_none());
 
         let vis = serde_json::to_value(DockVisibilityEvent {
             auto_hidden: true,

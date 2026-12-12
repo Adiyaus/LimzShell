@@ -9,12 +9,15 @@ use windows::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute, DWMNCRP_DISABLED, DWMWCP_DONOTROUND, DWMWA_BORDER_COLOR,
     DWMWA_COLOR_NONE, DWMWA_NCRENDERING_POLICY, DWMWA_WINDOW_CORNER_PREFERENCE,
 };
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
+use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, SetFocus, VK_LBUTTON};
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetCursorPos, GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWL_EXSTYLE,
-    GWL_STYLE, HWND_TOPMOST, STYLESTRUCT, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOWNOACTIVATE, WM_NCACTIVATE, WM_NCCALCSIZE,
+    AllowSetForegroundWindow, BringWindowToTop, GetCursorPos, GetForegroundWindow,
+    GetWindowLongPtrW, GetWindowThreadProcessId, SetForegroundWindow, SetWindowLongPtrW,
+    SetWindowPos, ShowWindow, ASFW_ANY, GWL_EXSTYLE, GWL_STYLE, HWND_TOPMOST, STYLESTRUCT,
+    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
+    SW_HIDE, SW_SHOW, SW_SHOWNOACTIVATE, WM_MENUCHAR, WM_NCACTIVATE, WM_NCCALCSIZE,
     WM_NCDESTROY, WM_NCPAINT, WM_STYLECHANGING, WS_BORDER, WS_CAPTION, WS_DLGFRAME,
     WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
     WS_EX_WINDOWEDGE, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_POPUP, WS_SYSMENU,
@@ -39,6 +42,11 @@ const MIN_DOCK_HEIGHT: f64 = 44.0;
 const MAX_DOCK_HEIGHT: f64 = 520.0;
 const BOTTOM_MARGIN_LOGICAL: f64 = 8.0;
 const BOTTOM_MARGIN_TASKBAR_HIDDEN_LOGICAL: f64 = 3.0;
+
+pub const SEARCH_OVERLAY_WIDTH: f64 = 640.0;
+pub const SEARCH_OVERLAY_HEIGHT: f64 = 440.0;
+pub const SWITCHER_OVERLAY_WIDTH: f64 = 920.0;
+pub const SWITCHER_OVERLAY_HEIGHT: f64 = 380.0;
 
 const FULLSCREEN_HIDE_DELAY_MS: u64 = 260;
 const HIT_TEST_ACTIVE_MS: u64 = 24;
@@ -186,6 +194,30 @@ pub fn compute_top_centered_bounds(
     }
 }
 
+pub fn compute_center_bounds(
+    monitor_x: i32,
+    monitor_y: i32,
+    monitor_width: u32,
+    monitor_height: u32,
+    scale_factor: f64,
+    logical_width: f64,
+    logical_height: f64,
+) -> TopPillPhysicalBounds {
+    let scale = normalize_scale(scale_factor);
+    let max_phys_w = ((monitor_width as i64) - (32.0 * scale).round() as i64).max(320) as u32;
+    let max_phys_h = ((monitor_height as i64) - (48.0 * scale).round() as i64).max(240) as u32;
+    let width = ((logical_width.max(1.0) * scale).round().max(1.0) as u32).min(max_phys_w);
+    let height = ((logical_height.max(1.0) * scale).round().max(1.0) as u32).min(max_phys_h);
+    let x = monitor_x + ((monitor_width as i64 - width as i64) / 2) as i32;
+    let y = monitor_y + ((monitor_height as i64 - height as i64) / 2) as i32;
+    TopPillPhysicalBounds {
+        x,
+        y,
+        width,
+        height,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn compute_bottom_centered_bounds(
     work_x: i32,
@@ -289,6 +321,8 @@ unsafe extern "system" fn frameless_subclass_proc(
         }
         WM_NCPAINT => LRESULT(0),
         WM_NCACTIVATE => LRESULT(1),
+        // Suppress Alt+<key> mnemonic system menu / beep in focused frameless overlays (e.g. switcher-overlay).
+        WM_MENUCHAR => LRESULT((1 << 16) as isize),
         WM_STYLECHANGING => {
             if wparam.0 as i32 == GWL_STYLE.0 && lparam.0 != 0 {
                 let style_struct = &mut *(lparam.0 as *mut STYLESTRUCT);
@@ -381,13 +415,28 @@ fn apply_frameless_win32_style(
     }
 }
 
+fn is_window_expected_visible(app: &AppHandle, window: &WebviewWindow, label: &str) -> bool {
+    if let Some(hidden) = with_overlay_core(app, label, |c| c.is_hidden()) {
+        return !hidden;
+    }
+    window.is_visible().unwrap_or(false)
+}
+
 /// Applies the 3-layer frameless Win32 defense immediately on the caller (main) thread during setup.
 pub fn enforce_window_frameless_sync(app: &AppHandle, label: &str) {
     let Some(window) = app.get_webview_window(label) else {
         return;
     };
-    let ensure_visible = !with_overlay_core(app, label, |c| c.is_hidden()).unwrap_or(false);
+    let ensure_visible = is_window_expected_visible(app, &window, label);
     apply_frameless_win32_style(&window, true, ensure_visible);
+}
+
+/// Applies 3-layer frameless defense on startup-hidden overlays without setting `WS_VISIBLE`.
+pub fn enforce_hidden_overlay_frameless_sync(app: &AppHandle, label: &str) {
+    let Some(window) = app.get_webview_window(label) else {
+        return;
+    };
+    apply_frameless_win32_style(&window, true, false);
 }
 
 /// Explicitly strips native Win32 frame/caption styles, disables DWM NC rendering, and installs subclassing.
@@ -398,10 +447,129 @@ pub fn enforce_window_frameless(app: &AppHandle, label: &str) {
     let app_handle = app.clone();
     let win_label = label.to_string();
     let _ = app.run_on_main_thread(move || {
-        let ensure_visible =
-            !with_overlay_core(&app_handle, &win_label, |c| c.is_hidden()).unwrap_or(false);
+        let ensure_visible = is_window_expected_visible(&app_handle, &window, &win_label);
         apply_frameless_win32_style(&window, true, ensure_visible);
     });
+}
+
+fn center_overlay_logical_size(label: &str) -> (f64, f64) {
+    match label {
+        "search-overlay" => (SEARCH_OVERLAY_WIDTH, SEARCH_OVERLAY_HEIGHT),
+        "switcher-overlay" => (SWITCHER_OVERLAY_WIDTH, SWITCHER_OVERLAY_HEIGHT),
+        _ => (SEARCH_OVERLAY_WIDTH, SEARCH_OVERLAY_HEIGHT),
+    }
+}
+
+fn resolve_center_overlay_bounds(
+    app: &AppHandle,
+    window: &WebviewWindow,
+    label: &str,
+) -> Result<TopPillPhysicalBounds, String> {
+    let monitor = resolve_primary_monitor(app, window, label)?;
+    let pos = monitor.position();
+    let size = monitor.size();
+    let scale = monitor.scale_factor();
+    let (logical_w, logical_h) = center_overlay_logical_size(label);
+    Ok(compute_center_bounds(
+        pos.x,
+        pos.y,
+        size.width,
+        size.height,
+        scale,
+        logical_w,
+        logical_h,
+    ))
+}
+
+/// Centers a modal overlay (`search-overlay` / `switcher-overlay`) on the primary monitor.
+pub fn position_center_overlay(app: &AppHandle, label: &str) -> Result<(), String> {
+    let window = app
+        .get_webview_window(label)
+        .ok_or_else(|| format!("{label} window is not registered"))?;
+    let bounds = resolve_center_overlay_bounds(app, &window, label)?;
+    let ensure_visible = window.is_visible().unwrap_or(false);
+    let win = window.clone();
+    app.run_on_main_thread(move || {
+        apply_frameless_win32_style(&win, false, ensure_visible);
+        if let Ok(raw_hwnd) = win.hwnd() {
+            unsafe {
+                let _ = SetWindowPos(
+                    HWND(raw_hwnd.0),
+                    HWND_TOPMOST,
+                    bounds.x,
+                    bounds.y,
+                    bounds.width as i32,
+                    bounds.height as i32,
+                    SWP_NOACTIVATE,
+                );
+            }
+        }
+    })
+    .map_err(|e| format!("failed to schedule {label} center positioning: {e}"))
+}
+
+/// Shows a centered overlay window (`search-overlay` / `switcher-overlay`) and acquires OS keyboard focus reliably.
+pub fn show_and_focus_overlay(app: &AppHandle, label: &str) -> Result<(), String> {
+    let window = app
+        .get_webview_window(label)
+        .ok_or_else(|| format!("{label} window is not registered"))?;
+    let bounds = resolve_center_overlay_bounds(app, &window, label)?;
+    let win = window.clone();
+
+    app.run_on_main_thread(move || {
+        apply_frameless_win32_style(&win, false, true);
+        if let Ok(raw_hwnd) = win.hwnd() {
+            let hwnd = HWND(raw_hwnd.0);
+            unsafe {
+                let _ = AllowSetForegroundWindow(ASFW_ANY);
+                let fg = GetForegroundWindow();
+                let fg_tid = if fg.0.is_null() {
+                    0
+                } else {
+                    GetWindowThreadProcessId(fg, None)
+                };
+                let cur_tid = GetCurrentThreadId();
+                let should_attach = fg_tid != 0 && fg_tid != cur_tid && fg != hwnd;
+                let attached = should_attach && AttachThreadInput(cur_tid, fg_tid, true).as_bool();
+
+                let _ = SetWindowPos(
+                    hwnd,
+                    HWND_TOPMOST,
+                    bounds.x,
+                    bounds.y,
+                    bounds.width as i32,
+                    bounds.height as i32,
+                    SWP_SHOWWINDOW | SWP_FRAMECHANGED,
+                );
+                let _ = ShowWindow(hwnd, SW_SHOW);
+                let _ = SetForegroundWindow(hwnd);
+                let _ = BringWindowToTop(hwnd);
+                let _ = SetFocus(hwnd);
+
+                if attached {
+                    let _ = AttachThreadInput(cur_tid, fg_tid, false);
+                }
+            }
+        }
+        let _ = win.set_focus();
+    })
+    .map_err(|e| format!("failed to show and focus {label}: {e}"))
+}
+
+/// Hides an overlay window (`search-overlay` / `switcher-overlay`) without altering its frameless state.
+pub fn hide_overlay_window(app: &AppHandle, label: &str) -> Result<(), String> {
+    let window = app
+        .get_webview_window(label)
+        .ok_or_else(|| format!("{label} window is not registered"))?;
+    let win = window.clone();
+    app.run_on_main_thread(move || {
+        if let Ok(raw_hwnd) = win.hwnd() {
+            unsafe {
+                let _ = ShowWindow(HWND(raw_hwnd.0), SW_HIDE);
+            }
+        }
+    })
+    .map_err(|e| format!("failed to hide {label}: {e}"))
 }
 
 fn resolve_primary_monitor(
@@ -1162,5 +1330,35 @@ mod tests {
     fn compute_dock_bottom_margin_adapts_to_taskbar_visibility() {
         assert_eq!(compute_dock_bottom_margin_logical(true), 3.0);
         assert_eq!(compute_dock_bottom_margin_logical(false), 8.0);
+    }
+
+    #[test]
+    fn compute_center_bounds_handles_dpi_negative_origin_and_clamping() {
+        assert_eq!(
+            compute_center_bounds(0, 0, 1920, 1080, 1.0, 640.0, 440.0),
+            TopPillPhysicalBounds {
+                x: 640,
+                y: 320,
+                width: 640,
+                height: 440,
+            }
+        );
+
+        assert_eq!(
+            compute_center_bounds(-2560, 0, 2560, 1440, 1.25, 920.0, 380.0),
+            TopPillPhysicalBounds {
+                x: -1855,
+                y: 482,
+                width: 1150,
+                height: 475,
+            }
+        );
+
+        // On a small scaled viewport (1280x720 physical @ 1.5x), bounds clamp within monitor margins.
+        let clamped = compute_center_bounds(0, 0, 1280, 720, 1.5, 920.0, 380.0);
+        assert!(clamped.width <= 1280 - 48);
+        assert!(clamped.height <= 720 - 72);
+        assert!(clamped.x >= 0);
+        assert!(clamped.y >= 0);
     }
 }

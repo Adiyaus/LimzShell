@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::mem::size_of;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
@@ -8,7 +8,9 @@ use tauri::{AppHandle, Emitter, Manager};
 use windows::Devices::Bluetooth::GenericAttributeProfile::{
     GattCharacteristicUuids, GattCommunicationStatus, GattServiceUuids,
 };
-use windows::Devices::Bluetooth::{BluetoothConnectionStatus, BluetoothLEDevice};
+use windows::Devices::Bluetooth::{
+    BluetoothConnectionStatus, BluetoothDevice, BluetoothLEDevice,
+};
 use windows::Devices::Enumeration::DeviceInformation;
 use windows::Storage::Streams::DataReader;
 use windows::Win32::Devices::DeviceAndDriverInstallation::{
@@ -18,7 +20,7 @@ use windows::Win32::Devices::DeviceAndDriverInstallation::{
 };
 use windows::Win32::Devices::Properties::{
     DEVPKEY_Device_DeviceDesc, DEVPKEY_Device_FriendlyName, DEVPROPKEY, DEVPROPTYPE,
-    DEVPROP_TYPE_BYTE, DEVPROP_TYPE_STRING,
+    DEVPROP_TRUE, DEVPROP_TYPE_BOOLEAN, DEVPROP_TYPE_BYTE, DEVPROP_TYPE_STRING,
 };
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
 use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
@@ -34,6 +36,81 @@ const DEVPKEY_BLUETOOTH_BATTERY: DEVPROPKEY = DEVPROPKEY {
     fmtid: GUID::from_u128(0x104ea319_6ee2_4701_bd47_8ddbf425bbe5),
     pid: 2,
 };
+
+/// Win32 PnP DEVPKEY_Aep_IsConnected: `{83DA6326-97A6-4088-9453-A1923F573B29}`, pid 15.
+const DEVPKEY_AEP_IS_CONNECTED: DEVPROPKEY = DEVPROPKEY {
+    fmtid: GUID::from_u128(0x83da6326_97a6_4088_9453_a1923f573b29),
+    pid: 15,
+};
+
+#[derive(Default)]
+struct BtWinrtConnectionMap {
+    by_addr: HashMap<String, bool>,
+    by_name: HashMap<String, bool>,
+}
+
+impl BtWinrtConnectionMap {
+    fn record(&mut self, addr: u64, name: &str, is_connected: bool) {
+        if addr != 0 {
+            let hex = format!("{addr:012X}");
+            self.by_addr
+                .entry(hex)
+                .and_modify(|prev| *prev = *prev || is_connected)
+                .or_insert(is_connected);
+        }
+        let clean = clean_bluetooth_device_name(name).to_ascii_lowercase();
+        if !clean.is_empty() && clean != "bluetooth device" {
+            self.by_name
+                .entry(clean)
+                .and_modify(|prev| *prev = *prev || is_connected)
+                .or_insert(is_connected);
+        }
+    }
+
+    fn lookup(&self, addr: Option<&str>, clean_name: &str) -> Option<bool> {
+        if let Some(a) = addr {
+            if let Some(&state) = self.by_addr.get(a) {
+                return Some(state);
+            }
+        }
+        self.by_name.get(&clean_name.to_ascii_lowercase()).copied()
+    }
+}
+
+pub fn extract_bt_address_from_instance_id(instance_id: &str) -> Option<String> {
+    let upper = instance_id.to_ascii_uppercase();
+    if !upper.contains("BTH") {
+        return None;
+    }
+
+    // Strip {...} GUID segments so Bluetooth SIG base UUID tails are never mistaken for MACs.
+    let mut cleaned = String::with_capacity(upper.len());
+    let mut depth = 0usize;
+    for ch in upper.chars() {
+        match ch {
+            '{' => depth += 1,
+            '}' => depth = depth.saturating_sub(1),
+            _ if depth == 0 => cleaned.push(ch),
+            _ => {}
+        }
+    }
+
+    cleaned
+        .split(['\\', '/', '_', '&', '#'])
+        .find(|tok| {
+            tok.len() == 12
+                && tok.chars().all(|c| c.is_ascii_hexdigit())
+                && *tok != "000000000000"
+        })
+        .map(str::to_string)
+}
+
+pub fn is_pnp_bt_device_connected(aep_connected: Option<bool>, winrt_state: Option<bool>) -> bool {
+    if aep_connected == Some(false) || winrt_state == Some(false) {
+        return false;
+    }
+    aep_connected == Some(true) || winrt_state == Some(true)
+}
 
 #[derive(Default)]
 pub struct BatterySharedState {
@@ -118,6 +195,9 @@ pub fn merge_battery_devices(
     let mut peripherals = Vec::new();
 
     for mut device in pnp.into_iter().chain(gatt.into_iter()) {
+        if !device.connected {
+            continue;
+        }
         device.name = clean_bluetooth_device_name(&device.name);
         let norm = device.name.to_ascii_lowercase();
         if seen_names.insert(norm) {
@@ -203,7 +283,89 @@ fn read_devnode_instance_id(dev_info: HDEVINFO, dev_data: &SP_DEVINFO_DATA) -> S
     String::from_utf16_lossy(&buf[..len])
 }
 
-fn query_pnp_bluetooth_batteries() -> Vec<BatteryDevice> {
+fn read_devnode_bool_property(
+    dev_info: HDEVINFO,
+    dev_data: &SP_DEVINFO_DATA,
+    key: &DEVPROPKEY,
+) -> Option<bool> {
+    let mut prop_type = DEVPROPTYPE::default();
+    let mut val_buf = [0u8; 4];
+    let mut required = 0u32;
+    let res = unsafe {
+        SetupDiGetDevicePropertyW(
+            dev_info,
+            dev_data,
+            key,
+            &mut prop_type,
+            Some(&mut val_buf),
+            Some(&mut required),
+            0,
+        )
+    };
+    if res.is_err() || prop_type != DEVPROP_TYPE_BOOLEAN || required < 1 {
+        return None;
+    }
+    Some(val_buf[0] == DEVPROP_TRUE.0)
+}
+
+fn query_winrt_bt_connection_map() -> BtWinrtConnectionMap {
+    let mut map = BtWinrtConnectionMap::default();
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+    }
+
+    if let Ok(selector) = BluetoothDevice::GetDeviceSelectorFromPairingState(true) {
+        if let Ok(list) = DeviceInformation::FindAllAsyncAqsFilter(&selector).and_then(|op| op.get()) {
+            let count = list.Size().unwrap_or(0);
+            for i in 0..count {
+                let Ok(info) = list.GetAt(i) else { continue };
+                let Ok(id) = info.Id() else { continue };
+                let fallback_name = info.Name().ok().map(|s| s.to_string()).unwrap_or_default();
+                if let Ok(dev) = BluetoothDevice::FromIdAsync(&id).and_then(|op| op.get()) {
+                    let connected =
+                        dev.ConnectionStatus().ok() == Some(BluetoothConnectionStatus::Connected);
+                    let addr = dev.BluetoothAddress().unwrap_or(0);
+                    let name = dev
+                        .Name()
+                        .ok()
+                        .map(|s| s.to_string())
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or(fallback_name);
+                    map.record(addr, &name, connected);
+                    let _ = dev.Close();
+                }
+            }
+        }
+    }
+
+    if let Ok(selector) = BluetoothLEDevice::GetDeviceSelectorFromPairingState(true) {
+        if let Ok(list) = DeviceInformation::FindAllAsyncAqsFilter(&selector).and_then(|op| op.get()) {
+            let count = list.Size().unwrap_or(0);
+            for i in 0..count {
+                let Ok(info) = list.GetAt(i) else { continue };
+                let Ok(id) = info.Id() else { continue };
+                let fallback_name = info.Name().ok().map(|s| s.to_string()).unwrap_or_default();
+                if let Ok(dev) = BluetoothLEDevice::FromIdAsync(&id).and_then(|op| op.get()) {
+                    let connected =
+                        dev.ConnectionStatus().ok() == Some(BluetoothConnectionStatus::Connected);
+                    let addr = dev.BluetoothAddress().unwrap_or(0);
+                    let name = dev
+                        .Name()
+                        .ok()
+                        .map(|s| s.to_string())
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or(fallback_name);
+                    map.record(addr, &name, connected);
+                    let _ = dev.Close();
+                }
+            }
+        }
+    }
+
+    map
+}
+
+fn query_pnp_bluetooth_batteries(bt_conn_map: &BtWinrtConnectionMap) -> Vec<BatteryDevice> {
     let mut devices = Vec::new();
     let Ok(dev_info) = (unsafe {
         SetupDiGetClassDevsW(None, None, None, DIGCF_ALLCLASSES | DIGCF_PRESENT)
@@ -255,6 +417,14 @@ fn query_pnp_bluetooth_batteries() -> Vec<BatteryDevice> {
             .or_else(|| read_devnode_string_property(dev_info, &dev_data, &DEVPKEY_Device_DeviceDesc))
             .unwrap_or_else(|| String::from("Bluetooth Device"));
         let name = clean_bluetooth_device_name(&raw_name);
+
+        let aep_connected = read_devnode_bool_property(dev_info, &dev_data, &DEVPKEY_AEP_IS_CONNECTED);
+        let bt_addr = extract_bt_address_from_instance_id(&instance_id);
+        let winrt_connected = bt_conn_map.lookup(bt_addr.as_deref(), &name);
+        if !is_pnp_bt_device_connected(aep_connected, winrt_connected) {
+            continue;
+        }
+
         let source = if instance_id.to_ascii_uppercase().contains("BTHLE") {
             BatterySourceKind::BluetoothLe
         } else {
@@ -327,6 +497,11 @@ fn query_ble_gatt_batteries() -> Vec<BatteryDevice> {
             continue;
         };
 
+        if ble_dev.ConnectionStatus().ok() != Some(BluetoothConnectionStatus::Connected) {
+            let _ = ble_dev.Close();
+            continue;
+        }
+
         let Ok(svc_op) = ble_dev.GetGattServicesForUuidAsync(battery_svc_uuid) else {
             let _ = ble_dev.Close();
             continue;
@@ -395,9 +570,33 @@ fn query_ble_gatt_batteries() -> Vec<BatteryDevice> {
 
 fn collect_all_batteries() -> Vec<BatteryDevice> {
     let laptop = query_laptop_battery();
-    let pnp = query_pnp_bluetooth_batteries();
+    let bt_conn_map = query_winrt_bt_connection_map();
+    let pnp = query_pnp_bluetooth_batteries(&bt_conn_map);
     let gatt = query_ble_gatt_batteries();
     merge_battery_devices(laptop, pnp, gatt)
+}
+
+/// Returns cached (or freshly collected) Bluetooth device battery percentages keyed by cleaned lowercase name.
+pub(crate) fn bt_battery_lookup_by_name(app: &AppHandle) -> HashMap<String, u8> {
+    let devices = if let Some(state) = app.try_state::<BatterySharedState>() {
+        if state.ready.load(Ordering::Acquire) {
+            state
+                .devices
+                .lock()
+                .map(|g| g.clone())
+                .unwrap_or_else(|_| collect_all_batteries())
+        } else {
+            collect_all_batteries()
+        }
+    } else {
+        collect_all_batteries()
+    };
+
+    devices
+        .into_iter()
+        .filter(|d| d.source != BatterySourceKind::Laptop && d.connected)
+        .map(|d| (clean_bluetooth_device_name(&d.name).to_ascii_lowercase(), d.percentage))
+        .collect()
 }
 
 /// Starts a lightweight 12-second battery monitor emitting `battery-updated` only on changes.
@@ -526,5 +725,43 @@ mod tests {
         assert_eq!(merged[1].name, "AirPods Pro");
         assert_eq!(merged[1].percentage, 90);
         assert_eq!(merged[2].name, "Keychron K3");
+    }
+
+    #[test]
+    fn extract_bt_address_from_instance_id_parses_bth_and_ble_formats() {
+        assert_eq!(
+            extract_bt_address_from_instance_id("BTHENUM\\DEV_A4B1C2D3E4F5\\7&1234&0&A4B1C2D3E4F5"),
+            Some(String::from("A4B1C2D3E4F5"))
+        );
+        assert_eq!(
+            extract_bt_address_from_instance_id(
+                "BTHENUM\\{0000111E-0000-1000-8000-00805F9B34FB}_LOCALMFG&000F\\7&1B2C&0&112233445566_C00000000"
+            ),
+            Some(String::from("112233445566"))
+        );
+        assert_eq!(
+            extract_bt_address_from_instance_id(
+                "BTHLEDEVICE\\{0000180F-0000-1000-8000-00805F9B34FB}_DEV_VID&02046D_PID&B023_AABBCCDDEEFF\\8&1234"
+            ),
+            Some(String::from("AABBCCDDEEFF"))
+        );
+        assert_eq!(
+            extract_bt_address_from_instance_id("USB\\VID_046D&PID_C52B\\5&123456"),
+            None
+        );
+    }
+
+    #[test]
+    fn is_pnp_bt_device_connected_rejects_paired_or_stale_devices() {
+        // Explicitly disconnected via DEVPKEY_Aep_IsConnected or WinRT must fail
+        assert!(!is_pnp_bt_device_connected(Some(false), Some(true)));
+        assert!(!is_pnp_bt_device_connected(Some(true), Some(false)));
+        assert!(!is_pnp_bt_device_connected(Some(false), None));
+        // Unknown on both sides fails closed so paired-but-disconnected nodes are excluded
+        assert!(!is_pnp_bt_device_connected(None, None));
+        // Positively connected via DEVPKEY_Aep_IsConnected or WinRT passes
+        assert!(is_pnp_bt_device_connected(Some(true), None));
+        assert!(is_pnp_bt_device_connected(None, Some(true)));
+        assert!(is_pnp_bt_device_connected(Some(true), Some(true)));
     }
 }

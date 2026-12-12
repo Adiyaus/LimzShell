@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { AnimatePresence, motion } from "framer-motion";
-import { Pin, PinOff, PlusSquare, XCircle } from "lucide-react";
+import { Pin, PinOff, PlusSquare, RefreshCw, XCircle } from "lucide-react";
 import { GLASS_SPRING_TRANSITION, GlassSurface } from "@/components/glass/GlassSurface";
 import { useShellStore } from "@/stores/useShellStore";
 import {
@@ -30,8 +30,11 @@ import {
   useOpenMeteoWeather,
 } from "./WeatherMiniPill";
 import {
+  hasStoredPinnedApps,
+  isDefaultOrEmptyPins,
   loadPinnedApps,
   loadWeatherConfig,
+  mergeSyncedWindowsPins,
   savePinnedApps,
   saveWeatherConfig,
   togglePinnedApp,
@@ -42,12 +45,12 @@ import {
 type ActivePopover = "system" | "weather" | "controls" | null;
 
 interface ContextMenuState {
-  item: DockDisplayItem;
+  item: DockDisplayItem | null;
   x: number;
 }
 
-const DOCK_CLOSED_HEIGHT = 68;
-const DOCK_OPEN_HEIGHT = 390;
+const DOCK_CLOSED_HEIGHT = 120;
+const DOCK_OPEN_HEIGHT = 440;
 const DOCK_PAD_X = 32;
 
 export function BottomDockApp() {
@@ -60,8 +63,11 @@ export function BottomDockApp() {
 
   const [activePopover, setActivePopover] = useState<ActivePopover>(null);
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
+  const [overlayHeightHeld, setOverlayHeightHeld] = useState(false);
   const [runningApps, setRunningApps] = useState<RunningApp[]>([]);
   const [pinnedApps, setPinnedApps] = useState<PinnedAppConfig[]>(() => loadPinnedApps());
+  const [importedIcons, setImportedIcons] = useState<Record<string, string>>({});
+  const [syncingPins, setSyncingPins] = useState(false);
   const [weatherConfig, setWeatherConfig] = useState<WeatherConfig>(() => loadWeatherConfig());
 
   const rootRef = useRef<HTMLDivElement | null>(null);
@@ -74,9 +80,23 @@ export function BottomDockApp() {
 
   const systemStats = useSystemStatsPolling(activePopover === "system");
   const weatherReading = useOpenMeteoWeather(weatherConfig);
-  const { controls, setControls } = useQuickControlsState(activePopover === "controls");
+  const { controls, setControls, refresh: refreshControls } = useQuickControlsState(
+    activePopover === "controls",
+  );
 
-  // Hydrate fullscreen, running apps, and battery state + subscribe to live events
+  const collectPinIcons = useCallback((pins: PinnedAppConfig[]) => {
+    const iconEntries: Record<string, string> = {};
+    for (const p of pins) {
+      if (p.iconBase64) {
+        iconEntries[p.launchPath] = p.iconBase64;
+      }
+    }
+    if (Object.keys(iconEntries).length > 0) {
+      setImportedIcons((prev) => ({ ...prev, ...iconEntries }));
+    }
+  }, []);
+
+  // Hydrate fullscreen, running apps, Windows taskbar pins, and battery state
   useEffect(() => {
     let active = true;
     const unlisteners: Array<() => void> = [];
@@ -99,6 +119,21 @@ export function BottomDockApp() {
       })
       .catch(() => {});
 
+    void invoke<PinnedAppConfig[]>("get_windows_taskbar_pins")
+      .then((winPins) => {
+        if (!active || winPins.length === 0) return;
+        collectPinIcons(winPins);
+        const shouldReplace = isDefaultOrEmptyPins(loadPinnedApps(), hasStoredPinnedApps());
+        if (shouldReplace) {
+          setPinnedApps((prev) => {
+            const next = mergeSyncedWindowsPins(prev, winPins, true);
+            savePinnedApps(next);
+            return next;
+          });
+        }
+      })
+      .catch(() => {});
+
     const register = <T,>(eventName: string, handler: (payload: T) => void) => {
       void listen<T>(eventName, (event) => {
         if (active) handler(event.payload);
@@ -118,6 +153,7 @@ export function BottomDockApp() {
       if (hidden) {
         setActivePopover(null);
         setContextMenu(null);
+        setOverlayHeightHeld(false);
       }
     });
 
@@ -127,7 +163,7 @@ export function BottomDockApp() {
         unlisten();
       }
     };
-  }, [setBatteryDevices, setFullscreenHidden]);
+  }, [collectPinIcons, setBatteryDevices, setFullscreenHidden]);
 
   // Dismiss popovers on Escape or window blur
   useEffect(() => {
@@ -154,13 +190,19 @@ export function BottomDockApp() {
     if (!rowEl) return;
 
     const rowRect = rowEl.getBoundingClientRect();
-    const hasOverlay = activePopover !== null || contextMenu !== null;
+    const hasOverlay = activePopover !== null || contextMenu !== null || overlayHeightHeld;
     const targetWidth = Math.max(Math.ceil(rowRect.width) + DOCK_PAD_X, hasOverlay ? 680 : 320);
     const targetHeight = hasOverlay ? DOCK_OPEN_HEIGHT : DOCK_CLOSED_HEIGHT;
 
     const interactiveRects: DockRect[] = [];
-    for (const ref of [leftRef, centerRef, rightRef, popoverRef, contextMenuRef]) {
-      const node = ref.current;
+    const activeNodes: Array<HTMLDivElement | null> = [
+      leftRef.current,
+      centerRef.current,
+      rightRef.current,
+      activePopover !== null ? popoverRef.current : null,
+      contextMenu !== null ? contextMenuRef.current : null,
+    ];
+    for (const node of activeNodes) {
       if (!node) continue;
       const r = node.getBoundingClientRect();
       if (r.width > 0 && r.height > 0) {
@@ -178,7 +220,13 @@ export function BottomDockApp() {
       height: targetHeight,
       interactiveRects,
     }).catch(() => {});
-  }, [activePopover, contextMenu, isFullscreenHidden]);
+  }, [activePopover, contextMenu, overlayHeightHeld, isFullscreenHidden]);
+
+  useLayoutEffect(() => {
+    if (activePopover !== null || contextMenu !== null) {
+      setOverlayHeightHeld(true);
+    }
+  }, [activePopover, contextMenu]);
 
   useLayoutEffect(() => {
     syncDockLayout();
@@ -189,7 +237,7 @@ export function BottomDockApp() {
     const observer = new ResizeObserver(() => {
       syncDockLayout();
     });
-    for (const ref of [rowRef, leftRef, centerRef, rightRef, popoverRef, contextMenuRef]) {
+    for (const ref of [rootRef, rowRef, leftRef, centerRef, rightRef, popoverRef, contextMenuRef]) {
       if (ref.current) observer.observe(ref.current);
     }
 
@@ -219,12 +267,34 @@ export function BottomDockApp() {
     saveWeatherConfig(next);
   };
 
-  const handleOpenContextMenu = (item: DockDisplayItem, clientX: number, _clientY: number) => {
+  const handleOpenContextMenu = (
+    item: DockDisplayItem | null,
+    clientX: number,
+    _clientY: number,
+  ) => {
     setActivePopover(null);
     const rowRect = rowRef.current?.getBoundingClientRect();
-    const relX = rowRect ? clientX - rowRect.left - 88 : clientX - 88;
-    const maxOffset = Math.max(0, (rowRect?.width ?? 360) - 176);
+    const relX = rowRect ? clientX - rowRect.left - 92 : clientX - 92;
+    const maxOffset = Math.max(0, (rowRect?.width ?? 360) - 184);
     setContextMenu({ item, x: Math.max(0, Math.min(maxOffset, relX)) });
+  };
+
+  const handleSyncWindowsPins = () => {
+    setSyncingPins(true);
+    void invoke<PinnedAppConfig[]>("get_windows_taskbar_pins")
+      .then((winPins) => {
+        collectPinIcons(winPins);
+        setPinnedApps((prev) => {
+          const next = mergeSyncedWindowsPins(prev, winPins, false);
+          savePinnedApps(next);
+          return next;
+        });
+      })
+      .catch(() => {})
+      .finally(() => {
+        setSyncingPins(false);
+        setContextMenu(null);
+      });
   };
 
   const handleTogglePin = (item: DockDisplayItem) => {
@@ -285,7 +355,13 @@ export function BottomDockApp() {
             className="relative flex flex-col items-center"
           >
             {/* Popover Layer above Left / Right Zones */}
-            <AnimatePresence>
+            <AnimatePresence
+              onExitComplete={() => {
+                if (activePopover === null && contextMenu === null) {
+                  setOverlayHeightHeld(false);
+                }
+              }}
+            >
               {activePopover && (
                 <motion.div
                   ref={popoverRef}
@@ -313,6 +389,7 @@ export function BottomDockApp() {
                     <QuickControlsPopover
                       controls={controls}
                       onUpdateControls={setControls}
+                      onRefreshControls={refreshControls}
                     />
                   )}
                 </motion.div>
@@ -320,7 +397,13 @@ export function BottomDockApp() {
             </AnimatePresence>
 
             {/* Right-Click Context Menu above Center Dock */}
-            <AnimatePresence>
+            <AnimatePresence
+              onExitComplete={() => {
+                if (activePopover === null && contextMenu === null) {
+                  setOverlayHeightHeld(false);
+                }
+              }}
+            >
               {contextMenu && (
                 <motion.div
                   ref={contextMenuRef}
@@ -328,51 +411,78 @@ export function BottomDockApp() {
                   animate={{ opacity: 1, y: 0, scale: 1 }}
                   exit={{ opacity: 0, y: 8, scale: 0.95 }}
                   transition={GLASS_SPRING_TRANSITION}
+                  style={{ left: contextMenu.x, willChange: "transform, opacity" }}
                   onClick={(e) => e.stopPropagation()}
-                  style={{ left: contextMenu.x }}
                   className="absolute bottom-15 z-40"
                 >
-                  <GlassSurface className="w-44 rounded-xl p-1.5 text-[11px]">
+                  <GlassSurface className="w-48 rounded-xl p-1.5 text-[11px]">
                     <div className="mb-1 truncate border-b border-white/10 px-2 py-1 text-[10px] font-semibold text-white/60">
-                      {contextMenu.item.name.split(" — ")[0]}
+                      {contextMenu.item
+                        ? contextMenu.item.name.split(" — ")[0]
+                        : "Center Dock"}
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => handleTogglePin(contextMenu.item)}
-                      className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-white/90 transition hover:bg-white/12"
-                    >
-                      {contextMenu.item.isPinned ? (
-                        <>
-                          <PinOff className="h-3.5 w-3.5 text-amber-300" />
-                          <span>Unpin from Dock</span>
-                        </>
-                      ) : (
-                        <>
-                          <Pin className="h-3.5 w-3.5 text-sky-300" />
-                          <span>Pin to Dock</span>
-                        </>
-                      )}
-                    </button>
 
-                    <button
-                      type="button"
-                      onClick={() => handleOpenNewInstance(contextMenu.item)}
-                      className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-white/90 transition hover:bg-white/12"
-                    >
-                      <PlusSquare className="h-3.5 w-3.5 text-emerald-300" />
-                      <span>Open New Instance</span>
-                    </button>
+                    {contextMenu.item && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            contextMenu.item && handleTogglePin(contextMenu.item)
+                          }
+                          className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-left text-white/90 transition-colors hover:bg-[#1a1a20]"
+                        >
+                          {contextMenu.item.isPinned ? (
+                            <>
+                              <PinOff className="h-3.5 w-3.5 text-amber-300" />
+                              <span>Unpin from Dock</span>
+                            </>
+                          ) : (
+                            <>
+                              <Pin className="h-3.5 w-3.5 text-sky-300" />
+                              <span>Pin to Dock</span>
+                            </>
+                          )}
+                        </button>
 
-                    {contextMenu.item.isRunning && (
-                      <button
-                        type="button"
-                        onClick={() => handleCloseWindow(contextMenu.item)}
-                        className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-rose-200 transition hover:bg-rose-500/20"
-                      >
-                        <XCircle className="h-3.5 w-3.5 text-rose-300" />
-                        <span>Close Window</span>
-                      </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            contextMenu.item && handleOpenNewInstance(contextMenu.item)
+                          }
+                          className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-left text-white/90 transition-colors hover:bg-[#1a1a20]"
+                        >
+                          <PlusSquare className="h-3.5 w-3.5 text-emerald-300" />
+                          <span>Open New Instance</span>
+                        </button>
+
+                        {contextMenu.item.isRunning && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              contextMenu.item && handleCloseWindow(contextMenu.item)
+                            }
+                            className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-left text-rose-200 transition-colors hover:bg-rose-500/20"
+                          >
+                            <XCircle className="h-3.5 w-3.5 text-rose-300" />
+                            <span>Close Window</span>
+                          </button>
+                        )}
+
+                        <div className="my-1 h-px bg-white/10" />
+                      </>
                     )}
+
+                    <button
+                      type="button"
+                      disabled={syncingPins}
+                      onClick={handleSyncWindowsPins}
+                      className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-left text-white/90 transition-colors hover:bg-[#1a1a20] disabled:opacity-50"
+                    >
+                      <RefreshCw
+                        className={`h-3.5 w-3.5 text-sky-300 ${syncingPins ? "animate-spin" : ""}`}
+                      />
+                      <span>Sync Windows Pins</span>
+                    </button>
                   </GlassSurface>
                 </motion.div>
               )}
@@ -404,6 +514,7 @@ export function BottomDockApp() {
                 <CenterDock
                   pinnedApps={pinnedApps}
                   runningApps={runningApps}
+                  importedIcons={importedIcons}
                   onContextMenuOpen={handleOpenContextMenu}
                 />
               </div>

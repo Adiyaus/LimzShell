@@ -44,7 +44,7 @@ export function MediaView({
   return (
     <div className="flex flex-col gap-2.5">
       <div className="flex items-center gap-3">
-        <div className="relative h-13 w-13 shrink-0 overflow-hidden rounded-xl border border-white/12 bg-white/6 shadow-inner">
+        <div className="relative h-13 w-13 shrink-0 overflow-hidden rounded-xl border border-white/12 bg-[#111114] shadow-inner">
           {media.hasSession && media.thumbnailBase64 ? (
             <img
               src={media.thumbnailBase64}
@@ -70,7 +70,7 @@ export function MediaView({
                 : "No Active Media"}
             </p>
             {media.hasSession && media.sourceApp && (
-              <span className="shrink-0 rounded-full border border-white/12 bg-white/8 px-1.5 py-0.5 text-[9px] font-medium text-white/65">
+              <span className="shrink-0 rounded-full border border-white/12 bg-[#18181b] px-1.5 py-0.5 text-[9px] font-medium text-white/65">
                 {media.sourceApp}
               </span>
             )}
@@ -83,10 +83,13 @@ export function MediaView({
 
           {hasTimeline && (
             <div className="mt-2">
-              <div className="h-1 w-full overflow-hidden rounded-full bg-white/12">
+              <div className="h-1 w-full overflow-hidden rounded-full bg-[#18181b]">
                 <div
-                  className="h-full rounded-full bg-emerald-400/90 transition-[width] duration-300"
-                  style={{ width: `${Math.min(100, Math.max(0, progressPct))}%` }}
+                  className="h-full w-full origin-left rounded-full bg-emerald-400/90 transition-transform duration-300 ease-out"
+                  style={{
+                    transform: `scaleX(${Math.min(1, Math.max(0, progressPct / 100))})`,
+                    willChange: "transform",
+                  }}
                 />
               </div>
               <div className="mt-1 flex justify-between text-[10px] text-white/50 tabular-nums">
@@ -104,7 +107,7 @@ export function MediaView({
           onClick={onPrevious}
           disabled={!media.hasSession}
           aria-label="Previous track"
-          className="flex h-8 w-8 items-center justify-center rounded-full border border-white/10 bg-white/5 text-white/80 transition hover:bg-white/15 hover:text-white active:scale-95 disabled:cursor-not-allowed disabled:opacity-35"
+          className="oled-interactive flex h-8 w-8 cursor-pointer items-center justify-center rounded-full text-white/80 transition-transform hover:text-white active:scale-95 disabled:cursor-not-allowed disabled:opacity-35"
         >
           <SkipBack className="h-3.5 w-3.5" />
         </button>
@@ -114,7 +117,7 @@ export function MediaView({
           onClick={onPlayPause}
           disabled={!media.hasSession}
           aria-label={media.isPlaying ? "Pause" : "Play"}
-          className="flex h-9 w-11 items-center justify-center rounded-full bg-white text-slate-950 shadow-sm transition hover:bg-white/90 active:scale-95 disabled:cursor-not-allowed disabled:opacity-35"
+          className="flex h-9 w-11 cursor-pointer items-center justify-center rounded-full bg-white text-black shadow-sm transition hover:bg-white/90 active:scale-95 disabled:cursor-not-allowed disabled:opacity-35"
         >
           {media.isPlaying ? (
             <Pause className="h-4 w-4 fill-current" />
@@ -128,7 +131,7 @@ export function MediaView({
           onClick={onNext}
           disabled={!media.hasSession}
           aria-label="Next track"
-          className="flex h-8 w-8 items-center justify-center rounded-full border border-white/10 bg-white/5 text-white/80 transition hover:bg-white/15 hover:text-white active:scale-95 disabled:cursor-not-allowed disabled:opacity-35"
+          className="oled-interactive flex h-8 w-8 cursor-pointer items-center justify-center rounded-full text-white/80 transition-transform hover:text-white active:scale-95 disabled:cursor-not-allowed disabled:opacity-35"
         >
           <SkipForward className="h-3.5 w-3.5" />
         </button>

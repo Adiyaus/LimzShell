@@ -142,6 +142,51 @@ export function togglePinnedApp(
   return [...pinned, candidate];
 }
 
+export function isDefaultOrEmptyPins(
+  pinned: PinnedAppConfig[],
+  hasStoredKey: boolean,
+): boolean {
+  if (!hasStoredKey || pinned.length === 0) {
+    return true;
+  }
+  if (pinned.length !== DEFAULT_PINNED_APPS.length) {
+    return false;
+  }
+  return pinned.every(
+    (item, idx) =>
+      item.appKey.toLowerCase() === DEFAULT_PINNED_APPS[idx].appKey.toLowerCase() &&
+      item.launchPath.toLowerCase() === DEFAULT_PINNED_APPS[idx].launchPath.toLowerCase(),
+  );
+}
+
+export function mergeSyncedWindowsPins(
+  existing: PinnedAppConfig[],
+  windowsPins: PinnedAppConfig[],
+  replaceDefaults: boolean,
+): PinnedAppConfig[] {
+  if (windowsPins.length === 0) {
+    return existing;
+  }
+  if (replaceDefaults) {
+    return windowsPins;
+  }
+
+  const seenKeys = new Set(existing.map((p) => p.appKey.toLowerCase()));
+  const seenPaths = new Set(existing.map((p) => p.launchPath.toLowerCase()));
+  const merged = [...existing];
+
+  for (const pin of windowsPins) {
+    const k = pin.appKey.toLowerCase();
+    const lp = pin.launchPath.toLowerCase();
+    if (!seenKeys.has(k) && !seenPaths.has(lp)) {
+      seenKeys.add(k);
+      seenPaths.add(lp);
+      merged.push(pin);
+    }
+  }
+  return merged;
+}
+
 export function mapWeatherCode(
   code: number,
   isDay: boolean,
@@ -184,6 +229,14 @@ export function formatUptime(secs: number): string {
   return `${mins}m`;
 }
 
+export function hasStoredPinnedApps(): boolean {
+  try {
+    return window.localStorage.getItem(PINNED_APPS_STORAGE_KEY) !== null;
+  } catch {
+    return false;
+  }
+}
+
 export function loadPinnedApps(): PinnedAppConfig[] {
   try {
     const raw = window.localStorage.getItem(PINNED_APPS_STORAGE_KEY);
@@ -201,7 +254,14 @@ export function loadPinnedApps(): PinnedAppConfig[] {
 
 export function savePinnedApps(items: PinnedAppConfig[]): void {
   try {
-    window.localStorage.setItem(PINNED_APPS_STORAGE_KEY, JSON.stringify(items));
+    const compact = items.map(({ id, appKey, name, launchPath, args }) => ({
+      id,
+      appKey,
+      name,
+      launchPath,
+      ...(args ? { args } : {}),
+    }));
+    window.localStorage.setItem(PINNED_APPS_STORAGE_KEY, JSON.stringify(compact));
   } catch {
     // Ignore storage quota errors
   }

@@ -3,8 +3,16 @@ import { motion, type HTMLMotionProps, type Transition } from "framer-motion";
 
 export const GLASS_SPRING_TRANSITION: Transition = {
   type: "spring",
-  stiffness: 380,
-  damping: 30,
+  stiffness: 420,
+  damping: 32,
+  mass: 0.8,
+};
+
+export const DOCK_ICON_SPRING_TRANSITION: Transition = {
+  type: "spring",
+  stiffness: 460,
+  damping: 28,
+  mass: 0.65,
 };
 
 interface GlassSurfaceProps extends HTMLMotionProps<"div"> {
@@ -16,6 +24,7 @@ export function GlassSurface({
   children,
   className = "",
   transition = GLASS_SPRING_TRANSITION,
+  style,
   ...rest
 }: GlassSurfaceProps) {
   const radiusClass = /(?:^|\s)rounded(?:-\S+)?(?=\s|$)/.test(className)
@@ -25,6 +34,7 @@ export function GlassSurface({
   return (
     <motion.div
       transition={transition}
+      style={{ willChange: "transform, opacity", ...style }}
       className={`glass-surface glass-border text-white/95 ${radiusClass} ${className}`.trim()}
       {...rest}
     >

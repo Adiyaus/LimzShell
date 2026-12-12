@@ -99,17 +99,20 @@ export function PomodoroView({
             type="button"
             onClick={onReset}
             aria-label="Reset timer"
-            className="flex h-8 w-8 items-center justify-center rounded-full border border-white/12 bg-white/6 text-white/75 transition hover:bg-white/15 hover:text-white active:scale-95"
+            className="oled-interactive flex h-8 w-8 cursor-pointer items-center justify-center rounded-full text-white/75 transition-transform hover:text-white active:scale-95"
           >
             <RotateCcw className="h-3.5 w-3.5" />
           </button>
         </div>
       </div>
 
-      <div className="h-1 w-full overflow-hidden rounded-full bg-white/12">
+      <div className="h-1 w-full overflow-hidden rounded-full bg-[#18181b]">
         <div
-          className={`h-full rounded-full transition-[width] duration-300 ${accent.bar}`}
-          style={{ width: `${Math.min(100, Math.max(0, progressPct))}%` }}
+          className={`h-full w-full origin-left rounded-full transition-transform duration-300 ease-out ${accent.bar}`}
+          style={{
+            transform: `scaleX(${Math.min(1, Math.max(0, progressPct / 100))})`,
+            willChange: "transform",
+          }}
         />
       </div>
 
@@ -124,10 +127,10 @@ export function PomodoroView({
                 key={preset.phase}
                 type="button"
                 onClick={() => onSelectPreset(preset.phase, preset.minutes)}
-                className={`rounded-lg border px-2 py-1 text-[10px] font-medium transition ${
+                className={`cursor-pointer rounded-lg border px-2 py-1 text-[10px] font-medium transition-colors ${
                   isSelected
-                    ? "border-white/30 bg-white/18 text-white"
-                    : "border-white/10 bg-white/5 text-white/65 hover:bg-white/12 hover:text-white"
+                    ? "border-white/25 bg-[#1f1f26] text-white"
+                    : "border-white/10 bg-[#111114] text-white/65 hover:bg-[#1a1a20] hover:text-white"
                 }`}
               >
                 {preset.shortLabel} {preset.phase === "focus" ? "Focus" : preset.phase === "shortBreak" ? "Break" : "Long"}
@@ -148,11 +151,11 @@ export function PomodoroView({
             onFocus={() => onCustomInputFocusChange(true)}
             onBlur={() => onCustomInputFocusChange(false)}
             aria-label="Custom minutes"
-            className="h-6 w-12 rounded-lg border border-white/14 bg-white/6 px-1.5 text-center text-[11px] text-white placeholder:text-white/35 focus:border-white/35 focus:outline-none tabular-nums"
+            className="h-6 w-12 rounded-lg border border-white/12 bg-[#111114] px-1.5 text-center text-[11px] text-white placeholder:text-white/35 focus:border-white/30 focus:outline-none tabular-nums"
           />
           <button
             type="submit"
-            className="h-6 rounded-lg border border-white/12 bg-white/10 px-2 text-[10px] font-medium text-white/85 transition hover:bg-white/20"
+            className="oled-interactive h-6 cursor-pointer rounded-lg px-2 text-[10px] font-medium text-white/85"
           >
             Set
           </button>

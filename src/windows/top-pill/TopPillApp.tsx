@@ -44,7 +44,7 @@ const EXPANDED_MIN_HEIGHT = 196;
 const DROP_ZONE_WIDTH = 296;
 const DROP_ZONE_HEIGHT = 86;
 const HOVER_CLOSE_DEBOUNCE_MS = 220;
-const COLLAPSE_RESIZE_SETTLE_MS = 230;
+const COLLAPSE_RESIZE_SETTLE_MS = 260;
 const TOAST_DURATION_MS = 3500;
 
 function formatClock(date: Date): string {
@@ -70,8 +70,9 @@ function AudioVisualizer() {
       {[0, 0.16, 0.32].map((delay, idx) => (
         <motion.span
           key={idx}
-          className="w-0.5 rounded-full bg-emerald-400"
-          animate={{ height: ["30%", "100%", "45%", "85%", "30%"] }}
+          className="h-3 w-0.5 origin-bottom rounded-full bg-emerald-400"
+          style={{ willChange: "transform" }}
+          animate={{ scaleY: [0.3, 1, 0.45, 0.85, 0.3] }}
           transition={{
             duration: 1.1,
             repeat: Number.POSITIVE_INFINITY,
@@ -367,20 +368,17 @@ export function TopPillApp() {
     if (isDragHovering) {
       syncWindowBounds(DROP_ZONE_WIDTH, DROP_ZONE_HEIGHT);
     } else if (isPillExpanded) {
-      const rect = el.getBoundingClientRect();
       syncWindowBounds(
-        Math.max(EXPANDED_PILL_WIDTH, rect.width),
-        Math.max(EXPANDED_MIN_HEIGHT, rect.height),
+        Math.max(EXPANDED_PILL_WIDTH, el.offsetWidth),
+        Math.max(EXPANDED_MIN_HEIGHT, el.offsetHeight),
       );
     }
 
     const observer = new ResizeObserver((entries) => {
       const entry = entries[0];
       if (!entry) return;
-      const { width, height } = entry.contentRect;
-      const box = el.getBoundingClientRect();
-      const targetW = Math.max(box.width, width);
-      const targetH = Math.max(box.height, height);
+      const targetW = Math.max(el.offsetWidth, entry.contentRect.width);
+      const targetH = Math.max(el.offsetHeight, entry.contentRect.height);
 
       if (isDragHovering) {
         syncWindowBounds(
@@ -404,8 +402,7 @@ export function TopPillApp() {
         shrinkTimerRef.current = null;
         const currentEl = pillRef.current;
         if (!currentEl) return;
-        const box = currentEl.getBoundingClientRect();
-        syncWindowBounds(box.width, box.height);
+        syncWindowBounds(currentEl.offsetWidth, currentEl.offsetHeight);
       }, COLLAPSE_RESIZE_SETTLE_MS);
     }
 
@@ -600,7 +597,7 @@ export function TopPillApp() {
             }}
             className={`px-3.5 py-1.5 ${
               isDragHovering
-                ? "rounded-2xl border-emerald-400/60 bg-emerald-950/70 shadow-[0_0_24px_rgba(52,211,153,0.28)]"
+                ? "rounded-2xl border-emerald-400/60 bg-[#06130e] shadow-[0_0_24px_rgba(52,211,153,0.22)]"
                 : isPillExpanded || activeToast
                   ? "rounded-2xl"
                   : "rounded-full"
@@ -610,7 +607,9 @@ export function TopPillApp() {
               <motion.div
                 initial={{ opacity: 0.6, scale: 0.96 }}
                 animate={{ opacity: 1, scale: 1 }}
-                className="flex items-center justify-center gap-2.5 rounded-xl border border-dashed border-emerald-300/60 bg-emerald-400/10 px-4 py-3 text-emerald-100"
+                transition={GLASS_SPRING_TRANSITION}
+                style={{ willChange: "transform, opacity" }}
+                className="flex items-center justify-center gap-2.5 rounded-xl border border-dashed border-emerald-300/50 bg-[#0b1f16] px-4 py-3 text-emerald-100"
               >
                 <UploadCloud className="h-5 w-5 animate-bounce text-emerald-300" />
                 <div className="text-left">
@@ -632,7 +631,7 @@ export function TopPillApp() {
                   {/* Left: Mini Album Art + Visualizer when playing */}
                   {showIdleMedia ? (
                     <div className="flex items-center gap-1.5 pr-1">
-                      <div className="h-5 w-5 shrink-0 overflow-hidden rounded-full border border-white/15 bg-white/10">
+                      <div className="h-5 w-5 shrink-0 overflow-hidden rounded-full border border-white/15 bg-[#18181b]">
                         {media.thumbnailBase64 ? (
                           <img
                             src={media.thumbnailBase64}
@@ -687,13 +686,13 @@ export function TopPillApp() {
                         </>
                       )}
                       {stashItems.length > 0 && !isPillExpanded && (
-                        <span className="flex items-center gap-0.5 rounded-full bg-sky-400/18 px-1.5 py-0.5 text-[10px] font-medium text-sky-200 tabular-nums">
+                        <span className="flex items-center gap-0.5 rounded-full border border-sky-400/25 bg-[#0e1a26] px-1.5 py-0.5 text-[10px] font-medium text-sky-200 tabular-nums">
                           <FolderArchive className="h-2.5 w-2.5" />
                           {stashItems.length}
                         </span>
                       )}
                       {isLowBattery && laptopBat && !isPillExpanded && (
-                        <span className="flex items-center gap-0.5 rounded-full bg-rose-500/22 px-1.5 py-0.5 text-[10px] font-medium text-rose-200 tabular-nums">
+                        <span className="flex items-center gap-0.5 rounded-full border border-rose-400/25 bg-[#221015] px-1.5 py-0.5 text-[10px] font-medium text-rose-200 tabular-nums">
                           {laptopBat.percentage}%
                         </span>
                       )}
@@ -705,19 +704,19 @@ export function TopPillApp() {
                 <AnimatePresence initial={false}>
                   {activeToast && !isPillExpanded && (
                     <motion.div
-                      initial={{ opacity: 0, height: 0 }}
-                      animate={{ opacity: 1, height: "auto" }}
-                      exit={{ opacity: 0, height: 0 }}
+                      initial={{ opacity: 0, y: -6, scale: 0.98 }}
+                      animate={{ opacity: 1, y: 0, scale: 1 }}
+                      exit={{ opacity: 0, y: -6, scale: 0.98 }}
                       transition={GLASS_SPRING_TRANSITION}
-                      className="overflow-hidden"
+                      style={{ transformOrigin: "top center", willChange: "transform, opacity" }}
                     >
                       <div className="mt-1.5 flex items-center justify-between gap-2 border-t border-white/10 pt-1.5">
                         <div className="flex min-w-0 items-center gap-2">
                           <span
                             className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full ${
                               activeToast.kind === "low-battery"
-                                ? "bg-rose-500/20 text-rose-300"
-                                : "bg-sky-500/20 text-sky-300"
+                                ? "bg-[#221015] text-rose-300"
+                                : "bg-[#0e1a26] text-sky-300"
                             }`}
                           >
                             {activeToast.kind === "low-battery" ? (
@@ -753,22 +752,22 @@ export function TopPillApp() {
                 <AnimatePresence initial={false}>
                   {isPillExpanded && (
                     <motion.div
-                      initial={{ opacity: 0, height: 0 }}
-                      animate={{ opacity: 1, height: "auto" }}
-                      exit={{ opacity: 0, height: 0 }}
+                      initial={{ opacity: 0, y: -6, scale: 0.98 }}
+                      animate={{ opacity: 1, y: 0, scale: 1 }}
+                      exit={{ opacity: 0, y: -6, scale: 0.98 }}
                       transition={GLASS_SPRING_TRANSITION}
+                      style={{ transformOrigin: "top center", willChange: "transform, opacity" }}
                       onClick={(e) => e.stopPropagation()}
-                      className="overflow-hidden"
                     >
-                      <div className="mt-2 border-t border-white/12 pt-2.5">
-                        <div className="mb-2.5 grid grid-cols-4 gap-1 rounded-xl border border-white/10 bg-white/5 p-0.5">
+                      <div className="mt-2 border-t border-white/10 pt-2.5">
+                        <div className="mb-2.5 grid grid-cols-4 gap-1 rounded-xl border border-white/10 bg-[#111114] p-0.5">
                           <button
                             type="button"
                             onClick={() => setActivePillTab("media")}
-                            className={`flex items-center justify-center gap-1 rounded-lg py-1 text-[11px] font-medium transition ${
+                            className={`flex cursor-pointer items-center justify-center gap-1 rounded-lg py-1 text-[11px] font-medium transition-colors ${
                               activePillTab === "media"
-                                ? "bg-white/16 text-white shadow-xs"
-                                : "text-white/60 hover:text-white/85"
+                                ? "border border-white/12 bg-[#1e1e25] text-white"
+                                : "text-white/55 hover:text-white/85"
                             }`}
                           >
                             <Music2 className="h-3 w-3" />
@@ -778,10 +777,10 @@ export function TopPillApp() {
                           <button
                             type="button"
                             onClick={() => setActivePillTab("pomodoro")}
-                            className={`flex items-center justify-center gap-1 rounded-lg py-1 text-[11px] font-medium transition ${
+                            className={`flex cursor-pointer items-center justify-center gap-1 rounded-lg py-1 text-[11px] font-medium transition-colors ${
                               activePillTab === "pomodoro"
-                                ? "bg-white/16 text-white shadow-xs"
-                                : "text-white/60 hover:text-white/85"
+                                ? "border border-white/12 bg-[#1e1e25] text-white"
+                                : "text-white/55 hover:text-white/85"
                             }`}
                           >
                             <Timer className="h-3 w-3" />
@@ -791,16 +790,16 @@ export function TopPillApp() {
                           <button
                             type="button"
                             onClick={() => setActivePillTab("stash")}
-                            className={`flex items-center justify-center gap-1 rounded-lg py-1 text-[11px] font-medium transition ${
+                            className={`flex cursor-pointer items-center justify-center gap-1 rounded-lg py-1 text-[11px] font-medium transition-colors ${
                               activePillTab === "stash"
-                                ? "bg-white/16 text-white shadow-xs"
-                                : "text-white/60 hover:text-white/85"
+                                ? "border border-white/12 bg-[#1e1e25] text-white"
+                                : "text-white/55 hover:text-white/85"
                             }`}
                           >
                             <FolderArchive className="h-3 w-3" />
                             <span>Stash</span>
                             {stashItems.length > 0 && (
-                              <span className="rounded-full bg-sky-400/25 px-1 text-[9px] text-sky-200 tabular-nums">
+                              <span className="rounded-full bg-[#102030] px-1 text-[9px] text-sky-200 tabular-nums">
                                 {stashItems.length}
                               </span>
                             )}
@@ -809,10 +808,10 @@ export function TopPillApp() {
                           <button
                             type="button"
                             onClick={() => setActivePillTab("battery")}
-                            className={`flex items-center justify-center gap-1 rounded-lg py-1 text-[11px] font-medium transition ${
+                            className={`flex cursor-pointer items-center justify-center gap-1 rounded-lg py-1 text-[11px] font-medium transition-colors ${
                               activePillTab === "battery"
-                                ? "bg-white/16 text-white shadow-xs"
-                                : "text-white/60 hover:text-white/85"
+                                ? "border border-white/12 bg-[#1e1e25] text-white"
+                                : "text-white/55 hover:text-white/85"
                             }`}
                           >
                             <Battery className="h-3 w-3" />

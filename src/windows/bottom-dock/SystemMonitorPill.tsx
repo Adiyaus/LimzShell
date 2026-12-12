@@ -32,10 +32,10 @@ export function SystemMonitorPill({ stats, isOpen, onToggle }: SystemMonitorPill
       className="cursor-pointer outline-none"
     >
       <GlassSurface
-        className={`flex h-11 items-center gap-2.5 px-3 text-[11px] transition ${
+        className={`flex h-11 items-center gap-2.5 px-3 text-[11px] transition-colors ${
           isOpen
-            ? "border-sky-400/45 bg-white/12 text-white"
-            : "text-white/85 hover:border-white/25 hover:bg-white/[0.08]"
+            ? "border-sky-400/45 bg-[#141418] text-white"
+            : "text-white/85 hover:border-white/22 hover:bg-[#111114]"
         }`}
       >
         <div className="flex items-center gap-1 tabular-nums">
@@ -76,10 +76,13 @@ export function SystemMonitorPopover({ stats }: { stats: SystemStats }) {
               {stats.cpuUsagePercent.toFixed(1)}%
             </span>
           </div>
-          <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/12">
+          <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#18181b]">
             <div
-              className="h-full rounded-full bg-sky-400 transition-[width] duration-300"
-              style={{ width: `${Math.min(100, Math.max(0, stats.cpuUsagePercent))}%` }}
+              className="h-full w-full origin-left rounded-full bg-sky-400 transition-transform duration-300 ease-out"
+              style={{
+                transform: `scaleX(${Math.min(1, Math.max(0, stats.cpuUsagePercent / 100))})`,
+                willChange: "transform",
+              }}
             />
           </div>
         </div>
@@ -91,10 +94,13 @@ export function SystemMonitorPopover({ stats }: { stats: SystemStats }) {
               {usedGb} / {totalGb} GB ({Math.round(stats.memoryUsagePercent)}%)
             </span>
           </div>
-          <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/12">
+          <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#18181b]">
             <div
-              className="h-full rounded-full bg-emerald-400 transition-[width] duration-300"
-              style={{ width: `${Math.min(100, Math.max(0, stats.memoryUsagePercent))}%` }}
+              className="h-full w-full origin-left rounded-full bg-emerald-400 transition-transform duration-300 ease-out"
+              style={{
+                transform: `scaleX(${Math.min(1, Math.max(0, stats.memoryUsagePercent / 100))})`,
+                willChange: "transform",
+              }}
             />
           </div>
         </div>
@@ -111,7 +117,7 @@ export function SystemMonitorPopover({ stats }: { stats: SystemStats }) {
             {stats.topProcesses.map((proc) => (
               <div
                 key={proc.pid}
-                className="flex items-center justify-between gap-2 rounded-lg bg-white/[0.04] px-2 py-1 text-[11px]"
+                className="flex items-center justify-between gap-2 rounded-lg border border-white/[0.06] bg-[#111114] px-2 py-1 text-[11px]"
               >
                 <span className="min-w-0 flex-1 truncate text-white/85">
                   {proc.name}

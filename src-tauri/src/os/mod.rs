@@ -10,24 +10,36 @@ pub mod window_pos;
 
 /// Initializes native Windows OS integration subsystems for Phase 1 & Phase 2.
 pub fn init_os_subsystems(app: &AppHandle) {
+    window_pos::enforce_window_frameless(app, "top-pill");
+    window_pos::enforce_window_frameless(app, "bottom-dock");
     let _ = window_pos::position_top_pill(app);
     let _ = window_pos::position_bottom_dock(app);
 
     if let Some(top_pill) = app.get_webview_window("top-pill") {
         let app_handle = app.clone();
-        top_pill.on_window_event(move |event| {
-            if matches!(event, WindowEvent::ScaleFactorChanged { .. }) {
+        top_pill.on_window_event(move |event| match event {
+            WindowEvent::ScaleFactorChanged { .. } => {
+                window_pos::enforce_window_frameless(&app_handle, "top-pill");
                 let _ = window_pos::position_top_pill(&app_handle);
             }
+            WindowEvent::Focused(true) => {
+                window_pos::enforce_window_frameless(&app_handle, "top-pill");
+            }
+            _ => {}
         });
     }
 
     if let Some(bottom_dock) = app.get_webview_window("bottom-dock") {
         let app_handle = app.clone();
-        bottom_dock.on_window_event(move |event| {
-            if matches!(event, WindowEvent::ScaleFactorChanged { .. }) {
+        bottom_dock.on_window_event(move |event| match event {
+            WindowEvent::ScaleFactorChanged { .. } => {
+                window_pos::enforce_window_frameless(&app_handle, "bottom-dock");
                 let _ = window_pos::position_bottom_dock(&app_handle);
             }
+            WindowEvent::Focused(true) => {
+                window_pos::enforce_window_frameless(&app_handle, "bottom-dock");
+            }
+            _ => {}
         });
     }
 

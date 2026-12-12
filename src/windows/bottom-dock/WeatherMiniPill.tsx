@@ -115,10 +115,10 @@ export function WeatherMiniPill({
       className="cursor-pointer outline-none"
     >
       <GlassSurface
-        className={`flex h-11 items-center gap-1.5 px-2.5 text-[11px] transition ${
+        className={`flex h-11 items-center gap-1.5 px-2.5 text-[11px] transition-colors ${
           isOpen
-            ? "border-amber-300/45 bg-white/12 text-white"
-            : "text-white/85 hover:border-white/25 hover:bg-white/[0.08]"
+            ? "border-amber-300/45 bg-[#141418] text-white"
+            : "text-white/85 hover:border-white/22 hover:bg-[#111114]"
         }`}
       >
         {!config.enabled ? (
@@ -194,10 +194,10 @@ export function WeatherPopover({
         <button
           type="button"
           onClick={() => onChangeConfig({ ...config, enabled: !config.enabled })}
-          className={`rounded-full border px-2 py-0.5 text-[10px] font-medium transition ${
+          className={`cursor-pointer rounded-full border px-2 py-0.5 text-[10px] font-medium transition-colors ${
             config.enabled
-              ? "border-emerald-400/35 bg-emerald-500/18 text-emerald-200"
-              : "border-white/15 bg-white/6 text-white/60"
+              ? "border-emerald-400/35 bg-[#102019] text-emerald-200"
+              : "border-white/12 bg-[#141418] text-white/60"
           }`}
         >
           {config.enabled ? "On" : "Off"}
@@ -205,7 +205,7 @@ export function WeatherPopover({
       </div>
 
       {config.enabled && (
-        <div className="mb-2.5 flex items-center justify-between rounded-xl border border-white/10 bg-white/[0.04] px-3 py-2">
+        <div className="oled-card mb-2.5 flex items-center justify-between rounded-xl px-3 py-2">
           <div>
             <p className="text-lg font-semibold text-white tabular-nums">
               {reading ? `${reading.temperatureC}°C` : "--°C"}
@@ -228,13 +228,13 @@ export function WeatherPopover({
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           placeholder="Search city..."
-          className="h-7 min-w-0 flex-1 rounded-lg border border-white/14 bg-white/6 px-2 text-[11px] text-white placeholder:text-white/35 focus:border-white/35 focus:outline-none"
+          className="h-7 min-w-0 flex-1 rounded-lg border border-white/12 bg-[#111114] px-2 text-[11px] text-white placeholder:text-white/35 focus:border-white/30 focus:outline-none"
         />
         <button
           type="submit"
           disabled={searching}
           aria-label="Search city"
-          className="flex h-7 w-7 items-center justify-center rounded-lg border border-white/12 bg-white/10 text-white/80 transition hover:bg-white/20 disabled:opacity-45"
+          className="oled-interactive flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg text-white/80 disabled:opacity-45"
         >
           <Search className="h-3.5 w-3.5" />
         </button>
@@ -253,10 +253,10 @@ export function WeatherPopover({
                 longitude: preset.longitude,
               })
             }
-            className={`rounded-lg border px-2 py-0.5 text-[10px] transition ${
+            className={`cursor-pointer rounded-lg border px-2 py-0.5 text-[10px] transition-colors ${
               config.city === preset.city && config.enabled
-                ? "border-amber-300/40 bg-amber-400/18 text-amber-100"
-                : "border-white/10 bg-white/5 text-white/65 hover:bg-white/12 hover:text-white"
+                ? "border-amber-300/40 bg-[#1f1b10] text-amber-100"
+                : "border-white/10 bg-[#111114] text-white/65 hover:bg-[#1a1a20] hover:text-white"
             }`}
           >
             {preset.city}

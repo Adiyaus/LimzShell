@@ -90,6 +90,23 @@ export interface QuickControlsState {
   networkLabel: string;
 }
 
+export interface WifiNetwork {
+  ssid: string;
+  signalQuality: number;
+  isSecured: boolean;
+  securityLabel: string;
+  isConnected: boolean;
+  hasProfile: boolean;
+}
+
+export interface BluetoothDeviceInfo {
+  id: string;
+  name: string;
+  deviceKind: string;
+  isConnected: boolean;
+  batteryPercent: number | null;
+}
+
 export interface DockRect {
   x: number;
   y: number;
@@ -103,6 +120,7 @@ export interface PinnedAppConfig {
   name: string;
   launchPath: string;
   args?: string;
+  iconBase64?: string | null;
 }
 
 export interface WindowInfo {

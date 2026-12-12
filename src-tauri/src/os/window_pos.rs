@@ -11,9 +11,11 @@ use windows::Win32::Graphics::Dwm::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetCursorPos, GetWindowLongW, SetWindowLongW, SetWindowPos, ShowWindow, GWL_EXSTYLE,
-    HWND_TOPMOST, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE,
-    SW_SHOWNOACTIVATE, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TRANSPARENT,
+    GetCursorPos, GetWindowLongPtrW, GetWindowLongW, SetWindowLongPtrW, SetWindowLongW,
+    SetWindowPos, ShowWindow, GWL_EXSTYLE, GWL_STYLE, HWND_TOPMOST, SWP_FRAMECHANGED,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOWNOACTIVATE, WS_CAPTION,
+    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TRANSPARENT, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_SYSMENU,
+    WS_THICKFRAME,
 };
 
 use crate::models::DockRect;
@@ -27,7 +29,7 @@ const MAX_PILL_HEIGHT: f64 = 420.0;
 const TOP_MARGIN_LOGICAL: f64 = 4.0;
 
 const DEFAULT_DOCK_WIDTH: f64 = 840.0;
-const DEFAULT_DOCK_HEIGHT: f64 = 64.0;
+const DEFAULT_DOCK_HEIGHT: f64 = 120.0;
 const MIN_DOCK_WIDTH: f64 = 240.0;
 const MAX_DOCK_WIDTH: f64 = 1600.0;
 const MIN_DOCK_HEIGHT: f64 = 44.0;
@@ -200,10 +202,7 @@ pub fn is_point_in_interactive_rects(
         return false;
     }
     if rects.is_empty() {
-        return cursor_x >= bounds.x
-            && cursor_x < bounds.x + bounds.width as i32
-            && cursor_y >= bounds.y
-            && cursor_y < bounds.y + bounds.height as i32;
+        return false;
     }
     rects.iter().any(|r| {
         r.width > 0.0
@@ -221,6 +220,15 @@ fn normalize_scale(scale_factor: f64) -> f64 {
     } else {
         1.0
     }
+}
+
+pub fn strip_frameless_style_bits(style: isize) -> isize {
+    let strip_mask = (WS_CAPTION.0
+        | WS_THICKFRAME.0
+        | WS_SYSMENU.0
+        | WS_MINIMIZEBOX.0
+        | WS_MAXIMIZEBOX.0) as isize;
+    style & !strip_mask
 }
 
 fn disable_dwm_frame_artifacts(window: &WebviewWindow) {
@@ -244,6 +252,48 @@ fn disable_dwm_frame_artifacts(window: &WebviewWindow) {
             size_of::<u32>() as u32,
         );
     }
+}
+
+fn apply_frameless_win32_style(window: &WebviewWindow, force_frame_changed: bool) {
+    if force_frame_changed {
+        let _ = window.set_decorations(false);
+        let _ = window.set_shadow(false);
+        let _ = window.set_resizable(false);
+    }
+    disable_dwm_frame_artifacts(window);
+
+    let Ok(raw_hwnd) = window.hwnd() else {
+        return;
+    };
+    let hwnd = HWND(raw_hwnd.0);
+    unsafe {
+        let current_style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+        let next_style = strip_frameless_style_bits(current_style);
+        if next_style != current_style {
+            SetWindowLongPtrW(hwnd, GWL_STYLE, next_style);
+        }
+        if next_style != current_style || force_frame_changed {
+            let _ = SetWindowPos(
+                hwnd,
+                None,
+                0,
+                0,
+                0,
+                0,
+                SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+        }
+    }
+}
+
+/// Explicitly strips native Win32 frame/caption styles and forces DWM frame recalculation.
+pub fn enforce_window_frameless(app: &AppHandle, label: &str) {
+    let Some(window) = app.get_webview_window(label) else {
+        return;
+    };
+    let _ = app.run_on_main_thread(move || {
+        apply_frameless_win32_style(&window, true);
+    });
 }
 
 fn resolve_primary_monitor(
@@ -317,7 +367,7 @@ fn apply_physical_bounds_on_main_thread(
 ) -> Result<(), String> {
     let win = window.clone();
     app.run_on_main_thread(move || {
-        disable_dwm_frame_artifacts(&win);
+        apply_frameless_win32_style(&win, false);
         if let Ok(raw_hwnd) = win.hwnd() {
             let hwnd = HWND(raw_hwnd.0);
             unsafe {
@@ -366,6 +416,7 @@ fn apply_overlay_fullscreen_hidden(
 
     if hidden {
         app.run_on_main_thread(move || {
+            apply_frameless_win32_style(&win, false);
             if let Ok(raw_hwnd) = win.hwnd() {
                 let hwnd = HWND(raw_hwnd.0);
                 unsafe {
@@ -419,6 +470,7 @@ fn apply_overlay_fullscreen_hidden(
         });
     } else {
         app.run_on_main_thread(move || {
+            apply_frameless_win32_style(&win, false);
             if let Ok(raw_hwnd) = win.hwnd() {
                 let hwnd = HWND(raw_hwnd.0);
                 unsafe {
@@ -790,11 +842,51 @@ mod tests {
     }
 
     #[test]
+    fn is_point_in_interactive_rects_passes_headroom_and_empty_rects() {
+        let bounds = TopPillPhysicalBounds {
+            x: 540,
+            y: 904,
+            width: 840,
+            height: 120,
+        };
+        let dock_row_rect = vec![DockRect {
+            x: 120.0,
+            y: 64.0,
+            width: 600.0,
+            height: 48.0,
+        }];
+
+        // Empty rects must remain click-through before frontend mounts
+        assert!(!is_point_in_interactive_rects(700, 980, bounds, 1.0, &[]));
+        // Transparent top headroom (y = 920 -> rel_y = 16) passes clicks through
+        assert!(!is_point_in_interactive_rects(700, 920, bounds, 1.0, &dock_row_rect));
+        // Actual anchored dock capsule (y = 990 -> rel_y = 86) receives clicks
+        assert!(is_point_in_interactive_rects(700, 990, bounds, 1.0, &dock_row_rect));
+    }
+
+    #[test]
     fn sanitize_logical_size_clamps_and_handles_non_finite_values() {
         assert_eq!(sanitize_top_pill_logical_size(f64::NAN, 80.0), (240.0, 50.0));
         assert_eq!(sanitize_top_pill_logical_size(50.0, 10.0), (140.0, 36.0));
         assert_eq!(sanitize_top_pill_logical_size(1200.0, 900.0), (720.0, 420.0));
         assert_eq!(sanitize_top_pill_logical_size(348.4, 196.2), (348.4, 196.2));
-        assert_eq!(sanitize_bottom_dock_logical_size(f64::INFINITY, 60.0), (840.0, 64.0));
+        assert_eq!(sanitize_bottom_dock_logical_size(f64::INFINITY, 60.0), (840.0, 120.0));
+    }
+
+    #[test]
+    fn strip_frameless_style_bits_removes_caption_frame_and_box_flags() {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_POPUP, WS_VISIBLE,
+        };
+        let base_popup =
+            (WS_POPUP.0 | WS_VISIBLE.0 | WS_CLIPSIBLINGS.0 | WS_CLIPCHILDREN.0) as isize;
+        let polluted = base_popup
+            | (WS_CAPTION.0
+                | WS_THICKFRAME.0
+                | WS_SYSMENU.0
+                | WS_MINIMIZEBOX.0
+                | WS_MAXIMIZEBOX.0) as isize;
+        assert_eq!(strip_frameless_style_bits(polluted), base_popup);
+        assert_eq!(strip_frameless_style_bits(base_popup), base_popup);
     }
 }

@@ -1,19 +1,39 @@
+use std::collections::HashMap;
 use std::mem::size_of;
+use std::os::windows::process::CommandExt;
+use std::process::Command;
+use std::time::Duration;
 
-use windows::Devices::Radios::{Radio, RadioKind, RadioState};
+use tauri::AppHandle;
+use windows::Devices::Bluetooth::{
+    BluetoothConnectionStatus, BluetoothDevice, BluetoothLEDevice, BluetoothMajorClass,
+};
+use windows::Devices::Enumeration::DeviceInformation;
+use windows::Devices::Radios::{Radio, RadioAccessStatus, RadioKind, RadioState};
 use windows::Networking::Connectivity::{NetworkConnectivityLevel, NetworkInformation};
 use windows::Win32::Devices::Display::{
     DestroyPhysicalMonitors, GetMonitorBrightness, GetNumberOfPhysicalMonitorsFromHMONITOR,
     GetPhysicalMonitorsFromHMONITOR, SetMonitorBrightness, PHYSICAL_MONITOR,
 };
-use windows::Win32::Foundation::{HWND, POINT};
+use windows::Win32::Foundation::{HANDLE, HWND, POINT};
 use windows::Win32::Graphics::Gdi::{MonitorFromPoint, MONITOR_DEFAULTTOPRIMARY};
 use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
 use windows::Win32::Media::Audio::{eMultimedia, eRender, IMMDeviceEnumerator, MMDeviceEnumerator};
+use windows::Win32::NetworkManagement::WiFi::{
+    wlan_connection_mode_profile, WlanCloseHandle, WlanConnect, WlanDisconnect,
+    WlanEnumInterfaces, WlanFreeMemory, WlanGetAvailableNetworkList, WlanOpenHandle, WlanScan,
+    DOT11_AUTH_ALGORITHM, DOT11_AUTH_ALGO_80211_OPEN, DOT11_AUTH_ALGO_80211_SHARED_KEY,
+    DOT11_AUTH_ALGO_OWE, DOT11_AUTH_ALGO_RSNA, DOT11_AUTH_ALGO_RSNA_PSK, DOT11_AUTH_ALGO_WPA,
+    DOT11_AUTH_ALGO_WPA3, DOT11_AUTH_ALGO_WPA3_ENT, DOT11_AUTH_ALGO_WPA3_SAE,
+    DOT11_AUTH_ALGO_WPA_NONE, DOT11_AUTH_ALGO_WPA_PSK, DOT11_BSS_TYPE, DOT11_SSID,
+    WLAN_AVAILABLE_NETWORK_CONNECTED, WLAN_AVAILABLE_NETWORK_HAS_PROFILE,
+    WLAN_AVAILABLE_NETWORK_LIST, WLAN_CONNECTION_PARAMETERS, WLAN_INTERFACE_INFO_LIST,
+};
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoSetProxyBlanket, CLSCTX_ALL, CLSCTX_INPROC_SERVER,
     COINIT_MULTITHREADED, EOAC_NONE, RPC_C_AUTHN_LEVEL_CALL, RPC_C_IMP_LEVEL_IMPERSONATE,
 };
+use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 use windows::Win32::System::Wmi::{
     IWbemClassObject, IWbemLocator, IWbemServices, WbemLocator, WBEM_FLAG_FORWARD_ONLY,
     WBEM_FLAG_RETURN_IMMEDIATELY,
@@ -23,9 +43,10 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-use windows::core::{w, BSTR, PCWSTR, VARIANT};
+use windows::core::{w, BSTR, GUID, PCWSTR, VARIANT};
 
-use crate::models::QuickControlsState;
+use crate::commands::battery::{bt_battery_lookup_by_name, clean_bluetooth_device_name};
+use crate::models::{BluetoothDeviceInfo, QuickControlsState, WifiNetwork};
 use crate::os::wic::to_wide_null;
 
 const RPC_C_AUTHN_WINNT: u32 = 10;
@@ -41,6 +62,128 @@ impl Drop for PhysicalMonitorsGuard {
             }
         }
     }
+}
+
+struct WlanHandleGuard(HANDLE);
+
+impl Drop for WlanHandleGuard {
+    fn drop(&mut self) {
+        if !self.0.is_invalid() {
+            unsafe {
+                let _ = WlanCloseHandle(self.0, None);
+            }
+        }
+    }
+}
+
+struct WlanMemGuard(*const std::ffi::c_void);
+
+impl Drop for WlanMemGuard {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe {
+                WlanFreeMemory(self.0);
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct WifiNetworkCandidate {
+    pub network: WifiNetwork,
+    pub profile_name: String,
+}
+
+pub fn deduplicate_and_sort_wifi_networks(
+    candidates: Vec<WifiNetworkCandidate>,
+) -> Vec<WifiNetwork> {
+    let mut by_ssid: HashMap<String, WifiNetwork> = HashMap::new();
+
+    for cand in candidates {
+        let net = cand.network;
+        let ssid = net.ssid.trim().to_string();
+        if ssid.is_empty() {
+            continue;
+        }
+        let normalized = WifiNetwork {
+            ssid: ssid.clone(),
+            ..net
+        };
+
+        by_ssid
+            .entry(ssid)
+            .and_modify(|existing| {
+                let replace = (normalized.is_connected && !existing.is_connected)
+                    || (normalized.is_connected == existing.is_connected
+                        && normalized.has_profile
+                        && !existing.has_profile)
+                    || (normalized.is_connected == existing.is_connected
+                        && normalized.has_profile == existing.has_profile
+                        && normalized.signal_quality > existing.signal_quality);
+                if replace {
+                    *existing = normalized.clone();
+                } else {
+                    existing.is_connected = existing.is_connected || normalized.is_connected;
+                    existing.has_profile = existing.has_profile || normalized.has_profile;
+                    existing.signal_quality = existing.signal_quality.max(normalized.signal_quality);
+                }
+            })
+            .or_insert(normalized);
+    }
+
+    let mut list: Vec<WifiNetwork> = by_ssid.into_values().collect();
+    list.sort_by(|a, b| {
+        b.is_connected
+            .cmp(&a.is_connected)
+            .then_with(|| b.has_profile.cmp(&a.has_profile))
+            .then_with(|| b.signal_quality.cmp(&a.signal_quality))
+            .then_with(|| a.ssid.to_ascii_lowercase().cmp(&b.ssid.to_ascii_lowercase()))
+    });
+    list
+}
+
+pub fn merge_and_sort_bluetooth_devices(
+    raw: Vec<BluetoothDeviceInfo>,
+    battery_by_name: &HashMap<String, u8>,
+) -> Vec<BluetoothDeviceInfo> {
+    let mut by_name: HashMap<String, BluetoothDeviceInfo> = HashMap::new();
+
+    for mut item in raw {
+        item.name = clean_bluetooth_device_name(&item.name);
+        let key = item.name.to_ascii_lowercase();
+        if item.is_connected && item.battery_percent.is_none() {
+            item.battery_percent = battery_by_name.get(&key).copied();
+        } else if !item.is_connected {
+            item.battery_percent = None;
+        }
+
+        by_name
+            .entry(key)
+            .and_modify(|existing| {
+                if item.is_connected && !existing.is_connected {
+                    existing.is_connected = true;
+                    existing.id = item.id.clone();
+                }
+                if existing.device_kind == "device" && item.device_kind != "device" {
+                    existing.device_kind = item.device_kind.clone();
+                }
+                if existing.is_connected {
+                    existing.battery_percent = existing.battery_percent.or(item.battery_percent);
+                } else {
+                    existing.battery_percent = None;
+                }
+            })
+            .or_insert(item);
+    }
+
+    let mut list: Vec<BluetoothDeviceInfo> = by_name.into_values().collect();
+    list.sort_by(|a, b| {
+        b.is_connected
+            .cmp(&a.is_connected)
+            .then_with(|| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    list
 }
 
 pub fn clamp_percent(value: u8) -> u8 {
@@ -346,7 +489,224 @@ fn read_network_and_radios() -> (bool, bool, bool, String) {
         }
     }
 
+    if !wifi_connected && wifi_enabled {
+        if let Ok(nets) = scan_wlan_networks_internal(false) {
+            if let Some(connected) = nets.into_iter().find(|n| n.is_connected) {
+                wifi_connected = true;
+                network_label = connected.ssid;
+            }
+        }
+    }
+
     (wifi_connected, wifi_enabled, bluetooth_enabled, network_label)
+}
+
+fn toggle_radio_by_kind(target_kind: RadioKind, label: &str) -> Result<bool, String> {
+    ensure_com_mta();
+    let radios = Radio::GetRadiosAsync()
+        .and_then(|op| op.get())
+        .map_err(|e| format!("GetRadiosAsync failed: {e}"))?;
+    let count = radios.Size().unwrap_or(0);
+    for i in 0..count {
+        let Ok(radio) = radios.GetAt(i) else {
+            continue;
+        };
+        if radio.Kind().ok() == Some(target_kind) {
+            let is_on = radio.State().ok() == Some(RadioState::On);
+            let target = if is_on {
+                RadioState::Off
+            } else {
+                RadioState::On
+            };
+            let access = radio
+                .SetStateAsync(target)
+                .and_then(|op| op.get())
+                .map_err(|e| format!("{label} SetStateAsync failed: {e}"))?;
+            if access == RadioAccessStatus::Allowed {
+                return Ok(!is_on);
+            }
+            return Err(format!("{label} radio toggle requires user permission"));
+        }
+    }
+    Err(format!("No {label} radio adapter found"))
+}
+
+fn open_wlan_handle() -> Result<WlanHandleGuard, String> {
+    let mut negotiated = 0u32;
+    let mut handle = HANDLE::default();
+    let code = unsafe { WlanOpenHandle(2, None, &mut negotiated, &mut handle) };
+    if code != 0 || handle.is_invalid() {
+        return Err(format!("WlanOpenHandle failed (code {code})"));
+    }
+    Ok(WlanHandleGuard(handle))
+}
+
+fn read_wide_slice_trimmed(slice: &[u16]) -> String {
+    let len = slice.iter().position(|&c| c == 0).unwrap_or(slice.len());
+    String::from_utf16_lossy(&slice[..len]).trim().to_string()
+}
+
+fn read_ssid_string(ssid: &DOT11_SSID) -> String {
+    let len = (ssid.uSSIDLength as usize).min(ssid.ucSSID.len());
+    String::from_utf8_lossy(&ssid.ucSSID[..len]).to_string()
+}
+
+fn map_auth_algo_label(is_secured: bool, algo: DOT11_AUTH_ALGORITHM) -> &'static str {
+    if !is_secured {
+        return "Open";
+    }
+    match algo {
+        DOT11_AUTH_ALGO_80211_OPEN => "Open",
+        DOT11_AUTH_ALGO_80211_SHARED_KEY => "WEP",
+        DOT11_AUTH_ALGO_WPA | DOT11_AUTH_ALGO_WPA_PSK | DOT11_AUTH_ALGO_WPA_NONE => "WPA",
+        DOT11_AUTH_ALGO_RSNA | DOT11_AUTH_ALGO_RSNA_PSK => "WPA2",
+        DOT11_AUTH_ALGO_WPA3 | DOT11_AUTH_ALGO_WPA3_SAE | DOT11_AUTH_ALGO_WPA3_ENT => "WPA3",
+        DOT11_AUTH_ALGO_OWE => "OWE",
+        _ => "Secured",
+    }
+}
+
+struct WlanMatchedProfile {
+    iface_guid: GUID,
+    profile_name: String,
+    ssid: DOT11_SSID,
+    bss_type: DOT11_BSS_TYPE,
+}
+
+fn scan_wlan_candidates(
+    handle: HANDLE,
+    trigger_scan: bool,
+) -> Result<(Vec<GUID>, Vec<WifiNetworkCandidate>, Vec<WlanMatchedProfile>), String> {
+    let mut iface_list_ptr: *mut WLAN_INTERFACE_INFO_LIST = std::ptr::null_mut();
+    let enum_code = unsafe { WlanEnumInterfaces(handle, None, &mut iface_list_ptr) };
+    if enum_code != 0 || iface_list_ptr.is_null() {
+        return Err(format!("WlanEnumInterfaces failed (code {enum_code})"));
+    }
+    let _iface_guard = WlanMemGuard(iface_list_ptr.cast());
+
+    let iface_count = unsafe { (*iface_list_ptr).dwNumberOfItems as usize };
+    if iface_count == 0 {
+        return Ok((Vec::new(), Vec::new(), Vec::new()));
+    }
+    let ifaces = unsafe {
+        std::slice::from_raw_parts((*iface_list_ptr).InterfaceInfo.as_ptr(), iface_count)
+    };
+    let iface_guids: Vec<GUID> = ifaces.iter().map(|i| i.InterfaceGuid).collect();
+
+    if trigger_scan {
+        for guid in &iface_guids {
+            unsafe {
+                let _ = WlanScan(handle, guid, None, None, None);
+            }
+        }
+        std::thread::sleep(Duration::from_millis(160));
+    }
+
+    let mut candidates = Vec::new();
+    let mut profiles = Vec::new();
+
+    for guid in &iface_guids {
+        let mut net_list_ptr: *mut WLAN_AVAILABLE_NETWORK_LIST = std::ptr::null_mut();
+        let net_code = unsafe { WlanGetAvailableNetworkList(handle, guid, 0, None, &mut net_list_ptr) };
+        if net_code != 0 || net_list_ptr.is_null() {
+            continue;
+        }
+        let _net_guard = WlanMemGuard(net_list_ptr.cast());
+
+        let count = unsafe { (*net_list_ptr).dwNumberOfItems as usize };
+        if count == 0 {
+            continue;
+        }
+        let networks = unsafe {
+            std::slice::from_raw_parts((*net_list_ptr).Network.as_ptr(), count)
+        };
+
+        for net in networks {
+            let ssid = read_ssid_string(&net.dot11Ssid);
+            if ssid.trim().is_empty() {
+                continue;
+            }
+            let profile_name = read_wide_slice_trimmed(&net.strProfileName);
+            let is_connected = (net.dwFlags & WLAN_AVAILABLE_NETWORK_CONNECTED) != 0;
+            let has_profile =
+                (net.dwFlags & WLAN_AVAILABLE_NETWORK_HAS_PROFILE) != 0 || !profile_name.is_empty();
+            let is_secured = net.bSecurityEnabled.as_bool();
+            let security_label = map_auth_algo_label(is_secured, net.dot11DefaultAuthAlgorithm);
+
+            if !profile_name.is_empty() {
+                profiles.push(WlanMatchedProfile {
+                    iface_guid: *guid,
+                    profile_name: profile_name.clone(),
+                    ssid: net.dot11Ssid,
+                    bss_type: net.dot11BssType,
+                });
+            }
+
+            candidates.push(WifiNetworkCandidate {
+                network: WifiNetwork {
+                    ssid,
+                    signal_quality: net.wlanSignalQuality.min(100) as u8,
+                    is_secured,
+                    security_label: security_label.to_string(),
+                    is_connected,
+                    has_profile,
+                },
+                profile_name,
+            });
+        }
+    }
+
+    Ok((iface_guids, candidates, profiles))
+}
+
+fn scan_wlan_networks_internal(trigger_scan: bool) -> Result<Vec<WifiNetwork>, String> {
+    let handle = open_wlan_handle()?;
+    let (_guids, candidates, _profiles) = scan_wlan_candidates(handle.0, trigger_scan)?;
+    Ok(deduplicate_and_sort_wifi_networks(candidates))
+}
+
+fn infer_bt_kind_from_name(name: &str) -> &'static str {
+    let lower = name.to_ascii_lowercase();
+    if lower.contains("buds")
+        || lower.contains("pods")
+        || lower.contains("head")
+        || lower.contains("wh-")
+        || lower.contains("wf-")
+        || lower.contains("speaker")
+        || lower.contains("sound")
+        || lower.contains("audio")
+    {
+        return "audio";
+    }
+    if lower.contains("mouse")
+        || lower.contains("keyboard")
+        || lower.contains("keychron")
+        || lower.contains("controller")
+        || lower.contains("xbox")
+        || lower.contains("dualsense")
+    {
+        return "peripheral";
+    }
+    if lower.contains("phone") || lower.contains("iphone") || lower.contains("galaxy") {
+        return "phone";
+    }
+    "device"
+}
+
+fn map_bt_major_class(dev: &BluetoothDevice, fallback_name: &str) -> String {
+    if let Ok(cod) = dev.ClassOfDevice() {
+        if let Ok(major) = cod.MajorClass() {
+            return match major {
+                BluetoothMajorClass::AudioVideo => String::from("audio"),
+                BluetoothMajorClass::Peripheral => String::from("peripheral"),
+                BluetoothMajorClass::Phone => String::from("phone"),
+                BluetoothMajorClass::Computer => String::from("computer"),
+                BluetoothMajorClass::Wearable => String::from("wearable"),
+                _ => String::from(infer_bt_kind_from_name(fallback_name)),
+            };
+        }
+    }
+    String::from(infer_bt_kind_from_name(fallback_name))
 }
 
 /// Returns current master volume, mute, hardware brightness, Wi-Fi, and Bluetooth status.
@@ -416,40 +776,197 @@ pub async fn set_brightness(percent: u8) -> Result<u8, String> {
     .map_err(|e| format!("Brightness update task failed: {e}"))?
 }
 
+/// Attempts to toggle the Wi-Fi radio via WinRT `Radio::SetStateAsync`; returns new enabled state.
+#[tauri::command]
+pub async fn toggle_wifi_radio() -> Result<bool, String> {
+    tokio::task::spawn_blocking(|| toggle_radio_by_kind(RadioKind::WiFi, "Wi-Fi"))
+        .await
+        .map_err(|e| format!("Wi-Fi toggle task failed: {e}"))?
+}
+
+/// Scans and lists available Wi-Fi networks using Win32 Native Wi-Fi API (`WlanGetAvailableNetworkList`).
+#[tauri::command]
+pub async fn list_wifi_networks(trigger_scan: Option<bool>) -> Result<Vec<WifiNetwork>, String> {
+    let do_scan = trigger_scan.unwrap_or(false);
+    tokio::task::spawn_blocking(move || scan_wlan_networks_internal(do_scan))
+        .await
+        .map_err(|e| format!("Wi-Fi scan task failed: {e}"))?
+}
+
+/// Connects to a saved Wi-Fi profile matching `ssid` via `WlanConnect` (with silent `netsh` fallback).
+#[tauri::command]
+pub async fn connect_wifi(ssid: String) -> Result<(), String> {
+    let trimmed = ssid.trim().to_string();
+    if trimmed.is_empty() {
+        return Err(String::from("Wi-Fi SSID cannot be empty"));
+    }
+
+    tokio::task::spawn_blocking(move || {
+        let handle = open_wlan_handle()?;
+        let (_guids, candidates, profiles) = scan_wlan_candidates(handle.0, false)?;
+
+        let matched_profile = profiles
+            .into_iter()
+            .find(|p| read_ssid_string(&p.ssid).trim() == trimmed);
+
+        if let Some(mut profile) = matched_profile {
+            let profile_wide = to_wide_null(&profile.profile_name);
+            let params = WLAN_CONNECTION_PARAMETERS {
+                wlanConnectionMode: wlan_connection_mode_profile,
+                strProfile: PCWSTR(profile_wide.as_ptr()),
+                pDot11Ssid: &mut profile.ssid,
+                pDesiredBssidList: std::ptr::null_mut(),
+                dot11BssType: profile.bss_type,
+                dwFlags: 0,
+            };
+            let code = unsafe { WlanConnect(handle.0, &profile.iface_guid, &params, None) };
+            if code == 0 {
+                return Ok(());
+            }
+        }
+
+        let profile_arg = candidates
+            .into_iter()
+            .find(|c| c.network.ssid.trim() == trimmed && !c.profile_name.trim().is_empty())
+            .map(|c| c.profile_name)
+            .unwrap_or_else(|| trimmed.clone());
+
+        let output = Command::new("netsh")
+            .args(["wlan", "connect", &format!("name={profile_arg}")])
+            .creation_flags(CREATE_NO_WINDOW.0)
+            .output()
+            .map_err(|e| format!("Failed to invoke netsh wlan connect: {e}"))?;
+
+        if output.status.success() {
+            Ok(())
+        } else {
+            Err(format!(
+                "No saved profile for '{trimmed}'. Open More Settings to enter password."
+            ))
+        }
+    })
+    .await
+    .map_err(|e| format!("Wi-Fi connect task failed: {e}"))?
+}
+
+/// Disconnects active WLAN interfaces via Win32 `WlanDisconnect`.
+#[tauri::command]
+pub async fn disconnect_wifi() -> Result<(), String> {
+    tokio::task::spawn_blocking(|| {
+        let handle = open_wlan_handle()?;
+        let (guids, _cands, _profiles) = scan_wlan_candidates(handle.0, false)?;
+        if guids.is_empty() {
+            return Err(String::from("No Wi-Fi adapter available"));
+        }
+        let mut any_ok = false;
+        for guid in guids {
+            let code = unsafe { WlanDisconnect(handle.0, &guid, None) };
+            if code == 0 {
+                any_ok = true;
+            }
+        }
+        if any_ok {
+            Ok(())
+        } else {
+            Err(String::from("Failed to disconnect Wi-Fi interface"))
+        }
+    })
+    .await
+    .map_err(|e| format!("Wi-Fi disconnect task failed: {e}"))?
+}
+
 /// Attempts to toggle the Bluetooth radio via WinRT `Radio::SetStateAsync`; returns new enabled state.
 #[tauri::command]
 pub async fn toggle_bluetooth_radio() -> Result<bool, String> {
-    tokio::task::spawn_blocking(|| {
+    tokio::task::spawn_blocking(|| toggle_radio_by_kind(RadioKind::Bluetooth, "Bluetooth"))
+        .await
+        .map_err(|e| format!("Bluetooth toggle task failed: {e}"))?
+}
+
+/// Lists paired Bluetooth Classic and BLE devices with live connection status and battery info.
+#[tauri::command]
+pub async fn list_bluetooth_devices(app: AppHandle) -> Result<Vec<BluetoothDeviceInfo>, String> {
+    tokio::task::spawn_blocking(move || {
         ensure_com_mta();
-        let radios = Radio::GetRadiosAsync()
-            .and_then(|op| op.get())
-            .map_err(|e| format!("GetRadiosAsync failed: {e}"))?;
-        let count = radios.Size().unwrap_or(0);
-        for i in 0..count {
-            let Ok(radio) = radios.GetAt(i) else {
-                continue;
-            };
-            if radio.Kind().ok() == Some(RadioKind::Bluetooth) {
-                let is_on = radio.State().ok() == Some(RadioState::On);
-                let target = if is_on {
-                    RadioState::Off
-                } else {
-                    RadioState::On
-                };
-                let access = radio
-                    .SetStateAsync(target)
-                    .and_then(|op| op.get())
-                    .map_err(|e| format!("Bluetooth SetStateAsync failed: {e}"))?;
-                if access == windows::Devices::Radios::RadioAccessStatus::Allowed {
-                    return Ok(!is_on);
+        let battery_map = bt_battery_lookup_by_name(&app);
+        let mut raw = Vec::new();
+
+        if let Ok(selector) = BluetoothDevice::GetDeviceSelectorFromPairingState(true) {
+            if let Ok(list) =
+                DeviceInformation::FindAllAsyncAqsFilter(&selector).and_then(|op| op.get())
+            {
+                let count = list.Size().unwrap_or(0);
+                for i in 0..count {
+                    let Ok(info) = list.GetAt(i) else { continue };
+                    let Ok(id) = info.Id() else { continue };
+                    let fallback_name = info
+                        .Name()
+                        .ok()
+                        .map(|n| n.to_string())
+                        .unwrap_or_else(|| String::from("Bluetooth Device"));
+                    if let Ok(dev) = BluetoothDevice::FromIdAsync(&id).and_then(|op| op.get()) {
+                        let is_connected = dev.ConnectionStatus().ok()
+                            == Some(BluetoothConnectionStatus::Connected);
+                        let name = dev
+                            .Name()
+                            .ok()
+                            .map(|n| n.to_string())
+                            .filter(|s| !s.trim().is_empty())
+                            .unwrap_or(fallback_name);
+                        let device_kind = map_bt_major_class(&dev, &name);
+                        let _ = dev.Close();
+                        raw.push(BluetoothDeviceInfo {
+                            id: id.to_string(),
+                            name,
+                            device_kind,
+                            is_connected,
+                            battery_percent: None,
+                        });
+                    }
                 }
-                return Err(String::from("Bluetooth radio toggle requires user permission"));
             }
         }
-        Err(String::from("No Bluetooth radio adapter found"))
+
+        if let Ok(selector) = BluetoothLEDevice::GetDeviceSelectorFromPairingState(true) {
+            if let Ok(list) =
+                DeviceInformation::FindAllAsyncAqsFilter(&selector).and_then(|op| op.get())
+            {
+                let count = list.Size().unwrap_or(0);
+                for i in 0..count {
+                    let Ok(info) = list.GetAt(i) else { continue };
+                    let Ok(id) = info.Id() else { continue };
+                    let fallback_name = info
+                        .Name()
+                        .ok()
+                        .map(|n| n.to_string())
+                        .unwrap_or_else(|| String::from("BLE Device"));
+                    if let Ok(dev) = BluetoothLEDevice::FromIdAsync(&id).and_then(|op| op.get()) {
+                        let is_connected = dev.ConnectionStatus().ok()
+                            == Some(BluetoothConnectionStatus::Connected);
+                        let name = dev
+                            .Name()
+                            .ok()
+                            .map(|n| n.to_string())
+                            .filter(|s| !s.trim().is_empty())
+                            .unwrap_or(fallback_name);
+                        let device_kind = String::from(infer_bt_kind_from_name(&name));
+                        let _ = dev.Close();
+                        raw.push(BluetoothDeviceInfo {
+                            id: id.to_string(),
+                            name,
+                            device_kind,
+                            is_connected,
+                            battery_percent: None,
+                        });
+                    }
+                }
+            }
+        }
+
+        merge_and_sort_bluetooth_devices(raw, &battery_map)
     })
     .await
-    .map_err(|e| format!("Bluetooth toggle task failed: {e}"))?
+    .map_err(|e| format!("Bluetooth devices query failed: {e}"))
 }
 
 /// Opens an allowlisted Windows Settings page (`ms-settings:*`).
@@ -530,5 +1047,116 @@ mod tests {
         assert!(is_allowed_settings_uri("ms-settings:bluetooth"));
         assert!(!is_allowed_settings_uri("https://example.com"));
         assert!(!is_allowed_settings_uri("cmd.exe"));
+    }
+
+    #[test]
+    fn deduplicate_and_sort_wifi_networks_prefers_connected_and_stronger_signals() {
+        let raw = vec![
+            WifiNetworkCandidate {
+                network: WifiNetwork {
+                    ssid: "CafeWiFi".into(),
+                    signal_quality: 45,
+                    is_secured: false,
+                    security_label: "Open".into(),
+                    is_connected: false,
+                    has_profile: false,
+                },
+                profile_name: String::new(),
+            },
+            WifiNetworkCandidate {
+                network: WifiNetwork {
+                    ssid: "".into(),
+                    signal_quality: 90,
+                    is_secured: true,
+                    security_label: "WPA2".into(),
+                    is_connected: false,
+                    has_profile: false,
+                },
+                profile_name: String::new(),
+            },
+            WifiNetworkCandidate {
+                network: WifiNetwork {
+                    ssid: "Home-5G".into(),
+                    signal_quality: 60,
+                    is_secured: true,
+                    security_label: "WPA2".into(),
+                    is_connected: false,
+                    has_profile: true,
+                },
+                profile_name: "Home-5G".into(),
+            },
+            WifiNetworkCandidate {
+                network: WifiNetwork {
+                    ssid: "Home-5G".into(),
+                    signal_quality: 92,
+                    is_secured: true,
+                    security_label: "WPA3".into(),
+                    is_connected: true,
+                    has_profile: true,
+                },
+                profile_name: "Home-5G".into(),
+            },
+            WifiNetworkCandidate {
+                network: WifiNetwork {
+                    ssid: "Office".into(),
+                    signal_quality: 82,
+                    is_secured: true,
+                    security_label: "WPA2".into(),
+                    is_connected: false,
+                    has_profile: true,
+                },
+                profile_name: "Office".into(),
+            },
+        ];
+
+        let result = deduplicate_and_sort_wifi_networks(raw);
+        assert_eq!(result.len(), 3);
+        assert_eq!(result[0].ssid, "Home-5G");
+        assert!(result[0].is_connected);
+        assert_eq!(result[0].signal_quality, 92);
+        assert_eq!(result[1].ssid, "Office");
+        assert_eq!(result[2].ssid, "CafeWiFi");
+    }
+
+    #[test]
+    fn merge_and_sort_bluetooth_devices_attaches_battery_only_when_connected() {
+        let mut bat_map = std::collections::HashMap::new();
+        bat_map.insert(String::from("sony xm5"), 85u8);
+        bat_map.insert(String::from("mx master 3s"), 70u8);
+
+        let raw = vec![
+            BluetoothDeviceInfo {
+                id: "bt-1".into(),
+                name: "Sony XM5 Hands-Free".into(),
+                device_kind: "device".into(),
+                is_connected: false,
+                battery_percent: None,
+            },
+            BluetoothDeviceInfo {
+                id: "bt-2".into(),
+                name: "Sony XM5".into(),
+                device_kind: "audio".into(),
+                is_connected: true,
+                battery_percent: None,
+            },
+            BluetoothDeviceInfo {
+                id: "bt-3".into(),
+                name: "MX Master 3S".into(),
+                device_kind: "peripheral".into(),
+                is_connected: false,
+                battery_percent: None,
+            },
+        ];
+
+        let sorted = merge_and_sort_bluetooth_devices(raw, &bat_map);
+        assert_eq!(sorted.len(), 2);
+        assert_eq!(sorted[0].name, "Sony XM5");
+        assert!(sorted[0].is_connected);
+        assert_eq!(sorted[0].device_kind, "audio");
+        assert_eq!(sorted[0].battery_percent, Some(85));
+
+        assert_eq!(sorted[1].name, "MX Master 3S");
+        assert!(!sorted[1].is_connected);
+        assert_eq!(sorted[1].battery_percent, None);
     }
 }

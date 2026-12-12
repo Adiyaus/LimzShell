@@ -4,7 +4,9 @@ import type { PinnedAppConfig, RunningApp } from "../../types/ipc.ts";
 import {
   buildDockItems,
   formatUptime,
+  isDefaultOrEmptyPins,
   mapWeatherCode,
+  mergeSyncedWindowsPins,
   togglePinnedApp,
 } from "./dockHelpers.ts";
 
@@ -76,4 +78,50 @@ test("formatUptime formats seconds into compact hours/days", () => {
   assert.equal(formatUptime(45), "0m");
   assert.equal(formatUptime(3900), "1h 5m");
   assert.equal(formatUptime(90000), "1d 1h");
+});
+
+test("isDefaultOrEmptyPins detects first-run empty or default pin sets", () => {
+  assert.equal(isDefaultOrEmptyPins([], true), true);
+  assert.equal(
+    isDefaultOrEmptyPins(
+      [{ id: "custom", appKey: "code", name: "Code", launchPath: "C:\\Code.exe" }],
+      false,
+    ),
+    true,
+  );
+  assert.equal(
+    isDefaultOrEmptyPins(
+      [{ id: "custom", appKey: "code", name: "Code", launchPath: "C:\\Code.exe" }],
+      true,
+    ),
+    false,
+  );
+});
+
+test("mergeSyncedWindowsPins replaces defaults on first run and preserves custom pins on manual sync", () => {
+  const custom: PinnedAppConfig[] = [
+    { id: "pin-custom", appKey: "obsidian", name: "Obsidian", launchPath: "C:\\Obsidian.exe" },
+    { id: "pin-code", appKey: "code", name: "VS Code", launchPath: "C:\\Code.exe" },
+  ];
+  const windowsPins: PinnedAppConfig[] = [
+    { id: "win-code", appKey: "code", name: "Visual Studio Code", launchPath: "C:\\Code.exe" },
+    { id: "win-chrome", appKey: "chrome", name: "Google Chrome", launchPath: "C:\\chrome.exe" },
+  ];
+
+  // First run replaces defaults with Windows pins
+  const initial = mergeSyncedWindowsPins(custom, windowsPins, true);
+  assert.equal(initial.length, 2);
+  assert.equal(initial[0].appKey, "code");
+  assert.equal(initial[1].appKey, "chrome");
+
+  // Manual sync keeps existing custom pins and appends only missing Windows pins
+  const synced = mergeSyncedWindowsPins(custom, windowsPins, false);
+  assert.equal(synced.length, 3);
+  assert.equal(synced[0].appKey, "obsidian");
+  assert.equal(synced[1].appKey, "code");
+  assert.equal(synced[2].appKey, "chrome");
+
+  // Empty Windows pin list never wipes existing pins
+  const unchanged = mergeSyncedWindowsPins(custom, [], true);
+  assert.equal(unchanged.length, 2);
 });

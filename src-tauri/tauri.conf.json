@@ -31,7 +31,7 @@
         "title": "LimzShell Bottom Dock",
         "url": "windows/bottom-dock.html",
         "width": 840,
-        "height": 64,
+        "height": 120,
         "transparent": true,
         "decorations": false,
         "shadow": false,

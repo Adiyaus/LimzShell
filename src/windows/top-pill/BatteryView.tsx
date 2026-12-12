@@ -60,7 +60,7 @@ export function BatteryView({ devices, onRefresh }: BatteryViewProps) {
           onClick={onRefresh}
           title="Refresh battery devices"
           aria-label="Refresh battery devices"
-          className="flex items-center gap-1 rounded-md border border-white/10 bg-white/5 px-1.5 py-0.5 text-[10px] font-medium text-white/70 transition hover:bg-white/15 hover:text-white"
+          className="oled-interactive flex cursor-pointer items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] font-medium text-white/70 hover:text-white"
         >
           <RefreshCw className="h-2.5 w-2.5" />
           <span>Scan</span>
@@ -68,7 +68,7 @@ export function BatteryView({ devices, onRefresh }: BatteryViewProps) {
       </div>
 
       {devices.length === 0 ? (
-        <div className="rounded-xl border border-white/10 bg-white/[0.04] px-3 py-4 text-center">
+        <div className="oled-card rounded-xl px-3 py-4 text-center">
           <p className="text-[11px] font-medium text-white/80">No Battery Sensors Found</p>
           <p className="mt-0.5 text-[10px] text-white/50">
             Desktop power or no Bluetooth battery devices connected
@@ -83,11 +83,11 @@ export function BatteryView({ devices, onRefresh }: BatteryViewProps) {
             return (
               <div
                 key={device.id}
-                className="rounded-xl border border-white/10 bg-white/[0.05] px-2.5 py-2"
+                className="oled-card rounded-xl px-2.5 py-2"
               >
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex min-w-0 items-center gap-2">
-                    <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-white/10 bg-white/6">
+                    <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-white/10 bg-[#18181b]">
                       <DeviceIcon device={device} />
                     </div>
                     <div className="min-w-0">
@@ -116,10 +116,13 @@ export function BatteryView({ devices, onRefresh }: BatteryViewProps) {
                   </span>
                 </div>
 
-                <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-white/12">
+                <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-[#18181b]">
                   <div
-                    className={`h-full rounded-full transition-[width] duration-300 ${barClass}`}
-                    style={{ width: `${Math.min(100, Math.max(0, device.percentage))}%` }}
+                    className={`h-full w-full origin-left rounded-full transition-transform duration-300 ease-out ${barClass}`}
+                    style={{
+                      transform: `scaleX(${Math.min(1, Math.max(0, device.percentage / 100))})`,
+                      willChange: "transform",
+                    }}
                   />
                 </div>
               </div>

@@ -118,7 +118,7 @@ export function StashView({
 
   if (items.length === 0) {
     return (
-      <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-white/15 bg-white/[0.03] px-4 py-5 text-center">
+      <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-white/12 bg-[#111114] px-4 py-5 text-center">
         <UploadCloud className="mb-1.5 h-5 w-5 text-sky-300/80" />
         <p className="text-[11px] font-medium text-white/85">File Stash is empty</p>
         <p className="mt-0.5 text-[10px] text-white/50">
@@ -137,7 +137,7 @@ export function StashView({
         <button
           type="button"
           onClick={onClearAll}
-          className="flex items-center gap-1 rounded-md border border-white/10 bg-white/5 px-1.5 py-0.5 text-[10px] font-medium text-white/70 transition hover:border-rose-400/35 hover:bg-rose-500/15 hover:text-rose-200"
+          className="oled-interactive flex cursor-pointer items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] font-medium text-white/70 hover:border-rose-400/35 hover:bg-rose-500/15 hover:text-rose-200"
         >
           <Trash2 className="h-2.5 w-2.5" />
           <span>Clear All</span>
@@ -162,11 +162,11 @@ export function StashView({
                 };
               }}
               title="Drag out to another app"
-              className="group flex cursor-grab items-center gap-2 rounded-xl border border-white/10 bg-white/[0.05] px-2 py-1.5 transition hover:border-white/20 hover:bg-white/[0.09] active:cursor-grabbing"
+              className="group flex cursor-grab items-center gap-2 rounded-xl border border-white/10 bg-[#111114] px-2 py-1.5 transition-colors hover:border-white/20 hover:bg-[#18181d] active:cursor-grabbing"
             >
               <GripVertical className="h-3.5 w-3.5 shrink-0 text-white/25 group-hover:text-white/55" />
 
-              <div className="flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-white/12 bg-white/8">
+              <div className="flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-white/10 bg-[#18181b]">
                 <StashFileIcon item={item} />
               </div>
 
@@ -189,7 +189,7 @@ export function StashView({
                   onClick={() => onOpenItem(item.path)}
                   title="Open in OS"
                   aria-label={`Open ${item.name}`}
-                  className="flex h-6 w-6 items-center justify-center rounded-lg border border-white/10 bg-white/5 text-white/70 transition hover:bg-white/15 hover:text-white"
+                  className="oled-interactive flex h-6 w-6 cursor-pointer items-center justify-center rounded-lg text-white/70 hover:text-white"
                 >
                   <ExternalLink className="h-3 w-3" />
                 </button>
@@ -199,7 +199,7 @@ export function StashView({
                   onClick={() => void handleCopy(item, "file")}
                   title="Copy File"
                   aria-label={`Copy file ${item.name}`}
-                  className="flex h-6 w-6 items-center justify-center rounded-lg border border-white/10 bg-white/5 text-white/70 transition hover:bg-white/15 hover:text-white"
+                  className="oled-interactive flex h-6 w-6 cursor-pointer items-center justify-center rounded-lg text-white/70 hover:text-white"
                 >
                   {copiedFile ? (
                     <Check className="h-3 w-3 text-emerald-300" />
@@ -213,7 +213,7 @@ export function StashView({
                   onClick={() => void handleCopy(item, "path")}
                   title="Copy Path"
                   aria-label={`Copy path ${item.name}`}
-                  className="flex h-6 w-6 items-center justify-center rounded-lg border border-white/10 bg-white/5 text-white/70 transition hover:bg-white/15 hover:text-white"
+                  className="oled-interactive flex h-6 w-6 cursor-pointer items-center justify-center rounded-lg text-white/70 hover:text-white"
                 >
                   {copiedPath ? (
                     <Check className="h-3 w-3 text-emerald-300" />
@@ -227,7 +227,7 @@ export function StashView({
                   onClick={() => onRemoveItem(item.id)}
                   title="Remove from Stash"
                   aria-label={`Remove ${item.name}`}
-                  className="flex h-6 w-6 items-center justify-center rounded-lg border border-white/10 bg-white/5 text-white/60 transition hover:border-rose-400/35 hover:bg-rose-500/20 hover:text-rose-200"
+                  className="oled-interactive flex h-6 w-6 cursor-pointer items-center justify-center rounded-lg text-white/60 hover:border-rose-400/35 hover:bg-rose-500/20 hover:text-rose-200"
                 >
                   <X className="h-3 w-3" />
                 </button>

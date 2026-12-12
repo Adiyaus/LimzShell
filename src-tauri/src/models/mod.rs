@@ -114,6 +114,39 @@ pub struct QuickControlsState {
     pub network_label: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WifiNetwork {
+    pub ssid: String,
+    pub signal_quality: u8,
+    pub is_secured: bool,
+    pub security_label: String,
+    pub is_connected: bool,
+    pub has_profile: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BluetoothDeviceInfo {
+    pub id: String,
+    pub name: String,
+    pub device_kind: String,
+    pub is_connected: bool,
+    pub battery_percent: Option<u8>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WindowsPinnedApp {
+    pub id: String,
+    pub app_key: String,
+    pub name: String,
+    pub launch_path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub args: Option<String>,
+    pub icon_base64: Option<String>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DockRect {
@@ -217,5 +250,46 @@ mod tests {
         assert!(controls.get("volumePercent").is_some());
         assert!(controls.get("brightnessSupported").is_some());
         assert!(controls.get("bluetoothEnabled").is_some());
+
+        let wifi = serde_json::to_value(WifiNetwork {
+            ssid: "Office-5G".into(),
+            signal_quality: 88,
+            is_secured: true,
+            security_label: "WPA2".into(),
+            is_connected: true,
+            has_profile: true,
+        })
+        .unwrap();
+        assert!(wifi.get("signalQuality").is_some());
+        assert!(wifi.get("isSecured").is_some());
+        assert!(wifi.get("securityLabel").is_some());
+        assert!(wifi.get("isConnected").is_some());
+        assert!(wifi.get("hasProfile").is_some());
+
+        let bt = serde_json::to_value(BluetoothDeviceInfo {
+            id: "bt-1".into(),
+            name: "Sony XM5".into(),
+            device_kind: "audio".into(),
+            is_connected: true,
+            battery_percent: Some(85),
+        })
+        .unwrap();
+        assert!(bt.get("deviceKind").is_some());
+        assert!(bt.get("isConnected").is_some());
+        assert!(bt.get("batteryPercent").is_some());
+
+        let pin = serde_json::to_value(WindowsPinnedApp {
+            id: "pin-1".into(),
+            app_key: "code".into(),
+            name: "Visual Studio Code".into(),
+            launch_path: "C:\\Code.exe".into(),
+            args: None,
+            icon_base64: None,
+        })
+        .unwrap();
+        assert!(pin.get("appKey").is_some());
+        assert!(pin.get("launchPath").is_some());
+        assert!(pin.get("args").is_none());
+        assert!(pin.get("iconBase64").is_some());
     }
 }

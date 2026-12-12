@@ -1,5 +1,6 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::env;
+use std::fs;
 use std::mem::size_of;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -12,11 +13,20 @@ use windows::Win32::Foundation::{CloseHandle, BOOL, HANDLE, HWND, LPARAM, WPARAM
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
 use windows::Win32::Graphics::Gdi::{MonitorFromWindow, MONITOR_DEFAULTTONEAREST};
 use windows::Win32::Storage::FileSystem::FILE_FLAGS_AND_ATTRIBUTES;
+use windows::Win32::System::Com::{
+    CoCreateInstance, CoInitializeEx, IPersistFile, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
+    STGM_READ,
+};
+use windows::Win32::System::Environment::ExpandEnvironmentStringsW;
 use windows::Win32::System::Threading::{
     AttachThreadInput, GetCurrentThreadId, OpenProcess, QueryFullProcessImageNameW,
     PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
-use windows::Win32::UI::Shell::{SHGetFileInfoW, ShellExecuteW, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON};
+use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, PROPERTYKEY};
+use windows::Win32::UI::Shell::{
+    ExtractIconExW, IShellLinkW, SHGetFileInfoW, ShellExecuteW, ShellLink, SHFILEINFOW,
+    SHGFI_ICON, SHGFI_LARGEICON, SLGP_RAWPATH,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, BringWindowToTop, DestroyIcon, EnumChildWindows,
     EnumWindows, GetClassLongPtrW, GetClassNameW, GetForegroundWindow, GetWindow, GetWindowLongW,
@@ -26,10 +36,15 @@ use windows::Win32::UI::WindowsAndMessaging::{
     ICON_SMALL2, SMTO_ABORTIFHUNG, SW_MINIMIZE, SW_RESTORE, SW_SHOW, SW_SHOWNORMAL, WM_CLOSE,
     WM_GETICON, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
 };
-use windows::core::{w, PCWSTR, PWSTR};
+use windows::core::{w, BSTR, GUID, Interface, PCWSTR, PWSTR};
 
-use crate::models::{ProcessUsage, RunningApp, SystemStats, WindowInfo};
+use crate::models::{ProcessUsage, RunningApp, SystemStats, WindowInfo, WindowsPinnedApp};
 use crate::os::wic::{hicon_to_png_data_uri, to_wide_null};
+
+const PKEY_APP_USER_MODEL_ID: PROPERTYKEY = PROPERTYKEY {
+    fmtid: GUID::from_u128(0x9f4c2855_9f79_4b39_a8d0_e1d42de1d5f3),
+    pid: 5,
+};
 
 pub const RUNNING_APPS_CHANGED_EVENT: &str = "running-apps-changed";
 const APPS_POLL_INTERVAL_MS: u64 = 1200;
@@ -137,6 +152,61 @@ pub fn normalize_app_key(process_or_path: &str) -> String {
         .unwrap_or(process_or_path.trim());
     let lower = base.to_ascii_lowercase();
     lower.strip_suffix(".exe").unwrap_or(&lower).to_string()
+}
+
+pub fn clean_shortcut_display_name(raw_stem: &str) -> String {
+    let trimmed = raw_stem.trim();
+    let cleaned = trimmed
+        .strip_suffix(" - Shortcut")
+        .or_else(|| trimmed.strip_suffix(" - shortcut"))
+        .unwrap_or(trimmed)
+        .trim();
+    if cleaned.is_empty() {
+        String::from("App")
+    } else {
+        cleaned.to_string()
+    }
+}
+
+pub fn resolve_pin_target_and_key(
+    target_path: &str,
+    aumid: Option<&str>,
+    lnk_stem: &str,
+) -> Option<(String, String)> {
+    let trimmed_target = target_path.trim();
+    if !trimmed_target.is_empty() {
+        let app_key = normalize_app_key(trimmed_target);
+        if app_key.is_empty() || app_key == "limzshell" {
+            return None;
+        }
+        return Some((trimmed_target.to_string(), app_key));
+    }
+
+    let trimmed_aumid = aumid.map(str::trim).filter(|s| !s.is_empty())?;
+    let launch_path = format!("shell:AppsFolder\\{trimmed_aumid}");
+
+    let app_key = if let Some((pkg, app_id)) = trimmed_aumid.split_once('!') {
+        let clean_app_id = app_id.trim();
+        if !clean_app_id.is_empty()
+            && !clean_app_id.eq_ignore_ascii_case("App")
+            && !clean_app_id.eq_ignore_ascii_case("Application")
+            && !clean_app_id.contains('.')
+        {
+            normalize_app_key(clean_app_id)
+        } else {
+            let pkg_base = pkg.split('_').next().unwrap_or(pkg);
+            let pkg_tail = pkg_base.rsplit('.').next().unwrap_or(pkg_base);
+            normalize_app_key(pkg_tail)
+        }
+    } else {
+        normalize_app_key(lnk_stem)
+    };
+
+    if app_key.is_empty() || app_key == "limzshell" {
+        return None;
+    }
+
+    Some((launch_path, app_key))
 }
 
 fn read_window_class(hwnd: HWND) -> String {
@@ -575,6 +645,216 @@ pub async fn get_running_apps(app: AppHandle) -> Result<Vec<RunningApp>, String>
     Ok(apps)
 }
 
+fn wide_buf_to_string(buf: &[u16]) -> String {
+    let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    String::from_utf16_lossy(&buf[..len]).trim().to_string()
+}
+
+fn expand_windows_env_vars(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || !trimmed.contains('%') {
+        return trimmed.to_string();
+    }
+    let wide_in = to_wide_null(trimmed);
+    let mut out_buf = [0u16; 1024];
+    let written = unsafe { ExpandEnvironmentStringsW(PCWSTR(wide_in.as_ptr()), Some(&mut out_buf)) };
+    if written == 0 || written as usize > out_buf.len() {
+        return trimmed.to_string();
+    }
+    wide_buf_to_string(&out_buf)
+}
+
+fn extract_icon_from_location(icon_path: &str, icon_index: i32) -> Option<String> {
+    let expanded = expand_windows_env_vars(icon_path);
+    if expanded.is_empty() {
+        return None;
+    }
+    let resolved = resolve_executable_on_path(&expanded);
+    let target = resolved
+        .as_deref()
+        .and_then(|p| p.to_str())
+        .unwrap_or(&expanded);
+    let wide = to_wide_null(target);
+    let mut large_icon = HICON::default();
+    let extracted = unsafe {
+        ExtractIconExW(
+            PCWSTR(wide.as_ptr()),
+            icon_index,
+            Some(&mut large_icon),
+            None,
+            1,
+        )
+    };
+    if extracted == 0 || large_icon.is_invalid() {
+        return None;
+    }
+    let _guard = OwnedIconGuard(large_icon);
+    hicon_to_png_data_uri(large_icon, 48)
+}
+
+fn parse_taskbar_lnk_pin(
+    lnk_path: &Path,
+    icon_cache: Option<&Mutex<HashMap<String, Option<String>>>>,
+) -> Option<WindowsPinnedApp> {
+    let lnk_str = lnk_path.to_str()?;
+    let stem = lnk_path.file_stem().and_then(|s| s.to_str()).unwrap_or("App");
+    let display_name = clean_shortcut_display_name(stem);
+
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+    }
+
+    let shell_link: IShellLinkW =
+        unsafe { CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()? };
+    let persist: IPersistFile = shell_link.cast().ok()?;
+    let lnk_wide = to_wide_null(lnk_str);
+    unsafe {
+        persist
+            .Load(PCWSTR(lnk_wide.as_ptr()), STGM_READ)
+            .ok()?;
+    }
+
+    let mut path_buf = [0u16; 1024];
+    let _ = unsafe { shell_link.GetPath(&mut path_buf, std::ptr::null_mut(), SLGP_RAWPATH.0 as u32) };
+    let mut target_path = expand_windows_env_vars(&wide_buf_to_string(&path_buf));
+    if target_path.is_empty() {
+        path_buf.fill(0);
+        let _ = unsafe { shell_link.GetPath(&mut path_buf, std::ptr::null_mut(), 0) };
+        target_path = expand_windows_env_vars(&wide_buf_to_string(&path_buf));
+    }
+
+    let mut args_buf = [0u16; 1024];
+    let _ = unsafe { shell_link.GetArguments(&mut args_buf) };
+    let args_str = wide_buf_to_string(&args_buf);
+    let args = if args_str.is_empty() {
+        None
+    } else {
+        Some(args_str)
+    };
+
+    let mut icon_buf = [0u16; 1024];
+    let mut icon_index = 0i32;
+    let _ = unsafe { shell_link.GetIconLocation(&mut icon_buf, &mut icon_index) };
+    let icon_loc = wide_buf_to_string(&icon_buf);
+
+    let aumid: Option<String> = shell_link.cast::<IPropertyStore>().ok().and_then(|store| {
+        let pv = unsafe { store.GetValue(&PKEY_APP_USER_MODEL_ID).ok()? };
+        BSTR::try_from(&pv)
+            .ok()
+            .map(|b| b.to_string().trim().to_string())
+            .filter(|s| !s.is_empty())
+    });
+
+    let (launch_path, app_key) =
+        resolve_pin_target_and_key(&target_path, aumid.as_deref(), &display_name)?;
+
+    let cache_key = launch_path.to_ascii_lowercase();
+    let cached_icon = icon_cache.and_then(|cache| {
+        cache
+            .lock()
+            .ok()
+            .and_then(|g| g.get(&cache_key).cloned())
+            .flatten()
+    });
+
+    let icon_base64 = cached_icon.or_else(|| {
+        let extracted = extract_icon_from_location(&icon_loc, icon_index)
+            .or_else(|| extract_shell_icon_base64(lnk_str))
+            .or_else(|| {
+                if !target_path.is_empty() {
+                    extract_shell_icon_base64(&target_path)
+                } else {
+                    None
+                }
+            });
+
+        if let Some(cache) = icon_cache {
+            if let Ok(mut guard) = cache.lock() {
+                if guard.len() >= ICON_CACHE_LIMIT {
+                    guard.clear();
+                }
+                guard.insert(cache_key, extracted.clone());
+            }
+        }
+        extracted
+    });
+
+    Some(WindowsPinnedApp {
+        id: format!("winpin-{app_key}"),
+        app_key,
+        name: display_name,
+        launch_path,
+        args,
+        icon_base64,
+    })
+}
+
+fn collect_windows_taskbar_pins(app: &AppHandle) -> Vec<WindowsPinnedApp> {
+    let Some(appdata) = env::var_os("APPDATA") else {
+        return Vec::new();
+    };
+    let taskbar_dir = PathBuf::from(appdata)
+        .join("Microsoft")
+        .join("Internet Explorer")
+        .join("Quick Launch")
+        .join("User Pinned")
+        .join("TaskBar");
+
+    let Ok(entries) = fs::read_dir(&taskbar_dir) else {
+        return Vec::new();
+    };
+
+    let mut lnk_paths: Vec<PathBuf> = entries
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|p| {
+            p.is_file()
+                && p.extension()
+                    .and_then(|ext| ext.to_str())
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("lnk"))
+        })
+        .collect();
+
+    lnk_paths.sort_by(|a, b| {
+        a.file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase()
+            .cmp(
+                &b.file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("")
+                    .to_ascii_lowercase(),
+            )
+    });
+
+    let apps_state = app.try_state::<AppsSharedState>();
+    let icon_cache = apps_state.as_ref().map(|s| &s.icon_cache);
+
+    let mut seen_keys = HashSet::new();
+    let mut pins = Vec::new();
+
+    for lnk in lnk_paths {
+        if let Some(mut pin) = parse_taskbar_lnk_pin(&lnk, icon_cache) {
+            if seen_keys.insert(pin.app_key.to_ascii_lowercase()) {
+                pin.id = format!("winpin-{}", pin.app_key);
+                pins.push(pin);
+            }
+        }
+    }
+
+    pins
+}
+
+/// Reads pinned `.lnk` shortcuts from the Windows 11 Taskbar `User Pinned\TaskBar` folder.
+#[tauri::command]
+pub async fn get_windows_taskbar_pins(app: AppHandle) -> Result<Vec<WindowsPinnedApp>, String> {
+    let app_clone = app.clone();
+    tokio::task::spawn_blocking(move || collect_windows_taskbar_pins(&app_clone))
+        .await
+        .map_err(|e| format!("Failed to read Windows taskbar pins: {e}"))
+}
+
 /// Resolves and caches an icon PNG data URI for a pinned executable path or name.
 #[tauri::command]
 pub async fn get_app_icon(app: AppHandle, path: String) -> Result<Option<String>, String> {
@@ -837,5 +1117,41 @@ mod tests {
         assert_eq!(normalize_app_key("C:\\Windows\\explorer.EXE"), "explorer");
         assert_eq!(normalize_app_key("wt.exe"), "wt");
         assert_eq!(normalize_app_key("Spotify"), "spotify");
+    }
+
+    #[test]
+    fn clean_shortcut_display_name_strips_shortcut_suffix() {
+        assert_eq!(
+            clean_shortcut_display_name("Visual Studio Code - Shortcut"),
+            "Visual Studio Code"
+        );
+        assert_eq!(clean_shortcut_display_name("Google Chrome"), "Google Chrome");
+        assert_eq!(clean_shortcut_display_name("  "), "App");
+    }
+
+    #[test]
+    fn resolve_pin_target_and_key_handles_exe_uwp_aumid_and_skips_self() {
+        assert_eq!(
+            resolve_pin_target_and_key("C:\\Program Files\\Mozilla Firefox\\firefox.exe", None, "Firefox"),
+            Some((
+                String::from("C:\\Program Files\\Mozilla Firefox\\firefox.exe"),
+                String::from("firefox")
+            ))
+        );
+        assert_eq!(
+            resolve_pin_target_and_key(
+                "",
+                Some("Microsoft.WindowsTerminal_8wekyb3d8bbwe!App"),
+                "Terminal"
+            ),
+            Some((
+                String::from("shell:AppsFolder\\Microsoft.WindowsTerminal_8wekyb3d8bbwe!App"),
+                String::from("windowsterminal")
+            ))
+        );
+        assert_eq!(
+            resolve_pin_target_and_key("C:\\Apps\\limzshell.exe", None, "LimzShell"),
+            None
+        );
     }
 }

@@ -1,4 +1,4 @@
-import type { PinnedAppConfig, RunningApp } from "../../types/ipc.ts";
+import type { DockRect, PinnedAppConfig, RunningApp } from "../../types/ipc.ts";
 
 export const PINNED_APPS_STORAGE_KEY = "limzshell:pinned-apps:v1";
 export const WEATHER_CONFIG_STORAGE_KEY = "limzshell:weather-config:v1";
@@ -91,6 +91,112 @@ export function clampPreviewOffsetX(
   const centered = Math.round(anchorCenterX - cardWidth / 2);
   const maxLeft = Math.floor(containerWidth - cardWidth - pad);
   return Math.max(pad, Math.min(maxLeft, centered));
+}
+
+export function collectPreviewHwnds(item: DockDisplayItem): number[] {
+  const seen = new Set<number>();
+  const hwnds: number[] = [];
+  for (const win of item.windows) {
+    if (win.hwnd !== 0 && !seen.has(win.hwnd)) {
+      seen.add(win.hwnd);
+      hwnds.push(win.hwnd);
+      if (hwnds.length >= PREVIEW_MAX_WINDOWS) {
+        return hwnds;
+      }
+    }
+  }
+  if (hwnds.length === 0 && item.hwnd !== null && item.hwnd !== 0) {
+    hwnds.push(item.hwnd);
+  }
+  return hwnds;
+}
+
+export function computeLayoutViewportShift(
+  currentWidth: number,
+  currentHeight: number,
+  targetWidth: number,
+  targetHeight: number,
+): { shiftX: number; shiftY: number } {
+  const rawShiftX = (targetWidth - currentWidth) / 2;
+  const rawShiftY = targetHeight - currentHeight;
+  return {
+    shiftX: Math.abs(rawShiftX) <= 1.5 ? 0 : rawShiftX,
+    shiftY: Math.abs(rawShiftY) <= 1.5 ? 0 : rawShiftY,
+  };
+}
+
+export interface RectLike {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+  width: number;
+  height: number;
+}
+
+export function computeHoverPreviewInteractiveRects(params: {
+  rowRect: RectLike;
+  centerRect: RectLike | null;
+  previewRect: RectLike | null;
+  anchorCenterX: number;
+  windowCount: number;
+  shiftX: number;
+  shiftY: number;
+}): DockRect[] {
+  const {
+    rowRect,
+    centerRect,
+    previewRect,
+    anchorCenterX,
+    windowCount,
+    shiftX,
+    shiftY,
+  } = params;
+
+  const rects: DockRect[] = [];
+  const cardWidth = computePreviewCardWidth(windowCount);
+  const offsetX = clampPreviewOffsetX(anchorCenterX, cardWidth, rowRect.width);
+  const cardHeight =
+    previewRect && previewRect.height > 40 ? previewRect.height : 176;
+  const targetLeft = rowRect.left + offsetX + shiftX;
+  const targetTop = rowRect.bottom - 48 - cardHeight + shiftY;
+
+  rects.push({
+    x: Math.max(0, targetLeft - 4),
+    y: Math.max(0, targetTop - 4),
+    width: cardWidth + 8,
+    height: cardHeight + 8,
+  });
+
+  if (previewRect && previewRect.width > 0 && previewRect.height > 0) {
+    rects.push({
+      x: Math.max(0, previewRect.left + shiftX - 4),
+      y: Math.max(0, previewRect.top + shiftY - 4),
+      width: previewRect.width + 8,
+      height: previewRect.height + 8,
+    });
+  }
+
+  const centerLeft = (centerRect?.left ?? targetLeft) + shiftX;
+  const centerRight = (centerRect?.right ?? targetLeft + cardWidth) + shiftX;
+  const previewLeft = previewRect ? previewRect.left + shiftX : targetLeft;
+  const previewRight = previewRect ? previewRect.right + shiftX : targetLeft + cardWidth;
+
+  const bridgeLeft = Math.max(0, Math.min(centerLeft, targetLeft, previewLeft) - 4);
+  const bridgeRight = Math.max(centerRight, targetLeft + cardWidth, previewRight) + 4;
+  const bridgeTop = Math.max(0, rowRect.bottom - 48 - 18 + shiftY);
+  const bridgeBottom = (centerRect?.top ?? rowRect.bottom - 48) + shiftY + 8;
+
+  if (bridgeRight > bridgeLeft && bridgeBottom > bridgeTop) {
+    rects.push({
+      x: bridgeLeft,
+      y: bridgeTop,
+      width: bridgeRight - bridgeLeft,
+      height: bridgeBottom - bridgeTop,
+    });
+  }
+
+  return rects;
 }
 
 export type WeatherIconKind = "sun" | "moon" | "cloud" | "rain" | "snow" | "storm";

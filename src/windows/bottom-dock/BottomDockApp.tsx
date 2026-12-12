@@ -32,8 +32,11 @@ import {
   useOpenMeteoWeather,
 } from "./WeatherMiniPill";
 import {
-  PREVIEW_MAX_WINDOWS,
   buildDockItems,
+  collectPreviewHwnds,
+  computeHoverPreviewInteractiveRects,
+  computeLayoutViewportShift,
+  computePreviewCardWidth,
   hasStoredPinnedApps,
   isDefaultOrEmptyPins,
   loadPinnedApps,
@@ -66,8 +69,9 @@ const DOCK_CLOSED_HEIGHT = 120;
 const DOCK_PREVIEW_HEIGHT = 280;
 const DOCK_OPEN_HEIGHT = 440;
 const DOCK_PAD_X = 32;
-const PREVIEW_OPEN_DELAY_MS = 150;
-const PREVIEW_CLOSE_GRACE_MS = 200;
+const PREVIEW_OPEN_DELAY_MS = 160;
+const PREVIEW_WARM_IPC_DEBOUNCE_MS = 50;
+const PREVIEW_CLOSE_GRACE_MS = 180;
 
 export function BottomDockApp() {
   const {
@@ -96,8 +100,17 @@ export function BottomDockApp() {
   const contextMenuRef = useRef<HTMLDivElement | null>(null);
   const previewRef = useRef<HTMLDivElement | null>(null);
   const previewOpenTimerRef = useRef<number | null>(null);
+  const previewIpcTimerRef = useRef<number | null>(null);
   const previewCloseTimerRef = useRef<number | null>(null);
   const previewRequestSeqRef = useRef(0);
+  const hoverPreviewRef = useRef<HoverPreviewState | null>(null);
+  const activeTargetKeyRef = useRef<string | null>(null);
+  const activeTargetHwndsRef = useRef<number[]>([]);
+  const ipcStartedKeyRef = useRef<string | null>(null);
+  const canShowPreviewRef = useRef(true);
+
+  canShowPreviewRef.current =
+    !isFullscreenHidden && activePopover === null && contextMenu === null;
 
   const systemStats = useSystemStatsPolling(activePopover === "system");
   const weatherReading = useOpenMeteoWeather(weatherConfig);
@@ -110,6 +123,10 @@ export function BottomDockApp() {
       window.clearTimeout(previewOpenTimerRef.current);
       previewOpenTimerRef.current = null;
     }
+    if (previewIpcTimerRef.current !== null) {
+      window.clearTimeout(previewIpcTimerRef.current);
+      previewIpcTimerRef.current = null;
+    }
     if (previewCloseTimerRef.current !== null) {
       window.clearTimeout(previewCloseTimerRef.current);
       previewCloseTimerRef.current = null;
@@ -119,6 +136,10 @@ export function BottomDockApp() {
   const closeHoverPreviewImmediately = useCallback(() => {
     clearPreviewTimers();
     previewRequestSeqRef.current += 1;
+    activeTargetKeyRef.current = null;
+    activeTargetHwndsRef.current = [];
+    ipcStartedKeyRef.current = null;
+    hoverPreviewRef.current = null;
     setHoverPreview(null);
   }, [clearPreviewTimers]);
 
@@ -232,18 +253,24 @@ export function BottomDockApp() {
 
   // Keep an open hover preview synced with live running window list updates
   useEffect(() => {
+    const current = hoverPreviewRef.current;
+    if (!current) return;
+    const { pinnedItems, runningUnpinnedItems } = buildDockItems(pinnedApps, runningApps);
+    const updated = [...pinnedItems, ...runningUnpinnedItems].find(
+      (candidate) => candidate.key === current.item.key,
+    );
+    if (!updated || !updated.isRunning || updated.windows.length === 0) {
+      closeHoverPreviewImmediately();
+      return;
+    }
+    activeTargetHwndsRef.current = collectPreviewHwnds(updated);
     setHoverPreview((prev) => {
-      if (!prev) return null;
-      const { pinnedItems, runningUnpinnedItems } = buildDockItems(pinnedApps, runningApps);
-      const updated = [...pinnedItems, ...runningUnpinnedItems].find(
-        (candidate) => candidate.key === prev.item.key,
-      );
-      if (!updated || !updated.isRunning || updated.windows.length === 0) {
-        return null;
-      }
-      return { ...prev, item: updated };
+      if (!prev || prev.item.key !== updated.key) return prev;
+      const next = { ...prev, item: updated };
+      hoverPreviewRef.current = next;
+      return next;
     });
-  }, [pinnedApps, runningApps]);
+  }, [pinnedApps, runningApps, closeHoverPreviewImmediately]);
 
   const syncDockLayout = useCallback(() => {
     if (isFullscreenHidden) return;
@@ -252,7 +279,7 @@ export function BottomDockApp() {
 
     const rowRect = rowEl.getBoundingClientRect();
     const hasOpenOverlay = activePopover !== null || contextMenu !== null;
-    const hasPreview = hoverPreview !== null;
+    const hasPreview = hoverPreview !== null && !hasOpenOverlay;
     const effectiveMode: OverlayHeightMode = hasOpenOverlay
       ? "open"
       : hasPreview
@@ -260,8 +287,15 @@ export function BottomDockApp() {
           ? "open"
           : "preview"
         : overlayHeightMode;
+    const measuredPreviewRect = hasPreview
+      ? (previewRef.current?.getBoundingClientRect() ?? null)
+      : null;
+    const expectedPreviewWidth =
+      hasPreview && hoverPreview
+        ? computePreviewCardWidth(Math.max(1, hoverPreview.item.windows.length))
+        : 0;
     const previewWidth = hasPreview
-      ? (previewRef.current?.getBoundingClientRect().width ?? 0)
+      ? Math.max(measuredPreviewRect?.width ?? 0, expectedPreviewWidth)
       : 0;
     const targetWidth = Math.max(
       Math.ceil(rowRect.width) + DOCK_PAD_X,
@@ -275,26 +309,56 @@ export function BottomDockApp() {
           ? DOCK_PREVIEW_HEIGHT
           : DOCK_CLOSED_HEIGHT;
 
+    const { shiftX, shiftY } = computeLayoutViewportShift(
+      window.innerWidth,
+      window.innerHeight,
+      targetWidth,
+      targetHeight,
+    );
+
     const interactiveRects: DockRect[] = [];
-    const activeNodes: Array<HTMLDivElement | null> = [
-      leftRef.current,
-      centerRef.current,
-      rightRef.current,
-      activePopover !== null ? popoverRef.current : null,
-      contextMenu !== null ? contextMenuRef.current : null,
-      hoverPreview !== null ? previewRef.current : null,
-    ];
-    for (const node of activeNodes) {
-      if (!node) continue;
+    const pushNodeRect = (
+      node: HTMLDivElement | null,
+      padLeft = 2,
+      padTop = 2,
+      padRight = 2,
+      padBottom = 2,
+    ) => {
+      if (!node) return;
       const r = node.getBoundingClientRect();
       if (r.width > 0 && r.height > 0) {
         interactiveRects.push({
-          x: Math.max(0, r.left - 2),
-          y: Math.max(0, r.top - 2),
-          width: r.width + 4,
-          height: r.height + 4,
+          x: Math.max(0, r.left + shiftX - padLeft),
+          y: Math.max(0, r.top + shiftY - padTop),
+          width: r.width + padLeft + padRight,
+          height: r.height + padTop + padBottom,
         });
       }
+    };
+
+    pushNodeRect(leftRef.current);
+    // Keep top padding generous for lifted hovered icons (-4px) so click-through never flickers.
+    pushNodeRect(centerRef.current, 4, 6, 4, 4);
+    pushNodeRect(rightRef.current);
+    if (activePopover !== null) {
+      pushNodeRect(popoverRef.current);
+    }
+    if (contextMenu !== null) {
+      pushNodeRect(contextMenuRef.current);
+    }
+    if (hasPreview && hoverPreview) {
+      const centerRect = centerRef.current?.getBoundingClientRect() ?? null;
+      interactiveRects.push(
+        ...computeHoverPreviewInteractiveRects({
+          rowRect,
+          centerRect,
+          previewRect: measuredPreviewRect,
+          anchorCenterX: hoverPreview.anchorCenterX,
+          windowCount: Math.max(1, hoverPreview.item.windows.length),
+          shiftX,
+          shiftY,
+        }),
+      );
     }
 
     void invoke("set_bottom_dock_layout", {
@@ -376,86 +440,190 @@ export function BottomDockApp() {
     setContextMenu({ item, x: Math.max(0, Math.min(maxOffset, relX)) });
   };
 
-  const openHoverPreviewForItem = useCallback(
-    (item: DockDisplayItem, clientCenterX: number, resolvedIcon: string | null) => {
-      if (isFullscreenHidden || activePopover !== null || contextMenu !== null) {
-        return;
-      }
-      const rowRect = rowRef.current?.getBoundingClientRect();
-      const anchorCenterX = rowRect ? clientCenterX - rowRect.left : clientCenterX;
-      const reqSeq = ++previewRequestSeqRef.current;
+  const fetchPreviewsForTarget = useCallback((item: DockDisplayItem) => {
+    const hwnds = collectPreviewHwnds(item);
+    const targetKey = item.key;
+    activeTargetKeyRef.current = targetKey;
+    activeTargetHwndsRef.current = hwnds;
+    ipcStartedKeyRef.current = targetKey;
 
-      setHoverPreview({
-        item,
-        resolvedIcon,
-        anchorCenterX,
-        previews: [],
-        loading: true,
+    if (hwnds.length === 0) {
+      setHoverPreview((prev) => {
+        if (!prev || prev.item.key !== targetKey) return prev;
+        const next = { ...prev, previews: [], loading: false };
+        hoverPreviewRef.current = next;
+        return next;
       });
+      return;
+    }
 
-      const hwnds = item.windows.slice(0, PREVIEW_MAX_WINDOWS).map((w) => w.hwnd);
-      if (hwnds.length === 0 && item.hwnd !== null) {
-        hwnds.push(item.hwnd);
-      }
-      if (hwnds.length === 0) {
-        return;
-      }
+    const reqId = ++previewRequestSeqRef.current;
+    const allowedHwnds = new Set(hwnds);
 
-      void invoke<WindowPreview[]>("get_app_window_previews", { hwnds })
-        .then((previews) => {
-          if (previewRequestSeqRef.current !== reqSeq) return;
-          setHoverPreview((prev) =>
-            prev && prev.item.key === item.key ? { ...prev, previews, loading: false } : prev,
-          );
-        })
-        .catch(() => {
-          if (previewRequestSeqRef.current !== reqSeq) return;
-          setHoverPreview((prev) =>
-            prev && prev.item.key === item.key ? { ...prev, loading: false } : prev,
-          );
+    void invoke<WindowPreview[]>("get_app_window_previews", { hwnds })
+      .then((previews) => {
+        if (
+          previewRequestSeqRef.current !== reqId ||
+          activeTargetKeyRef.current !== targetKey
+        ) {
+          return;
+        }
+        const activeAllowed = new Set(activeTargetHwndsRef.current);
+        const filtered = previews.filter(
+          (p) => allowedHwnds.has(p.hwnd) && activeAllowed.has(p.hwnd),
+        );
+        setHoverPreview((prev) => {
+          if (!prev || prev.item.key !== targetKey) return prev;
+          const next = { ...prev, previews: filtered, loading: false };
+          hoverPreviewRef.current = next;
+          return next;
         });
-    },
-    [activePopover, contextMenu, isFullscreenHidden],
-  );
+      })
+      .catch(() => {
+        if (
+          previewRequestSeqRef.current !== reqId ||
+          activeTargetKeyRef.current !== targetKey
+        ) {
+          return;
+        }
+        setHoverPreview((prev) => {
+          if (!prev || prev.item.key !== targetKey) return prev;
+          const next = { ...prev, loading: false };
+          hoverPreviewRef.current = next;
+          return next;
+        });
+      });
+  }, []);
 
   const schedulePreviewClose = useCallback(() => {
     if (previewCloseTimerRef.current !== null) {
       window.clearTimeout(previewCloseTimerRef.current);
     }
     previewCloseTimerRef.current = window.setTimeout(() => {
-      previewCloseTimerRef.current = null;
-      previewRequestSeqRef.current += 1;
-      setHoverPreview(null);
+      closeHoverPreviewImmediately();
     }, PREVIEW_CLOSE_GRACE_MS);
-  }, []);
+  }, [closeHoverPreviewImmediately]);
 
   const handleIconHoverStart = useCallback(
     (item: DockDisplayItem, clientCenterX: number, resolvedIcon: string | null) => {
-      clearPreviewTimers();
+      if (!canShowPreviewRef.current) {
+        return;
+      }
+
       if (!item.isRunning) {
-        closeHoverPreviewImmediately();
+        if (previewOpenTimerRef.current !== null) {
+          window.clearTimeout(previewOpenTimerRef.current);
+          previewOpenTimerRef.current = null;
+        }
+        if (previewIpcTimerRef.current !== null) {
+          window.clearTimeout(previewIpcTimerRef.current);
+          previewIpcTimerRef.current = null;
+        }
+        if (hoverPreviewRef.current !== null && previewCloseTimerRef.current === null) {
+          schedulePreviewClose();
+        }
         return;
       }
-      if (isFullscreenHidden || activePopover !== null || contextMenu !== null) {
+
+      if (previewCloseTimerRef.current !== null) {
+        window.clearTimeout(previewCloseTimerRef.current);
+        previewCloseTimerRef.current = null;
+      }
+      if (previewOpenTimerRef.current !== null) {
+        window.clearTimeout(previewOpenTimerRef.current);
+        previewOpenTimerRef.current = null;
+      }
+
+      const rowRect = rowRef.current?.getBoundingClientRect();
+      const anchorCenterX = rowRect ? clientCenterX - rowRect.left : clientCenterX;
+
+      if (hoverPreviewRef.current !== null) {
+        // Warm switch: keep single container open and slide smoothly without re-mounting.
+        if (activeTargetKeyRef.current === item.key) {
+          if (hoverPreviewRef.current.anchorCenterX !== anchorCenterX) {
+            const updated: HoverPreviewState = {
+              ...hoverPreviewRef.current,
+              item,
+              resolvedIcon,
+              anchorCenterX,
+            };
+            hoverPreviewRef.current = updated;
+            setHoverPreview(updated);
+          }
+          if (
+            ipcStartedKeyRef.current !== item.key &&
+            previewIpcTimerRef.current === null
+          ) {
+            previewIpcTimerRef.current = window.setTimeout(() => {
+              previewIpcTimerRef.current = null;
+              if (!canShowPreviewRef.current || activeTargetKeyRef.current !== item.key) {
+                return;
+              }
+              fetchPreviewsForTarget(item);
+            }, PREVIEW_WARM_IPC_DEBOUNCE_MS);
+          }
+          return;
+        }
+
+        if (previewIpcTimerRef.current !== null) {
+          window.clearTimeout(previewIpcTimerRef.current);
+          previewIpcTimerRef.current = null;
+        }
+        previewRequestSeqRef.current += 1;
+        activeTargetKeyRef.current = item.key;
+        activeTargetHwndsRef.current = collectPreviewHwnds(item);
+        ipcStartedKeyRef.current = null;
+
+        const nextPreview: HoverPreviewState = {
+          item,
+          resolvedIcon,
+          anchorCenterX,
+          previews: [],
+          loading: true,
+        };
+        hoverPreviewRef.current = nextPreview;
+        setHoverPreview(nextPreview);
+
+        previewIpcTimerRef.current = window.setTimeout(() => {
+          previewIpcTimerRef.current = null;
+          if (!canShowPreviewRef.current || activeTargetKeyRef.current !== item.key) {
+            return;
+          }
+          fetchPreviewsForTarget(item);
+        }, PREVIEW_WARM_IPC_DEBOUNCE_MS);
         return;
       }
-      if (hoverPreview?.item.key === item.key) {
-        return;
+
+      // Cold open: require intentional hover (~160ms) before showing card.
+      if (previewIpcTimerRef.current !== null) {
+        window.clearTimeout(previewIpcTimerRef.current);
+        previewIpcTimerRef.current = null;
       }
       previewOpenTimerRef.current = window.setTimeout(() => {
         previewOpenTimerRef.current = null;
-        openHoverPreviewForItem(item, clientCenterX, resolvedIcon);
+        if (!canShowPreviewRef.current) {
+          return;
+        }
+        const currentRowRect = rowRef.current?.getBoundingClientRect();
+        const freshAnchorCenterX = currentRowRect
+          ? clientCenterX - currentRowRect.left
+          : clientCenterX;
+        activeTargetKeyRef.current = item.key;
+        activeTargetHwndsRef.current = collectPreviewHwnds(item);
+
+        const initialPreview: HoverPreviewState = {
+          item,
+          resolvedIcon,
+          anchorCenterX: freshAnchorCenterX,
+          previews: [],
+          loading: true,
+        };
+        hoverPreviewRef.current = initialPreview;
+        setHoverPreview(initialPreview);
+        fetchPreviewsForTarget(item);
       }, PREVIEW_OPEN_DELAY_MS);
     },
-    [
-      activePopover,
-      clearPreviewTimers,
-      closeHoverPreviewImmediately,
-      contextMenu,
-      hoverPreview?.item.key,
-      isFullscreenHidden,
-      openHoverPreviewForItem,
-    ],
+    [fetchPreviewsForTarget, schedulePreviewClose],
   );
 
   const handleIconHoverEnd = useCallback(() => {
@@ -463,7 +631,9 @@ export function BottomDockApp() {
       window.clearTimeout(previewOpenTimerRef.current);
       previewOpenTimerRef.current = null;
     }
-    schedulePreviewClose();
+    if (hoverPreviewRef.current !== null) {
+      schedulePreviewClose();
+    }
   }, [schedulePreviewClose]);
 
   const handlePreviewMouseEnter = useCallback(() => {
@@ -484,25 +654,29 @@ export function BottomDockApp() {
   const handleClosePreviewWindow = useCallback(
     (hwnd: number) => {
       void invoke("close_window", { hwnd }).catch(() => {});
-      setHoverPreview((prev) => {
-        if (!prev) return null;
-        const remainingWindows = prev.item.windows.filter((w) => w.hwnd !== hwnd);
-        if (remainingWindows.length === 0) {
-          return null;
-        }
-        return {
-          ...prev,
-          item: {
-            ...prev.item,
-            windows: remainingWindows,
-            windowCount: remainingWindows.length,
-            hwnd: remainingWindows[0].hwnd,
-          },
-          previews: prev.previews.filter((p) => p.hwnd !== hwnd),
-        };
-      });
+      const current = hoverPreviewRef.current;
+      if (!current) return;
+      const remainingWindows = current.item.windows.filter((w) => w.hwnd !== hwnd);
+      if (remainingWindows.length === 0) {
+        closeHoverPreviewImmediately();
+        return;
+      }
+      const nextItem: DockDisplayItem = {
+        ...current.item,
+        windows: remainingWindows,
+        windowCount: remainingWindows.length,
+        hwnd: remainingWindows[0].hwnd,
+      };
+      activeTargetHwndsRef.current = collectPreviewHwnds(nextItem);
+      const nextPreview: HoverPreviewState = {
+        ...current,
+        item: nextItem,
+        previews: current.previews.filter((p) => p.hwnd !== hwnd),
+      };
+      hoverPreviewRef.current = nextPreview;
+      setHoverPreview(nextPreview);
     },
-    [],
+    [closeHoverPreviewImmediately],
   );
 
   const handleSyncWindowsPins = () => {

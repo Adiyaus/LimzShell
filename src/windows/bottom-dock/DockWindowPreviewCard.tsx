@@ -10,6 +10,13 @@ import {
   type DockDisplayItem,
 } from "./dockHelpers";
 
+const PREVIEW_SLIDE_SPRING = {
+  type: "spring" as const,
+  stiffness: 500,
+  damping: 38,
+  mass: 0.7,
+};
+
 interface DockWindowPreviewCardProps {
   item: DockDisplayItem;
   resolvedIcon: string | null;
@@ -53,11 +60,14 @@ export const DockWindowPreviewCard = forwardRef<HTMLDivElement, DockWindowPrevie
     return (
       <motion.div
         ref={ref}
-        initial={{ opacity: 0, y: 10, scale: 0.95 }}
-        animate={{ opacity: 1, y: 0, scale: 1 }}
+        initial={{ opacity: 0, y: 10, scale: 0.95, x: leftOffset }}
+        animate={{ opacity: 1, y: 0, scale: 1, x: leftOffset }}
         exit={{ opacity: 0, y: 8, scale: 0.96 }}
-        transition={DOCK_ICON_SPRING_TRANSITION}
-        style={{ left: leftOffset, willChange: "transform, opacity" }}
+        transition={{
+          ...DOCK_ICON_SPRING_TRANSITION,
+          x: PREVIEW_SLIDE_SPRING,
+        }}
+        style={{ left: 0, willChange: "transform, opacity" }}
         onMouseEnter={onMouseEnter}
         onMouseLeave={onMouseLeave}
         onClick={(e) => e.stopPropagation()}
@@ -87,7 +97,13 @@ export const DockWindowPreviewCard = forwardRef<HTMLDivElement, DockWindowPrevie
               }`}
             >
               {/* Card Header: App Icon + Truncated Window Title + Close Button */}
-              <div className="flex items-center justify-between gap-2 px-2.5 pt-2 pb-1.5">
+              <motion.div
+                key={`hdr-${win.hwnd}`}
+                initial={{ opacity: 0.55 }}
+                animate={{ opacity: 1 }}
+                transition={{ duration: 0.12, ease: "easeOut" }}
+                className="flex items-center justify-between gap-2 px-2.5 pt-2 pb-1.5"
+              >
                 <div className="flex min-w-0 flex-1 items-center gap-1.5">
                   {iconSrc ? (
                     <img
@@ -115,9 +131,9 @@ export const DockWindowPreviewCard = forwardRef<HTMLDivElement, DockWindowPrevie
                 >
                   <X className="h-3 w-3" />
                 </button>
-              </div>
+              </motion.div>
 
-              {/* Card Body: Live Thumbnail or Clean Minimized Placeholder */}
+              {/* Card Body: Live Thumbnail, Minimal Dark Skeleton, or Minimized Placeholder */}
               <div className="px-2 pb-2">
                 <div
                   className={`relative flex w-full items-center justify-center overflow-hidden rounded-lg border border-white/10 bg-[#050507] ${
@@ -125,12 +141,30 @@ export const DockWindowPreviewCard = forwardRef<HTMLDivElement, DockWindowPrevie
                   }`}
                 >
                   {thumbnail ? (
-                    <img
+                    <motion.img
+                      key={win.hwnd}
                       src={thumbnail}
                       alt={title}
                       draggable={false}
+                      initial={{ opacity: 0 }}
+                      animate={{ opacity: 1 }}
+                      transition={{ duration: 0.14, ease: "easeOut" }}
                       className="h-full w-full rounded-md object-contain"
                     />
+                  ) : loading ? (
+                    <div className="flex h-full w-full flex-col items-center justify-center gap-2 bg-gradient-to-b from-white/[0.03] to-transparent">
+                      {iconSrc ? (
+                        <img
+                          src={iconSrc}
+                          alt=""
+                          draggable={false}
+                          className="h-7 w-7 animate-pulse object-contain opacity-75"
+                        />
+                      ) : (
+                        <AppWindow className="h-7 w-7 animate-pulse text-white/45" />
+                      )}
+                      <div className="h-1.5 w-16 animate-pulse rounded-full bg-white/10" />
+                    </div>
                   ) : isMinimized ? (
                     <div className="flex flex-col items-center gap-2">
                       {iconSrc ? (
@@ -154,18 +188,12 @@ export const DockWindowPreviewCard = forwardRef<HTMLDivElement, DockWindowPrevie
                           src={iconSrc}
                           alt=""
                           draggable={false}
-                          className={`h-7 w-7 object-contain ${
-                            loading ? "animate-pulse opacity-85" : "opacity-65"
-                          }`}
+                          className="h-7 w-7 object-contain opacity-65"
                         />
                       ) : (
-                        <AppWindow
-                          className={`h-7 w-7 text-white/50 ${loading ? "animate-pulse" : ""}`}
-                        />
+                        <AppWindow className="h-7 w-7 text-white/50" />
                       )}
-                      {!loading && (
-                        <span className="text-[10px] text-white/45">Preview unavailable</span>
-                      )}
+                      <span className="text-[10px] text-white/45">Preview unavailable</span>
                     </div>
                   )}
                 </div>

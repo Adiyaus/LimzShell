@@ -3,6 +3,7 @@ use std::ffi::c_void;
 use std::mem::size_of;
 use std::slice;
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use tauri::{AppHandle, Manager};
 use windows::Win32::Foundation::{HWND, RECT};
@@ -25,28 +26,76 @@ const PREVIEW_MAX_WIDTH: u32 = 280;
 const PREVIEW_MAX_HEIGHT: u32 = 220;
 const PREVIEW_JPEG_QUALITY: f32 = 0.78;
 const PREVIEW_CACHE_LIMIT: usize = 64;
+const PREVIEW_CACHE_TTL: Duration = Duration::from_millis(1800);
 const PREVIEW_BATCH_LIMIT: usize = 8;
 const MAX_CAPTURE_DIM: i32 = 16384;
 
-#[derive(Default)]
+#[derive(Debug, Clone)]
+struct CachedPreviewEntry {
+    preview: WindowPreview,
+    captured_at: Instant,
+}
+
 pub struct WindowPreviewCache {
-    entries: Mutex<HashMap<isize, String>>,
+    entries: Mutex<HashMap<isize, CachedPreviewEntry>>,
+    ttl: Duration,
+}
+
+impl Default for WindowPreviewCache {
+    fn default() -> Self {
+        Self::with_ttl(PREVIEW_CACHE_TTL)
+    }
 }
 
 impl WindowPreviewCache {
-    pub fn get(&self, hwnd: isize) -> Option<String> {
-        self.entries
-            .lock()
-            .ok()
-            .and_then(|guard| guard.get(&hwnd).cloned())
+    pub fn with_ttl(ttl: Duration) -> Self {
+        Self {
+            entries: Mutex::new(HashMap::new()),
+            ttl,
+        }
     }
 
-    pub fn insert(&self, hwnd: isize, data_uri: String) {
+    pub fn get_fresh(&self, hwnd: isize) -> Option<WindowPreview> {
+        let guard = self.entries.lock().ok()?;
+        let entry = guard.get(&hwnd)?;
+        if !entry.preview.is_minimized
+            && entry.preview.thumbnail_base64.is_some()
+            && entry.captured_at.elapsed() < self.ttl
+        {
+            Some(entry.preview.clone())
+        } else {
+            None
+        }
+    }
+
+    pub fn get(&self, hwnd: isize) -> Option<String> {
+        self.entries.lock().ok().and_then(|guard| {
+            guard
+                .get(&hwnd)
+                .and_then(|entry| entry.preview.thumbnail_base64.clone())
+        })
+    }
+
+    pub fn insert_preview(&self, preview: WindowPreview) {
         if let Ok(mut guard) = self.entries.lock() {
+            let hwnd = preview.hwnd;
             if guard.len() >= PREVIEW_CACHE_LIMIT && !guard.contains_key(&hwnd) {
-                guard.clear();
+                // Evict the oldest frame so minimized fallback previews for other windows survive.
+                if let Some(oldest_hwnd) = guard
+                    .iter()
+                    .min_by_key(|(_, entry)| entry.captured_at)
+                    .map(|(k, _)| *k)
+                {
+                    guard.remove(&oldest_hwnd);
+                }
             }
-            guard.insert(hwnd, data_uri);
+            guard.insert(
+                hwnd,
+                CachedPreviewEntry {
+                    preview,
+                    captured_at: Instant::now(),
+                },
+            );
         }
     }
 
@@ -273,11 +322,10 @@ fn capture_live_window_thumbnail(hwnd: HWND) -> Option<String> {
     }
 }
 
-/// Captures a reusable window thumbnail preview (`PrintWindow` + WIC JPEG) with minimized cache fallback.
-pub fn capture_window_preview(
+fn try_cached_live_preview(
     hwnd_raw: isize,
     cache: Option<&WindowPreviewCache>,
-) -> Result<WindowPreview, String> {
+) -> Result<Option<WindowPreview>, String> {
     if hwnd_raw == 0 {
         return Err(String::from("Invalid window handle"));
     }
@@ -288,7 +336,31 @@ pub fn capture_window_preview(
         }
         return Err(String::from("Window no longer exists"));
     }
+    if unsafe { IsIconic(hwnd).as_bool() } {
+        return Ok(None);
+    }
 
+    if let Some(mut cached) = cache.and_then(|c| c.get_fresh(hwnd_raw)) {
+        let live_title = read_window_title(hwnd);
+        if !live_title.is_empty() {
+            cached.title = live_title;
+        }
+        return Ok(Some(cached));
+    }
+
+    Ok(None)
+}
+
+/// Captures a reusable window thumbnail preview (`PrintWindow` + WIC JPEG) with TTL cache and minimized fallback.
+pub fn capture_window_preview(
+    hwnd_raw: isize,
+    cache: Option<&WindowPreviewCache>,
+) -> Result<WindowPreview, String> {
+    if let Some(cached) = try_cached_live_preview(hwnd_raw, cache)? {
+        return Ok(cached);
+    }
+
+    let hwnd = HWND(hwnd_raw as *mut _);
     let title = read_window_title(hwnd);
     let is_minimized = unsafe { IsIconic(hwnd).as_bool() };
 
@@ -303,21 +375,36 @@ pub fn capture_window_preview(
     }
 
     let thumbnail = capture_live_window_thumbnail(hwnd);
-    if let (Some(c), Some(ref uri)) = (cache, &thumbnail) {
-        c.insert(hwnd_raw, uri.clone());
+    if let Some(ref uri) = thumbnail {
+        let preview = WindowPreview {
+            hwnd: hwnd_raw,
+            title,
+            is_minimized: false,
+            thumbnail_base64: Some(uri.clone()),
+        };
+        if let Some(c) = cache {
+            c.insert_preview(preview.clone());
+        }
+        return Ok(preview);
     }
 
     Ok(WindowPreview {
         hwnd: hwnd_raw,
         title,
         is_minimized: false,
-        thumbnail_base64: thumbnail.or_else(|| cache.and_then(|c| c.get(hwnd_raw))),
+        thumbnail_base64: cache.and_then(|c| c.get(hwnd_raw)),
     })
 }
 
 /// Captures a single window thumbnail preview for the dock hover card or Alt+Tab switcher.
 #[tauri::command]
 pub async fn get_window_preview(app: AppHandle, hwnd: isize) -> Result<WindowPreview, String> {
+    if let Some(cache) = app.try_state::<WindowPreviewCache>() {
+        if let Some(cached) = try_cached_live_preview(hwnd, Some(cache.inner()))? {
+            return Ok(cached);
+        }
+    }
+
     tokio::task::spawn_blocking(move || {
         let cache = app.try_state::<WindowPreviewCache>();
         capture_window_preview(hwnd, cache.as_deref())
@@ -332,20 +419,45 @@ pub async fn get_app_window_previews(
     app: AppHandle,
     hwnds: Vec<isize>,
 ) -> Result<Vec<WindowPreview>, String> {
-    tokio::task::spawn_blocking(move || {
-        let cache = app.try_state::<WindowPreviewCache>();
-        let mut seen = HashSet::new();
-        let mut results = Vec::new();
-
-        for hwnd in hwnds {
-            if !seen.insert(hwnd) {
-                continue;
+    let mut unique_hwnds = Vec::new();
+    let mut seen = HashSet::new();
+    for hwnd in hwnds {
+        if seen.insert(hwnd) {
+            unique_hwnds.push(hwnd);
+            if unique_hwnds.len() >= PREVIEW_BATCH_LIMIT {
+                break;
             }
-            if let Ok(preview) = capture_window_preview(hwnd, cache.as_deref()) {
-                results.push(preview);
-                if results.len() >= PREVIEW_BATCH_LIMIT {
+        }
+    }
+
+    if unique_hwnds.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    if let Some(cache) = app.try_state::<WindowPreviewCache>() {
+        let mut cached_all = Vec::with_capacity(unique_hwnds.len());
+        let mut all_resolved = true;
+        for &hwnd in &unique_hwnds {
+            match try_cached_live_preview(hwnd, Some(cache.inner())) {
+                Ok(Some(preview)) => cached_all.push(preview),
+                Ok(None) => {
+                    all_resolved = false;
                     break;
                 }
+                Err(_) => {}
+            }
+        }
+        if all_resolved {
+            return Ok(cached_all);
+        }
+    }
+
+    tokio::task::spawn_blocking(move || {
+        let cache = app.try_state::<WindowPreviewCache>();
+        let mut results = Vec::with_capacity(unique_hwnds.len());
+        for hwnd in unique_hwnds {
+            if let Ok(preview) = capture_window_preview(hwnd, cache.as_deref()) {
+                results.push(preview);
             }
         }
         Ok(results)
@@ -385,15 +497,57 @@ mod tests {
 
     #[test]
     fn preview_cache_stores_evicts_and_removes_entries() {
-        let cache = WindowPreviewCache::default();
+        let cache = WindowPreviewCache::with_ttl(Duration::from_millis(40));
         assert_eq!(cache.get(42), None);
-        cache.insert(42, String::from("data:image/jpeg;base64,frame1"));
+        assert_eq!(cache.get_fresh(42), None);
+
+        let sample = WindowPreview {
+            hwnd: 42,
+            title: String::from("Editor"),
+            is_minimized: false,
+            thumbnail_base64: Some(String::from("data:image/jpeg;base64,frame1")),
+        };
+        cache.insert_preview(sample.clone());
+        assert_eq!(cache.get_fresh(42), Some(sample));
         assert_eq!(
             cache.get(42),
             Some(String::from("data:image/jpeg;base64,frame1"))
         );
+
+        std::thread::sleep(Duration::from_millis(55));
+        assert_eq!(cache.get_fresh(42), None);
+        // Minimized fallback thumbnail must still remain accessible after live TTL expires.
+        assert_eq!(
+            cache.get(42),
+            Some(String::from("data:image/jpeg;base64,frame1"))
+        );
+
         cache.remove(42);
         assert_eq!(cache.get(42), None);
+    }
+
+    #[test]
+    fn preview_cache_evicts_oldest_without_wiping_other_entries() {
+        let cache = WindowPreviewCache::with_ttl(Duration::from_secs(2));
+        for idx in 1..=(PREVIEW_CACHE_LIMIT as isize) {
+            cache.insert_preview(WindowPreview {
+                hwnd: idx,
+                title: format!("Win {idx}"),
+                is_minimized: false,
+                thumbnail_base64: Some(format!("data:image/jpeg;base64,f{idx}")),
+            });
+        }
+        cache.insert_preview(WindowPreview {
+            hwnd: 999,
+            title: String::from("Win 999"),
+            is_minimized: false,
+            thumbnail_base64: Some(String::from("data:image/jpeg;base64,f999")),
+        });
+        let surviving_prior = (1..=(PREVIEW_CACHE_LIMIT as isize))
+            .filter(|&k| cache.get(k).is_some())
+            .count();
+        assert_eq!(surviving_prior, PREVIEW_CACHE_LIMIT - 1);
+        assert!(cache.get(999).is_some());
     }
 
     #[test]

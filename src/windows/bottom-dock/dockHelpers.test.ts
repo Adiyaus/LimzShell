@@ -4,6 +4,9 @@ import type { PinnedAppConfig, RunningApp } from "../../types/ipc.ts";
 import {
   buildDockItems,
   clampPreviewOffsetX,
+  collectPreviewHwnds,
+  computeHoverPreviewInteractiveRects,
+  computeLayoutViewportShift,
   computePreviewCardWidth,
   formatUptime,
   isDefaultOrEmptyPins,
@@ -152,4 +155,63 @@ test("clampPreviewOffsetX centers card over icon and clamps within container bou
   assert.equal(clampPreviewOffsetX(40, 248, 700), 4);
   assert.equal(clampPreviewOffsetX(690, 248, 700), 448);
   assert.equal(clampPreviewOffsetX(190, 416, 380), -18);
+});
+
+test("collectPreviewHwnds deduplicates and caps active window handles", () => {
+  const item = {
+    key: "pin:chrome",
+    appKey: "chrome",
+    name: "Chrome",
+    launchPath: "chrome.exe",
+    hwnd: 11,
+    iconBase64: null,
+    isPinned: true,
+    isRunning: true,
+    isFocused: true,
+    isMinimized: false,
+    windowCount: 5,
+    windows: [
+      makeRunning({ hwnd: 11 }),
+      makeRunning({ hwnd: 11 }),
+      makeRunning({ hwnd: 12 }),
+      makeRunning({ hwnd: 13 }),
+      makeRunning({ hwnd: 14 }),
+      makeRunning({ hwnd: 15 }),
+    ],
+  };
+  assert.deepEqual(collectPreviewHwnds(item), [11, 12, 13, 14]);
+});
+
+test("computeLayoutViewportShift aligns coordinates across window height/width transitions", () => {
+  assert.deepEqual(computeLayoutViewportShift(640, 120, 640, 280), {
+    shiftX: 0,
+    shiftY: 160,
+  });
+  assert.deepEqual(computeLayoutViewportShift(640, 280, 880, 280), {
+    shiftX: 120,
+    shiftY: 0,
+  });
+  // Sub-pixel DPI rounding jitter stays 0
+  assert.deepEqual(computeLayoutViewportShift(640.8, 280, 640, 280), {
+    shiftX: 0,
+    shiftY: 0,
+  });
+});
+
+test("computeHoverPreviewInteractiveRects includes target destination and hover bridge", () => {
+  const rects = computeHoverPreviewInteractiveRects({
+    rowRect: { left: 16, top: 64, right: 656, bottom: 112, width: 640, height: 48 },
+    centerRect: { left: 180, top: 64, right: 480, bottom: 112, width: 300, height: 48 },
+    previewRect: { left: 200, top: -110, right: 448, bottom: 64, width: 248, height: 174 },
+    anchorCenterX: 430,
+    windowCount: 1,
+    shiftX: 0,
+    shiftY: 160,
+  });
+  assert.equal(rects.length, 3);
+  // Target card rect sits in the 280px-tall viewport (positive y, shifted by +160)
+  assert.ok(rects[0].y > 0);
+  // Bridge spans vertically across the seam between centerRect top (224) and card bottom
+  const bridge = rects[2];
+  assert.ok(bridge.y < 224 && bridge.y + bridge.height > 224);
 });

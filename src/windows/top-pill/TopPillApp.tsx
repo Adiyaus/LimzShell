@@ -24,6 +24,7 @@ import {
   type EmergencyRestoreEvent,
   type FullscreenEvent,
   type MediaState,
+  type NotificationsState,
   type PomodoroPhase,
   type StartPomodoroEvent,
   type StashItem,
@@ -297,6 +298,7 @@ export function TopPillApp() {
   const prevBatteryRef = useRef<BatteryDevice[]>([]);
   const hadBatterySnapshotRef = useRef(false);
   const lastSentRectKeyRef = useRef<string>("");
+  const dndEnabledRef = useRef(false);
 
   const selectTab = useCallback(
     (nextTab: PillTabId, forcedDirection?: -1 | 1) => {
@@ -358,6 +360,9 @@ export function TopPillApp() {
   }, [isDragHovering, isFullscreenHidden, isPillExpanded]);
 
   const showLiveToast = useCallback((payload: PillToastPayload) => {
+    if (dndEnabledRef.current && payload.kind !== "emergency-restore") {
+      return;
+    }
     setActiveToast(payload);
     if (toastTimerRef.current !== null) {
       window.clearTimeout(toastTimerRef.current);
@@ -428,6 +433,12 @@ export function TopPillApp() {
       })
       .catch(() => {});
 
+    void invoke<NotificationsState>("get_notifications_state")
+      .then((initial) => {
+        if (active) dndEnabledRef.current = initial.dndEnabled;
+      })
+      .catch(() => {});
+
     const register = <T,>(eventName: string, handler: (payload: T) => void) => {
       void listen<T>(eventName, (event) => {
         if (active) handler(event.payload);
@@ -443,6 +454,9 @@ export function TopPillApp() {
     register<StashItem[]>(SHELL_EVENTS.STASH_UPDATED, setStashItems);
     register<ClipboardItem[]>(SHELL_EVENTS.CLIPBOARD_UPDATED, setClipboardItems);
     register<BatteryDevice[]>(SHELL_EVENTS.BATTERY_UPDATED, applyBatterySnapshot);
+    register<NotificationsState>(SHELL_EVENTS.NOTIFICATIONS_UPDATED, (payload) => {
+      dndEnabledRef.current = payload.dndEnabled;
+    });
     register<EmergencyRestoreEvent>(SHELL_EVENTS.EMERGENCY_RESTORE_TRIGGERED, (payload) => {
       setPillExpanded(false);
       showLiveToast(createEmergencyRestoreToast(payload.message));
@@ -553,6 +567,7 @@ export function TopPillApp() {
 
       if (nextRemaining <= 0) {
         endAtMsRef.current = null;
+        const finishedPhase = useShellStore.getState().pomodoro.phase;
         setPomodoro((prev) => ({
           ...prev,
           isRunning: false,
@@ -562,7 +577,17 @@ export function TopPillApp() {
               ? prev.completedSessions + 1
               : prev.completedSessions,
         }));
-        playCompletionChime();
+        if (!dndEnabledRef.current) {
+          playCompletionChime();
+        }
+        void invoke("push_shell_notification", {
+          appName: "Pomodoro",
+          title: finishedPhase === "focus" ? "Focus Session Complete" : "Break Complete",
+          body:
+            finishedPhase === "focus"
+              ? "Time for a short break."
+              : "Ready for the next session.",
+        }).catch(() => {});
       } else {
         setPomodoro((prev) =>
           prev.remainingSecs === nextRemaining

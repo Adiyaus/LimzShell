@@ -377,6 +377,25 @@ pub async fn copy_search_result(text: String) -> Result<(), String> {
 }
 
 #[tauri::command]
+pub fn toggle_search_overlay(app: AppHandle) -> Result<bool, String> {
+    if hooks::is_search_overlay_open() {
+        hooks::set_search_overlay_open(false);
+        window_pos::hide_overlay_window(&app, "search-overlay")?;
+        return Ok(false);
+    }
+
+    hooks::set_switcher_overlay_state(false, false);
+    let _ = window_pos::hide_overlay_window(&app, "switcher-overlay");
+    hooks::set_search_overlay_open(true);
+    let _ = app.emit_to("search-overlay", hooks::SEARCH_OPEN_EVENT, ());
+    if let Err(err) = window_pos::show_and_focus_overlay(&app, "search-overlay") {
+        hooks::set_search_overlay_open(false);
+        return Err(err);
+    }
+    Ok(true)
+}
+
+#[tauri::command]
 pub fn hide_search_overlay(app: AppHandle) -> Result<(), String> {
     hooks::set_search_overlay_open(false);
     window_pos::hide_overlay_window(&app, "search-overlay")

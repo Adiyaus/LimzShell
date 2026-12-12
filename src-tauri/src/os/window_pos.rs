@@ -33,6 +33,8 @@ const PILL_HIT_TEST_ACTIVE_MS: u64 = 20;
 const PILL_HIT_TEST_IDLE_MS: u64 = 40;
 const PILL_HIT_TEST_NEAR_MARGIN_PX: i32 = 40;
 
+pub const BOTTOM_DOCK_CANVAS_WIDTH: f64 = 1200.0;
+pub const BOTTOM_DOCK_CANVAS_HEIGHT: f64 = 500.0;
 const DEFAULT_DOCK_WIDTH: f64 = 840.0;
 const DEFAULT_DOCK_HEIGHT: f64 = 120.0;
 const MIN_DOCK_WIDTH: f64 = 240.0;
@@ -48,9 +50,10 @@ pub const SWITCHER_OVERLAY_WIDTH: f64 = 920.0;
 pub const SWITCHER_OVERLAY_HEIGHT: f64 = 380.0;
 
 const FULLSCREEN_HIDE_DELAY_MS: u64 = 260;
-const HIT_TEST_ACTIVE_MS: u64 = 24;
-const HIT_TEST_IDLE_MS: u64 = 80;
-const HIT_TEST_NEAR_MARGIN_PX: i32 = 36;
+const HIT_TEST_ACTIVE_MS: u64 = 18;
+const HIT_TEST_IDLE_MS: u64 = 45;
+const HIT_TEST_NEAR_MARGIN_PX: i32 = 40;
+const DOCK_HOVER_HYSTERESIS_PX: f64 = 7.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TopPillPhysicalBounds {
@@ -61,7 +64,6 @@ pub struct TopPillPhysicalBounds {
 }
 
 pub struct OverlayWindowCore {
-    logical_size: Mutex<(f64, f64)>,
     last_bounds: Mutex<Option<TopPillPhysicalBounds>>,
     scale_factor: Mutex<f64>,
     base_ex_style: Mutex<Option<i32>>,
@@ -72,9 +74,8 @@ pub struct OverlayWindowCore {
 }
 
 impl OverlayWindowCore {
-    fn new(default_width: f64, default_height: f64) -> Self {
+    fn new() -> Self {
         Self {
-            logical_size: Mutex::new((default_width, default_height)),
             last_bounds: Mutex::new(None),
             scale_factor: Mutex::new(1.0),
             base_ex_style: Mutex::new(None),
@@ -99,7 +100,7 @@ pub struct TopPillLayoutState {
 impl Default for TopPillLayoutState {
     fn default() -> Self {
         Self {
-            core: OverlayWindowCore::new(TOP_PILL_CANVAS_WIDTH, TOP_PILL_CANVAS_HEIGHT),
+            core: OverlayWindowCore::new(),
             interactive_rects: Mutex::new(Vec::new()),
             is_dragging_out: AtomicBool::new(false),
         }
@@ -116,7 +117,7 @@ pub struct BottomDockLayoutState {
 impl Default for BottomDockLayoutState {
     fn default() -> Self {
         Self {
-            core: OverlayWindowCore::new(DEFAULT_DOCK_WIDTH, DEFAULT_DOCK_HEIGHT),
+            core: OverlayWindowCore::new(),
             interactive_rects: Mutex::new(Vec::new()),
             has_active_overlay: AtomicBool::new(false),
             hide_taskbar_active: AtomicBool::new(false),
@@ -220,18 +221,48 @@ pub fn compute_bottom_centered_bounds(
     bottom_margin_logical: f64,
 ) -> TopPillPhysicalBounds {
     let scale = normalize_scale(scale_factor);
-    let width = (logical_width.max(1.0) * scale).round().max(1.0) as u32;
-    let height = (logical_height.max(1.0) * scale).round().max(1.0) as u32;
+    let margin_px = (bottom_margin_logical * scale).round() as i64;
+    let max_phys_w = (work_width as i64).max(1) as u32;
+    let max_phys_h = ((work_height as i64) - margin_px).max(120).min(work_height as i64) as u32;
+    let width = ((logical_width.max(1.0) * scale).round().max(1.0) as u32).min(max_phys_w);
+    let height = ((logical_height.max(1.0) * scale).round().max(1.0) as u32).min(max_phys_h);
     let x = work_x + ((work_width as i64 - width as i64) / 2) as i32;
     let work_bottom = work_y as i64 + work_height as i64;
-    let margin_px = (bottom_margin_logical * scale).round() as i64;
-    let y = (work_bottom - height as i64 - margin_px) as i32;
+    let y = ((work_bottom - height as i64 - margin_px).max(work_y as i64)) as i32;
     TopPillPhysicalBounds {
         x,
         y,
         width,
         height,
     }
+}
+
+pub fn is_point_in_interactive_rects_with_margin(
+    cursor_x: i32,
+    cursor_y: i32,
+    bounds: TopPillPhysicalBounds,
+    scale_factor: f64,
+    rects: &[DockRect],
+    margin_logical: f64,
+) -> bool {
+    if rects.is_empty() {
+        return false;
+    }
+    let scale = normalize_scale(scale_factor);
+    let rel_x = (cursor_x - bounds.x) as f64 / scale;
+    let rel_y = (cursor_y - bounds.y) as f64 / scale;
+    let margin = margin_logical.max(0.0);
+    if rel_x < -margin || rel_y < -margin {
+        return false;
+    }
+    rects.iter().any(|r| {
+        r.width > 0.0
+            && r.height > 0.0
+            && rel_x >= r.x - margin
+            && rel_x <= r.x + r.width + margin
+            && rel_y >= r.y - margin
+            && rel_y <= r.y + r.height + margin
+    })
 }
 
 pub fn is_point_in_interactive_rects(
@@ -241,23 +272,7 @@ pub fn is_point_in_interactive_rects(
     scale_factor: f64,
     rects: &[DockRect],
 ) -> bool {
-    let scale = normalize_scale(scale_factor);
-    let rel_x = (cursor_x - bounds.x) as f64 / scale;
-    let rel_y = (cursor_y - bounds.y) as f64 / scale;
-    if rel_x < 0.0 || rel_y < 0.0 {
-        return false;
-    }
-    if rects.is_empty() {
-        return false;
-    }
-    rects.iter().any(|r| {
-        r.width > 0.0
-            && r.height > 0.0
-            && rel_x >= r.x
-            && rel_x <= r.x + r.width
-            && rel_y >= r.y
-            && rel_y <= r.y + r.height
-    })
+    is_point_in_interactive_rects_with_margin(cursor_x, cursor_y, bounds, scale_factor, rects, 0.0)
 }
 
 fn normalize_scale(scale_factor: f64) -> f64 {
@@ -690,14 +705,6 @@ fn apply_physical_bounds_on_main_thread(
     .map_err(|e| format!("failed to schedule {label} bounds update: {e}"))
 }
 
-fn current_core_size(core: &OverlayWindowCore, fallback: (f64, f64)) -> (f64, f64) {
-    core.logical_size
-        .lock()
-        .ok()
-        .map(|guard| *guard)
-        .unwrap_or(fallback)
-}
-
 fn sync_overlay_visibility(
     app: &AppHandle,
     label: &str,
@@ -928,16 +935,17 @@ pub fn set_top_pill_fullscreen_hidden(app: &AppHandle, hidden: bool) -> Result<(
     })
 }
 
-/// Centers `bottom-dock` along the bottom work-area edge of the primary monitor with exact DPI scaling.
+/// Centers `bottom-dock` along the bottom work-area edge of the primary monitor with fixed canvas dimensions.
 pub fn position_bottom_dock(app: &AppHandle) -> Result<(), String> {
     let window = app
         .get_webview_window("bottom-dock")
         .ok_or_else(|| String::from("bottom-dock window is not registered"))?;
-    let (logical_w, logical_h) = app
-        .try_state::<BottomDockLayoutState>()
-        .map(|s| current_core_size(&s.core, (DEFAULT_DOCK_WIDTH, DEFAULT_DOCK_HEIGHT)))
-        .unwrap_or((DEFAULT_DOCK_WIDTH, DEFAULT_DOCK_HEIGHT));
-    let (bounds, scale) = resolve_bottom_dock_bounds(app, &window, logical_w, logical_h)?;
+    let (bounds, scale) = resolve_bottom_dock_bounds(
+        app,
+        &window,
+        BOTTOM_DOCK_CANVAS_WIDTH,
+        BOTTOM_DOCK_CANVAS_HEIGHT,
+    )?;
 
     if let Some(state) = app.try_state::<BottomDockLayoutState>() {
         if let Ok(mut guard) = state.core.last_bounds.lock() {
@@ -951,26 +959,28 @@ pub fn position_bottom_dock(app: &AppHandle) -> Result<(), String> {
     apply_physical_bounds_on_main_thread(app, &window, bounds, "bottom-dock")
 }
 
-/// Updates `bottom-dock` window dimensions and hit-tested interactive capsule/popover rects.
+/// Updates `bottom-dock` hit-tested interactive capsule/popover rects without resizing the native HWND.
 #[tauri::command]
-pub fn set_bottom_dock_layout(
+pub fn set_bottom_dock_interactive_rects(
     app: AppHandle,
-    width: f64,
-    height: f64,
     interactive_rects: Vec<DockRect>,
     has_active_overlay: Option<bool>,
 ) -> Result<(), String> {
-    let (sanitized_w, sanitized_h) = sanitize_bottom_dock_logical_size(width, height);
-    let window = app
-        .get_webview_window("bottom-dock")
-        .ok_or_else(|| String::from("bottom-dock window is not registered"))?;
+    let sanitized: Vec<DockRect> = interactive_rects
+        .into_iter()
+        .filter(|r| {
+            r.x.is_finite()
+                && r.y.is_finite()
+                && r.width.is_finite()
+                && r.height.is_finite()
+                && r.width > 0.0
+                && r.height > 0.0
+        })
+        .collect();
 
     if let Some(state) = app.try_state::<BottomDockLayoutState>() {
-        if let Ok(mut guard) = state.core.logical_size.lock() {
-            *guard = (sanitized_w, sanitized_h);
-        }
         if let Ok(mut rects_guard) = state.interactive_rects.lock() {
-            *rects_guard = interactive_rects;
+            *rects_guard = sanitized;
         }
         if let Some(overlay_open) = has_active_overlay {
             state
@@ -979,32 +989,50 @@ pub fn set_bottom_dock_layout(
         }
     }
 
-    let (bounds, scale) = resolve_bottom_dock_bounds(&app, &window, sanitized_w, sanitized_h)?;
+    Ok(())
+}
 
-    if let Some(state) = app.try_state::<BottomDockLayoutState>() {
-        if let Ok(mut s_guard) = state.core.scale_factor.lock() {
-            *s_guard = scale;
-        }
-        if let Ok(mut guard) = state.core.last_bounds.lock() {
-            if *guard == Some(bounds) {
-                return Ok(());
-            }
-            *guard = Some(bounds);
-        }
+/// Computes whether `bottom-dock` should ignore cursor input, using hysteresis when already hovered.
+pub fn compute_bottom_dock_should_ignore(
+    cursor_x: i32,
+    cursor_y: i32,
+    bounds: TopPillPhysicalBounds,
+    scale_factor: f64,
+    rects: &[DockRect],
+    left_button_held: bool,
+    last_ignore: Option<bool>,
+) -> bool {
+    if rects.is_empty() {
+        return true;
     }
-
-    apply_physical_bounds_on_main_thread(&app, &window, bounds, "bottom-dock")
+    if left_button_held && last_ignore == Some(false) {
+        return false;
+    }
+    let margin = if last_ignore == Some(false) {
+        DOCK_HOVER_HYSTERESIS_PX
+    } else {
+        0.0
+    };
+    !is_point_in_interactive_rects_with_margin(
+        cursor_x,
+        cursor_y,
+        bounds,
+        scale_factor,
+        rects,
+        margin,
+    )
 }
 
 fn current_bottom_dock_bounds(app: &AppHandle) -> Option<TopPillPhysicalBounds> {
     let window = app.get_webview_window("bottom-dock")?;
-    let (w, h) = app
-        .try_state::<BottomDockLayoutState>()
-        .map(|s| current_core_size(&s.core, (DEFAULT_DOCK_WIDTH, DEFAULT_DOCK_HEIGHT)))
-        .unwrap_or((DEFAULT_DOCK_WIDTH, DEFAULT_DOCK_HEIGHT));
-    resolve_bottom_dock_bounds(app, &window, w, h)
-        .ok()
-        .map(|b| b.0)
+    resolve_bottom_dock_bounds(
+        app,
+        &window,
+        BOTTOM_DOCK_CANVAS_WIDTH,
+        BOTTOM_DOCK_CANVAS_HEIGHT,
+    )
+    .ok()
+    .map(|b| b.0)
 }
 
 /// Disables/restores mouse interaction and visibility of `bottom-dock` during fullscreen transitions.
@@ -1061,15 +1089,17 @@ pub fn is_bottom_dock_cursor_inside_or_overlay_open(
         .lock()
         .map(|g| g.clone())
         .unwrap_or_default();
-    if is_point_in_interactive_rects(cursor_x, cursor_y, b, scale, &rects) {
-        return true;
+    if !rects.is_empty() {
+        return is_point_in_interactive_rects_with_margin(cursor_x, cursor_y, b, scale, &rects, 14.0);
     }
     let norm_scale = normalize_scale(scale);
     let pad = (14.0 * norm_scale).round() as i32;
     let capsule_band_h = (64.0 * norm_scale).round() as i32;
+    let center_band_w = ((640.0 * norm_scale).round() as i32).min(b.width as i32);
+    let band_x = b.x + ((b.width as i32 - center_band_w) / 2);
     let capsule_top = (b.y + b.height as i32 - capsule_band_h).max(b.y);
-    cursor_x >= b.x - pad
-        && cursor_x <= b.x + b.width as i32 + pad
+    cursor_x >= band_x - pad
+        && cursor_x <= band_x + center_band_w + pad
         && cursor_y >= capsule_top - pad
         && cursor_y <= b.y + b.height as i32 + pad
 }
@@ -1252,17 +1282,21 @@ pub fn start_bottom_dock_hit_tester(app: &AppHandle) {
 
                             let left_button_held =
                                 unsafe { (GetAsyncKeyState(VK_LBUTTON.0 as i32) as u16 & 0x8000) != 0 };
+                            let rects = state
+                                .interactive_rects
+                                .lock()
+                                .map(|g| g.clone())
+                                .unwrap_or_default();
 
-                            let should_ignore = if left_button_held && last_ignore == Some(false) {
-                                false
-                            } else {
-                                let rects = state
-                                    .interactive_rects
-                                    .lock()
-                                    .map(|g| g.clone())
-                                    .unwrap_or_default();
-                                !is_point_in_interactive_rects(pt.x, pt.y, b, scale, &rects)
-                            };
+                            let should_ignore = compute_bottom_dock_should_ignore(
+                                pt.x,
+                                pt.y,
+                                b,
+                                scale,
+                                &rects,
+                                left_button_held,
+                                last_ignore,
+                            );
 
                             if last_ignore != Some(should_ignore)
                                 && set_bottom_dock_click_through(&app_handle, &window, should_ignore)
@@ -1438,6 +1472,62 @@ mod tests {
     #[test]
     fn sanitize_logical_size_clamps_and_handles_non_finite_values() {
         assert_eq!(sanitize_bottom_dock_logical_size(f64::INFINITY, 60.0), (840.0, 120.0));
+    }
+
+    #[test]
+    fn compute_bottom_dock_should_ignore_applies_hysteresis_and_drag_retention() {
+        let bounds = TopPillPhysicalBounds {
+            x: 360,
+            y: 572,
+            width: 1200,
+            height: 500,
+        };
+        let capsule = vec![DockRect {
+            x: 300.0,
+            y: 440.0,
+            width: 600.0,
+            height: 48.0,
+        }];
+
+        assert_eq!(BOTTOM_DOCK_CANVAS_WIDTH, 1200.0);
+        assert_eq!(BOTTOM_DOCK_CANVAS_HEIGHT, 500.0);
+
+        // Empty rects before frontend mounts stay click-through.
+        assert!(compute_bottom_dock_should_ignore(
+            960, 1030, bounds, 1.0, &[], false, None
+        ));
+
+        // Inside capsule is interactive.
+        assert!(!compute_bottom_dock_should_ignore(
+            960, 1030, bounds, 1.0, &capsule, false, Some(true)
+        ));
+
+        // 5px above capsule (y = 572 + 435 = 1007) stays click-through when entering from outside...
+        assert!(compute_bottom_dock_should_ignore(
+            960, 1007, bounds, 1.0, &capsule, false, Some(true)
+        ));
+        // ...but stays interactive (hysteresis <= 7px) when already inside to stop edge flapping.
+        assert!(!compute_bottom_dock_should_ignore(
+            960, 1007, bounds, 1.0, &capsule, false, Some(false)
+        ));
+
+        // 12px outside (y = 572 + 428 = 1000) restores click-through when mouse button is up...
+        assert!(compute_bottom_dock_should_ignore(
+            960, 1000, bounds, 1.0, &capsule, false, Some(false)
+        ));
+        // ...but holds capture while left mouse button is dragged (sliders).
+        assert!(!compute_bottom_dock_should_ignore(
+            960, 1000, bounds, 1.0, &capsule, true, Some(false)
+        ));
+    }
+
+    #[test]
+    fn compute_bottom_centered_bounds_clamps_fixed_canvas_on_compact_displays() {
+        let clamped = compute_bottom_centered_bounds(0, 0, 1280, 720, 1.5, 1200.0, 500.0, 8.0);
+        assert!(clamped.width <= 1280);
+        assert!(clamped.height <= 720);
+        assert!(clamped.x >= 0);
+        assert!(clamped.y >= 0);
     }
 
     #[test]

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { AnimatePresence, motion } from "framer-motion";
+import { AnimatePresence, motion, type Transition } from "framer-motion";
 import { Pin, PinOff, PlusSquare, Power, RefreshCw, Settings, XCircle } from "lucide-react";
 import { GLASS_SPRING_TRANSITION, GlassSurface } from "@/components/glass/GlassSurface";
 import { useShellStore } from "@/stores/useShellStore";
@@ -10,7 +10,9 @@ import {
   type BatteryDevice,
   type DockRect,
   type DockVisibilityEvent,
+  type EmergencyRestoreEvent,
   type FullscreenEvent,
+  type NotificationsState,
   type PinnedAppConfig,
   type RunningApp,
   type TaskbarSettings,
@@ -18,6 +20,7 @@ import {
 } from "@/types/ipc";
 import { CenterDock } from "./CenterDock";
 import { DockWindowPreviewCard } from "./DockWindowPreviewCard";
+import { NotificationCenterPopover } from "./NotificationCenterPopover";
 import {
   QuickControlsPill,
   QuickControlsPopover,
@@ -38,8 +41,6 @@ import {
   buildDockItems,
   collectPreviewHwnds,
   computeHoverPreviewInteractiveRects,
-  computeLayoutViewportShift,
-  computePreviewCardWidth,
   hasStoredPinnedApps,
   isDefaultOrEmptyPins,
   loadPinnedApps,
@@ -50,10 +51,10 @@ import {
   togglePinnedApp,
   type DockDisplayItem,
   type WeatherConfig,
+  type WeatherLocation,
 } from "./dockHelpers";
 
-type ActivePopover = "system" | "weather" | "controls" | null;
-type OverlayHeightMode = "closed" | "preview" | "open";
+type ActivePopover = "system" | "weather" | "controls" | "notifications" | null;
 
 interface ContextMenuState {
   item: DockDisplayItem | null;
@@ -68,10 +69,19 @@ interface HoverPreviewState {
   loading: boolean;
 }
 
-const DOCK_CLOSED_HEIGHT = 120;
-const DOCK_PREVIEW_HEIGHT = 280;
-const DOCK_OPEN_HEIGHT = 460;
-const DOCK_PAD_X = 32;
+const DEFAULT_NOTIFICATIONS_STATE: NotificationsState = {
+  items: [],
+  unreadCount: 0,
+  dndEnabled: false,
+};
+
+const POPOVER_SPRING_TRANSITION: Transition = {
+  type: "spring",
+  stiffness: 380,
+  damping: 28,
+  mass: 0.78,
+};
+
 const PREVIEW_OPEN_DELAY_MS = 160;
 const PREVIEW_WARM_IPC_DEBOUNCE_MS = 50;
 const PREVIEW_CLOSE_GRACE_MS = 180;
@@ -92,12 +102,14 @@ export function BottomDockApp() {
   const [controlsSubView, setControlsSubView] = useState<ControlsSubView>("main");
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
   const [hoverPreview, setHoverPreview] = useState<HoverPreviewState | null>(null);
-  const [overlayHeightMode, setOverlayHeightMode] = useState<OverlayHeightMode>("closed");
   const [runningApps, setRunningApps] = useState<RunningApp[]>([]);
   const [pinnedApps, setPinnedApps] = useState<PinnedAppConfig[]>(() => loadPinnedApps());
   const [importedIcons, setImportedIcons] = useState<Record<string, string>>({});
   const [syncingPins, setSyncingPins] = useState(false);
   const [weatherConfig, setWeatherConfig] = useState<WeatherConfig>(() => loadWeatherConfig());
+  const [notificationsState, setNotificationsState] = useState<NotificationsState>(
+    DEFAULT_NOTIFICATIONS_STATE,
+  );
 
   const rootRef = useRef<HTMLDivElement | null>(null);
   const rowRef = useRef<HTMLDivElement | null>(null);
@@ -116,13 +128,34 @@ export function BottomDockApp() {
   const activeTargetHwndsRef = useRef<number[]>([]);
   const ipcStartedKeyRef = useRef<string | null>(null);
   const canShowPreviewRef = useRef(true);
+  const lastSentHitRectsRef = useRef<string>("");
+  const prevBatterySnapshotRef = useRef<BatteryDevice[]>([]);
+  const hadBatterySnapshotRef = useRef(false);
 
   const isDockHidden = isFullscreenHidden || isAutoHidden;
   canShowPreviewRef.current =
     !isDockHidden && activePopover === null && contextMenu === null;
 
+  const handleWeatherLocationDetected = useCallback((loc: WeatherLocation) => {
+    setWeatherConfig((prev) => {
+      const next: WeatherConfig = {
+        ...prev,
+        city: loc.city,
+        latitude: loc.latitude,
+        longitude: loc.longitude,
+        updatedAtMs: Date.now(),
+      };
+      saveWeatherConfig(next);
+      return next;
+    });
+  }, []);
+
   const systemStats = useSystemStatsPolling(activePopover === "system");
-  const weatherReading = useOpenMeteoWeather(weatherConfig);
+  const {
+    reading: weatherReading,
+    refreshing: weatherRefreshing,
+    refreshAll: refreshWeather,
+  } = useOpenMeteoWeather(weatherConfig, handleWeatherLocationDetected);
   const { controls, setControls, refresh: refreshControls } = useQuickControlsState(
     activePopover === "controls",
   );
@@ -170,7 +203,48 @@ export function BottomDockApp() {
     }
   }, []);
 
-  // Hydrate fullscreen, running apps, Windows taskbar pins, and battery state
+  const processBatterySnapshot = useCallback(
+    (devices: BatteryDevice[]) => {
+      if (hadBatterySnapshotRef.current) {
+        const prevIds = new Set(prevBatterySnapshotRef.current.map((d) => d.id));
+        const newBt = devices.find(
+          (d) => d.source !== "laptop" && d.connected && !prevIds.has(d.id),
+        );
+        if (newBt) {
+          void invoke("push_shell_notification", {
+            id: `bt-conn-${newBt.id}-${Math.floor(Date.now() / 15000)}`,
+            appName: "Bluetooth",
+            title: `${newBt.name} Connected`,
+            body: `${newBt.percentage}% battery`,
+          }).catch(() => {});
+        }
+
+        const prevLaptop = prevBatterySnapshotRef.current.find(
+          (d) => d.source === "laptop",
+        );
+        const nextLaptop = devices.find((d) => d.source === "laptop");
+        if (
+          nextLaptop &&
+          !nextLaptop.isCharging &&
+          nextLaptop.percentage <= 20 &&
+          (!prevLaptop || prevLaptop.percentage > 20 || prevLaptop.isCharging)
+        ) {
+          void invoke("push_shell_notification", {
+            id: `low-bat-${nextLaptop.percentage}-${Math.floor(Date.now() / 60000)}`,
+            appName: "Power",
+            title: "Low Battery",
+            body: `${nextLaptop.percentage}% remaining — connect charger`,
+          }).catch(() => {});
+        }
+      }
+      prevBatterySnapshotRef.current = devices;
+      hadBatterySnapshotRef.current = true;
+      setBatteryDevices(devices);
+    },
+    [setBatteryDevices],
+  );
+
+  // Hydrate fullscreen, running apps, Windows taskbar pins, battery, and notifications state
   useEffect(() => {
     let active = true;
     const unlisteners: Array<() => void> = [];
@@ -201,7 +275,13 @@ export function BottomDockApp() {
 
     void invoke<BatteryDevice[]>("get_battery_devices")
       .then((devices) => {
-        if (active) setBatteryDevices(devices);
+        if (active) processBatterySnapshot(devices);
+      })
+      .catch(() => {});
+
+    void invoke<NotificationsState>("get_notifications_state")
+      .then((state) => {
+        if (active) setNotificationsState(state);
       })
       .catch(() => {});
 
@@ -232,7 +312,22 @@ export function BottomDockApp() {
     };
 
     register<RunningApp[]>(SHELL_EVENTS.RUNNING_APPS_CHANGED, setRunningApps);
-    register<BatteryDevice[]>(SHELL_EVENTS.BATTERY_UPDATED, setBatteryDevices);
+    register<BatteryDevice[]>(SHELL_EVENTS.BATTERY_UPDATED, processBatterySnapshot);
+    register<NotificationsState>(
+      SHELL_EVENTS.NOTIFICATIONS_UPDATED,
+      setNotificationsState,
+    );
+    register<EmergencyRestoreEvent>(
+      SHELL_EVENTS.EMERGENCY_RESTORE_TRIGGERED,
+      (payload) => {
+        void invoke("push_shell_notification", {
+          id: `emergency-restore-${Math.floor(Date.now() / 5000)}`,
+          appName: "LimzShell",
+          title: payload.message || "Windows Taskbar Restored",
+          body: "Triggered via Ctrl+Alt+Shift+R failsafe",
+        }).catch(() => {});
+      },
+    );
     register<TaskbarSettings>(SHELL_EVENTS.TASKBAR_SETTINGS_CHANGED, setTaskbarSettings);
     register<DockVisibilityEvent>(SHELL_EVENTS.DOCK_VISIBILITY_CHANGED, (payload) => {
       setAutoHidden(payload.autoHidden);
@@ -240,7 +335,6 @@ export function BottomDockApp() {
         setActivePopover(null);
         setContextMenu(null);
         closeHoverPreviewImmediately();
-        setOverlayHeightMode("closed");
       }
     });
     register<FullscreenEvent>(SHELL_EVENTS.FULLSCREEN_CHANGED, (payload) => {
@@ -250,7 +344,6 @@ export function BottomDockApp() {
         setActivePopover(null);
         setContextMenu(null);
         closeHoverPreviewImmediately();
-        setOverlayHeightMode("closed");
       }
     });
 
@@ -263,8 +356,8 @@ export function BottomDockApp() {
   }, [
     closeHoverPreviewImmediately,
     collectPinIcons,
+    processBatterySnapshot,
     setAutoHidden,
-    setBatteryDevices,
     setFullscreenHidden,
     setTaskbarSettings,
   ]);
@@ -289,6 +382,15 @@ export function BottomDockApp() {
     };
   }, [closeHoverPreviewImmediately]);
 
+  // Mark notifications read whenever Notification Center is open and unread > 0
+  useEffect(() => {
+    if (activePopover === "notifications" && notificationsState.unreadCount > 0) {
+      void invoke<NotificationsState>("mark_notifications_read")
+        .then(setNotificationsState)
+        .catch(() => {});
+    }
+  }, [activePopover, notificationsState.unreadCount]);
+
   // Keep an open hover preview synced with live running window list updates
   useEffect(() => {
     const current = hoverPreviewRef.current;
@@ -310,87 +412,58 @@ export function BottomDockApp() {
     });
   }, [pinnedApps, runningApps, closeHoverPreviewImmediately]);
 
-  const syncDockLayout = useCallback(() => {
-    if (isDockHidden) return;
+  // Fixed-canvas hit-testing reporter (zero HWND resize)
+  const syncDockInteractiveRects = useCallback(() => {
+    if (isDockHidden) {
+      if (lastSentHitRectsRef.current !== "hidden") {
+        lastSentHitRectsRef.current = "hidden";
+        void invoke("set_bottom_dock_interactive_rects", {
+          interactiveRects: [],
+          hasActiveOverlay: false,
+        }).catch(() => {});
+      }
+      return;
+    }
+
     const rowEl = rowRef.current;
     if (!rowEl) return;
 
     const rowRect = rowEl.getBoundingClientRect();
     const hasOpenOverlay = activePopover !== null || contextMenu !== null;
     const hasPreview = hoverPreview !== null && !hasOpenOverlay;
-    const effectiveMode: OverlayHeightMode = hasOpenOverlay
-      ? "open"
-      : hasPreview
-        ? overlayHeightMode === "open"
-          ? "open"
-          : "preview"
-        : overlayHeightMode;
     const measuredPreviewRect = hasPreview
       ? (previewRef.current?.getBoundingClientRect() ?? null)
       : null;
-    const expectedPreviewWidth =
-      hasPreview && hoverPreview
-        ? computePreviewCardWidth(Math.max(1, hoverPreview.item.windows.length))
-        : 0;
-    const previewWidth = hasPreview
-      ? Math.max(measuredPreviewRect?.width ?? 0, expectedPreviewWidth)
-      : 0;
-    const measuredPopoverRect =
-      activePopover !== null
-        ? (popoverRef.current?.getBoundingClientRect() ?? null)
-        : null;
-    const targetWidth = Math.max(
-      Math.ceil(rowRect.width) + DOCK_PAD_X,
-      Math.ceil(previewWidth) + DOCK_PAD_X,
-      Math.ceil(measuredPopoverRect?.width ?? 0) + DOCK_PAD_X,
-      effectiveMode === "open" ? 680 : 320,
-    );
-    const targetHeight =
-      effectiveMode === "open"
-        ? Math.max(
-            DOCK_OPEN_HEIGHT,
-            Math.min(520, Math.ceil(measuredPopoverRect?.height ?? 0) + 84),
-          )
-        : effectiveMode === "preview"
-          ? DOCK_PREVIEW_HEIGHT
-          : DOCK_CLOSED_HEIGHT;
-
-    const { shiftX, shiftY } = computeLayoutViewportShift(
-      window.innerWidth,
-      window.innerHeight,
-      targetWidth,
-      targetHeight,
-    );
 
     const interactiveRects: DockRect[] = [];
     const pushNodeRect = (
       node: HTMLDivElement | null,
-      padLeft = 2,
-      padTop = 2,
-      padRight = 2,
-      padBottom = 2,
+      padLeft = 3,
+      padTop = 3,
+      padRight = 3,
+      padBottom = 3,
     ) => {
       if (!node) return;
       const r = node.getBoundingClientRect();
       if (r.width > 0 && r.height > 0) {
         interactiveRects.push({
-          x: Math.max(0, r.left + shiftX - padLeft),
-          y: Math.max(0, r.top + shiftY - padTop),
-          width: r.width + padLeft + padRight,
-          height: r.height + padTop + padBottom,
+          x: Math.max(0, Math.floor(r.left - padLeft)),
+          y: Math.max(0, Math.floor(r.top - padTop)),
+          width: Math.ceil(r.width + padLeft + padRight),
+          height: Math.ceil(r.height + padTop + padBottom),
         });
       }
     };
 
     pushNodeRect(leftRef.current);
-    // Keep top padding generous for lifted hovered icons (-4px) so click-through never flickers.
-    pushNodeRect(centerRef.current, 4, 6, 4, 4);
+    // Keep top padding generous for lifted macOS Dock icons (-6.5px) so hover never flickers.
+    pushNodeRect(centerRef.current, 6, 10, 6, 4);
     pushNodeRect(rightRef.current);
     if (activePopover !== null) {
-      pushNodeRect(popoverRef.current);
+      pushNodeRect(popoverRef.current, 4, 4, 4, 6);
     }
     if (contextMenu !== null) {
-      pushNodeRect(contextMenuRef.current);
+      pushNodeRect(contextMenuRef.current, 4, 4, 4, 6);
     }
     if (hasPreview && hoverPreview) {
       const centerRect = centerRef.current?.getBoundingClientRect() ?? null;
@@ -401,40 +474,36 @@ export function BottomDockApp() {
           previewRect: measuredPreviewRect,
           anchorCenterX: hoverPreview.anchorCenterX,
           windowCount: Math.max(1, hoverPreview.item.windows.length),
-          shiftX,
-          shiftY,
+          shiftX: 0,
+          shiftY: 0,
         }),
       );
     }
 
     const hasActiveOverlay =
       activePopover !== null || contextMenu !== null || hoverPreview !== null;
+    const signature = `${hasActiveOverlay ? 1 : 0}|${interactiveRects
+      .map((r) => `${r.x}:${r.y}:${r.width}:${r.height}`)
+      .join(",")}`;
+    if (lastSentHitRectsRef.current === signature) {
+      return;
+    }
+    lastSentHitRectsRef.current = signature;
 
-    void invoke("set_bottom_dock_layout", {
-      width: targetWidth,
-      height: targetHeight,
+    void invoke("set_bottom_dock_interactive_rects", {
       interactiveRects,
       hasActiveOverlay,
     }).catch(() => {});
-  }, [activePopover, contextMenu, hoverPreview, overlayHeightMode, isDockHidden]);
+  }, [activePopover, contextMenu, hoverPreview, isDockHidden]);
 
   useLayoutEffect(() => {
-    if (activePopover !== null || contextMenu !== null) {
-      setOverlayHeightMode("open");
-    } else if (hoverPreview !== null) {
-      setOverlayHeightMode((prev) => (prev === "open" ? "open" : "preview"));
-    }
-  }, [activePopover, contextMenu, hoverPreview]);
-
-  useLayoutEffect(() => {
-    syncDockLayout();
-    const raf1 = window.requestAnimationFrame(syncDockLayout);
-    const timer1 = window.setTimeout(syncDockLayout, 110);
-    const timer2 = window.setTimeout(syncDockLayout, 250);
-    const timer3 = window.setTimeout(syncDockLayout, 380);
+    syncDockInteractiveRects();
+    const raf1 = window.requestAnimationFrame(syncDockInteractiveRects);
+    const timer1 = window.setTimeout(syncDockInteractiveRects, 90);
+    const timer2 = window.setTimeout(syncDockInteractiveRects, 240);
 
     const observer = new ResizeObserver(() => {
-      syncDockLayout();
+      syncDockInteractiveRects();
     });
     for (const ref of [
       rootRef,
@@ -453,21 +522,20 @@ export function BottomDockApp() {
       window.cancelAnimationFrame(raf1);
       window.clearTimeout(timer1);
       window.clearTimeout(timer2);
-      window.clearTimeout(timer3);
       observer.disconnect();
     };
   }, [
-    syncDockLayout,
+    syncDockInteractiveRects,
     isDockHidden,
     activePopover,
     controlsSubView,
     contextMenu,
     hoverPreview,
-    overlayHeightMode,
     runningApps.length,
     pinnedApps.length,
     weatherConfig.enabled,
     weatherReading?.temperatureC,
+    notificationsState.items.length,
   ]);
 
   const handleTogglePopover = (next: Exclude<ActivePopover, null>) => {
@@ -636,7 +704,6 @@ export function BottomDockApp() {
       const anchorCenterX = rowRect ? clientCenterX - rowRect.left : clientCenterX;
 
       if (hoverPreviewRef.current !== null) {
-        // Warm switch: keep single container open and slide smoothly without re-mounting.
         if (activeTargetKeyRef.current === item.key) {
           if (hoverPreviewRef.current.anchorCenterX !== anchorCenterX) {
             const updated: HoverPreviewState = {
@@ -692,7 +759,6 @@ export function BottomDockApp() {
         return;
       }
 
-      // Cold open: require intentional hover (~160ms) before showing card.
       if (previewIpcTimerRef.current !== null) {
         window.clearTimeout(previewIpcTimerRef.current);
         previewIpcTimerRef.current = null;
@@ -824,14 +890,18 @@ export function BottomDockApp() {
     setContextMenu(null);
   };
 
-  const handleTriggerQuickSettings = (kind: "quick-settings" | "notifications") => {
+  const handleOpenWindowsNotificationPanel = () => {
     setActivePopover(null);
     setContextMenu(null);
-    void invoke("trigger_quick_settings", { kind }).catch(() => {});
+    void invoke("trigger_quick_settings", { kind: "notifications" }).catch(() => {});
   };
 
   const laptopBattery = batteryDevices.find((d) => d.source === "laptop") ?? null;
   const rowWidth = rowRef.current?.getBoundingClientRect().width ?? 640;
+  const popoverOrigin =
+    activePopover === "controls" || activePopover === "notifications"
+      ? "bottom right"
+      : "bottom left";
 
   return (
     <div
@@ -855,24 +925,25 @@ export function BottomDockApp() {
             className="relative flex flex-col items-center"
           >
             {/* Popover Layer above Left / Right Zones */}
-            <AnimatePresence
-              onExitComplete={() => {
-                if (activePopover === null && contextMenu === null) {
-                  setOverlayHeightMode(hoverPreview !== null ? "preview" : "closed");
-                }
-              }}
-            >
+            <AnimatePresence>
               {activePopover && (
                 <motion.div
                   ref={popoverRef}
                   key={activePopover}
-                  initial={{ opacity: 0, y: 12, scale: 0.96 }}
+                  initial={{ opacity: 0, y: 14, scale: 0.92 }}
                   animate={{ opacity: 1, y: 0, scale: 1 }}
-                  exit={{ opacity: 0, y: 10, scale: 0.96 }}
-                  transition={GLASS_SPRING_TRANSITION}
+                  exit={{ opacity: 0, y: 10, scale: 0.94 }}
+                  transition={POPOVER_SPRING_TRANSITION}
+                  onAnimationComplete={() => syncDockInteractiveRects()}
+                  style={{
+                    transformOrigin: popoverOrigin,
+                    willChange: "transform, opacity",
+                  }}
                   onClick={(e) => e.stopPropagation()}
                   className={`absolute bottom-14 z-30 ${
-                    activePopover === "controls" ? "right-0" : "left-0"
+                    activePopover === "controls" || activePopover === "notifications"
+                      ? "right-0"
+                      : "left-0"
                   }`}
                 >
                   {activePopover === "system" && (
@@ -882,6 +953,8 @@ export function BottomDockApp() {
                     <WeatherPopover
                       config={weatherConfig}
                       reading={weatherReading}
+                      refreshing={weatherRefreshing}
+                      onRefresh={refreshWeather}
                       onChangeConfig={handleWeatherConfigChange}
                     />
                   )}
@@ -897,18 +970,19 @@ export function BottomDockApp() {
                       onQuitLimzShell={handleQuitLimzShell}
                     />
                   )}
+                  {activePopover === "notifications" && (
+                    <NotificationCenterPopover
+                      state={notificationsState}
+                      onUpdateState={setNotificationsState}
+                      onOpenWindowsPanel={handleOpenWindowsNotificationPanel}
+                    />
+                  )}
                 </motion.div>
               )}
             </AnimatePresence>
 
             {/* Hover Visual Window Preview Card above Center Dock */}
-            <AnimatePresence
-              onExitComplete={() => {
-                if (activePopover === null && contextMenu === null && hoverPreview === null) {
-                  setOverlayHeightMode("closed");
-                }
-              }}
-            >
+            <AnimatePresence>
               {hoverPreview && activePopover === null && contextMenu === null && (
                 <DockWindowPreviewCard
                   ref={previewRef}
@@ -928,21 +1002,19 @@ export function BottomDockApp() {
             </AnimatePresence>
 
             {/* Right-Click Context Menu above Center Dock */}
-            <AnimatePresence
-              onExitComplete={() => {
-                if (activePopover === null && contextMenu === null) {
-                  setOverlayHeightMode(hoverPreview !== null ? "preview" : "closed");
-                }
-              }}
-            >
+            <AnimatePresence>
               {contextMenu && (
                 <motion.div
                   ref={contextMenuRef}
-                  initial={{ opacity: 0, y: 8, scale: 0.95 }}
+                  initial={{ opacity: 0, y: 10, scale: 0.93 }}
                   animate={{ opacity: 1, y: 0, scale: 1 }}
                   exit={{ opacity: 0, y: 8, scale: 0.95 }}
-                  transition={GLASS_SPRING_TRANSITION}
-                  style={{ left: contextMenu.x, willChange: "transform, opacity" }}
+                  transition={POPOVER_SPRING_TRANSITION}
+                  style={{
+                    left: contextMenu.x,
+                    transformOrigin: "bottom center",
+                    willChange: "transform, opacity",
+                  }}
                   onClick={(e) => e.stopPropagation()}
                   className="absolute bottom-15 z-40"
                 >
@@ -1065,7 +1137,7 @@ export function BottomDockApp() {
                 />
               </div>
 
-              {/* Zone Center: Pinned + Running Apps Dock */}
+              {/* Zone Center: Launcher + Pinned + Running Apps Dock */}
               <div ref={centerRef}>
                 <CenterDock
                   pinnedApps={pinnedApps}
@@ -1079,16 +1151,18 @@ export function BottomDockApp() {
                 />
               </div>
 
-              {/* Zone Right: Quick Controls + Tray/Quick Settings + Shell Settings */}
+              {/* Zone Right: Control Center + Notification Center + Shell Settings */}
               <div ref={rightRef}>
                 <QuickControlsPill
                   controls={controls}
                   laptopBattery={laptopBattery}
+                  notificationsState={notificationsState}
                   isOpen={activePopover === "controls" && controlsSubView !== "shell"}
+                  isNotificationsOpen={activePopover === "notifications"}
                   isShellOpen={activePopover === "controls" && controlsSubView === "shell"}
                   onToggle={() => handleTogglePopover("controls")}
+                  onToggleNotifications={() => handleTogglePopover("notifications")}
                   onToggleShellSettings={handleToggleShellSettings}
-                  onTriggerQuickSettings={handleTriggerQuickSettings}
                 />
               </div>
             </div>

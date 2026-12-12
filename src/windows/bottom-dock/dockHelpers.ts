@@ -63,6 +63,22 @@ export interface WeatherConfig {
   city: string;
   latitude: number;
   longitude: number;
+  updatedAtMs?: number;
+}
+
+export interface WeatherLocation {
+  city: string;
+  latitude: number;
+  longitude: number;
+}
+
+export interface HourlyForecastSlot {
+  timeIso: string;
+  hourLabel: string;
+  temperatureC: number;
+  weatherCode: number;
+  precipitationProbability: number;
+  iconKind: WeatherIconKind;
 }
 
 export const DEFAULT_WEATHER_CONFIG: WeatherConfig = {
@@ -72,17 +88,115 @@ export const DEFAULT_WEATHER_CONFIG: WeatherConfig = {
   longitude: 106.8456,
 };
 
-export const WEATHER_CITY_PRESETS: Array<{
-  city: string;
-  latitude: number;
-  longitude: number;
-}> = [
-  { city: "Jakarta", latitude: -6.2088, longitude: 106.8456 },
-  { city: "Bandung", latitude: -6.9175, longitude: 107.6191 },
-  { city: "Surabaya", latitude: -7.2575, longitude: 112.7521 },
-  { city: "Singapore", latitude: 1.3521, longitude: 103.8198 },
-  { city: "Tokyo", latitude: 35.6762, longitude: 139.6503 },
-];
+function sanitizeLocation(
+  cityRaw: unknown,
+  regionRaw: unknown,
+  latRaw: unknown,
+  lonRaw: unknown,
+): WeatherLocation | null {
+  const lat = typeof latRaw === "number" ? latRaw : Number(latRaw);
+  const lon = typeof lonRaw === "number" ? lonRaw : Number(lonRaw);
+  if (!Number.isFinite(lat) || !Number.isFinite(lon)) return null;
+  if (lat < -90 || lat > 90 || lon < -180 || lon > 180) return null;
+
+  const city = typeof cityRaw === "string" ? cityRaw.trim() : "";
+  const region = typeof regionRaw === "string" ? regionRaw.trim() : "";
+  const resolvedCity = city || region;
+  if (!resolvedCity) return null;
+
+  return {
+    city: resolvedCity,
+    latitude: lat,
+    longitude: lon,
+  };
+}
+
+export function parseIpWhoLocation(raw: unknown): WeatherLocation | null {
+  if (!raw || typeof raw !== "object") return null;
+  const obj = raw as Record<string, unknown>;
+  if (obj.success === false) return null;
+  return sanitizeLocation(obj.city, obj.region, obj.latitude, obj.longitude);
+}
+
+export function parseGeoJsLocation(raw: unknown): WeatherLocation | null {
+  if (!raw || typeof raw !== "object") return null;
+  const obj = raw as Record<string, unknown>;
+  return sanitizeLocation(obj.city, obj.region, obj.latitude, obj.longitude);
+}
+
+function toLocalHourIsoPrefix(nowMs: number): string {
+  const d = new Date(nowMs);
+  const yyyy = d.getFullYear();
+  const mm = String(d.getMonth() + 1).padStart(2, "0");
+  const dd = String(d.getDate()).padStart(2, "0");
+  const hh = String(d.getHours()).padStart(2, "0");
+  return `${yyyy}-${mm}-${dd}T${hh}:00`;
+}
+
+export function extractUpcomingHourlyWeather(
+  hourly: unknown,
+  nowMs: number,
+  count = 6,
+): HourlyForecastSlot[] {
+  if (!hourly || typeof hourly !== "object") return [];
+  const data = hourly as {
+    time?: unknown;
+    temperature_2m?: unknown;
+    weather_code?: unknown;
+    precipitation_probability?: unknown;
+  };
+  if (
+    !Array.isArray(data.time) ||
+    !Array.isArray(data.temperature_2m) ||
+    !Array.isArray(data.weather_code)
+  ) {
+    return [];
+  }
+
+  const probs = Array.isArray(data.precipitation_probability)
+    ? data.precipitation_probability
+    : [];
+  const cutoffIso = toLocalHourIsoPrefix(nowMs);
+  const slots: HourlyForecastSlot[] = [];
+
+  for (let i = 0; i < data.time.length && slots.length < count; i++) {
+    const timeIso = data.time[i];
+    const tempRaw = data.temperature_2m[i];
+    const codeRaw = data.weather_code[i];
+    if (
+      typeof timeIso !== "string" ||
+      typeof tempRaw !== "number" ||
+      !Number.isFinite(tempRaw) ||
+      typeof codeRaw !== "number"
+    ) {
+      continue;
+    }
+    if (timeIso < cutoffIso) {
+      continue;
+    }
+
+    const hourPart = timeIso.slice(11, 16);
+    const hourNum = Number.parseInt(timeIso.slice(11, 13), 10);
+    const isDay = Number.isFinite(hourNum) ? hourNum >= 6 && hourNum < 18 : true;
+    const mapped = mapWeatherCode(codeRaw, isDay);
+    const probRaw = probs[i];
+    const precipProb =
+      typeof probRaw === "number" && Number.isFinite(probRaw)
+        ? Math.max(0, Math.min(100, Math.round(probRaw)))
+        : 0;
+
+    slots.push({
+      timeIso,
+      hourLabel: hourPart || timeIso,
+      temperatureC: Math.round(tempRaw),
+      weatherCode: codeRaw,
+      precipitationProbability: precipProb,
+      iconKind: mapped.iconKind,
+    });
+  }
+
+  return slots;
+}
 
 export interface DockDisplayItem {
   key: string;
@@ -385,6 +499,45 @@ export function mapWeatherCode(
   return { label: "Fair", iconKind: isDay ? "sun" : "moon" };
 }
 
+export function formatMemoryMb(memoryMb: number): string {
+  if (!Number.isFinite(memoryMb) || memoryMb <= 0) {
+    return "0 MB";
+  }
+  if (memoryMb >= 1024) {
+    return `${(memoryMb / 1024).toFixed(1)} GB`;
+  }
+  return `${Math.round(memoryMb)} MB`;
+}
+
+export function computeAppMemoryPercent(memoryMb: number, totalMemoryMb: number): number {
+  if (!Number.isFinite(memoryMb) || !Number.isFinite(totalMemoryMb) || totalMemoryMb <= 0) {
+    return 0;
+  }
+  return Math.max(0, Math.min(100, Math.round((memoryMb / totalMemoryMb) * 100)));
+}
+
+export function computeAppMemoryBarRatio(memoryMb: number, maxAppMemoryMb: number): number {
+  if (!Number.isFinite(memoryMb) || !Number.isFinite(maxAppMemoryMb) || maxAppMemoryMb <= 0) {
+    return 0;
+  }
+  if (memoryMb <= 0) return 0;
+  return Math.max(0.05, Math.min(1, memoryMb / maxAppMemoryMb));
+}
+
+export function formatNotificationRelativeTime(timestampMs: number, nowMs: number): string {
+  if (!Number.isFinite(timestampMs) || timestampMs <= 0) {
+    return "now";
+  }
+  const diffSecs = Math.max(0, Math.floor((nowMs - timestampMs) / 1000));
+  if (diffSecs < 60) return "now";
+  const mins = Math.floor(diffSecs / 60);
+  if (mins < 60) return `${mins}m ago`;
+  const hours = Math.floor(mins / 60);
+  if (hours < 24) return `${hours}h ago`;
+  const days = Math.floor(hours / 24);
+  return `${days}d ago`;
+}
+
 export function formatUptime(secs: number): string {
   if (!Number.isFinite(secs) || secs <= 0) {
     return "0m";
@@ -440,6 +593,14 @@ export function savePinnedApps(items: PinnedAppConfig[]): void {
   }
 }
 
+export function hasStoredWeatherConfig(): boolean {
+  try {
+    return window.localStorage.getItem(WEATHER_CONFIG_STORAGE_KEY) !== null;
+  } catch {
+    return false;
+  }
+}
+
 export function loadWeatherConfig(): WeatherConfig {
   try {
     const raw = window.localStorage.getItem(WEATHER_CONFIG_STORAGE_KEY);
@@ -456,6 +617,7 @@ export function loadWeatherConfig(): WeatherConfig {
         city: parsed.city,
         latitude: parsed.latitude,
         longitude: parsed.longitude,
+        ...(typeof parsed.updatedAtMs === "number" ? { updatedAtMs: parsed.updatedAtMs } : {}),
       };
     }
     return DEFAULT_WEATHER_CONFIG;

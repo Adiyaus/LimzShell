@@ -5,15 +5,22 @@ import {
   buildDockItems,
   clampPreviewOffsetX,
   collectPreviewHwnds,
+  computeAppMemoryBarRatio,
+  computeAppMemoryPercent,
   computeHoverPreviewInteractiveRects,
   computeLayoutViewportShift,
   computePreviewCardWidth,
   describeMaximizedBehavior,
+  extractUpcomingHourlyWeather,
+  formatMemoryMb,
+  formatNotificationRelativeTime,
   formatUptime,
   isDefaultOrEmptyPins,
   MAXIMIZED_BEHAVIOR_OPTIONS,
   mapWeatherCode,
   mergeSyncedWindowsPins,
+  parseGeoJsLocation,
+  parseIpWhoLocation,
   togglePinnedApp,
 } from "./dockHelpers.ts";
 
@@ -226,4 +233,75 @@ test("MAXIMIZED_BEHAVIOR_OPTIONS exposes the three shell dock modes with hints",
   assert.ok(describeMaximizedBehavior("autohide").toLowerCase().includes("bottom"));
   assert.ok(describeMaximizedBehavior("workarea").toLowerCase().includes("above"));
   assert.ok(describeMaximizedBehavior("float").toLowerCase().includes("float"));
+});
+
+test("formatMemoryMb and memory ratio helpers format MB/GB cleanly", () => {
+  assert.equal(formatMemoryMb(480), "480 MB");
+  assert.equal(formatMemoryMb(1024), "1.0 GB");
+  assert.equal(formatMemoryMb(2560), "2.5 GB");
+  assert.equal(computeAppMemoryPercent(1600, 16000), 10);
+  assert.equal(computeAppMemoryBarRatio(500, 2000), 0.25);
+});
+
+test("parseIpWhoLocation and parseGeoJsLocation parse valid coordinates and reject invalid payloads", () => {
+  assert.deepEqual(
+    parseIpWhoLocation({
+      success: true,
+      city: "Jakarta",
+      region: "Jakarta",
+      latitude: -6.2088,
+      longitude: 106.8456,
+    }),
+    { city: "Jakarta", latitude: -6.2088, longitude: 106.8456 },
+  );
+  assert.equal(parseIpWhoLocation({ success: false, city: "X", latitude: 0, longitude: 0 }), null);
+
+  assert.deepEqual(
+    parseGeoJsLocation({
+      city: "Banjarmasin",
+      region: "South Kalimantan",
+      latitude: "-3.2844",
+      longitude: "114.5631",
+    }),
+    { city: "Banjarmasin", latitude: -3.2844, longitude: 114.5631 },
+  );
+  assert.equal(parseGeoJsLocation({ city: "", latitude: "nan", longitude: "114" }), null);
+});
+
+test("extractUpcomingHourlyWeather slices 6 upcoming hours including midnight rollover", () => {
+  const now = new Date(2026, 11, 12, 22, 15, 0).getTime();
+  const hourly = {
+    time: [
+      "2026-12-12T20:00",
+      "2026-12-12T21:00",
+      "2026-12-12T22:00",
+      "2026-12-12T23:00",
+      "2026-12-13T00:00",
+      "2026-12-13T01:00",
+      "2026-12-13T02:00",
+      "2026-12-13T03:00",
+      "2026-12-13T04:00",
+    ],
+    temperature_2m: [28.1, 27.4, 26.8, 26.2, 25.7, 25.2, 24.9, 24.6, 24.3],
+    weather_code: [1, 2, 0, 61, 3, 0, 80, 1, 0],
+    precipitation_probability: [10, 15, 0, 72, 20, 5, 60, 0, 0],
+  };
+
+  const slots = extractUpcomingHourlyWeather(hourly, now, 6);
+  assert.equal(slots.length, 6);
+  assert.equal(slots[0].hourLabel, "22:00");
+  assert.equal(slots[0].temperatureC, 27);
+  assert.equal(slots[0].iconKind, "moon");
+  assert.equal(slots[1].hourLabel, "23:00");
+  assert.equal(slots[1].precipitationProbability, 72);
+  assert.equal(slots[1].iconKind, "rain");
+  assert.equal(slots[5].hourLabel, "03:00");
+});
+
+test("formatNotificationRelativeTime formats compact relative timestamps", () => {
+  const now = 1_765_540_000_000;
+  assert.equal(formatNotificationRelativeTime(now - 20_000, now), "now");
+  assert.equal(formatNotificationRelativeTime(now - 5 * 60_000, now), "5m ago");
+  assert.equal(formatNotificationRelativeTime(now - 3 * 3_600_000, now), "3h ago");
+  assert.equal(formatNotificationRelativeTime(now - 2 * 86_400_000, now), "2d ago");
 });

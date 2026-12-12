@@ -5,6 +5,7 @@ export const SHELL_EVENTS = {
   STASH_UPDATED: "stash-updated",
   CLIPBOARD_UPDATED: "clipboard-updated",
   RUNNING_APPS_CHANGED: "running-apps-changed",
+  NOTIFICATIONS_UPDATED: "notifications-updated",
   TASKBAR_SETTINGS_CHANGED: "taskbar-settings-changed",
   DOCK_VISIBILITY_CHANGED: "dock-visibility-changed",
   EMERGENCY_RESTORE_TRIGGERED: "emergency-restore-triggered",
@@ -80,6 +81,15 @@ export interface ProcessUsage {
   memoryMb: number;
 }
 
+export interface AppResourceUsage {
+  appKey: string;
+  name: string;
+  iconBase64: string | null;
+  memoryMb: number;
+  cpuPercent: number;
+  processCount: number;
+}
+
 export interface SystemStats {
   cpuUsagePercent: number;
   memoryUsedMb: number;
@@ -87,6 +97,7 @@ export interface SystemStats {
   memoryUsagePercent: number;
   uptimeSecs: number;
   topProcesses: ProcessUsage[];
+  runningApps: AppResourceUsage[];
 }
 
 export interface RunningApp {
@@ -116,6 +127,41 @@ export interface QuickControlsState {
   wifiEnabled: boolean;
   bluetoothEnabled: boolean;
   networkLabel: string;
+}
+
+export interface AudioOutputDevice {
+  id: string;
+  name: string;
+  isDefault: boolean;
+}
+
+export interface AudioSessionVolume {
+  sessionId: string;
+  pid: number;
+  appKey: string;
+  name: string;
+  iconBase64: string | null;
+  volumePercent: number;
+  isMuted: boolean;
+  isSystemSounds: boolean;
+}
+
+export type NotificationSource = "internal" | "windows";
+
+export interface ShellNotification {
+  id: string;
+  appName: string;
+  title: string;
+  body: string;
+  timestampMs: number;
+  source: NotificationSource;
+  isRead: boolean;
+}
+
+export interface NotificationsState {
+  items: ShellNotification[];
+  unreadCount: number;
+  dndEnabled: boolean;
 }
 
 export interface WifiNetwork {

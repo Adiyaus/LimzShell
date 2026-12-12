@@ -1,6 +1,6 @@
 use tauri::{AppHandle, Manager, WindowEvent};
 
-use crate::commands::{battery, media, search, stash, system};
+use crate::commands::{battery, media, notifications, search, stash, system};
 
 pub mod fullscreen;
 pub mod hooks;
@@ -66,6 +66,7 @@ pub fn init_os_subsystems(app: &AppHandle) {
 
     media::start_media_watcher(app);
     battery::start_battery_watcher(app);
+    notifications::start_notification_watcher(app);
     stash::start_clipboard_watcher(app);
     fullscreen::start_fullscreen_watcher(app);
     system::start_running_apps_watcher(app);

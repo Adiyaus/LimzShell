@@ -2,7 +2,9 @@ use std::collections::{HashMap, HashSet};
 use std::env;
 use std::fs;
 use std::mem::size_of;
+use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -20,7 +22,7 @@ use windows::Win32::System::Com::{
 use windows::Win32::System::Environment::ExpandEnvironmentStringsW;
 use windows::Win32::System::Threading::{
     AttachThreadInput, GetCurrentThreadId, OpenProcess, QueryFullProcessImageNameW,
-    PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+    CREATE_NO_WINDOW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, PROPERTYKEY};
 use windows::Win32::UI::Shell::{
@@ -38,7 +40,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{w, BSTR, GUID, Interface, PCWSTR, PWSTR};
 
-use crate::models::{ProcessUsage, RunningApp, SystemStats, WindowInfo, WindowsPinnedApp};
+#[cfg(test)]
+use crate::models::ProcessUsage;
+use crate::models::{
+    AppResourceUsage, RunningApp, SystemStats, WindowInfo, WindowsPinnedApp,
+};
 use crate::os::wic::{hicon_to_png_data_uri, to_wide_null};
 
 const PKEY_APP_USER_MODEL_ID: PROPERTYKEY = PROPERTYKEY {
@@ -49,7 +55,6 @@ const PKEY_APP_USER_MODEL_ID: PROPERTYKEY = PROPERTYKEY {
 pub const RUNNING_APPS_CHANGED_EVENT: &str = "running-apps-changed";
 const APPS_POLL_INTERVAL_MS: u64 = 1200;
 const ICON_CACHE_LIMIT: usize = 256;
-const TOP_PROCESSES_LIMIT: usize = 5;
 
 pub struct SystemSharedState {
     sys: Mutex<System>,
@@ -97,6 +102,15 @@ impl Drop for OwnedIconGuard {
     }
 }
 
+#[derive(Debug, Clone)]
+pub struct ProcessSample {
+    pub pid: u32,
+    pub name: String,
+    pub cpu_percent: f32,
+    pub memory_bytes: u64,
+}
+
+#[cfg(test)]
 pub fn rank_top_processes(mut rows: Vec<ProcessUsage>, limit: usize) -> Vec<ProcessUsage> {
     rows.retain(|p| p.pid != 0 && !p.name.trim().is_empty());
     rows.sort_by(|a, b| {
@@ -107,6 +121,175 @@ pub fn rank_top_processes(mut rows: Vec<ProcessUsage>, limit: usize) -> Vec<Proc
             .then_with(|| a.name.cmp(&b.name))
     });
     rows.truncate(limit);
+    rows
+}
+
+pub fn format_clean_app_name(
+    app_key: &str,
+    exe_path: Option<&str>,
+    window_title: Option<&str>,
+) -> String {
+    let key = app_key.trim().to_ascii_lowercase();
+    let known = match key.as_str() {
+        "chrome" => Some("Google Chrome"),
+        "msedge" => Some("Microsoft Edge"),
+        "firefox" => Some("Firefox"),
+        "brave" => Some("Brave"),
+        "opera" => Some("Opera"),
+        "code" => Some("Visual Studio Code"),
+        "antigravity" => Some("Antigravity"),
+        "cursor" => Some("Cursor"),
+        "windsurf" => Some("Windsurf"),
+        "explorer" => Some("File Explorer"),
+        "windowsterminal" | "wt" => Some("Windows Terminal"),
+        "powershell" | "pwsh" => Some("PowerShell"),
+        "cmd" => Some("Command Prompt"),
+        "notepad" => Some("Notepad"),
+        "taskmgr" => Some("Task Manager"),
+        "spotify" => Some("Spotify"),
+        "discord" => Some("Discord"),
+        "slack" => Some("Slack"),
+        "telegram" => Some("Telegram"),
+        "whatsapp" => Some("WhatsApp"),
+        "obsidian" => Some("Obsidian"),
+        "figma" => Some("Figma"),
+        "steam" => Some("Steam"),
+        "vlc" => Some("VLC Media Player"),
+        "notion" => Some("Notion"),
+        _ => None,
+    };
+    if let Some(name) = known {
+        return name.to_string();
+    }
+
+    let key_alnum: String = key.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
+    if let Some(title) = window_title {
+        if let Some(tail) = title
+            .rsplit(" — ")
+            .next()
+            .filter(|s| *s != title)
+            .or_else(|| title.rsplit(" - ").next().filter(|s| *s != title))
+        {
+            let trimmed = tail.trim();
+            let tail_alnum: String = trimmed
+                .to_ascii_lowercase()
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric())
+                .collect();
+            if !trimmed.is_empty()
+                && trimmed.len() <= 36
+                && !key_alnum.is_empty()
+                && (tail_alnum == key_alnum || tail_alnum.contains(&key_alnum))
+            {
+                return trimmed.to_string();
+            }
+        }
+    }
+
+    let stem = exe_path
+        .and_then(|p| Path::new(p).file_stem().and_then(|s| s.to_str()))
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(if app_key.trim().is_empty() {
+            "Application"
+        } else {
+            app_key.trim()
+        });
+
+    let words: Vec<String> = stem
+        .split(['_', '-'])
+        .filter(|w| !w.is_empty())
+        .map(|w| {
+            let mut chars = w.chars();
+            match chars.next() {
+                Some(first) => {
+                    format!("{}{}", first.to_uppercase(), chars.as_str())
+                }
+                None => String::new(),
+            }
+        })
+        .collect();
+    if words.is_empty() {
+        String::from("Application")
+    } else {
+        words.join(" ")
+    }
+}
+
+pub fn aggregate_running_app_usage(
+    open_apps: &[RunningApp],
+    processes: &[ProcessSample],
+) -> Vec<AppResourceUsage> {
+    struct AppAccumulator<'a> {
+        primary: &'a RunningApp,
+        memory_bytes: u64,
+        cpu_percent: f32,
+        process_count: u32,
+    }
+
+    let mut grouped: HashMap<String, AppAccumulator<'_>> = HashMap::new();
+    for win in open_apps {
+        let key = win.app_key.trim().to_ascii_lowercase();
+        if key.is_empty() {
+            continue;
+        }
+        grouped
+            .entry(key)
+            .and_modify(|acc| {
+                let replace = (win.is_focused && !acc.primary.is_focused)
+                    || (win.is_focused == acc.primary.is_focused
+                        && !win.is_minimized
+                        && acc.primary.is_minimized)
+                    || (acc.primary.icon_base64.is_none() && win.icon_base64.is_some());
+                if replace {
+                    acc.primary = win;
+                }
+            })
+            .or_insert(AppAccumulator {
+                primary: win,
+                memory_bytes: 0,
+                cpu_percent: 0.0,
+                process_count: 0,
+            });
+    }
+
+    for proc_item in processes {
+        if proc_item.pid == 0 {
+            continue;
+        }
+        let key = normalize_app_key(&proc_item.name);
+        if let Some(acc) = grouped.get_mut(&key) {
+            acc.memory_bytes = acc.memory_bytes.saturating_add(proc_item.memory_bytes);
+            acc.cpu_percent += proc_item.cpu_percent.max(0.0);
+            acc.process_count = acc.process_count.saturating_add(1);
+        }
+    }
+
+    let mut rows: Vec<AppResourceUsage> = grouped
+        .into_iter()
+        .map(|(app_key, acc)| AppResourceUsage {
+            app_key: app_key.clone(),
+            name: format_clean_app_name(
+                &app_key,
+                acc.primary.executable_path.as_deref(),
+                Some(acc.primary.title.as_str()),
+            ),
+            icon_base64: acc.primary.icon_base64.clone(),
+            memory_mb: acc.memory_bytes / (1024 * 1024),
+            cpu_percent: (acc.cpu_percent * 10.0).round() / 10.0,
+            process_count: acc.process_count.max(1),
+        })
+        .collect();
+
+    rows.sort_by(|a, b| {
+        b.memory_mb
+            .cmp(&a.memory_mb)
+            .then_with(|| {
+                b.cpu_percent
+                    .partial_cmp(&a.cpu_percent)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
+            .then_with(|| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()))
+    });
     rows
 }
 
@@ -231,7 +414,7 @@ pub(crate) fn read_window_title(hwnd: HWND) -> String {
     String::from_utf16_lossy(&buf[..read_len as usize])
 }
 
-fn resolve_process_exe_path(pid: u32) -> Option<String> {
+pub(crate) fn resolve_process_exe_path(pid: u32) -> Option<String> {
     if pid == 0 {
         return None;
     }
@@ -412,6 +595,12 @@ fn get_or_extract_icon(
     }
 
     extracted
+}
+
+pub(crate) fn resolve_app_icon_for_exe(app: &AppHandle, exe_path: &str) -> Option<String> {
+    let state = app.try_state::<AppsSharedState>();
+    let cache = state.as_ref().map(|s| &s.icon_cache);
+    get_or_extract_icon(cache, None, Some(exe_path))
 }
 
 fn collect_running_apps(app: Option<&AppHandle>) -> Vec<RunningApp> {
@@ -610,24 +799,25 @@ pub async fn get_system_stats(
         sys.refresh_memory();
         sys.refresh_cpu_usage();
 
-        let top_processes = if include_procs {
+        let running_apps = if include_procs {
             sys.refresh_processes_specifics(
                 ProcessesToUpdate::All,
                 true,
                 ProcessRefreshKind::nothing().with_cpu().with_memory(),
             );
             let cpu_count = sys.cpus().len().max(1) as f32;
-            let rows: Vec<ProcessUsage> = sys
+            let samples: Vec<ProcessSample> = sys
                 .processes()
                 .iter()
-                .map(|(pid, proc_info)| ProcessUsage {
+                .map(|(pid, proc_info)| ProcessSample {
                     pid: pid.as_u32(),
                     name: proc_info.name().to_string_lossy().into_owned(),
-                    cpu_percent: ((proc_info.cpu_usage() / cpu_count) * 10.0).round() / 10.0,
-                    memory_mb: proc_info.memory() / (1024 * 1024),
+                    cpu_percent: (proc_info.cpu_usage() / cpu_count).max(0.0),
+                    memory_bytes: proc_info.memory(),
                 })
                 .collect();
-            rank_top_processes(rows, TOP_PROCESSES_LIMIT)
+            let open_apps = collect_running_apps(Some(&app));
+            aggregate_running_app_usage(&open_apps, &samples)
         } else {
             Vec::new()
         };
@@ -646,7 +836,8 @@ pub async fn get_system_stats(
             memory_total_mb,
             memory_usage_percent,
             uptime_secs: System::uptime(),
-            top_processes,
+            top_processes: Vec::new(),
+            running_apps,
         })
     })
     .await
@@ -1000,6 +1191,35 @@ pub async fn launch_app(
     Ok(())
 }
 
+/// Opens Windows Task Manager safely via `ShellExecuteW` with `cmd /C start` UAC-safe fallback.
+#[tauri::command]
+pub async fn open_task_manager() -> Result<(), String> {
+    tokio::task::spawn_blocking(|| {
+        let instance = unsafe {
+            ShellExecuteW(
+                HWND::default(),
+                w!("open"),
+                w!("taskmgr.exe"),
+                PCWSTR::null(),
+                PCWSTR::null(),
+                SW_SHOWNORMAL,
+            )
+        };
+        if (instance.0 as isize) > 32 {
+            return Ok(());
+        }
+
+        Command::new("cmd")
+            .args(["/C", "start", "", "taskmgr.exe"])
+            .creation_flags(CREATE_NO_WINDOW.0)
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| format!("Failed to open Task Manager: {e}"))
+    })
+    .await
+    .map_err(|e| format!("Task Manager launch failed: {e}"))?
+}
+
 /// Enumerates visible top-level desktop windows (Phase 0/4 `WindowInfo` contract).
 #[tauri::command]
 pub async fn list_open_windows(app: AppHandle) -> Result<Vec<WindowInfo>, String> {
@@ -1234,5 +1454,74 @@ mod tests {
         assert_eq!(ordered.iter().map(|a| a.hwnd).collect::<Vec<_>>(), vec![30, 10, 20]);
         assert!(ordered[0].is_focused);
         assert!(!ordered[1].is_focused);
+    }
+
+    #[test]
+    fn format_clean_app_name_normalizes_known_apps_titles_and_fallbacks() {
+        assert_eq!(
+            format_clean_app_name("chrome", Some("C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe"), Some("Docs - Google Chrome")),
+            "Google Chrome"
+        );
+        assert_eq!(
+            format_clean_app_name("antigravity", Some("C:\\Antigravity.exe"), Some("main.rs - LimzShell - Antigravity")),
+            "Antigravity"
+        );
+        assert_eq!(
+            format_clean_app_name("obsidian", Some("C:\\Obsidian.exe"), Some("Notes - Obsidian v1.6")),
+            "Obsidian"
+        );
+        assert_eq!(
+            format_clean_app_name("my_custom_editor", Some("C:\\my_custom_editor.exe"), None),
+            "My Custom Editor"
+        );
+    }
+
+    #[test]
+    fn aggregate_running_app_usage_groups_child_processes_and_filters_headless() {
+        let open_apps = vec![
+            RunningApp {
+                hwnd: 1,
+                title: "GitHub - Google Chrome".into(),
+                process_name: "chrome.exe".into(),
+                executable_path: Some("C:\\chrome.exe".into()),
+                icon_base64: Some("data:image/png;base64,chrome".into()),
+                is_minimized: false,
+                is_focused: true,
+                app_key: "chrome".into(),
+            },
+            RunningApp {
+                hwnd: 2,
+                title: "LimzShell - Visual Studio Code".into(),
+                process_name: "Code.exe".into(),
+                executable_path: Some("C:\\Code.exe".into()),
+                icon_base64: None,
+                is_minimized: false,
+                is_focused: false,
+                app_key: "code".into(),
+            },
+        ];
+
+        let procs = vec![
+            ProcessSample { pid: 10, name: "chrome.exe".into(), cpu_percent: 2.0, memory_bytes: 600 * 1024 * 1024 },
+            ProcessSample { pid: 11, name: "chrome.exe".into(), cpu_percent: 1.5, memory_bytes: 424 * 1024 * 1024 },
+            ProcessSample { pid: 12, name: "chrome.exe".into(), cpu_percent: 0.5, memory_bytes: 512 * 1024 },
+            ProcessSample { pid: 20, name: "Code.exe".into(), cpu_percent: 3.1, memory_bytes: 1800 * 1024 * 1024 },
+            ProcessSample { pid: 21, name: "Code.exe".into(), cpu_percent: 0.9, memory_bytes: 300 * 1024 * 1024 },
+            // Background service with no open window must be excluded
+            ProcessSample { pid: 30, name: "svchost.exe".into(), cpu_percent: 8.0, memory_bytes: 900 * 1024 * 1024 },
+        ];
+
+        let grouped = aggregate_running_app_usage(&open_apps, &procs);
+        assert_eq!(grouped.len(), 2);
+        assert_eq!(grouped[0].app_key, "code");
+        assert_eq!(grouped[0].name, "Visual Studio Code");
+        assert_eq!(grouped[0].memory_mb, 2100);
+        assert_eq!(grouped[0].process_count, 2);
+
+        assert_eq!(grouped[1].app_key, "chrome");
+        assert_eq!(grouped[1].name, "Google Chrome");
+        assert_eq!(grouped[1].memory_mb, 1024);
+        assert_eq!(grouped[1].process_count, 3);
+        assert_eq!(grouped[1].icon_base64.as_deref(), Some("data:image/png;base64,chrome"));
     }
 }

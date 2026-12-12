@@ -17,6 +17,7 @@ pub fn run() {
         .manage(commands::stash::StashSharedState::default())
         .manage(commands::stash::ClipboardSharedState::default())
         .manage(commands::battery::BatterySharedState::default())
+        .manage(commands::notifications::NotificationsSharedState::default())
         .manage(commands::system::SystemSharedState::default())
         .manage(commands::system::AppsSharedState::default())
         .manage(commands::search::SearchAppsState::default())
@@ -33,7 +34,7 @@ pub fn run() {
             commands::media::get_media_state,
             commands::media::media_control,
             os::window_pos::set_top_pill_interactive_rects,
-            os::window_pos::set_bottom_dock_layout,
+            os::window_pos::set_bottom_dock_interactive_rects,
             os::fullscreen::get_fullscreen_state,
             os::taskbar::get_taskbar_settings,
             os::taskbar::set_taskbar_settings,
@@ -42,6 +43,7 @@ pub fn run() {
             os::taskbar::quit_limzshell,
             commands::battery::get_battery_devices,
             commands::system::get_system_stats,
+            commands::system::open_task_manager,
             commands::system::list_open_windows,
             commands::system::get_running_apps,
             commands::system::get_app_icon,
@@ -54,6 +56,7 @@ pub fn run() {
             commands::search::execute_system_command,
             commands::search::copy_search_result,
             commands::search::hide_search_overlay,
+            commands::search::toggle_search_overlay,
             commands::search::hide_switcher_overlay,
             commands::search::set_switcher_sticky_mode,
             commands::search::sync_switcher_selection,
@@ -64,6 +67,17 @@ pub fn run() {
             commands::controls::get_quick_controls_state,
             commands::controls::set_master_volume,
             commands::controls::set_master_mute,
+            commands::controls::list_audio_output_devices,
+            commands::controls::set_default_audio_device,
+            commands::controls::list_audio_sessions,
+            commands::controls::set_app_session_volume,
+            commands::controls::set_app_session_mute,
+            commands::notifications::get_notifications_state,
+            commands::notifications::push_shell_notification,
+            commands::notifications::dismiss_notification,
+            commands::notifications::clear_all_notifications,
+            commands::notifications::mark_notifications_read,
+            commands::notifications::set_dnd_enabled,
             commands::controls::set_brightness,
             commands::controls::toggle_wifi_radio,
             commands::controls::list_wifi_networks,

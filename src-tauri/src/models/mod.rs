@@ -96,6 +96,17 @@ pub struct ProcessUsage {
     pub memory_mb: u64,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppResourceUsage {
+    pub app_key: String,
+    pub name: String,
+    pub icon_base64: Option<String>,
+    pub memory_mb: u64,
+    pub cpu_percent: f32,
+    pub process_count: u32,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct SystemStats {
@@ -105,6 +116,7 @@ pub struct SystemStats {
     pub memory_usage_percent: f32,
     pub uptime_secs: u64,
     pub top_processes: Vec<ProcessUsage>,
+    pub running_apps: Vec<AppResourceUsage>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -140,6 +152,54 @@ pub struct QuickControlsState {
     pub wifi_enabled: bool,
     pub bluetooth_enabled: bool,
     pub network_label: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioOutputDevice {
+    pub id: String,
+    pub name: String,
+    pub is_default: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioSessionVolume {
+    pub session_id: String,
+    pub pid: u32,
+    pub app_key: String,
+    pub name: String,
+    pub icon_base64: Option<String>,
+    pub volume_percent: u8,
+    pub is_muted: bool,
+    pub is_system_sounds: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum NotificationSource {
+    Internal,
+    Windows,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShellNotification {
+    pub id: String,
+    pub app_name: String,
+    pub title: String,
+    pub body: String,
+    pub timestamp_ms: u64,
+    pub source: NotificationSource,
+    pub is_read: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct NotificationsState {
+    pub items: Vec<ShellNotification>,
+    pub unread_count: u32,
+    pub dnd_enabled: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -477,5 +537,64 @@ mod tests {
         assert_eq!(clip["thumbnailBase64"], "data:image/png;base64,abc");
         assert_eq!(clip["timestamp"], 1_765_540_000_000u64);
         assert_eq!(clip["pinned"], true);
+
+        let app_usage = serde_json::to_value(AppResourceUsage {
+            app_key: "chrome".into(),
+            name: "Google Chrome".into(),
+            icon_base64: Some("data:image/png;base64,abc".into()),
+            memory_mb: 1420,
+            cpu_percent: 4.5,
+            process_count: 18,
+        })
+        .unwrap();
+        assert_eq!(app_usage["appKey"], "chrome");
+        assert_eq!(app_usage["memoryMb"], 1420);
+        assert_eq!(app_usage["cpuPercent"], 4.5);
+        assert_eq!(app_usage["processCount"], 18);
+
+        let audio_dev = serde_json::to_value(AudioOutputDevice {
+            id: "dev-1".into(),
+            name: "Headphones (XM5)".into(),
+            is_default: true,
+        })
+        .unwrap();
+        assert_eq!(audio_dev["isDefault"], true);
+
+        let audio_sess = serde_json::to_value(AudioSessionVolume {
+            session_id: "chrome".into(),
+            pid: 4242,
+            app_key: "chrome".into(),
+            name: "Google Chrome".into(),
+            icon_base64: None,
+            volume_percent: 72,
+            is_muted: false,
+            is_system_sounds: false,
+        })
+        .unwrap();
+        assert_eq!(audio_sess["sessionId"], "chrome");
+        assert_eq!(audio_sess["volumePercent"], 72);
+        assert_eq!(audio_sess["isMuted"], false);
+        assert_eq!(audio_sess["isSystemSounds"], false);
+
+        let notif_state = serde_json::to_value(NotificationsState {
+            items: vec![ShellNotification {
+                id: "internal-1".into(),
+                app_name: "LimzShell".into(),
+                title: "Focus Complete".into(),
+                body: "25m session finished".into(),
+                timestamp_ms: 1_765_540_000_000,
+                source: NotificationSource::Internal,
+                is_read: false,
+            }],
+            unread_count: 1,
+            dnd_enabled: false,
+        })
+        .unwrap();
+        assert_eq!(notif_state["unreadCount"], 1);
+        assert_eq!(notif_state["dndEnabled"], false);
+        assert_eq!(notif_state["items"][0]["appName"], "LimzShell");
+        assert_eq!(notif_state["items"][0]["timestampMs"], 1_765_540_000_000u64);
+        assert_eq!(notif_state["items"][0]["source"], "internal");
+        assert_eq!(notif_state["items"][0]["isRead"], false);
     }
 }

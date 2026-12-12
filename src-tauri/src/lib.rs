@@ -15,6 +15,7 @@ pub fn run() {
         .manage(Arc::new(commands::media::MediaSharedState::default()))
         .manage(os::fullscreen::FullscreenSharedState::default())
         .manage(commands::stash::StashSharedState::default())
+        .manage(commands::stash::ClipboardSharedState::default())
         .manage(commands::battery::BatterySharedState::default())
         .manage(commands::system::SystemSharedState::default())
         .manage(commands::system::AppsSharedState::default())
@@ -31,7 +32,7 @@ pub fn run() {
             commands::media::media_previous,
             commands::media::get_media_state,
             commands::media::media_control,
-            os::window_pos::set_top_pill_bounds,
+            os::window_pos::set_top_pill_interactive_rects,
             os::window_pos::set_bottom_dock_layout,
             os::fullscreen::get_fullscreen_state,
             os::taskbar::get_taskbar_settings,
@@ -79,6 +80,11 @@ pub fn run() {
             commands::stash::open_stash_item,
             commands::stash::copy_stash_item_to_clipboard,
             commands::stash::start_stash_drag,
+            commands::stash::get_clipboard_history,
+            commands::stash::copy_clipboard_item,
+            commands::stash::toggle_pin_clipboard_item,
+            commands::stash::delete_clipboard_item,
+            commands::stash::clear_clipboard_history,
         ])
         .build(tauri::generate_context!())
         .expect("error while building LimzShell application");

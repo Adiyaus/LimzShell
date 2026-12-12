@@ -68,6 +68,25 @@ pub struct StashItem {
     pub added_at_ms: u64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ClipboardItemKind {
+    Text,
+    Image,
+    Files,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClipboardItem {
+    pub id: String,
+    pub kind: ClipboardItemKind,
+    pub preview_text: String,
+    pub thumbnail_base64: Option<String>,
+    pub timestamp: u64,
+    pub pinned: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProcessUsage {
@@ -443,5 +462,20 @@ mod tests {
         })
         .unwrap();
         assert_eq!(emg["message"], "Windows Taskbar Restored");
+
+        let clip = serde_json::to_value(ClipboardItem {
+            id: "clip-1".into(),
+            kind: ClipboardItemKind::Image,
+            preview_text: "Image 1200x800".into(),
+            thumbnail_base64: Some("data:image/png;base64,abc".into()),
+            timestamp: 1_765_540_000_000,
+            pinned: true,
+        })
+        .unwrap();
+        assert_eq!(clip["kind"], "image");
+        assert_eq!(clip["previewText"], "Image 1200x800");
+        assert_eq!(clip["thumbnailBase64"], "data:image/png;base64,abc");
+        assert_eq!(clip["timestamp"], 1_765_540_000_000u64);
+        assert_eq!(clip["pinned"], true);
     }
 }

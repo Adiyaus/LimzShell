@@ -1,4 +1,110 @@
-import type { BatteryDevice } from "../../types/ipc.ts";
+import type { BatteryDevice, DockRect } from "../../types/ipc.ts";
+
+export const PILL_TABS = ["media", "pomodoro", "stash", "battery"] as const;
+export type PillTabId = (typeof PILL_TABS)[number];
+
+export const PILL_TAB_TITLES: Record<PillTabId, string> = {
+  media: "Media",
+  pomodoro: "Pomodoro",
+  stash: "Stash",
+  battery: "Battery",
+};
+
+const WEEKDAY_SHORT = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"] as const;
+const MONTH_SHORT = [
+  "Jan",
+  "Feb",
+  "Mar",
+  "Apr",
+  "May",
+  "Jun",
+  "Jul",
+  "Aug",
+  "Sep",
+  "Oct",
+  "Nov",
+  "Dec",
+] as const;
+
+export function stepPillTab(current: PillTabId, delta: -1 | 1): PillTabId {
+  const idx = PILL_TABS.indexOf(current);
+  const base = idx === -1 ? 0 : idx;
+  return PILL_TABS[(base + delta + PILL_TABS.length) % PILL_TABS.length];
+}
+
+export function computeCarouselDirection(from: PillTabId, to: PillTabId): -1 | 1 {
+  const fromIdx = PILL_TABS.indexOf(from);
+  const toIdx = PILL_TABS.indexOf(to);
+  if (fromIdx === -1 || toIdx === -1) return 1;
+  const len = PILL_TABS.length;
+  if ((fromIdx + 1) % len === toIdx) return 1;
+  if ((fromIdx + len - 1) % len === toIdx) return -1;
+  return toIdx >= fromIdx ? 1 : -1;
+}
+
+export function formatExpandedHeaderDate(date: Date): string {
+  const weekday = WEEKDAY_SHORT[date.getDay()] ?? "Mon";
+  const day = String(date.getDate()).padStart(2, "0");
+  const month = MONTH_SHORT[date.getMonth()] ?? "Jan";
+  return `${weekday} ${day} ${month} ${date.getFullYear()}`;
+}
+
+export function formatHeaderTime(date: Date): string {
+  return `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
+}
+
+export function formatRelativeClipboardTime(timestampMs: number, nowMs: number): string {
+  const diffSecs = Math.max(0, Math.floor((nowMs - timestampMs) / 1000));
+  if (diffSecs < 60) return "now";
+  const mins = Math.floor(diffSecs / 60);
+  if (mins < 60) return `${mins}m`;
+  const hours = Math.floor(mins / 60);
+  if (hours < 24) return `${hours}h`;
+  return `${Math.floor(hours / 24)}d`;
+}
+
+export interface PillRectInput {
+  measuredRect: { left: number; top: number; width: number; height: number } | null;
+  viewportWidth: number;
+  isExpanded: boolean;
+  expandedWidth: number;
+  expandedMinHeight: number;
+  isDragHovering: boolean;
+  dropZoneWidth: number;
+  dropZoneHeight: number;
+  padX?: number;
+  padTop?: number;
+  padBottom?: number;
+}
+
+export function computeActivePillInteractiveRect(input: PillRectInput): DockRect {
+  const padX = input.padX ?? 4;
+  const padTop = input.padTop ?? 2;
+  const padBottom = input.padBottom ?? 6;
+  const measured = input.measuredRect;
+
+  let width = measured?.width ?? 0;
+  let height = measured?.height ?? 0;
+  let left = measured?.left ?? (input.viewportWidth - width) / 2;
+  let top = measured?.top ?? 2;
+
+  if (input.isDragHovering) {
+    width = Math.max(width, input.dropZoneWidth);
+    height = Math.max(height, input.dropZoneHeight);
+    left = Math.min(left, (input.viewportWidth - width) / 2);
+  } else if (input.isExpanded) {
+    width = Math.max(width, input.expandedWidth);
+    height = Math.max(height, input.expandedMinHeight);
+    left = Math.min(left, (input.viewportWidth - width) / 2);
+  }
+
+  return {
+    x: Math.max(0, Math.floor(left - padX)),
+    y: Math.max(0, Math.floor(top - padTop)),
+    width: Math.ceil(width + padX * 2),
+    height: Math.ceil(height + padTop + padBottom),
+  };
+}
 
 export interface PillToastPayload {
   kind: "bt-connected" | "low-battery" | "emergency-restore" | "pomodoro";

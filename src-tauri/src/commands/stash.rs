@@ -1,41 +1,77 @@
+use std::collections::hash_map::DefaultHasher;
 use std::fs;
+use std::hash::{Hash, Hasher};
 use std::mem::size_of;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use tauri::{AppHandle, Emitter, Manager};
-use windows::Win32::Foundation::{BOOL, HANDLE, HWND, POINT};
+use windows::Win32::Foundation::{BOOL, HANDLE, HGLOBAL, HWND, POINT};
 use windows::Win32::System::Com::IDataObject;
 use windows::Win32::System::DataExchange::{
-    CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
+    CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardSequenceNumber,
+    IsClipboardFormatAvailable, OpenClipboard, SetClipboardData,
 };
-use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+use windows::Win32::System::Memory::{
+    GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE,
+};
 use windows::Win32::System::Ole::{
-    IDropSource, OleInitialize, CF_HDROP, CF_UNICODETEXT, DROPEFFECT_COPY, DROPEFFECT_LINK,
-    DROPEFFECT_NONE,
+    IDropSource, OleInitialize, CF_DIB, CF_HDROP, CF_UNICODETEXT, DROPEFFECT_COPY,
+    DROPEFFECT_LINK, DROPEFFECT_NONE,
 };
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::{
-    ILCreateFromPathW, ILFree, IShellFolder, SHBindToParent, SHDoDragDrop, ShellExecuteW, DROPFILES,
+    DragQueryFileW, ILCreateFromPathW, ILFree, IShellFolder, SHBindToParent, SHDoDragDrop,
+    ShellExecuteW, DROPFILES, HDROP,
 };
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 use windows::core::{w, PCWSTR};
 
-use crate::models::StashItem;
-use crate::os::wic::{image_file_thumbnail_base64, to_wide_null};
+use crate::models::{ClipboardItem, ClipboardItemKind, StashItem};
+use crate::os::wic::{dib_bytes_to_thumbnail_data_uri, image_file_thumbnail_base64, to_wide_null};
 
 pub const STASH_UPDATED_EVENT: &str = "stash-updated";
+pub const CLIPBOARD_UPDATED_EVENT: &str = "clipboard-updated";
 const MAX_STASH_ITEMS: usize = 50;
+const MAX_CLIPBOARD_ITEMS: usize = 30;
+const MAX_CLIPBOARD_TEXT_UNITS: usize = 128 * 1024;
+const MAX_CLIPBOARD_DIB_BYTES: usize = 32 * 1024 * 1024;
+const MAX_CLIPBOARD_FILES: u32 = 32;
+const CLIPBOARD_POLL_MS: u64 = 400;
+const CLIPBOARD_THUMBNAIL_MAX_DIM: u32 = 128;
 const MAX_THUMBNAIL_SOURCE_BYTES: u64 = 15 * 1024 * 1024;
 const THUMBNAIL_MAX_DIM: u32 = 96;
 
 static NEXT_STASH_SEQ: AtomicU64 = AtomicU64::new(1);
+static NEXT_CLIP_SEQ: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Default)]
 pub struct StashSharedState {
     items: Mutex<Vec<StashItem>>,
+}
+
+#[derive(Clone)]
+struct StoredClipboardEntry {
+    item: ClipboardItem,
+    full_text: Option<String>,
+    file_paths: Vec<String>,
+    dib_cache_path: Option<PathBuf>,
+    content_hash: u64,
+}
+
+#[derive(Default)]
+struct ClipboardStore {
+    entries: Vec<StoredClipboardEntry>,
+    last_seen_seq: Option<u32>,
+    last_top_hash: Option<u64>,
+}
+
+#[derive(Default)]
+pub struct ClipboardSharedState {
+    store: Mutex<ClipboardStore>,
+    clipboard_io_lock: Mutex<()>,
 }
 
 struct PidlGuard(*mut ITEMIDLIST);
@@ -56,6 +92,16 @@ impl Drop for ClipboardGuard {
     fn drop(&mut self) {
         unsafe {
             let _ = CloseClipboard();
+        }
+    }
+}
+
+struct GlobalLockGuard(HGLOBAL);
+
+impl Drop for GlobalLockGuard {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = GlobalUnlock(self.0);
         }
     }
 }
@@ -213,13 +259,503 @@ fn write_bytes_to_clipboard(format: u32, bytes: &[u8]) -> Result<(), String> {
         if locked.is_null() {
             return Err(String::from("Failed to lock clipboard buffer"));
         }
-        std::ptr::copy_nonoverlapping(bytes.as_ptr(), locked, bytes.len());
-        let _ = GlobalUnlock(hmem);
+        {
+            let _lock_guard = GlobalLockGuard(hmem);
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), locked, bytes.len());
+        }
 
         SetClipboardData(format, HANDLE(hmem.0))
             .map_err(|e| format!("Failed to write clipboard data: {e}"))?;
         Ok(())
     }
+}
+
+fn clipboard_cache_dir() -> PathBuf {
+    std::env::temp_dir().join("limzshell-clipboard")
+}
+
+fn remove_cache_paths(paths: Vec<PathBuf>) {
+    for path in paths {
+        let _ = fs::remove_file(path);
+    }
+}
+
+fn hash_clipboard_payload(tag: &str, bytes: &[u8]) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    tag.hash(&mut hasher);
+    bytes.hash(&mut hasher);
+    hasher.finish()
+}
+
+fn build_text_preview(text: &str) -> String {
+    let normalized: String = text
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut out = String::new();
+    for (idx, ch) in normalized.chars().enumerate() {
+        if idx >= 140 {
+            out.push_str("...");
+            break;
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn format_files_preview(paths: &[String]) -> String {
+    let names: Vec<String> = paths
+        .iter()
+        .map(|p| {
+            Path::new(p)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .map(String::from)
+                .unwrap_or_else(|| p.clone())
+        })
+        .collect();
+    if names.len() <= 1 {
+        return names.into_iter().next().unwrap_or_default();
+    }
+    let shown: Vec<&str> = names.iter().take(3).map(|s| s.as_str()).collect();
+    let suffix = if names.len() > 3 { ", ..." } else { "" };
+    format!("{} files: {}{}", names.len(), shown.join(", "), suffix)
+}
+
+fn decode_utf16_clipboard_slice(units: &[u16]) -> Option<String> {
+    let end = units.iter().position(|&c| c == 0).unwrap_or(units.len());
+    let decoded = String::from_utf16_lossy(&units[..end]);
+    if decoded.trim().is_empty() {
+        None
+    } else {
+        Some(decoded)
+    }
+}
+
+fn sort_clipboard_entries(entries: &mut [StoredClipboardEntry]) {
+    entries.sort_by(|a, b| {
+        b.item
+            .pinned
+            .cmp(&a.item.pinned)
+            .then_with(|| b.item.timestamp.cmp(&a.item.timestamp))
+    });
+}
+
+fn upsert_clipboard_entry(
+    store: &mut ClipboardStore,
+    entry: StoredClipboardEntry,
+) -> (bool, Vec<PathBuf>) {
+    let mut removed_paths = Vec::new();
+    if store.last_top_hash == Some(entry.content_hash) {
+        if let Some(p) = entry.dib_cache_path {
+            removed_paths.push(p);
+        }
+        return (false, removed_paths);
+    }
+    store.last_top_hash = Some(entry.content_hash);
+    store.entries.insert(0, entry);
+    sort_clipboard_entries(&mut store.entries);
+
+    while store.entries.len() > MAX_CLIPBOARD_ITEMS {
+        if let Some(evict_idx) = store.entries.iter().rposition(|e| !e.item.pinned) {
+            let evicted = store.entries.remove(evict_idx);
+            if let Some(p) = evicted.dib_cache_path {
+                removed_paths.push(p);
+            }
+        } else {
+            break;
+        }
+    }
+    (true, removed_paths)
+}
+
+fn clear_unpinned_entries(store: &mut ClipboardStore) -> Vec<PathBuf> {
+    let mut removed_paths = Vec::new();
+    let mut kept = Vec::with_capacity(store.entries.len());
+    for entry in store.entries.drain(..) {
+        if entry.item.pinned {
+            kept.push(entry);
+        } else if let Some(p) = entry.dib_cache_path {
+            removed_paths.push(p);
+        }
+    }
+    store.entries = kept;
+    store.last_top_hash = None;
+    removed_paths
+}
+
+fn emit_clipboard_snapshot(app: &AppHandle) {
+    if let Some(state) = app.try_state::<ClipboardSharedState>() {
+        if let Ok(guard) = state.store.lock() {
+            let items: Vec<ClipboardItem> = guard.entries.iter().map(|e| e.item.clone()).collect();
+            let _ = app.emit(CLIPBOARD_UPDATED_EVENT, &items);
+        }
+    }
+}
+
+enum RawClipboardCapture {
+    Files(Vec<String>),
+    Text(String),
+    Dib(Vec<u8>),
+}
+
+unsafe fn read_clipboard_raw() -> Result<Option<RawClipboardCapture>, ()> {
+    if OpenClipboard(HWND::default()).is_err() {
+        return Err(());
+    }
+    let _clip_guard = ClipboardGuard;
+
+    if IsClipboardFormatAvailable(CF_HDROP.0 as u32).is_ok() {
+        if let Ok(handle) = GetClipboardData(CF_HDROP.0 as u32) {
+            let hdrop = HDROP(handle.0);
+            let count = DragQueryFileW(hdrop, u32::MAX, None);
+            let mut paths = Vec::new();
+            for idx in 0..count.min(MAX_CLIPBOARD_FILES) {
+                let len = DragQueryFileW(hdrop, idx, None);
+                if len == 0 || len > 4096 {
+                    continue;
+                }
+                let mut buf = vec![0u16; (len + 1) as usize];
+                let copied = DragQueryFileW(hdrop, idx, Some(&mut buf));
+                if copied > 0 {
+                    let path = String::from_utf16_lossy(&buf[..copied as usize]);
+                    if !path.trim().is_empty() {
+                        paths.push(path);
+                    }
+                }
+            }
+            if !paths.is_empty() {
+                return Ok(Some(RawClipboardCapture::Files(paths)));
+            }
+        }
+    }
+
+    if IsClipboardFormatAvailable(CF_UNICODETEXT.0 as u32).is_ok() {
+        if let Ok(handle) = GetClipboardData(CF_UNICODETEXT.0 as u32) {
+            let hglobal = HGLOBAL(handle.0);
+            let byte_len = GlobalSize(hglobal);
+            if byte_len >= 2 {
+                let ptr = GlobalLock(hglobal) as *const u16;
+                if !ptr.is_null() {
+                    let _lock_guard = GlobalLockGuard(hglobal);
+                    let unit_len = (byte_len / 2).min(MAX_CLIPBOARD_TEXT_UNITS);
+                    let slice = std::slice::from_raw_parts(ptr, unit_len);
+                    if let Some(text) = decode_utf16_clipboard_slice(slice) {
+                        return Ok(Some(RawClipboardCapture::Text(text)));
+                    }
+                }
+            }
+        }
+    }
+
+    if IsClipboardFormatAvailable(CF_DIB.0 as u32).is_ok() {
+        if let Ok(handle) = GetClipboardData(CF_DIB.0 as u32) {
+            let hglobal = HGLOBAL(handle.0);
+            let byte_len = GlobalSize(hglobal);
+            if (40..=MAX_CLIPBOARD_DIB_BYTES).contains(&byte_len) {
+                let ptr = GlobalLock(hglobal) as *const u8;
+                if !ptr.is_null() {
+                    let _lock_guard = GlobalLockGuard(hglobal);
+                    let bytes = std::slice::from_raw_parts(ptr, byte_len).to_vec();
+                    return Ok(Some(RawClipboardCapture::Dib(bytes)));
+                }
+            }
+        }
+    }
+
+    Ok(None)
+}
+
+fn build_clipboard_entry(capture: RawClipboardCapture, cache_dir: &Path) -> Option<StoredClipboardEntry> {
+    let timestamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let seq = NEXT_CLIP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let id = format!("clip-{timestamp}-{seq}");
+
+    match capture {
+        RawClipboardCapture::Files(paths) => {
+            let joined = paths.join("\n");
+            let content_hash = hash_clipboard_payload("files", joined.as_bytes());
+            let preview_text = format_files_preview(&paths);
+            Some(StoredClipboardEntry {
+                item: ClipboardItem {
+                    id,
+                    kind: ClipboardItemKind::Files,
+                    preview_text,
+                    thumbnail_base64: None,
+                    timestamp,
+                    pinned: false,
+                },
+                full_text: None,
+                file_paths: paths,
+                dib_cache_path: None,
+                content_hash,
+            })
+        }
+        RawClipboardCapture::Text(text) => {
+            let content_hash = hash_clipboard_payload("text", text.as_bytes());
+            let preview_text = build_text_preview(&text);
+            Some(StoredClipboardEntry {
+                item: ClipboardItem {
+                    id,
+                    kind: ClipboardItemKind::Text,
+                    preview_text,
+                    thumbnail_base64: None,
+                    timestamp,
+                    pinned: false,
+                },
+                full_text: Some(text),
+                file_paths: Vec::new(),
+                dib_cache_path: None,
+                content_hash,
+            })
+        }
+        RawClipboardCapture::Dib(dib_bytes) => {
+            let content_hash = hash_clipboard_payload("image", &dib_bytes);
+            let width = i32::from_le_bytes(dib_bytes.get(4..8)?.try_into().ok()?).unsigned_abs();
+            let height = i32::from_le_bytes(dib_bytes.get(8..12)?.try_into().ok()?).unsigned_abs();
+            let thumbnail_base64 =
+                dib_bytes_to_thumbnail_data_uri(&dib_bytes, CLIPBOARD_THUMBNAIL_MAX_DIM);
+            let _ = fs::create_dir_all(cache_dir);
+            let cache_path = cache_dir.join(format!("{id}.dib"));
+            if fs::write(&cache_path, &dib_bytes).is_err() {
+                return None;
+            }
+            Some(StoredClipboardEntry {
+                item: ClipboardItem {
+                    id,
+                    kind: ClipboardItemKind::Image,
+                    preview_text: format!("Image {width}×{height}"),
+                    thumbnail_base64,
+                    timestamp,
+                    pinned: false,
+                },
+                full_text: None,
+                file_paths: Vec::new(),
+                dib_cache_path: Some(cache_path),
+                content_hash,
+            })
+        }
+    }
+}
+
+/// Starts a lightweight 400ms `GetClipboardSequenceNumber` watcher emitting `clipboard-updated`.
+pub fn start_clipboard_watcher(app: &AppHandle) {
+    let cache_dir = clipboard_cache_dir();
+    let _ = fs::remove_dir_all(&cache_dir);
+    let _ = fs::create_dir_all(&cache_dir);
+
+    let app_handle = app.clone();
+    let _ = std::thread::Builder::new()
+        .name(String::from("limzshell-clipboard"))
+        .spawn(move || {
+            let initial_seq = unsafe { GetClipboardSequenceNumber() };
+            if let Some(state) = app_handle.try_state::<ClipboardSharedState>() {
+                if let Ok(mut store) = state.store.lock() {
+                    store.last_seen_seq = Some(initial_seq);
+                }
+            }
+
+            loop {
+                std::thread::sleep(Duration::from_millis(CLIPBOARD_POLL_MS));
+                let Some(state) = app_handle.try_state::<ClipboardSharedState>() else {
+                    continue;
+                };
+                let Ok(_io_guard) = state.clipboard_io_lock.try_lock() else {
+                    continue;
+                };
+
+                let current_seq = unsafe { GetClipboardSequenceNumber() };
+                let known_seq = state
+                    .store
+                    .lock()
+                    .ok()
+                    .and_then(|s| s.last_seen_seq);
+                if known_seq == Some(current_seq) {
+                    continue;
+                }
+
+                let capture = match unsafe { read_clipboard_raw() } {
+                    Ok(Some(c)) => c,
+                    Ok(None) => {
+                        if let Ok(mut store) = state.store.lock() {
+                            store.last_seen_seq = Some(current_seq);
+                        }
+                        continue;
+                    }
+                    Err(()) => continue,
+                };
+
+                let entry = build_clipboard_entry(capture, &cache_dir);
+                let mut changed = false;
+                let mut to_remove = Vec::new();
+                if let Ok(mut store) = state.store.lock() {
+                    store.last_seen_seq = Some(current_seq);
+                    if let Some(new_entry) = entry {
+                        let (inserted, paths) = upsert_clipboard_entry(&mut store, new_entry);
+                        changed = inserted;
+                        to_remove = paths;
+                    }
+                }
+                remove_cache_paths(to_remove);
+                if changed {
+                    emit_clipboard_snapshot(&app_handle);
+                }
+            }
+        });
+}
+
+#[tauri::command]
+pub async fn get_clipboard_history(app: AppHandle) -> Result<Vec<ClipboardItem>, String> {
+    let state = app
+        .try_state::<ClipboardSharedState>()
+        .ok_or_else(|| String::from("Clipboard state is not initialized"))?;
+    let guard = state
+        .store
+        .lock()
+        .map_err(|_| String::from("Clipboard state lock poisoned"))?;
+    Ok(guard.entries.iter().map(|e| e.item.clone()).collect())
+}
+
+#[tauri::command]
+pub async fn copy_clipboard_item(app: AppHandle, id: String) -> Result<(), String> {
+    let state = app
+        .try_state::<ClipboardSharedState>()
+        .ok_or_else(|| String::from("Clipboard state is not initialized"))?;
+
+    let entry = {
+        let guard = state
+            .store
+            .lock()
+            .map_err(|_| String::from("Clipboard state lock poisoned"))?;
+        guard
+            .entries
+            .iter()
+            .find(|e| e.item.id == id)
+            .cloned()
+            .ok_or_else(|| String::from("Clipboard history item no longer exists"))?
+    };
+
+    let app_handle = app.clone();
+    tokio::task::spawn_blocking(move || -> Result<(), String> {
+        let state = app_handle
+            .try_state::<ClipboardSharedState>()
+            .ok_or_else(|| String::from("Clipboard state is not initialized"))?;
+        let dib_bytes = match entry.item.kind {
+            ClipboardItemKind::Image => {
+                let path = entry
+                    .dib_cache_path
+                    .as_ref()
+                    .ok_or_else(|| String::from("Cached clipboard image unavailable"))?;
+                Some(fs::read(path).map_err(|e| format!("Failed to read cached image: {e}"))?)
+            }
+            _ => None,
+        };
+
+        let _io_guard = state
+            .clipboard_io_lock
+            .lock()
+            .map_err(|_| String::from("Clipboard IO lock poisoned"))?;
+
+        match entry.item.kind {
+            ClipboardItemKind::Text => {
+                let text = entry
+                    .full_text
+                    .as_deref()
+                    .unwrap_or(&entry.item.preview_text);
+                copy_unicode_text_to_clipboard(text)?;
+            }
+            ClipboardItemKind::Files => {
+                let refs: Vec<&str> = entry.file_paths.iter().map(|s| s.as_str()).collect();
+                if refs.is_empty() {
+                    return Err(String::from("Clipboard file list is empty"));
+                }
+                let payload = build_dropfiles_buffer(&refs);
+                write_bytes_to_clipboard(CF_HDROP.0 as u32, &payload)?;
+            }
+            ClipboardItemKind::Image => {
+                let bytes = dib_bytes.as_deref().unwrap_or(&[]);
+                write_bytes_to_clipboard(CF_DIB.0 as u32, bytes)?;
+            }
+        }
+
+        let seq = unsafe { GetClipboardSequenceNumber() };
+        if let Ok(mut store) = state.store.lock() {
+            store.last_seen_seq = Some(seq);
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("Clipboard copy task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn toggle_pin_clipboard_item(app: AppHandle, id: String) -> Result<bool, String> {
+    let state = app
+        .try_state::<ClipboardSharedState>()
+        .ok_or_else(|| String::from("Clipboard state is not initialized"))?;
+    let next_pinned = {
+        let mut guard = state
+            .store
+            .lock()
+            .map_err(|_| String::from("Clipboard state lock poisoned"))?;
+        let Some(entry) = guard.entries.iter_mut().find(|e| e.item.id == id) else {
+            return Err(String::from("Clipboard history item not found"));
+        };
+        entry.item.pinned = !entry.item.pinned;
+        let pinned = entry.item.pinned;
+        sort_clipboard_entries(&mut guard.entries);
+        pinned
+    };
+    emit_clipboard_snapshot(&app);
+    Ok(next_pinned)
+}
+
+#[tauri::command]
+pub async fn delete_clipboard_item(app: AppHandle, id: String) -> Result<bool, String> {
+    let state = app
+        .try_state::<ClipboardSharedState>()
+        .ok_or_else(|| String::from("Clipboard state is not initialized"))?;
+    let mut removed_paths = Vec::new();
+    let removed = {
+        let mut guard = state
+            .store
+            .lock()
+            .map_err(|_| String::from("Clipboard state lock poisoned"))?;
+        if let Some(idx) = guard.entries.iter().position(|e| e.item.id == id) {
+            let entry = guard.entries.remove(idx);
+            if let Some(p) = entry.dib_cache_path {
+                removed_paths.push(p);
+            }
+            true
+        } else {
+            false
+        }
+    };
+    remove_cache_paths(removed_paths);
+    if removed {
+        emit_clipboard_snapshot(&app);
+    }
+    Ok(removed)
+}
+
+#[tauri::command]
+pub async fn clear_clipboard_history(app: AppHandle) -> Result<(), String> {
+    let state = app
+        .try_state::<ClipboardSharedState>()
+        .ok_or_else(|| String::from("Clipboard state is not initialized"))?;
+    let removed_paths = {
+        let mut guard = state
+            .store
+            .lock()
+            .map_err(|_| String::from("Clipboard state lock poisoned"))?;
+        clear_unpinned_entries(&mut guard)
+    };
+    remove_cache_paths(removed_paths);
+    emit_clipboard_snapshot(&app);
+    Ok(())
 }
 
 /// Returns the current items held in the File Stash shelf.
@@ -358,8 +894,9 @@ pub async fn start_stash_drag(app: AppHandle, paths: Vec<String>) -> Result<Stri
         .0 as isize;
 
     let (tx, rx) = mpsc::channel::<Result<String, String>>();
+    crate::os::window_pos::set_top_pill_dragging_out(&app, true);
 
-    app.run_on_main_thread(move || {
+    if let Err(err) = app.run_on_main_thread(move || {
         let outcome = (|| -> Result<String, String> {
             let wide = to_wide_null(&first_existing);
             unsafe {
@@ -397,15 +934,19 @@ pub async fn start_stash_drag(app: AppHandle, paths: Vec<String>) -> Result<Stri
             }
         })();
         let _ = tx.send(outcome);
-    })
-    .map_err(|e| format!("Failed to schedule drag-out on main thread: {e}"))?;
+    }) {
+        crate::os::window_pos::set_top_pill_dragging_out(&app, false);
+        return Err(format!("Failed to schedule drag-out on main thread: {err}"));
+    }
 
-    tokio::task::spawn_blocking(move || {
+    let result = tokio::task::spawn_blocking(move || {
         rx.recv()
             .map_err(|e| format!("Drag-out completion channel failed: {e}"))?
     })
     .await
-    .map_err(|e| format!("Drag-out join failed: {e}"))?
+    .map_err(|e| format!("Drag-out join failed: {e}"))?;
+    crate::os::window_pos::set_top_pill_dragging_out(&app, false);
+    result
 }
 
 #[cfg(test)]
@@ -475,5 +1016,73 @@ mod tests {
         assert_eq!(u32::from_le_bytes(buf[16..20].try_into().unwrap()), 1);
         // Must end with two UTF-16 null terminators (4 zero bytes)
         assert_eq!(&buf[buf.len() - 4..], &[0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn decode_utf16_clipboard_slice_stops_at_null_and_filters_blank_text() {
+        let valid: Vec<u16> = "Hello\r\nWorld\0extra".encode_utf16().collect();
+        assert_eq!(
+            decode_utf16_clipboard_slice(&valid).as_deref(),
+            Some("Hello\r\nWorld")
+        );
+
+        let blank: Vec<u16> = "   \t\r\n \0".encode_utf16().collect();
+        assert_eq!(decode_utf16_clipboard_slice(&blank), None);
+    }
+
+    #[test]
+    fn clipboard_history_dedup_pin_retention_and_cap_work_as_specified() {
+        let mut store = ClipboardStore::default();
+        let mk_text = |id: &str, text: &str, ts: u64| StoredClipboardEntry {
+            item: ClipboardItem {
+                id: id.into(),
+                kind: ClipboardItemKind::Text,
+                preview_text: build_text_preview(text),
+                thumbnail_base64: None,
+                timestamp: ts,
+                pinned: false,
+            },
+            full_text: Some(text.into()),
+            file_paths: Vec::new(),
+            dib_cache_path: None,
+            content_hash: hash_clipboard_payload("text", text.as_bytes()),
+        };
+
+        assert!(upsert_clipboard_entry(&mut store, mk_text("c1", "alpha", 10)).0);
+        // Duplicate of latest entry must be ignored.
+        assert!(!upsert_clipboard_entry(&mut store, mk_text("c2", "alpha", 20)).0);
+        assert_eq!(store.entries.len(), 1);
+
+        // Pin c1, then push 35 more items -> cap is 30 total and pinned item stays intact.
+        store.entries[0].item.pinned = true;
+        for i in 0..35 {
+            let _ = upsert_clipboard_entry(
+                &mut store,
+                mk_text(&format!("n-{i}"), &format!("item-{i}"), 100 + i as u64),
+            );
+        }
+        assert_eq!(store.entries.len(), MAX_CLIPBOARD_ITEMS);
+        assert!(store.entries.iter().any(|e| e.item.id == "c1" && e.item.pinned));
+
+        let removed_paths = clear_unpinned_entries(&mut store);
+        assert!(removed_paths.is_empty());
+        assert_eq!(store.entries.len(), 1);
+        assert_eq!(store.entries[0].item.id, "c1");
+    }
+
+    #[test]
+    fn format_files_preview_summarizes_single_and_multiple_paths() {
+        assert_eq!(
+            format_files_preview(&[String::from("C:\\Docs\\report.pdf")]),
+            "report.pdf"
+        );
+        assert_eq!(
+            format_files_preview(&[
+                String::from("C:\\a.png"),
+                String::from("C:\\b.txt"),
+                String::from("C:\\c.zip")
+            ]),
+            "3 files: a.png, b.txt, c.zip"
+        );
     }
 }

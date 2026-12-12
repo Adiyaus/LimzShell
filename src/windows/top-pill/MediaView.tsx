@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { motion } from "framer-motion";
 import { Disc3, Pause, Play, SkipBack, SkipForward } from "lucide-react";
 import type { MediaState } from "@/types/ipc";
 import { computeProgressRatio, formatDurationSecs } from "./pomodoro";
@@ -9,6 +10,13 @@ interface MediaViewProps {
   onNext: () => void;
   onPrevious: () => void;
 }
+
+const MICRO_SPRING = {
+  type: "spring",
+  stiffness: 520,
+  damping: 26,
+  mass: 0.6,
+} as const;
 
 export function MediaView({
   media,
@@ -42,9 +50,9 @@ export function MediaView({
     : 0;
 
   return (
-    <div className="flex flex-col gap-2.5">
+    <div className="flex flex-col gap-2.5 px-0.5 py-0.5">
       <div className="flex items-center gap-3">
-        <div className="relative h-13 w-13 shrink-0 overflow-hidden rounded-xl border border-white/12 bg-[#111114] shadow-inner">
+        <div className="relative h-14 w-14 shrink-0 overflow-hidden rounded-2xl border border-white/10 bg-[#141418]">
           {media.hasSession && media.thumbnailBase64 ? (
             <img
               src={media.thumbnailBase64}
@@ -53,7 +61,7 @@ export function MediaView({
               draggable={false}
             />
           ) : (
-            <div className="flex h-full w-full items-center justify-center text-white/45">
+            <div className="flex h-full w-full items-center justify-center text-white/40">
               <Disc3
                 className={`h-6 w-6 ${media.isPlaying ? "animate-spin" : ""}`}
                 style={{ animationDuration: "6s" }}
@@ -64,18 +72,18 @@ export function MediaView({
 
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-1.5">
-            <p className="truncate text-xs font-semibold text-white/95">
+            <p className="truncate text-[13px] font-semibold text-white">
               {media.hasSession
                 ? media.title || "Unknown Title"
                 : "No Active Media"}
             </p>
             {media.hasSession && media.sourceApp && (
-              <span className="shrink-0 rounded-full border border-white/12 bg-[#18181b] px-1.5 py-0.5 text-[9px] font-medium text-white/65">
+              <span className="shrink-0 rounded-full border border-white/10 bg-[#1A1A1E] px-1.5 py-0.5 text-[9px] font-medium text-white/60">
                 {media.sourceApp}
               </span>
             )}
           </div>
-          <p className="mt-0.5 truncate text-[11px] text-white/65">
+          <p className="mt-0.5 truncate text-[11px] text-white/55">
             {media.hasSession
               ? media.artist || media.album || "Playing via Windows SMTC"
               : "Start Spotify, Chrome, or a local player"}
@@ -83,16 +91,16 @@ export function MediaView({
 
           {hasTimeline && (
             <div className="mt-2">
-              <div className="h-1 w-full overflow-hidden rounded-full bg-[#18181b]">
+              <div className="h-1 w-full overflow-hidden rounded-full bg-[#1A1A1E]">
                 <div
-                  className="h-full w-full origin-left rounded-full bg-emerald-400/90 transition-transform duration-300 ease-out"
+                  className="h-full w-full origin-left rounded-full bg-emerald-400 transition-transform duration-300 ease-out"
                   style={{
                     transform: `scaleX(${Math.min(1, Math.max(0, progressPct / 100))})`,
                     willChange: "transform",
                   }}
                 />
               </div>
-              <div className="mt-1 flex justify-between text-[10px] text-white/50 tabular-nums">
+              <div className="mt-1 flex justify-between text-[10px] text-white/45 tabular-nums">
                 <span>{formatDurationSecs(displayPosSecs)}</span>
                 <span>{formatDurationSecs(media.durationSecs)}</span>
               </div>
@@ -101,40 +109,49 @@ export function MediaView({
         </div>
       </div>
 
-      <div className="flex items-center justify-center gap-2 pt-0.5">
-        <button
+      <div className="flex items-center justify-center gap-2.5 pt-0.5">
+        <motion.button
           type="button"
           onClick={onPrevious}
           disabled={!media.hasSession}
+          whileHover={media.hasSession ? { scale: 1.04 } : undefined}
+          whileTap={media.hasSession ? { scale: 0.94 } : undefined}
+          transition={MICRO_SPRING}
           aria-label="Previous track"
-          className="oled-interactive flex h-8 w-8 cursor-pointer items-center justify-center rounded-full text-white/80 transition-transform hover:text-white active:scale-95 disabled:cursor-not-allowed disabled:opacity-35"
+          className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-full border border-white/10 bg-[#1A1A1E] text-white/80 transition-colors hover:border-white/20 hover:bg-[#232329] hover:text-white disabled:cursor-not-allowed disabled:opacity-35"
         >
           <SkipBack className="h-3.5 w-3.5" />
-        </button>
+        </motion.button>
 
-        <button
+        <motion.button
           type="button"
           onClick={onPlayPause}
           disabled={!media.hasSession}
+          whileHover={media.hasSession ? { scale: 1.04 } : undefined}
+          whileTap={media.hasSession ? { scale: 0.94 } : undefined}
+          transition={MICRO_SPRING}
           aria-label={media.isPlaying ? "Pause" : "Play"}
-          className="flex h-9 w-11 cursor-pointer items-center justify-center rounded-full bg-white text-black shadow-sm transition hover:bg-white/90 active:scale-95 disabled:cursor-not-allowed disabled:opacity-35"
+          className="flex h-8 min-w-[52px] cursor-pointer items-center justify-center rounded-full bg-white px-4 text-black shadow-sm transition hover:bg-white/90 disabled:cursor-not-allowed disabled:opacity-35"
         >
           {media.isPlaying ? (
-            <Pause className="h-4 w-4 fill-current" />
+            <Pause className="h-3.5 w-3.5 fill-current" />
           ) : (
-            <Play className="ml-0.5 h-4 w-4 fill-current" />
+            <Play className="ml-0.5 h-3.5 w-3.5 fill-current" />
           )}
-        </button>
+        </motion.button>
 
-        <button
+        <motion.button
           type="button"
           onClick={onNext}
           disabled={!media.hasSession}
+          whileHover={media.hasSession ? { scale: 1.04 } : undefined}
+          whileTap={media.hasSession ? { scale: 0.94 } : undefined}
+          transition={MICRO_SPRING}
           aria-label="Next track"
-          className="oled-interactive flex h-8 w-8 cursor-pointer items-center justify-center rounded-full text-white/80 transition-transform hover:text-white active:scale-95 disabled:cursor-not-allowed disabled:opacity-35"
+          className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-full border border-white/10 bg-[#1A1A1E] text-white/80 transition-colors hover:border-white/20 hover:bg-[#232329] hover:text-white disabled:cursor-not-allowed disabled:opacity-35"
         >
           <SkipForward className="h-3.5 w-3.5" />
-        </button>
+        </motion.button>
       </div>
     </div>
   );

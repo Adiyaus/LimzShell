@@ -16,6 +16,7 @@ use windows::Win32::System::Com::StructuredStorage::{
 };
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, IStream, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
+    STREAM_SEEK_SET,
 };
 use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
 use windows::Win32::UI::WindowsAndMessaging::HICON;
@@ -279,6 +280,80 @@ pub fn image_file_thumbnail_base64(path: &str, max_dim: u32) -> Option<String> {
     }
 }
 
+/// Wraps a Win32 `CF_DIB` payload with a 14-byte `BITMAPFILEHEADER` so WIC can decode it as BMP.
+pub fn build_bmp_from_dib(dib_bytes: &[u8]) -> Option<Vec<u8>> {
+    if dib_bytes.len() < 40 {
+        return None;
+    }
+    let bi_size = u32::from_le_bytes(dib_bytes.get(0..4)?.try_into().ok()?);
+    if bi_size < 40 || bi_size as usize > dib_bytes.len() {
+        return None;
+    }
+    let bi_bit_count = u16::from_le_bytes(dib_bytes.get(14..16)?.try_into().ok()?);
+    let bi_compression = u32::from_le_bytes(dib_bytes.get(16..20)?.try_into().ok()?);
+    let bi_clr_used = u32::from_le_bytes(dib_bytes.get(32..36)?.try_into().ok()?);
+
+    let color_table_bytes = if bi_size == 40 && bi_compression == 3 {
+        12u32
+    } else if bi_size == 40 && bi_compression == 6 {
+        16u32
+    } else if bi_bit_count <= 8 {
+        let entries = if bi_clr_used > 0 {
+            bi_clr_used.min(256)
+        } else {
+            1u32.checked_shl(bi_bit_count as u32)?
+        };
+        entries.checked_mul(4)?
+    } else if bi_clr_used > 0 {
+        bi_clr_used.min(256).checked_mul(4)?
+    } else {
+        0
+    };
+
+    let bf_off_bits = 14u32.checked_add(bi_size)?.checked_add(color_table_bytes)?;
+    let total_size = 14u32.checked_add(u32::try_from(dib_bytes.len()).ok()?)?;
+    if bf_off_bits > total_size {
+        return None;
+    }
+
+    let mut bmp = Vec::with_capacity(total_size as usize);
+    bmp.extend_from_slice(b"BM");
+    bmp.extend_from_slice(&total_size.to_le_bytes());
+    bmp.extend_from_slice(&0u16.to_le_bytes());
+    bmp.extend_from_slice(&0u16.to_le_bytes());
+    bmp.extend_from_slice(&bf_off_bits.to_le_bytes());
+    bmp.extend_from_slice(dib_bytes);
+    Some(bmp)
+}
+
+/// Decodes a `CF_DIB` buffer via WIC and produces a compact PNG thumbnail data URI (`<= max_dim`).
+pub fn dib_bytes_to_thumbnail_data_uri(dib_bytes: &[u8], max_dim: u32) -> Option<String> {
+    let bmp = build_bmp_from_dib(dib_bytes)?;
+    let factory = create_wic_factory()?;
+    unsafe {
+        let stream = CreateStreamOnHGlobal(HGLOBAL::default(), true).ok()?;
+        let mut written = 0u32;
+        stream
+            .Write(
+                bmp.as_ptr() as *const _,
+                u32::try_from(bmp.len()).ok()?,
+                Some(&mut written),
+            )
+            .ok()
+            .ok()?;
+        if written as usize != bmp.len() {
+            return None;
+        }
+        stream.Seek(0, STREAM_SEEK_SET, None).ok()?;
+        let decoder = factory
+            .CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand)
+            .ok()?;
+        let frame = decoder.GetFrame(0).ok()?;
+        let source: IWICBitmapSource = frame.cast().ok()?;
+        encode_wic_source_to_png_data_uri(&factory, &source, max_dim)
+    }
+}
+
 /// Converts a Win32 `HICON` into a PNG data URI via WIC. Does not destroy `hicon`.
 pub fn hicon_to_png_data_uri(hicon: HICON, max_dim: u32) -> Option<String> {
     if hicon.is_invalid() {
@@ -349,5 +424,42 @@ mod tests {
         let b64 = uri.trim_start_matches("data:image/jpeg;base64,");
         let decoded = BASE64_STANDARD.decode(b64).expect("valid base64");
         assert!(decoded.starts_with(&[0xFF, 0xD8, 0xFF]));
+    }
+
+    #[test]
+    fn build_bmp_from_dib_prepends_valid_file_header_and_handles_bitfields() {
+        assert!(build_bmp_from_dib(&[0u8; 20]).is_none());
+
+        // Minimal 2x2 24bpp BI_RGB DIB (40-byte header + 2 rows padded to 8 bytes each = 16 bytes)
+        let mut dib24 = vec![0u8; 40 + 16];
+        dib24[0..4].copy_from_slice(&40u32.to_le_bytes()); // biSize
+        dib24[4..8].copy_from_slice(&2i32.to_le_bytes()); // width
+        dib24[8..12].copy_from_slice(&2i32.to_le_bytes()); // height
+        dib24[12..14].copy_from_slice(&1u16.to_le_bytes()); // planes
+        dib24[14..16].copy_from_slice(&24u16.to_le_bytes()); // bitCount
+        dib24[16..20].copy_from_slice(&0u32.to_le_bytes()); // BI_RGB
+
+        let bmp24 = build_bmp_from_dib(&dib24).expect("24bpp DIB should wrap cleanly");
+        assert_eq!(&bmp24[0..2], b"BM");
+        assert_eq!(
+            u32::from_le_bytes(bmp24[2..6].try_into().unwrap()),
+            (14 + dib24.len()) as u32
+        );
+        assert_eq!(u32::from_le_bytes(bmp24[10..14].try_into().unwrap()), 54);
+
+        let data_uri =
+            dib_bytes_to_thumbnail_data_uri(&dib24, 64).expect("WIC should decode wrapped DIB");
+        assert!(data_uri.starts_with("data:image/png;base64,"));
+
+        // 40-byte header + BI_BITFIELDS (3 masks = 12 bytes) -> bfOffBits = 14 + 40 + 12 = 66
+        let mut dib_bf = vec![0u8; 40 + 12 + 16];
+        dib_bf[0..4].copy_from_slice(&40u32.to_le_bytes());
+        dib_bf[4..8].copy_from_slice(&2i32.to_le_bytes());
+        dib_bf[8..12].copy_from_slice(&2i32.to_le_bytes());
+        dib_bf[12..14].copy_from_slice(&1u16.to_le_bytes());
+        dib_bf[14..16].copy_from_slice(&32u16.to_le_bytes());
+        dib_bf[16..20].copy_from_slice(&3u32.to_le_bytes()); // BI_BITFIELDS
+        let bmp_bf = build_bmp_from_dib(&dib_bf).expect("BI_BITFIELDS DIB should wrap");
+        assert_eq!(u32::from_le_bytes(bmp_bf[10..14].try_into().unwrap()), 66);
     }
 }

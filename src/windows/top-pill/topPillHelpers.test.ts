@@ -2,11 +2,19 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { BatteryDevice } from "../../types/ipc.ts";
 import {
+  computeActivePillInteractiveRect,
+  computeCarouselDirection,
   createEmergencyRestoreToast,
   detectBatteryToastEvent,
   formatBytes,
   formatEtaMinutes,
+  formatExpandedHeaderDate,
+  formatHeaderTime,
+  formatRelativeClipboardTime,
   getBatteryColorClass,
+  PILL_TAB_TITLES,
+  PILL_TABS,
+  stepPillTab,
 } from "./topPillHelpers.ts";
 
 function makeDevice(overrides: Partial<BatteryDevice>): BatteryDevice {
@@ -82,4 +90,58 @@ test("createEmergencyRestoreToast builds emergency restore pill toast payload", 
     createEmergencyRestoreToast("Custom Restore").title,
     "Custom Restore",
   );
+});
+
+test("carousel helpers wrap tabs cleanly and preserve directional slide polarity", () => {
+  assert.deepEqual([...PILL_TABS], ["media", "pomodoro", "stash", "battery"]);
+  assert.equal(PILL_TAB_TITLES.pomodoro, "Pomodoro");
+  assert.equal(stepPillTab("media", -1), "battery");
+  assert.equal(stepPillTab("battery", 1), "media");
+  assert.equal(stepPillTab("pomodoro", 1), "stash");
+
+  assert.equal(computeCarouselDirection("media", "pomodoro"), 1);
+  assert.equal(computeCarouselDirection("stash", "media"), -1);
+  assert.equal(computeCarouselDirection("battery", "media"), 1);
+  assert.equal(computeCarouselDirection("media", "battery"), -1);
+});
+
+test("formatExpandedHeaderDate and formatHeaderTime render exact Dynamic Island timestamp", () => {
+  const sample = new Date(2026, 11, 12, 19, 33, 5); // Sat 12 Dec 2026 19:33
+  assert.equal(formatExpandedHeaderDate(sample), "Sat 12 Dec 2026");
+  assert.equal(formatHeaderTime(sample), "19:33");
+});
+
+test("formatRelativeClipboardTime formats short relative ages cleanly", () => {
+  const now = 1_000_000;
+  assert.equal(formatRelativeClipboardTime(now - 15_000, now), "now");
+  assert.equal(formatRelativeClipboardTime(now - 5 * 60_000, now), "5m");
+  assert.equal(formatRelativeClipboardTime(now - 3 * 3_600_000, now), "3h");
+});
+
+test("computeActivePillInteractiveRect expands immediately on open and stays tight when idle", () => {
+  const idle = computeActivePillInteractiveRect({
+    measuredRect: { left: 138, top: 2, width: 200, height: 34 },
+    viewportWidth: 476,
+    isExpanded: false,
+    expandedWidth: 428,
+    expandedMinHeight: 196,
+    isDragHovering: false,
+    dropZoneWidth: 316,
+    dropZoneHeight: 92,
+  });
+  assert.deepEqual(idle, { x: 134, y: 0, width: 208, height: 42 });
+
+  const expanding = computeActivePillInteractiveRect({
+    measuredRect: { left: 138, top: 2, width: 200, height: 34 },
+    viewportWidth: 476,
+    isExpanded: true,
+    expandedWidth: 428,
+    expandedMinHeight: 196,
+    isDragHovering: false,
+    dropZoneWidth: 316,
+    dropZoneHeight: 92,
+  });
+  assert.equal(expanding.x, 20);
+  assert.equal(expanding.width, 436);
+  assert.equal(expanding.height, 204);
 });

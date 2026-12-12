@@ -3,6 +3,7 @@ export const SHELL_EVENTS = {
   FULLSCREEN_CHANGED: "fullscreen-changed",
   BATTERY_UPDATED: "battery-updated",
   STASH_UPDATED: "stash-updated",
+  CLIPBOARD_UPDATED: "clipboard-updated",
   RUNNING_APPS_CHANGED: "running-apps-changed",
   TASKBAR_SETTINGS_CHANGED: "taskbar-settings-changed",
   DOCK_VISIBILITY_CHANGED: "dock-visibility-changed",
@@ -59,6 +60,17 @@ export interface StashItem {
   mimeHint: string | null;
   thumbnailBase64: string | null;
   addedAtMs: number;
+}
+
+export type ClipboardItemKind = "text" | "image" | "files";
+
+export interface ClipboardItem {
+  id: string;
+  kind: ClipboardItemKind;
+  previewText: string;
+  thumbnailBase64: string | null;
+  timestamp: number;
+  pinned: boolean;
 }
 
 export interface ProcessUsage {

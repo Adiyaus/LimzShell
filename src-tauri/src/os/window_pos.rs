@@ -26,13 +26,12 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use crate::models::DockRect;
 
-const DEFAULT_PILL_WIDTH: f64 = 240.0;
-const DEFAULT_PILL_HEIGHT: f64 = 50.0;
-const MIN_PILL_WIDTH: f64 = 140.0;
-const MAX_PILL_WIDTH: f64 = 720.0;
-const MIN_PILL_HEIGHT: f64 = 36.0;
-const MAX_PILL_HEIGHT: f64 = 420.0;
+pub const TOP_PILL_CANVAS_WIDTH: f64 = 476.0;
+pub const TOP_PILL_CANVAS_HEIGHT: f64 = 276.0;
 const TOP_MARGIN_LOGICAL: f64 = 4.0;
+const PILL_HIT_TEST_ACTIVE_MS: u64 = 20;
+const PILL_HIT_TEST_IDLE_MS: u64 = 40;
+const PILL_HIT_TEST_NEAR_MARGIN_PX: i32 = 40;
 
 const DEFAULT_DOCK_WIDTH: f64 = 840.0;
 const DEFAULT_DOCK_HEIGHT: f64 = 120.0;
@@ -93,12 +92,16 @@ impl OverlayWindowCore {
 
 pub struct TopPillLayoutState {
     core: OverlayWindowCore,
+    interactive_rects: Mutex<Vec<DockRect>>,
+    is_dragging_out: AtomicBool,
 }
 
 impl Default for TopPillLayoutState {
     fn default() -> Self {
         Self {
-            core: OverlayWindowCore::new(DEFAULT_PILL_WIDTH, DEFAULT_PILL_HEIGHT),
+            core: OverlayWindowCore::new(TOP_PILL_CANVAS_WIDTH, TOP_PILL_CANVAS_HEIGHT),
+            interactive_rects: Mutex::new(Vec::new()),
+            is_dragging_out: AtomicBool::new(false),
         }
     }
 }
@@ -127,19 +130,6 @@ pub fn compute_dock_bottom_margin_logical(hide_taskbar: bool) -> f64 {
     } else {
         BOTTOM_MARGIN_LOGICAL
     }
-}
-
-pub fn sanitize_top_pill_logical_size(width: f64, height: f64) -> (f64, f64) {
-    sanitize_logical_size(
-        width,
-        height,
-        DEFAULT_PILL_WIDTH,
-        DEFAULT_PILL_HEIGHT,
-        MIN_PILL_WIDTH,
-        MAX_PILL_WIDTH,
-        MIN_PILL_HEIGHT,
-        MAX_PILL_HEIGHT,
-    )
 }
 
 pub fn sanitize_bottom_dock_logical_size(width: f64, height: f64) -> (f64, f64) {
@@ -854,16 +844,13 @@ fn with_overlay_core<R>(
     }
 }
 
-/// Centers `top-pill` along the top edge of the primary monitor with exact DPI scaling.
+/// Centers `top-pill` along the top edge of the primary monitor with fixed canvas dimensions.
 pub fn position_top_pill(app: &AppHandle) -> Result<(), String> {
     let window = app
         .get_webview_window("top-pill")
         .ok_or_else(|| String::from("top-pill window is not registered"))?;
-    let (logical_w, logical_h) = app
-        .try_state::<TopPillLayoutState>()
-        .map(|s| current_core_size(&s.core, (DEFAULT_PILL_WIDTH, DEFAULT_PILL_HEIGHT)))
-        .unwrap_or((DEFAULT_PILL_WIDTH, DEFAULT_PILL_HEIGHT));
-    let (bounds, scale) = resolve_top_pill_bounds(app, &window, logical_w, logical_h)?;
+    let (bounds, scale) =
+        resolve_top_pill_bounds(app, &window, TOP_PILL_CANVAS_WIDTH, TOP_PILL_CANVAS_HEIGHT)?;
 
     if let Some(state) = app.try_state::<TopPillLayoutState>() {
         if let Ok(mut guard) = state.core.last_bounds.lock() {
@@ -877,35 +864,55 @@ pub fn position_top_pill(app: &AppHandle) -> Result<(), String> {
     apply_physical_bounds_on_main_thread(app, &window, bounds, "top-pill")
 }
 
-/// Dynamically resizes and re-centers `top-pill` around its active content capsule.
+/// Updates `top-pill` hit-tested interactive capsule rectangles without resizing the native HWND.
 #[tauri::command]
-pub fn set_top_pill_bounds(app: AppHandle, width: f64, height: f64) -> Result<(), String> {
-    let (sanitized_w, sanitized_h) = sanitize_top_pill_logical_size(width, height);
-    let window = app
-        .get_webview_window("top-pill")
-        .ok_or_else(|| String::from("top-pill window is not registered"))?;
+pub fn set_top_pill_interactive_rects(app: AppHandle, rects: Vec<DockRect>) -> Result<(), String> {
+    let sanitized: Vec<DockRect> = rects
+        .into_iter()
+        .filter(|r| {
+            r.x.is_finite()
+                && r.y.is_finite()
+                && r.width.is_finite()
+                && r.height.is_finite()
+                && r.width > 0.0
+                && r.height > 0.0
+        })
+        .collect();
 
     if let Some(state) = app.try_state::<TopPillLayoutState>() {
-        if let Ok(mut guard) = state.core.logical_size.lock() {
-            *guard = (sanitized_w, sanitized_h);
+        if let Ok(mut guard) = state.interactive_rects.lock() {
+            *guard = sanitized;
         }
     }
+    Ok(())
+}
 
-    let (bounds, scale) = resolve_top_pill_bounds(&app, &window, sanitized_w, sanitized_h)?;
-
+/// Marks whether `top-pill` is running an outbound OLE `SHDoDragDrop` so transparent margins pass drops through.
+pub fn set_top_pill_dragging_out(app: &AppHandle, dragging: bool) {
     if let Some(state) = app.try_state::<TopPillLayoutState>() {
-        if let Ok(mut s_guard) = state.core.scale_factor.lock() {
-            *s_guard = scale;
-        }
-        if let Ok(mut guard) = state.core.last_bounds.lock() {
-            if *guard == Some(bounds) {
-                return Ok(());
-            }
-            *guard = Some(bounds);
-        }
+        state.is_dragging_out.store(dragging, Ordering::Release);
     }
+}
 
-    apply_physical_bounds_on_main_thread(&app, &window, bounds, "top-pill")
+/// Computes whether `top-pill` should ignore cursor input for transparent regions outside the active pill.
+#[allow(clippy::too_many_arguments)]
+pub fn compute_top_pill_should_ignore(
+    cursor_x: i32,
+    cursor_y: i32,
+    bounds: TopPillPhysicalBounds,
+    scale_factor: f64,
+    rects: &[DockRect],
+    left_button_held: bool,
+    last_ignore: Option<bool>,
+    is_dragging_out: bool,
+) -> bool {
+    if is_point_in_interactive_rects(cursor_x, cursor_y, bounds, scale_factor, rects) {
+        return false;
+    }
+    if !is_dragging_out && left_button_held && last_ignore == Some(false) {
+        return false;
+    }
+    true
 }
 
 /// Disables/restores mouse interaction and visibility of `top-pill` during fullscreen transitions.
@@ -915,11 +922,9 @@ pub fn set_top_pill_fullscreen_hidden(app: &AppHandle, hidden: bool) -> Result<(
     }
     sync_overlay_visibility(app, "top-pill", || {
         let window = app.get_webview_window("top-pill")?;
-        let (w, h) = app
-            .try_state::<TopPillLayoutState>()
-            .map(|s| current_core_size(&s.core, (DEFAULT_PILL_WIDTH, DEFAULT_PILL_HEIGHT)))
-            .unwrap_or((DEFAULT_PILL_WIDTH, DEFAULT_PILL_HEIGHT));
-        resolve_top_pill_bounds(app, &window, w, h).ok().map(|b| b.0)
+        resolve_top_pill_bounds(app, &window, TOP_PILL_CANVAS_WIDTH, TOP_PILL_CANVAS_HEIGHT)
+            .ok()
+            .map(|b| b.0)
     })
 }
 
@@ -1071,12 +1076,18 @@ pub fn is_bottom_dock_cursor_inside_or_overlay_open(
 
 /// Toggles Win32 click-through (`WS_EX_TRANSPARENT | WS_EX_LAYERED`) directly via `GWL_EXSTYLE`
 /// instead of `tao`'s `set_ignore_cursor_events`, avoiding `tao` overwriting `GWL_STYLE` with `WS_CAPTION`.
-fn set_bottom_dock_click_through(app: &AppHandle, window: &WebviewWindow, ignore: bool) -> bool {
+fn set_overlay_click_through(
+    app: &AppHandle,
+    label: &str,
+    window: &WebviewWindow,
+    ignore: bool,
+) -> bool {
     let app_handle = app.clone();
+    let win_label = label.to_string();
     let win = window.clone();
     app.run_on_main_thread(move || {
-        let is_hidden = with_overlay_core(&app_handle, "bottom-dock", |core| core.is_hidden())
-            .unwrap_or(false);
+        let is_hidden =
+            with_overlay_core(&app_handle, &win_label, |core| core.is_hidden()).unwrap_or(false);
         if is_hidden {
             return;
         }
@@ -1108,6 +1119,92 @@ fn set_bottom_dock_click_through(app: &AppHandle, window: &WebviewWindow, ignore
         }
     })
     .is_ok()
+}
+
+fn set_bottom_dock_click_through(app: &AppHandle, window: &WebviewWindow, ignore: bool) -> bool {
+    set_overlay_click_through(app, "bottom-dock", window, ignore)
+}
+
+/// Hit-tests `GetCursorPos` against `top-pill`'s active visual capsule rectangle so transparent
+/// surrounding space never intercepts clicks over browser tabs or top-edge apps.
+pub fn start_top_pill_hit_tester(app: &AppHandle) {
+    let app_handle = app.clone();
+    let _ = std::thread::Builder::new()
+        .name(String::from("limzshell-pill-hittest"))
+        .spawn(move || {
+            let mut last_ignore: Option<bool> = None;
+
+            loop {
+                let mut sleep_ms = PILL_HIT_TEST_IDLE_MS;
+
+                if let (Some(state), Some(window)) = (
+                    app_handle.try_state::<TopPillLayoutState>(),
+                    app_handle.get_webview_window("top-pill"),
+                ) {
+                    if state.core.is_hidden() {
+                        last_ignore = None;
+                        std::thread::sleep(Duration::from_millis(PILL_HIT_TEST_IDLE_MS));
+                        continue;
+                    }
+
+                    let bounds = state.core.last_bounds.lock().ok().and_then(|g| *g);
+                    let scale = state
+                        .core
+                        .scale_factor
+                        .lock()
+                        .ok()
+                        .map(|g| *g)
+                        .unwrap_or(1.0);
+
+                    if let Some(b) = bounds {
+                        let mut pt = POINT::default();
+                        if unsafe { GetCursorPos(&mut pt).is_ok() } {
+                            let near_window = pt.x >= b.x - PILL_HIT_TEST_NEAR_MARGIN_PX
+                                && pt.x <= b.x + b.width as i32 + PILL_HIT_TEST_NEAR_MARGIN_PX
+                                && pt.y >= b.y - PILL_HIT_TEST_NEAR_MARGIN_PX
+                                && pt.y <= b.y + b.height as i32 + PILL_HIT_TEST_NEAR_MARGIN_PX;
+
+                            if near_window {
+                                sleep_ms = PILL_HIT_TEST_ACTIVE_MS;
+                            }
+
+                            let left_button_held =
+                                unsafe { (GetAsyncKeyState(VK_LBUTTON.0 as i32) as u16 & 0x8000) != 0 };
+                            let dragging_out = state.is_dragging_out.load(Ordering::Acquire);
+                            let rects = state
+                                .interactive_rects
+                                .lock()
+                                .map(|g| g.clone())
+                                .unwrap_or_default();
+
+                            let should_ignore = compute_top_pill_should_ignore(
+                                pt.x,
+                                pt.y,
+                                b,
+                                scale,
+                                &rects,
+                                left_button_held,
+                                last_ignore,
+                                dragging_out,
+                            );
+
+                            if last_ignore != Some(should_ignore)
+                                && set_overlay_click_through(
+                                    &app_handle,
+                                    "top-pill",
+                                    &window,
+                                    should_ignore,
+                                )
+                            {
+                                last_ignore = Some(should_ignore);
+                            }
+                        }
+                    }
+                }
+
+                std::thread::sleep(Duration::from_millis(sleep_ms));
+            }
+        });
 }
 
 /// Hit-tests the mouse cursor against `bottom-dock`'s interactive zone & popover rectangles so
@@ -1296,11 +1393,50 @@ mod tests {
     }
 
     #[test]
+    fn compute_top_pill_should_ignore_handles_drag_in_drag_out_and_empty_rects() {
+        let bounds = TopPillPhysicalBounds {
+            x: 722,
+            y: 4,
+            width: 476,
+            height: 276,
+        };
+        let capsule = vec![DockRect {
+            x: 138.0,
+            y: 0.0,
+            width: 200.0,
+            height: 40.0,
+        }];
+
+        assert_eq!(TOP_PILL_CANVAS_WIDTH, 476.0);
+        assert_eq!(TOP_PILL_CANVAS_HEIGHT, 276.0);
+        // Empty rects before mount remain click-through.
+        assert!(compute_top_pill_should_ignore(
+            860, 20, bounds, 1.0, &[], false, None, false
+        ));
+        // Inside active capsule receives pointer events.
+        assert!(!compute_top_pill_should_ignore(
+            960, 20, bounds, 1.0, &capsule, false, Some(true), false
+        ));
+        // Transparent side area outside capsule stays click-through.
+        assert!(compute_top_pill_should_ignore(
+            750, 20, bounds, 1.0, &capsule, false, Some(false), false
+        ));
+        // Transparent lower area below idle capsule stays click-through.
+        assert!(compute_top_pill_should_ignore(
+            960, 120, bounds, 1.0, &capsule, false, Some(false), false
+        ));
+        // While dragging inside/from explorer (not dragging out), left-button hold keeps capture.
+        assert!(!compute_top_pill_should_ignore(
+            750, 120, bounds, 1.0, &capsule, true, Some(false), false
+        ));
+        // During SHDoDragDrop drag-out from Stash, leaving capsule restores click-through immediately.
+        assert!(compute_top_pill_should_ignore(
+            960, 120, bounds, 1.0, &capsule, true, Some(false), true
+        ));
+    }
+
+    #[test]
     fn sanitize_logical_size_clamps_and_handles_non_finite_values() {
-        assert_eq!(sanitize_top_pill_logical_size(f64::NAN, 80.0), (240.0, 50.0));
-        assert_eq!(sanitize_top_pill_logical_size(50.0, 10.0), (140.0, 36.0));
-        assert_eq!(sanitize_top_pill_logical_size(1200.0, 900.0), (720.0, 420.0));
-        assert_eq!(sanitize_top_pill_logical_size(348.4, 196.2), (348.4, 196.2));
         assert_eq!(sanitize_bottom_dock_logical_size(f64::INFINITY, 60.0), (840.0, 120.0));
     }
 

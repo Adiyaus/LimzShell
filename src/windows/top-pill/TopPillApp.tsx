@@ -1,25 +1,26 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type WheelEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { AnimatePresence, motion } from "framer-motion";
+import { AnimatePresence, motion, type Transition } from "framer-motion";
 import {
-  Battery,
   BatteryWarning,
   Bluetooth,
-  Clock,
+  ChevronLeft,
+  ChevronRight,
   Disc3,
   FolderArchive,
-  Music2,
   RotateCcw,
   Timer,
   UploadCloud,
+  Zap,
 } from "lucide-react";
-import { GLASS_SPRING_TRANSITION, GlassSurface } from "@/components/glass/GlassSurface";
 import { useShellStore } from "@/stores/useShellStore";
 import {
   SHELL_EVENTS,
   type BatteryDevice,
+  type ClipboardItem,
+  type DockRect,
   type EmergencyRestoreEvent,
   type FullscreenEvent,
   type MediaState,
@@ -30,7 +31,7 @@ import {
 import { BatteryView } from "./BatteryView";
 import { MediaView } from "./MediaView";
 import { PomodoroView } from "./PomodoroView";
-import { StashView } from "./StashView";
+import { StashView, type StashSubTab } from "./StashView";
 import {
   computeProgressRatio,
   computeRemainingFromEnd,
@@ -39,55 +40,160 @@ import {
   warmUpAudioContext,
 } from "./pomodoro";
 import {
+  PILL_TAB_TITLES,
+  PILL_TABS,
+  computeActivePillInteractiveRect,
+  computeCarouselDirection,
   createEmergencyRestoreToast,
   detectBatteryToastEvent,
+  formatExpandedHeaderDate,
+  formatHeaderTime,
+  stepPillTab,
+  type PillTabId,
   type PillToastPayload,
 } from "./topPillHelpers";
 
-const WINDOW_PAD_X = 20;
-const WINDOW_PAD_Y = 20;
-const EXPANDED_PILL_WIDTH = 368;
-const EXPANDED_MIN_HEIGHT = 196;
-const DROP_ZONE_WIDTH = 296;
-const DROP_ZONE_HEIGHT = 86;
+const EXPANDED_PILL_WIDTH = 438;
+const EXPANDED_MIN_HEIGHT = 186;
+const DROP_ZONE_WIDTH = 316;
+const DROP_ZONE_HEIGHT = 92;
+const TOAST_PILL_WIDTH = 324;
+const DEFAULT_IDLE_WIDTH = 204;
 const HOVER_CLOSE_DEBOUNCE_MS = 220;
-const COLLAPSE_RESIZE_SETTLE_MS = 260;
 const TOAST_DURATION_MS = 3500;
+const WHEEL_STEP_COOLDOWN_MS = 240;
 
-function formatClock(date: Date): string {
-  return date.toLocaleTimeString([], {
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-    hour12: false,
-  });
-}
+const DYNAMIC_ISLAND_SPRING: Transition = {
+  type: "spring",
+  stiffness: 360,
+  damping: 28,
+  mass: 0.85,
+};
 
-function formatDate(date: Date): string {
-  return date.toLocaleDateString([], {
+const MICRO_BUTTON_SPRING: Transition = {
+  type: "spring",
+  stiffness: 520,
+  damping: 26,
+  mass: 0.6,
+};
+
+const CAROUSEL_VARIANTS = {
+  enter: (direction: number) => ({
+    x: direction >= 0 ? 32 : -32,
+    opacity: 0,
+    scale: 0.96,
+  }),
+  center: {
+    x: 0,
+    opacity: 1,
+    scale: 1,
+  },
+  exit: (direction: number) => ({
+    x: direction >= 0 ? -32 : 32,
+    opacity: 0,
+    scale: 0.96,
+  }),
+};
+
+function formatIdleDate(date: Date): string {
+  return date.toLocaleDateString("en-GB", {
     weekday: "short",
     day: "2-digit",
     month: "short",
   });
 }
 
-function AudioVisualizer() {
+function AudioVisualizerBars({ active }: { active: boolean }) {
+  const heights = [0.45, 0.95, 0.65, 0.85];
   return (
-    <span className="flex h-3 items-end gap-0.5" aria-hidden="true">
-      {[0, 0.16, 0.32].map((delay, idx) => (
-        <motion.span
-          key={idx}
-          className="h-3 w-0.5 origin-bottom rounded-full bg-emerald-400"
-          style={{ willChange: "transform" }}
-          animate={{ scaleY: [0.3, 1, 0.45, 0.85, 0.3] }}
-          transition={{
-            duration: 1.1,
-            repeat: Number.POSITIVE_INFINITY,
-            ease: "easeInOut",
-            delay,
+    <span className="flex h-3.5 items-end gap-[2.5px]" aria-hidden="true">
+      {heights.map((base, idx) =>
+        active ? (
+          <motion.span
+            key={idx}
+            className="h-3.5 w-[2.5px] origin-bottom rounded-full bg-[#22C55E]"
+            style={{ willChange: "transform" }}
+            animate={{ scaleY: [0.3, base, 0.42, 1, 0.3] }}
+            transition={{
+              duration: 1.05,
+              repeat: Number.POSITIVE_INFINITY,
+              ease: "easeInOut",
+              delay: idx * 0.14,
+            }}
+          />
+        ) : (
+          <span
+            key={idx}
+            className="h-3.5 w-[2.5px] origin-bottom rounded-full bg-white/25"
+            style={{ transform: `scaleY(${0.3 + idx * 0.08})` }}
+          />
+        ),
+      )}
+    </span>
+  );
+}
+
+function MiniBatteryRing({
+  percentage,
+  isCharging,
+}: {
+  percentage: number;
+  isCharging: boolean;
+}) {
+  const clamped = Math.min(100, Math.max(0, percentage));
+  const radius = 6.5;
+  const circumference = 2 * Math.PI * radius;
+  const offset = circumference * (1 - clamped / 100);
+  const strokeColor = isCharging
+    ? "#22C55E"
+    : clamped <= 20
+      ? "#FF4D5A"
+      : clamped <= 45
+        ? "#F59E0B"
+        : "#22C55E";
+
+  return (
+    <span
+      className="relative flex h-4 w-4 shrink-0 items-center justify-center"
+      title={`Battery ${clamped}%${isCharging ? " (Charging)" : ""}`}
+    >
+      <svg className="h-4 w-4 -rotate-90" viewBox="0 0 18 18" aria-hidden="true">
+        <circle
+          cx="9"
+          cy="9"
+          r={radius}
+          fill="none"
+          stroke="rgba(255,255,255,0.14)"
+          strokeWidth="2"
+        />
+        <circle
+          cx="9"
+          cy="9"
+          r={radius}
+          fill="none"
+          stroke={strokeColor}
+          strokeWidth="2"
+          strokeLinecap="round"
+          strokeDasharray={circumference}
+          strokeDashoffset={offset}
+          style={{
+            filter: `drop-shadow(0 0 5px ${strokeColor}88)`,
+            transition: "stroke-dashoffset 0.35s ease",
           }}
         />
-      ))}
+      </svg>
+      {isCharging ? (
+        <Zap
+          className="absolute h-2 w-2 fill-[#22C55E] text-[#22C55E]"
+          aria-hidden="true"
+        />
+      ) : (
+        <span
+          className="absolute h-1 w-1 rounded-full"
+          style={{ backgroundColor: strokeColor }}
+          aria-hidden="true"
+        />
+      )}
     </span>
   );
 }
@@ -104,9 +210,9 @@ function MiniProgressRing({
   const offset = circumference * (1 - Math.min(1, Math.max(0, ratio)));
   const strokeClass =
     phase === "focus"
-      ? "stroke-rose-400"
-      : phase === "shortBreak"
-        ? "stroke-emerald-400"
+      ? "stroke-[#FF4D5A]"
+      : phase === "shortBreak" || phase === "longBreak"
+        ? "stroke-[#22C55E]"
         : "stroke-sky-400";
 
   return (
@@ -136,10 +242,12 @@ function MiniProgressRing({
 
 export function TopPillApp() {
   const [now, setNow] = useState<Date>(() => new Date());
-  const [isCustomInputFocused, setIsCustomInputFocused] = useState(false);
   const [isDragHovering, setIsDragHovering] = useState(false);
   const [dragHoverCount, setDragHoverCount] = useState(0);
   const [activeToast, setActiveToast] = useState<PillToastPayload | null>(null);
+  const [slideDirection, setSlideDirection] = useState<-1 | 1>(1);
+  const [stashSubTab, setStashSubTab] = useState<StashSubTab>("files");
+  const [idleWidth, setIdleWidth] = useState<number>(DEFAULT_IDLE_WIDTH);
 
   const {
     isFullscreenHidden,
@@ -148,33 +256,89 @@ export function TopPillApp() {
     media,
     pomodoro,
     stashItems,
+    clipboardItems,
     batteryDevices,
     setFullscreenHidden,
     setPillExpanded,
     setActivePillTab,
     setMedia,
     setStashItems,
+    setClipboardItems,
     setBatteryDevices,
     setPomodoro,
     setPomodoroPreset,
   } = useShellStore();
 
   const pillRef = useRef<HTMLDivElement | null>(null);
+  const idleRowRef = useRef<HTMLDivElement | null>(null);
   const closeTimerRef = useRef<number | null>(null);
-  const shrinkTimerRef = useRef<number | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const endAtMsRef = useRef<number | null>(null);
   const openedAtRef = useRef<number>(0);
+  const lastWheelAtRef = useRef<number>(0);
   const isDraggingOutRef = useRef(false);
   const prevBatteryRef = useRef<BatteryDevice[]>([]);
   const hadBatterySnapshotRef = useRef(false);
+  const lastSentRectKeyRef = useRef<string>("");
 
-  const syncWindowBounds = useCallback((width: number, height: number) => {
-    void invoke("set_top_pill_bounds", {
-      width: Math.ceil(width) + WINDOW_PAD_X,
-      height: Math.ceil(height) + WINDOW_PAD_Y,
-    }).catch(() => {});
-  }, []);
+  const selectTab = useCallback(
+    (nextTab: PillTabId, forcedDirection?: -1 | 1) => {
+      const currentTab = useShellStore.getState().activePillTab;
+      if (currentTab === nextTab) return;
+      setSlideDirection(
+        forcedDirection ?? computeCarouselDirection(currentTab, nextTab),
+      );
+      setActivePillTab(nextTab);
+    },
+    [setActivePillTab],
+  );
+
+  const stepCarousel = useCallback(
+    (delta: -1 | 1) => {
+      const currentTab = useShellStore.getState().activePillTab;
+      const nextTab = stepPillTab(currentTab, delta);
+      setSlideDirection(delta);
+      setActivePillTab(nextTab);
+    },
+    [setActivePillTab],
+  );
+
+  const syncInteractiveRects = useCallback(() => {
+    if (isFullscreenHidden) {
+      if (lastSentRectKeyRef.current !== "hidden") {
+        lastSentRectKeyRef.current = "hidden";
+        void invoke("set_top_pill_interactive_rects", { rects: [] }).catch(() => {});
+      }
+      return;
+    }
+
+    const el = pillRef.current;
+    const measured = el ? el.getBoundingClientRect() : null;
+    const rect: DockRect = computeActivePillInteractiveRect({
+      measuredRect: measured
+        ? {
+            left: measured.left,
+            top: measured.top,
+            width: measured.width,
+            height: measured.height,
+          }
+        : null,
+      viewportWidth: window.innerWidth || 476,
+      isExpanded: isPillExpanded,
+      expandedWidth: EXPANDED_PILL_WIDTH,
+      expandedMinHeight: EXPANDED_MIN_HEIGHT,
+      isDragHovering,
+      dropZoneWidth: DROP_ZONE_WIDTH,
+      dropZoneHeight: DROP_ZONE_HEIGHT,
+    });
+
+    const key = `${rect.x}:${rect.y}:${rect.width}:${rect.height}`;
+    if (lastSentRectKeyRef.current === key) {
+      return;
+    }
+    lastSentRectKeyRef.current = key;
+    void invoke("set_top_pill_interactive_rects", { rects: [rect] }).catch(() => {});
+  }, [isDragHovering, isFullscreenHidden, isPillExpanded]);
 
   const showLiveToast = useCallback((payload: PillToastPayload) => {
     setActiveToast(payload);
@@ -212,7 +376,7 @@ export function TopPillApp() {
     return () => window.clearInterval(timer);
   }, []);
 
-  // Backend IPC hydration & event listeners (media, fullscreen, stash, battery)
+  // Backend IPC hydration & event listeners (media, fullscreen, stash, clipboard, battery)
   useEffect(() => {
     let active = true;
     const unlisteners: Array<() => void> = [];
@@ -235,6 +399,12 @@ export function TopPillApp() {
       })
       .catch(() => {});
 
+    void invoke<ClipboardItem[]>("get_clipboard_history")
+      .then((initial) => {
+        if (active) setClipboardItems(initial);
+      })
+      .catch(() => {});
+
     void invoke<BatteryDevice[]>("get_battery_devices")
       .then((initial) => {
         if (active) applyBatterySnapshot(initial);
@@ -254,6 +424,7 @@ export function TopPillApp() {
 
     register<MediaState>(SHELL_EVENTS.MEDIA_CHANGED, setMedia);
     register<StashItem[]>(SHELL_EVENTS.STASH_UPDATED, setStashItems);
+    register<ClipboardItem[]>(SHELL_EVENTS.CLIPBOARD_UPDATED, setClipboardItems);
     register<BatteryDevice[]>(SHELL_EVENTS.BATTERY_UPDATED, applyBatterySnapshot);
     register<EmergencyRestoreEvent>(SHELL_EVENTS.EMERGENCY_RESTORE_TRIGGERED, (payload) => {
       setPillExpanded(false);
@@ -271,7 +442,7 @@ export function TopPillApp() {
         remainingSecs: totalSecs,
         totalSecs,
       }));
-      setActivePillTab("pomodoro");
+      selectTab("pomodoro");
       showLiveToast({
         kind: "pomodoro",
         title: "Focus Timer Started",
@@ -284,7 +455,6 @@ export function TopPillApp() {
       setFullscreenHidden(hidden);
       if (hidden) {
         setPillExpanded(false);
-        setIsCustomInputFocused(false);
         setIsDragHovering(false);
       }
     });
@@ -297,6 +467,7 @@ export function TopPillApp() {
         if (payload.type === "enter") {
           setIsDragHovering(true);
           setDragHoverCount(payload.paths.length);
+          setStashSubTab("files");
         } else if (payload.type === "over") {
           setIsDragHovering(true);
         } else if (payload.type === "leave") {
@@ -309,11 +480,13 @@ export function TopPillApp() {
           if (droppedPaths.length > 0) {
             void Promise.allSettled(
               droppedPaths.map((path) => invoke<StashItem>("add_stash_item", { path })),
-            ).then(() => invoke<StashItem[]>("get_stash_items"))
+            )
+              .then(() => invoke<StashItem[]>("get_stash_items"))
               .then((fresh) => {
                 if (!active) return;
                 setStashItems(fresh);
-                setActivePillTab("stash");
+                setStashSubTab("files");
+                selectTab("stash");
                 setPillExpanded(true);
               })
               .catch(() => {});
@@ -334,7 +507,8 @@ export function TopPillApp() {
     };
   }, [
     applyBatterySnapshot,
-    setActivePillTab,
+    selectTab,
+    setClipboardItems,
     setFullscreenHidden,
     setMedia,
     setPillExpanded,
@@ -384,80 +558,56 @@ export function TopPillApp() {
     return () => window.clearInterval(timer);
   }, [pomodoro.isRunning, setPomodoro]);
 
-  // Dynamic OS window sizing synchronized with capsule, drag drop-zone, toast & expansion
-  useEffect(() => {
-    if (shrinkTimerRef.current !== null) {
-      window.clearTimeout(shrinkTimerRef.current);
-      shrinkTimerRef.current = null;
-    }
+  // Measure idle pill width cleanly whenever idle indicators update
+  useLayoutEffect(() => {
+    if (isPillExpanded || isDragHovering || activeToast) return;
+    const el = idleRowRef.current;
+    if (!el) return;
+    const measured = Math.max(184, Math.min(340, Math.ceil(el.scrollWidth) + 28));
+    setIdleWidth((prev) => (prev === measured ? prev : measured));
+  }, [
+    isPillExpanded,
+    isDragHovering,
+    activeToast,
+    media.hasSession,
+    media.isPlaying,
+    pomodoro.phase,
+    stashItems.length,
+    batteryDevices,
+  ]);
 
-    if (isFullscreenHidden) {
-      return;
-    }
+  // Report hit-tested active visual capsule rect to Rust without resizing native HWND
+  useLayoutEffect(() => {
+    syncInteractiveRects();
+    const raf = window.requestAnimationFrame(syncInteractiveRects);
+    const settleTimer = window.setTimeout(syncInteractiveRects, 280);
 
     const el = pillRef.current;
-    if (!el) return;
-
-    if (isDragHovering) {
-      syncWindowBounds(DROP_ZONE_WIDTH, DROP_ZONE_HEIGHT);
-    } else if (isPillExpanded) {
-      syncWindowBounds(
-        Math.max(EXPANDED_PILL_WIDTH, el.offsetWidth),
-        Math.max(EXPANDED_MIN_HEIGHT, el.offsetHeight),
-      );
-    }
-
-    const observer = new ResizeObserver((entries) => {
-      const entry = entries[0];
-      if (!entry) return;
-      const targetW = Math.max(el.offsetWidth, entry.contentRect.width);
-      const targetH = Math.max(el.offsetHeight, entry.contentRect.height);
-
-      if (isDragHovering) {
-        syncWindowBounds(
-          Math.max(DROP_ZONE_WIDTH, targetW),
-          Math.max(DROP_ZONE_HEIGHT, targetH),
-        );
-      } else if (isPillExpanded) {
-        syncWindowBounds(
-          Math.max(EXPANDED_PILL_WIDTH, targetW),
-          Math.max(EXPANDED_MIN_HEIGHT, targetH),
-        );
-      } else if (shrinkTimerRef.current === null) {
-        syncWindowBounds(targetW, targetH);
-      }
-    });
-
-    observer.observe(el);
-
-    if (!isPillExpanded && !isDragHovering) {
-      shrinkTimerRef.current = window.setTimeout(() => {
-        shrinkTimerRef.current = null;
-        const currentEl = pillRef.current;
-        if (!currentEl) return;
-        syncWindowBounds(currentEl.offsetWidth, currentEl.offsetHeight);
-      }, COLLAPSE_RESIZE_SETTLE_MS);
+    let observer: ResizeObserver | null = null;
+    if (el) {
+      observer = new ResizeObserver(() => {
+        syncInteractiveRects();
+      });
+      observer.observe(el);
     }
 
     return () => {
-      observer.disconnect();
-      if (shrinkTimerRef.current !== null) {
-        window.clearTimeout(shrinkTimerRef.current);
-        shrinkTimerRef.current = null;
-      }
+      window.cancelAnimationFrame(raf);
+      window.clearTimeout(settleTimer);
+      observer?.disconnect();
     };
   }, [
+    syncInteractiveRects,
     isFullscreenHidden,
     isPillExpanded,
     isDragHovering,
     activeToast,
     activePillTab,
-    media.hasSession,
-    media.isPlaying,
-    pomodoro.phase,
+    stashSubTab,
+    idleWidth,
     stashItems.length,
+    clipboardItems.length,
     batteryDevices.length,
-    syncWindowBounds,
   ]);
 
   useEffect(() => {
@@ -483,14 +633,14 @@ export function TopPillApp() {
     if (isFullscreenHidden || isPillExpanded || isDragHovering) return;
     openedAtRef.current = Date.now();
     if (!media.hasSession && pomodoro.phase !== "idle") {
-      setActivePillTab("pomodoro");
+      selectTab("pomodoro");
     }
     setPillExpanded(true);
   };
 
   const handleMouseLeave = () => {
     clearPendingClose();
-    if (isCustomInputFocused || isDraggingOutRef.current || isDragHovering) return;
+    if (isDraggingOutRef.current || isDragHovering) return;
     closeTimerRef.current = window.setTimeout(() => {
       closeTimerRef.current = null;
       if (!isDraggingOutRef.current) {
@@ -499,14 +649,7 @@ export function TopPillApp() {
     }, HOVER_CLOSE_DEBOUNCE_MS);
   };
 
-  const handleCustomInputFocusChange = (focused: boolean) => {
-    setIsCustomInputFocused(focused);
-    if (focused) {
-      clearPendingClose();
-    }
-  };
-
-  const handleHeaderClick = () => {
+  const handleIdleClick = () => {
     if (isFullscreenHidden || isDragHovering) return;
     if (!isPillExpanded) {
       openedAtRef.current = Date.now();
@@ -514,6 +657,30 @@ export function TopPillApp() {
     } else if (Date.now() - openedAtRef.current > 280) {
       setPillExpanded(false);
     }
+  };
+
+  const handleExpandedWheel = (event: WheelEvent<HTMLDivElement>) => {
+    if (!isPillExpanded || isDragHovering) return;
+    const target = event.target as HTMLElement | null;
+    const scrollContainer = target?.closest('[data-pill-scrollable="true"]');
+    if (
+      scrollContainer &&
+      scrollContainer.scrollHeight > scrollContainer.clientHeight &&
+      Math.abs(event.deltaY) >= Math.abs(event.deltaX)
+    ) {
+      return;
+    }
+
+    const dominantDelta =
+      Math.abs(event.deltaX) > Math.abs(event.deltaY)
+        ? event.deltaX
+        : event.deltaY;
+    if (Math.abs(dominantDelta) < 8) return;
+
+    const nowMs = Date.now();
+    if (nowMs - lastWheelAtRef.current < WHEEL_STEP_COOLDOWN_MS) return;
+    lastWheelAtRef.current = nowMs;
+    stepCarousel(dominantDelta > 0 ? 1 : -1);
   };
 
   const sendMediaAction = (command: "media_play_pause" | "media_next" | "media_previous") => {
@@ -588,6 +755,22 @@ export function TopPillApp() {
       });
   }, []);
 
+  const handleCopyClipboardItem = async (id: string) => {
+    await invoke("copy_clipboard_item", { id });
+  };
+
+  const handleTogglePinClipboardItem = (id: string) => {
+    void invoke<boolean>("toggle_pin_clipboard_item", { id }).catch(() => {});
+  };
+
+  const handleDeleteClipboardItem = (id: string) => {
+    void invoke<boolean>("delete_clipboard_item", { id }).catch(() => {});
+  };
+
+  const handleClearClipboardHistory = () => {
+    void invoke("clear_clipboard_history").catch(() => {});
+  };
+
   const handleRefreshBatteries = () => {
     void invoke<BatteryDevice[]>("get_battery_devices")
       .then((devices) => applyBatterySnapshot(devices))
@@ -602,47 +785,60 @@ export function TopPillApp() {
   );
   const laptopBat = batteryDevices.find((d) => d.source === "laptop");
   const isLowBattery = Boolean(laptopBat && !laptopBat.isCharging && laptopBat.percentage <= 20);
+  const batteryPct = laptopBat?.percentage ?? 100;
+  const batteryCharging = laptopBat?.isCharging ?? false;
+
+  const targetWidth = isDragHovering
+    ? DROP_ZONE_WIDTH
+    : isPillExpanded
+      ? EXPANDED_PILL_WIDTH
+      : activeToast
+        ? TOAST_PILL_WIDTH
+        : idleWidth;
+  const targetRadius = isDragHovering
+    ? 24
+    : isPillExpanded
+      ? 28
+      : activeToast
+        ? 22
+        : 18;
 
   return (
-    <div
-      className={`flex h-full w-full items-start justify-center bg-transparent px-2.5 pt-1 pb-4 ${
-        isFullscreenHidden ? "pointer-events-none" : ""
-      }`}
-    >
+    <div className="pointer-events-none flex h-full w-full items-start justify-center bg-transparent pt-0.5">
       <AnimatePresence>
         {!isFullscreenHidden && (
-          <GlassSurface
+          <motion.div
             ref={pillRef}
-            layout
-            initial={{ opacity: 0, y: -28, scale: 0.94 }}
-            animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: -28, scale: 0.94 }}
-            transition={GLASS_SPRING_TRANSITION}
+            initial={{ opacity: 0, y: -24, scale: 0.94, width: idleWidth, borderRadius: 18 }}
+            animate={{
+              opacity: 1,
+              y: 0,
+              scale: 1,
+              width: targetWidth,
+              borderRadius: targetRadius,
+            }}
+            exit={{ opacity: 0, y: -24, scale: 0.94 }}
+            transition={DYNAMIC_ISLAND_SPRING}
             onMouseEnter={handleMouseEnter}
             onMouseLeave={handleMouseLeave}
+            onWheel={handleExpandedWheel}
             style={{
-              width: isDragHovering
-                ? DROP_ZONE_WIDTH
-                : isPillExpanded
-                  ? EXPANDED_PILL_WIDTH
-                  : "auto",
               transformOrigin: "top center",
+              willChange: "transform, width, height",
             }}
-            className={`px-3.5 py-1.5 ${
+            className={`pointer-events-auto overflow-hidden text-white/95 ${
               isDragHovering
-                ? "rounded-2xl border-emerald-400/60 bg-[#06130e] shadow-[0_0_24px_rgba(52,211,153,0.22)]"
-                : isPillExpanded || activeToast
-                  ? "rounded-2xl"
-                  : "rounded-full"
+                ? "border border-emerald-400/55 bg-[#05120c] px-3 py-2 shadow-[0_10px_28px_rgba(16,185,129,0.24)]"
+                : "border border-white/10 bg-black shadow-[0_14px_34px_rgba(0,0,0,0.86),inset_0_1px_0_rgba(255,255,255,0.06)]"
             }`}
           >
             {isDragHovering ? (
               <motion.div
-                initial={{ opacity: 0.6, scale: 0.96 }}
+                initial={{ opacity: 0.65, scale: 0.96 }}
                 animate={{ opacity: 1, scale: 1 }}
-                transition={GLASS_SPRING_TRANSITION}
+                transition={DYNAMIC_ISLAND_SPRING}
                 style={{ willChange: "transform, opacity" }}
-                className="flex items-center justify-center gap-2.5 rounded-xl border border-dashed border-emerald-300/50 bg-[#0b1f16] px-4 py-3 text-emerald-100"
+                className="flex items-center justify-center gap-2.5 rounded-2xl border border-dashed border-emerald-300/45 bg-[#0a1d14] px-4 py-3 text-emerald-100"
               >
                 <UploadCloud className="h-5 w-5 animate-bounce text-emerald-300" />
                 <div className="text-left">
@@ -655,211 +851,228 @@ export function TopPillApp() {
                 </div>
               </motion.div>
             ) : (
-              <>
-                {/* Idle Header Row */}
-                <div
-                  onClick={handleHeaderClick}
-                  className="flex cursor-pointer items-center justify-between gap-2.5 whitespace-nowrap"
-                >
-                  {/* Left: Mini Album Art + Visualizer when playing */}
-                  {showIdleMedia ? (
-                    <div className="flex items-center gap-1.5 pr-1">
-                      <div className="h-5 w-5 shrink-0 overflow-hidden rounded-full border border-white/15 bg-[#18181b]">
-                        {media.thumbnailBase64 ? (
-                          <img
-                            src={media.thumbnailBase64}
-                            alt={media.title || "Track art"}
-                            className="h-full w-full object-cover"
-                            draggable={false}
-                          />
-                        ) : (
-                          <div className="flex h-full w-full items-center justify-center text-emerald-300">
-                            <Disc3 className="h-3 w-3" />
+              <AnimatePresence mode="popLayout" initial={false}>
+                {!isPillExpanded ? (
+                  <motion.div
+                    key="idle-shell"
+                    initial={{ opacity: 0, scale: 0.96 }}
+                    animate={{ opacity: 1, scale: 1 }}
+                    exit={{ opacity: 0, scale: 0.96 }}
+                    transition={DYNAMIC_ISLAND_SPRING}
+                    style={{ willChange: "transform, opacity" }}
+                    className="px-3.5 py-1.5"
+                  >
+                    {/* Compact Idle Row */}
+                    <div
+                      ref={idleRowRef}
+                      onClick={handleIdleClick}
+                      className="flex h-[22px] cursor-pointer items-center justify-center gap-2.5 whitespace-nowrap"
+                    >
+                      {showIdleMedia ? (
+                        <div className="flex items-center gap-1.5">
+                          <div className="h-5 w-5 shrink-0 overflow-hidden rounded-full border border-white/15 bg-[#18181b]">
+                            {media.thumbnailBase64 ? (
+                              <img
+                                src={media.thumbnailBase64}
+                                alt={media.title || "Track art"}
+                                className="h-full w-full object-cover"
+                                draggable={false}
+                              />
+                            ) : (
+                              <div className="flex h-full w-full items-center justify-center text-emerald-300">
+                                <Disc3 className="h-3 w-3" />
+                              </div>
+                            )}
                           </div>
-                        )}
-                      </div>
-                      <AudioVisualizer />
-                      <span className="ml-1 h-3 w-px bg-white/15" />
-                    </div>
-                  ) : (
-                    <span
-                      className={`h-2 w-2 shrink-0 rounded-full ${
-                        isLowBattery
-                          ? "bg-rose-400 shadow-[0_0_8px_rgba(251,113,133,0.85)]"
-                          : "bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.75)]"
-                      }`}
-                    />
-                  )}
+                          <AudioVisualizerBars active />
+                          <span className="ml-0.5 h-3 w-px bg-white/15" />
+                        </div>
+                      ) : (
+                        <span
+                          className={`h-2 w-2 shrink-0 rounded-full ${
+                            isLowBattery
+                              ? "bg-[#FF4D5A] shadow-[0_0_8px_rgba(255,77,90,0.85)]"
+                              : "bg-[#22C55E] shadow-[0_0_8px_rgba(34,197,94,0.75)]"
+                          }`}
+                        />
+                      )}
 
-                  {/* Center: Clock & Date */}
-                  <div className="flex items-center gap-2">
-                    <div className="flex items-center gap-1.5 text-xs font-medium tracking-wide text-white/95 tabular-nums">
-                      <Clock className="h-3.5 w-3.5 text-white/65" />
-                      <span>{formatClock(now)}</span>
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-xs font-bold tracking-tight text-white tabular-nums">
+                          {formatHeaderTime(now)}
+                        </span>
+                        <span className="text-[11px] font-medium text-white/50">
+                          {formatIdleDate(now)}
+                        </span>
+                      </div>
+
+                      {(showIdlePomodoro || stashItems.length > 0 || isLowBattery) && (
+                        <div className="flex items-center gap-1.5">
+                          <span className="h-3 w-px bg-white/15" />
+                          {showIdlePomodoro && (
+                            <>
+                              <MiniProgressRing ratio={pomodoroRatio} phase={pomodoro.phase} />
+                              <span
+                                className={`text-[11px] font-semibold tabular-nums ${
+                                  pomodoro.isRunning ? "text-white" : "text-white/60"
+                                }`}
+                              >
+                                {formatDurationSecs(pomodoro.remainingSecs)}
+                              </span>
+                            </>
+                          )}
+                          {stashItems.length > 0 && (
+                            <span className="flex items-center gap-0.5 rounded-full border border-sky-400/25 bg-[#0e1a26] px-1.5 py-0.5 text-[10px] font-medium text-sky-200 tabular-nums">
+                              <FolderArchive className="h-2.5 w-2.5" />
+                              {stashItems.length}
+                            </span>
+                          )}
+                          {isLowBattery && laptopBat && (
+                            <span className="flex items-center gap-0.5 rounded-full border border-rose-400/25 bg-[#221015] px-1.5 py-0.5 text-[10px] font-medium text-rose-200 tabular-nums">
+                              {laptopBat.percentage}%
+                            </span>
+                          )}
+                        </div>
+                      )}
                     </div>
-                    <span className="text-[11px] text-white/60">
-                      {formatDate(now)}
-                    </span>
+
+                    {/* Live Toast Morphing */}
+                    <AnimatePresence initial={false}>
+                      {activeToast && (
+                        <motion.div
+                          initial={{ opacity: 0, height: 0 }}
+                          animate={{ opacity: 1, height: "auto" }}
+                          exit={{ opacity: 0, height: 0 }}
+                          transition={DYNAMIC_ISLAND_SPRING}
+                          style={{ willChange: "transform, opacity, height" }}
+                        >
+                          <div className="mt-1.5 flex items-center justify-between gap-2 border-t border-white/10 pt-1.5">
+                            <div className="flex min-w-0 items-center gap-2">
+                              <span
+                                className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full ${
+                                  activeToast.kind === "low-battery"
+                                    ? "bg-[#221015] text-rose-300"
+                                    : activeToast.kind === "emergency-restore"
+                                      ? "bg-[#0d2117] text-emerald-300"
+                                      : activeToast.kind === "pomodoro"
+                                        ? "bg-[#241117] text-rose-300"
+                                        : "bg-[#0e1a26] text-sky-300"
+                                }`}
+                              >
+                                {activeToast.kind === "low-battery" ? (
+                                  <BatteryWarning className="h-3.5 w-3.5" />
+                                ) : activeToast.kind === "emergency-restore" ? (
+                                  <RotateCcw className="h-3.5 w-3.5" />
+                                ) : activeToast.kind === "pomodoro" ? (
+                                  <Timer className="h-3.5 w-3.5" />
+                                ) : (
+                                  <Bluetooth className="h-3.5 w-3.5" />
+                                )}
+                              </span>
+                              <div className="min-w-0">
+                                <p className="truncate text-[11px] font-medium text-white/95">
+                                  {activeToast.title}
+                                </p>
+                                <p className="truncate text-[10px] text-white/55">
+                                  {activeToast.subtitle}
+                                </p>
+                              </div>
+                            </div>
+                            <span
+                              className={`shrink-0 text-[11px] font-semibold tabular-nums ${
+                                activeToast.kind === "low-battery"
+                                  ? "text-rose-300"
+                                  : "text-emerald-300"
+                              }`}
+                            >
+                              {activeToast.badgeText ?? `${activeToast.percentage ?? 0}%`}
+                            </span>
+                          </div>
+                        </motion.div>
+                      )}
+                    </AnimatePresence>
+                  </motion.div>
+                ) : (
+                  <motion.div
+                    key="expanded-shell"
+                    initial={{ opacity: 0, height: 0, scale: 0.96 }}
+                    animate={{ opacity: 1, height: "auto", scale: 1 }}
+                    exit={{ opacity: 0, height: 0, scale: 0.96 }}
+                    transition={DYNAMIC_ISLAND_SPRING}
+                    style={{ willChange: "transform, opacity, height", transformOrigin: "top center" }}
+                    className="flex flex-col"
+                  >
+                {/* Unified Persistent Header */}
+                <div className="flex items-center justify-between gap-2 px-4 pt-3 pb-2">
+                  <button
+                    type="button"
+                    onClick={() => setPillExpanded(false)}
+                    className="cursor-pointer text-left text-[13px] font-bold tracking-tight text-white transition-opacity hover:opacity-80"
+                    title="Collapse Pill"
+                  >
+                    {PILL_TAB_TITLES[activePillTab]}
+                  </button>
+
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => selectTab("battery")}
+                      className="flex cursor-pointer items-center transition-transform hover:scale-105"
+                      aria-label="Open Battery view"
+                    >
+                      <MiniBatteryRing
+                        percentage={batteryPct}
+                        isCharging={batteryCharging}
+                      />
+                    </button>
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-[11px] font-medium text-white/45">
+                        {formatExpandedHeaderDate(now)}
+                      </span>
+                      <span className="text-[12px] font-bold text-white tabular-nums">
+                        {formatHeaderTime(now)}
+                      </span>
+                    </div>
                   </div>
 
-                  {/* Right: Compact Pomodoro or Stash/Battery indicators */}
-                  {(showIdlePomodoro || stashItems.length > 0 || isLowBattery) && (
-                    <div className="flex items-center gap-1.5 pl-0.5">
-                      <span className="mr-0.5 h-3 w-px bg-white/15" />
-                      {showIdlePomodoro && (
-                        <>
-                          <MiniProgressRing ratio={pomodoroRatio} phase={pomodoro.phase} />
-                          <span
-                            className={`text-[11px] font-medium tabular-nums ${
-                              pomodoro.isRunning ? "text-white/95" : "text-white/60"
-                            }`}
-                          >
-                            {formatDurationSecs(pomodoro.remainingSecs)}
-                          </span>
-                        </>
-                      )}
-                      {stashItems.length > 0 && !isPillExpanded && (
-                        <span className="flex items-center gap-0.5 rounded-full border border-sky-400/25 bg-[#0e1a26] px-1.5 py-0.5 text-[10px] font-medium text-sky-200 tabular-nums">
-                          <FolderArchive className="h-2.5 w-2.5" />
-                          {stashItems.length}
-                        </span>
-                      )}
-                      {isLowBattery && laptopBat && !isPillExpanded && (
-                        <span className="flex items-center gap-0.5 rounded-full border border-rose-400/25 bg-[#221015] px-1.5 py-0.5 text-[10px] font-medium text-rose-200 tabular-nums">
-                          {laptopBat.percentage}%
-                        </span>
-                      )}
-                    </div>
-                  )}
+                  <button
+                    type="button"
+                    onClick={() => selectTab("media")}
+                    className="flex cursor-pointer items-center justify-end pl-2"
+                    aria-label="Open Media view"
+                    title={media.hasSession ? media.title || "Media" : "Media"}
+                  >
+                    <AudioVisualizerBars active={showIdleMedia} />
+                  </button>
                 </div>
 
-                {/* Live Toast Morphing (Bluetooth Connected / Low Battery) */}
-                <AnimatePresence initial={false}>
-                  {activeToast && !isPillExpanded && (
-                    <motion.div
-                      initial={{ opacity: 0, y: -6, scale: 0.98 }}
-                      animate={{ opacity: 1, y: 0, scale: 1 }}
-                      exit={{ opacity: 0, y: -6, scale: 0.98 }}
-                      transition={GLASS_SPRING_TRANSITION}
-                      style={{ transformOrigin: "top center", willChange: "transform, opacity" }}
-                    >
-                      <div className="mt-1.5 flex items-center justify-between gap-2 border-t border-white/10 pt-1.5">
-                        <div className="flex min-w-0 items-center gap-2">
-                          <span
-                            className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full ${
-                              activeToast.kind === "low-battery"
-                                ? "bg-[#221015] text-rose-300"
-                                : activeToast.kind === "emergency-restore"
-                                  ? "bg-[#0d2117] text-emerald-300"
-                                  : activeToast.kind === "pomodoro"
-                                    ? "bg-[#241117] text-rose-300"
-                                    : "bg-[#0e1a26] text-sky-300"
-                            }`}
-                          >
-                            {activeToast.kind === "low-battery" ? (
-                              <BatteryWarning className="h-3.5 w-3.5" />
-                            ) : activeToast.kind === "emergency-restore" ? (
-                              <RotateCcw className="h-3.5 w-3.5" />
-                            ) : activeToast.kind === "pomodoro" ? (
-                              <Timer className="h-3.5 w-3.5" />
-                            ) : (
-                              <Bluetooth className="h-3.5 w-3.5" />
-                            )}
-                          </span>
-                          <div className="min-w-0">
-                            <p className="truncate text-[11px] font-medium text-white/95">
-                              {activeToast.title}
-                            </p>
-                            <p className="truncate text-[10px] text-white/60">
-                              {activeToast.subtitle}
-                            </p>
-                          </div>
-                        </div>
-                        <span
-                          className={`shrink-0 text-[11px] font-semibold tabular-nums ${
-                            activeToast.kind === "low-battery"
-                              ? "text-rose-300"
-                              : "text-emerald-300"
-                          }`}
-                        >
-                          {activeToast.badgeText ?? `${activeToast.percentage ?? 0}%`}
-                        </span>
-                      </div>
-                    </motion.div>
-                  )}
-                </AnimatePresence>
+                {/* Carousel Body: < [Active View] > */}
+                <div className="flex items-center gap-1.5 px-3 py-1">
+                  <motion.button
+                    type="button"
+                    onClick={() => stepCarousel(-1)}
+                    whileHover={{ scale: 1.04 }}
+                    whileTap={{ scale: 0.94 }}
+                    transition={MICRO_BUTTON_SPRING}
+                    aria-label="Previous pill page"
+                    className="flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-full border border-white/10 bg-[#141418] text-white/65 transition-colors hover:border-white/20 hover:bg-[#1E1E24] hover:text-white"
+                  >
+                    <ChevronLeft className="h-3.5 w-3.5" />
+                  </motion.button>
 
-                {/* Expanded Panel */}
-                <AnimatePresence initial={false}>
-                  {isPillExpanded && (
-                    <motion.div
-                      initial={{ opacity: 0, y: -6, scale: 0.98 }}
-                      animate={{ opacity: 1, y: 0, scale: 1 }}
-                      exit={{ opacity: 0, y: -6, scale: 0.98 }}
-                      transition={GLASS_SPRING_TRANSITION}
-                      style={{ transformOrigin: "top center", willChange: "transform, opacity" }}
-                      onClick={(e) => e.stopPropagation()}
-                    >
-                      <div className="mt-2 border-t border-white/10 pt-2.5">
-                        <div className="mb-2.5 grid grid-cols-4 gap-1 rounded-xl border border-white/10 bg-[#111114] p-0.5">
-                          <button
-                            type="button"
-                            onClick={() => setActivePillTab("media")}
-                            className={`flex cursor-pointer items-center justify-center gap-1 rounded-lg py-1 text-[11px] font-medium transition-colors ${
-                              activePillTab === "media"
-                                ? "border border-white/12 bg-[#1e1e25] text-white"
-                                : "text-white/55 hover:text-white/85"
-                            }`}
-                          >
-                            <Music2 className="h-3 w-3" />
-                            <span>Media</span>
-                          </button>
-
-                          <button
-                            type="button"
-                            onClick={() => setActivePillTab("pomodoro")}
-                            className={`flex cursor-pointer items-center justify-center gap-1 rounded-lg py-1 text-[11px] font-medium transition-colors ${
-                              activePillTab === "pomodoro"
-                                ? "border border-white/12 bg-[#1e1e25] text-white"
-                                : "text-white/55 hover:text-white/85"
-                            }`}
-                          >
-                            <Timer className="h-3 w-3" />
-                            <span>Focus</span>
-                          </button>
-
-                          <button
-                            type="button"
-                            onClick={() => setActivePillTab("stash")}
-                            className={`flex cursor-pointer items-center justify-center gap-1 rounded-lg py-1 text-[11px] font-medium transition-colors ${
-                              activePillTab === "stash"
-                                ? "border border-white/12 bg-[#1e1e25] text-white"
-                                : "text-white/55 hover:text-white/85"
-                            }`}
-                          >
-                            <FolderArchive className="h-3 w-3" />
-                            <span>Stash</span>
-                            {stashItems.length > 0 && (
-                              <span className="rounded-full bg-[#102030] px-1 text-[9px] text-sky-200 tabular-nums">
-                                {stashItems.length}
-                              </span>
-                            )}
-                          </button>
-
-                          <button
-                            type="button"
-                            onClick={() => setActivePillTab("battery")}
-                            className={`flex cursor-pointer items-center justify-center gap-1 rounded-lg py-1 text-[11px] font-medium transition-colors ${
-                              activePillTab === "battery"
-                                ? "border border-white/12 bg-[#1e1e25] text-white"
-                                : "text-white/55 hover:text-white/85"
-                            }`}
-                          >
-                            <Battery className="h-3 w-3" />
-                            <span>Power</span>
-                          </button>
-                        </div>
-
+                  <div className="relative min-w-0 flex-1 overflow-hidden px-0.5">
+                    <AnimatePresence mode="popLayout" initial={false} custom={slideDirection}>
+                      <motion.div
+                        key={activePillTab}
+                        custom={slideDirection}
+                        variants={CAROUSEL_VARIANTS}
+                        initial="enter"
+                        animate="center"
+                        exit="exit"
+                        transition={DYNAMIC_ISLAND_SPRING}
+                        style={{ willChange: "transform, opacity" }}
+                        className="w-full"
+                      >
                         {activePillTab === "media" && (
                           <MediaView
                             media={media}
@@ -874,17 +1087,24 @@ export function TopPillApp() {
                             onSelectPreset={handleSelectPreset}
                             onToggleRun={handleTogglePomodoro}
                             onReset={handleResetPomodoro}
-                            onCustomInputFocusChange={handleCustomInputFocusChange}
                           />
                         )}
                         {activePillTab === "stash" && (
                           <StashView
+                            activeSubTab={stashSubTab}
+                            onSubTabChange={setStashSubTab}
                             items={stashItems}
+                            clipboardItems={clipboardItems}
+                            nowMs={now.getTime()}
                             onOpenItem={handleOpenStashItem}
                             onCopyItem={handleCopyStashItem}
                             onRemoveItem={handleRemoveStashItem}
                             onClearAll={handleClearStash}
                             onStartDragOut={handleStartDragOut}
+                            onCopyClipboardItem={handleCopyClipboardItem}
+                            onTogglePinClipboardItem={handleTogglePinClipboardItem}
+                            onDeleteClipboardItem={handleDeleteClipboardItem}
+                            onClearClipboardHistory={handleClearClipboardHistory}
                           />
                         )}
                         {activePillTab === "battery" && (
@@ -893,13 +1113,57 @@ export function TopPillApp() {
                             onRefresh={handleRefreshBatteries}
                           />
                         )}
-                      </div>
-                    </motion.div>
-                  )}
-                </AnimatePresence>
-              </>
+                      </motion.div>
+                    </AnimatePresence>
+                  </div>
+
+                  <motion.button
+                    type="button"
+                    onClick={() => stepCarousel(1)}
+                    whileHover={{ scale: 1.04 }}
+                    whileTap={{ scale: 0.94 }}
+                    transition={MICRO_BUTTON_SPRING}
+                    aria-label="Next pill page"
+                    className="flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-full border border-white/10 bg-[#141418] text-white/65 transition-colors hover:border-white/20 hover:bg-[#1E1E24] hover:text-white"
+                  >
+                    <ChevronRight className="h-3.5 w-3.5" />
+                  </motion.button>
+                </div>
+
+                {/* Pagination Indicator Dots */}
+                <div className="flex items-center justify-center gap-1.5 pt-1.5 pb-2.5">
+                  {PILL_TABS.map((tab) => {
+                    const isActive = activePillTab === tab;
+                    return (
+                      <button
+                        key={tab}
+                        type="button"
+                        onClick={() => selectTab(tab)}
+                        aria-label={`Switch to ${PILL_TAB_TITLES[tab]}`}
+                        className="flex h-3 cursor-pointer items-center justify-center px-0.5"
+                      >
+                        <motion.span
+                          animate={{ width: isActive ? 20 : 6 }}
+                          transition={DYNAMIC_ISLAND_SPRING}
+                          className="relative block h-1.5 overflow-hidden rounded-full bg-white/25 hover:bg-white/40"
+                        >
+                          {isActive && (
+                            <motion.span
+                              layoutId="pill-pagination-active"
+                              transition={DYNAMIC_ISLAND_SPRING}
+                              className="absolute inset-0 rounded-full bg-white"
+                            />
+                          )}
+                        </motion.span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </motion.div>
+                )}
+              </AnimatePresence>
             )}
-          </GlassSurface>
+          </motion.div>
         )}
       </AnimatePresence>
     </div>

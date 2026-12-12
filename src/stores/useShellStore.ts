@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import type {
   BatteryDevice,
+  ClipboardItem,
   MediaState,
   PomodoroPhase,
   PomodoroState,
@@ -47,6 +48,7 @@ interface ShellState {
   media: MediaState;
   pomodoro: PomodoroState;
   stashItems: StashItem[];
+  clipboardItems: ClipboardItem[];
   batteryDevices: BatteryDevice[];
   setFullscreenHidden: (hidden: boolean) => void;
   setAutoHidden: (hidden: boolean) => void;
@@ -57,6 +59,7 @@ interface ShellState {
   setActivePillTab: (tab: TopPillTab) => void;
   setMedia: (media: MediaState) => void;
   setStashItems: (items: StashItem[]) => void;
+  setClipboardItems: (items: ClipboardItem[]) => void;
   setBatteryDevices: (devices: BatteryDevice[]) => void;
   setPomodoro: (
     updater: PomodoroState | ((prev: PomodoroState) => PomodoroState),
@@ -74,6 +77,7 @@ export const useShellStore = create<ShellState>((set) => ({
   media: DEFAULT_MEDIA_STATE,
   pomodoro: DEFAULT_POMODORO_STATE,
   stashItems: [],
+  clipboardItems: [],
   batteryDevices: [],
   setFullscreenHidden: (hidden) => set({ isFullscreenHidden: hidden }),
   setAutoHidden: (hidden) => set({ isAutoHidden: hidden }),
@@ -85,6 +89,7 @@ export const useShellStore = create<ShellState>((set) => ({
   setActivePillTab: (tab) => set({ activePillTab: tab }),
   setMedia: (media) => set({ media }),
   setStashItems: (stashItems) => set({ stashItems }),
+  setClipboardItems: (clipboardItems) => set({ clipboardItems }),
   setBatteryDevices: (batteryDevices) => set({ batteryDevices }),
   setPomodoro: (updater) =>
     set((state) => ({

@@ -10,8 +10,8 @@ pub mod window_pos;
 
 /// Initializes native Windows OS integration subsystems for Phase 1 & Phase 2.
 pub fn init_os_subsystems(app: &AppHandle) {
-    window_pos::enforce_window_frameless(app, "top-pill");
-    window_pos::enforce_window_frameless(app, "bottom-dock");
+    window_pos::enforce_window_frameless_sync(app, "top-pill");
+    window_pos::enforce_window_frameless_sync(app, "bottom-dock");
     let _ = window_pos::position_top_pill(app);
     let _ = window_pos::position_bottom_dock(app);
 

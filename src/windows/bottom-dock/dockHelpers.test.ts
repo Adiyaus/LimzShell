@@ -3,6 +3,8 @@ import test from "node:test";
 import type { PinnedAppConfig, RunningApp } from "../../types/ipc.ts";
 import {
   buildDockItems,
+  clampPreviewOffsetX,
+  computePreviewCardWidth,
   formatUptime,
   isDefaultOrEmptyPins,
   mapWeatherCode,
@@ -124,4 +126,30 @@ test("mergeSyncedWindowsPins replaces defaults on first run and preserves custom
   // Empty Windows pin list never wipes existing pins
   const unchanged = mergeSyncedWindowsPins(custom, [], true);
   assert.equal(unchanged.length, 2);
+});
+
+test("buildDockItems attaches matched running windows list for multi-window previews", () => {
+  const pinned: PinnedAppConfig[] = [
+    { id: "pin-chrome", appKey: "chrome", name: "Chrome", launchPath: "chrome.exe" },
+  ];
+  const running: RunningApp[] = [
+    makeRunning({ hwnd: 10, appKey: "chrome", title: "Docs", isMinimized: true }),
+    makeRunning({ hwnd: 11, appKey: "chrome", title: "GitHub", isFocused: true }),
+  ];
+
+  const { pinnedItems } = buildDockItems(pinned, running);
+  assert.equal(pinnedItems[0].windows.length, 2);
+  assert.equal(pinnedItems[0].windows[0].hwnd, 11);
+  assert.equal(pinnedItems[0].windows[1].hwnd, 10);
+});
+
+test("clampPreviewOffsetX centers card over icon and clamps within container bounds", () => {
+  assert.equal(computePreviewCardWidth(1), 248);
+  assert.equal(computePreviewCardWidth(2), 416);
+  assert.equal(computePreviewCardWidth(6), 840);
+
+  assert.equal(clampPreviewOffsetX(300, 248, 700), 176);
+  assert.equal(clampPreviewOffsetX(40, 248, 700), 4);
+  assert.equal(clampPreviewOffsetX(690, 248, 700), 448);
+  assert.equal(clampPreviewOffsetX(190, 416, 380), -18);
 });

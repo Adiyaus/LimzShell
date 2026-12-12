@@ -15,6 +15,7 @@ pub fn run() {
         .manage(commands::battery::BatterySharedState::default())
         .manage(commands::system::SystemSharedState::default())
         .manage(commands::system::AppsSharedState::default())
+        .manage(commands::preview::WindowPreviewCache::default())
         .setup(|app| {
             os::init_os_subsystems(app.handle());
             Ok(())
@@ -38,6 +39,8 @@ pub fn run() {
             commands::system::focus_or_toggle_window,
             commands::system::close_window,
             commands::system::launch_app,
+            commands::preview::get_window_preview,
+            commands::preview::get_app_window_previews,
             commands::controls::get_quick_controls_state,
             commands::controls::set_master_volume,
             commands::controls::set_master_mute,

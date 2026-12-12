@@ -4,18 +4,21 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use tauri::{AppHandle, Manager, WebviewWindow};
-use windows::Win32::Foundation::{HWND, POINT};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
-    DwmSetWindowAttribute, DWMNCRP_DISABLED, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE,
-    DWMWA_NCRENDERING_POLICY,
+    DwmSetWindowAttribute, DWMNCRP_DISABLED, DWMWCP_DONOTROUND, DWMWA_BORDER_COLOR,
+    DWMWA_COLOR_NONE, DWMWA_NCRENDERING_POLICY, DWMWA_WINDOW_CORNER_PREFERENCE,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
+use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetCursorPos, GetWindowLongPtrW, GetWindowLongW, SetWindowLongPtrW, SetWindowLongW,
-    SetWindowPos, ShowWindow, GWL_EXSTYLE, GWL_STYLE, HWND_TOPMOST, SWP_FRAMECHANGED,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOWNOACTIVATE, WS_CAPTION,
-    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TRANSPARENT, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_SYSMENU,
-    WS_THICKFRAME,
+    GetCursorPos, GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWL_EXSTYLE,
+    GWL_STYLE, HWND_TOPMOST, STYLESTRUCT, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOWNOACTIVATE, WM_NCACTIVATE, WM_NCCALCSIZE,
+    WM_NCDESTROY, WM_NCPAINT, WM_STYLECHANGING, WS_BORDER, WS_CAPTION, WS_DLGFRAME,
+    WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+    WS_EX_WINDOWEDGE, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_POPUP, WS_SYSMENU,
+    WS_THICKFRAME, WS_VISIBLE,
 };
 
 use crate::models::DockRect;
@@ -222,27 +225,84 @@ fn normalize_scale(scale_factor: f64) -> f64 {
     }
 }
 
-pub fn strip_frameless_style_bits(style: isize) -> isize {
-    let strip_mask = (WS_CAPTION.0
+const FRAMELESS_SUBCLASS_ID: usize = 0x4C49_4D5A;
+
+pub fn enforce_frameless_style_bits(style: isize, ensure_visible: bool) -> isize {
+    let strip_mask: u32 = WS_CAPTION.0
         | WS_THICKFRAME.0
-        | WS_SYSMENU.0
         | WS_MINIMIZEBOX.0
-        | WS_MAXIMIZEBOX.0) as isize;
-    style & !strip_mask
+        | WS_MAXIMIZEBOX.0
+        | WS_SYSMENU.0
+        | WS_BORDER.0
+        | WS_DLGFRAME.0
+        | WS_OVERLAPPED.0;
+    let mut next = (style as u32) & !strip_mask;
+    next |= WS_POPUP.0;
+    if ensure_visible {
+        next |= WS_VISIBLE.0;
+    }
+    next as isize
 }
 
-fn disable_dwm_frame_artifacts(window: &WebviewWindow) {
-    let Ok(raw_hwnd) = window.hwnd() else {
-        return;
-    };
-    let hwnd = HWND(raw_hwnd.0);
+pub fn enforce_frameless_ex_style_bits(ex_style: isize) -> isize {
+    let strip_mask: u32 = WS_EX_APPWINDOW.0 | WS_EX_WINDOWEDGE.0;
+    let next = ((ex_style as u32) & !strip_mask) | WS_EX_TOOLWINDOW.0;
+    next as isize
+}
+
+/// Intercepts Windows non-client messages and style mutations so OS titlebars can never redraw.
+unsafe extern "system" fn frameless_subclass_proc(
+    hwnd: HWND,
+    umsg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    uid_subclass: usize,
+    _dw_ref_data: usize,
+) -> LRESULT {
+    match umsg {
+        WM_NCCALCSIZE => {
+            if wparam.0 != 0 {
+                return LRESULT(0);
+            }
+            LRESULT(0)
+        }
+        WM_NCPAINT => LRESULT(0),
+        WM_NCACTIVATE => LRESULT(1),
+        WM_STYLECHANGING => {
+            if wparam.0 as i32 == GWL_STYLE.0 && lparam.0 != 0 {
+                let style_struct = &mut *(lparam.0 as *mut STYLESTRUCT);
+                style_struct.styleNew =
+                    enforce_frameless_style_bits(style_struct.styleNew as isize, false) as u32;
+            } else if wparam.0 as i32 == GWL_EXSTYLE.0 && lparam.0 != 0 {
+                let style_struct = &mut *(lparam.0 as *mut STYLESTRUCT);
+                style_struct.styleNew =
+                    enforce_frameless_ex_style_bits(style_struct.styleNew as isize) as u32;
+            }
+            DefSubclassProc(hwnd, umsg, wparam, lparam)
+        }
+        WM_NCDESTROY => {
+            let _ = RemoveWindowSubclass(hwnd, Some(frameless_subclass_proc), uid_subclass);
+            DefSubclassProc(hwnd, umsg, wparam, lparam)
+        }
+        _ => DefSubclassProc(hwnd, umsg, wparam, lparam),
+    }
+}
+
+fn disable_dwm_frame_artifacts(hwnd: HWND) {
     let nc_policy = DWMNCRP_DISABLED.0;
+    let corner_pref = DWMWCP_DONOTROUND.0;
     let border_none = DWMWA_COLOR_NONE;
     unsafe {
         let _ = DwmSetWindowAttribute(
             hwnd,
             DWMWA_NCRENDERING_POLICY,
             &nc_policy as *const i32 as *const _,
+            size_of::<i32>() as u32,
+        );
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            &corner_pref as *const i32 as *const _,
             size_of::<i32>() as u32,
         );
         let _ = DwmSetWindowAttribute(
@@ -254,25 +314,39 @@ fn disable_dwm_frame_artifacts(window: &WebviewWindow) {
     }
 }
 
-fn apply_frameless_win32_style(window: &WebviewWindow, force_frame_changed: bool) {
-    if force_frame_changed {
-        let _ = window.set_decorations(false);
-        let _ = window.set_shadow(false);
-        let _ = window.set_resizable(false);
-    }
-    disable_dwm_frame_artifacts(window);
-
+fn apply_frameless_win32_style(
+    window: &WebviewWindow,
+    force_frame_changed: bool,
+    ensure_visible: bool,
+) {
     let Ok(raw_hwnd) = window.hwnd() else {
         return;
     };
     let hwnd = HWND(raw_hwnd.0);
+
     unsafe {
+        // Layer 1: Force WS_POPUP + strip all frame/caption bits; keep WS_EX_TOOLWINDOW.
         let current_style = GetWindowLongPtrW(hwnd, GWL_STYLE);
-        let next_style = strip_frameless_style_bits(current_style);
-        if next_style != current_style {
+        let next_style = enforce_frameless_style_bits(current_style, ensure_visible);
+        let style_changed = (next_style as u32) != (current_style as u32);
+        if style_changed {
             SetWindowLongPtrW(hwnd, GWL_STYLE, next_style);
         }
-        if next_style != current_style || force_frame_changed {
+
+        let current_ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        let next_ex = enforce_frameless_ex_style_bits(current_ex);
+        let ex_changed = (next_ex as u32) != (current_ex as u32);
+        if ex_changed {
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next_ex);
+        }
+
+        // Layer 2: Disable DWM non-client rendering, window corner rounding, and border color.
+        disable_dwm_frame_artifacts(hwnd);
+
+        // Layer 3: Install Win32 subclass to swallow WM_NCCALCSIZE / WM_NCPAINT / WM_NCACTIVATE.
+        let _ = SetWindowSubclass(hwnd, Some(frameless_subclass_proc), FRAMELESS_SUBCLASS_ID, 0);
+
+        if style_changed || ex_changed || force_frame_changed {
             let _ = SetWindowPos(
                 hwnd,
                 None,
@@ -286,13 +360,31 @@ fn apply_frameless_win32_style(window: &WebviewWindow, force_frame_changed: bool
     }
 }
 
-/// Explicitly strips native Win32 frame/caption styles and forces DWM frame recalculation.
+/// Applies the 3-layer frameless Win32 defense immediately on the caller (main) thread during setup.
+pub fn enforce_window_frameless_sync(app: &AppHandle, label: &str) {
+    let Some(window) = app.get_webview_window(label) else {
+        return;
+    };
+    let ensure_visible = !with_overlay_core(app, label, |c| {
+        c.fullscreen_hidden.load(Ordering::Acquire)
+    })
+    .unwrap_or(false);
+    apply_frameless_win32_style(&window, true, ensure_visible);
+}
+
+/// Explicitly strips native Win32 frame/caption styles, disables DWM NC rendering, and installs subclassing.
 pub fn enforce_window_frameless(app: &AppHandle, label: &str) {
     let Some(window) = app.get_webview_window(label) else {
         return;
     };
+    let app_handle = app.clone();
+    let win_label = label.to_string();
     let _ = app.run_on_main_thread(move || {
-        apply_frameless_win32_style(&window, true);
+        let ensure_visible = !with_overlay_core(&app_handle, &win_label, |c| {
+            c.fullscreen_hidden.load(Ordering::Acquire)
+        })
+        .unwrap_or(false);
+        apply_frameless_win32_style(&window, true, ensure_visible);
     });
 }
 
@@ -365,9 +457,15 @@ fn apply_physical_bounds_on_main_thread(
     bounds: TopPillPhysicalBounds,
     label: &str,
 ) -> Result<(), String> {
+    let app_handle = app.clone();
+    let win_label = label.to_string();
     let win = window.clone();
     app.run_on_main_thread(move || {
-        apply_frameless_win32_style(&win, false);
+        let ensure_visible = !with_overlay_core(&app_handle, &win_label, |c| {
+            c.fullscreen_hidden.load(Ordering::Acquire)
+        })
+        .unwrap_or(false);
+        apply_frameless_win32_style(&win, false, ensure_visible);
         if let Ok(raw_hwnd) = win.hwnd() {
             let hwnd = HWND(raw_hwnd.0);
             unsafe {
@@ -416,23 +514,24 @@ fn apply_overlay_fullscreen_hidden(
 
     if hidden {
         app.run_on_main_thread(move || {
-            apply_frameless_win32_style(&win, false);
+            apply_frameless_win32_style(&win, false, false);
             if let Ok(raw_hwnd) = win.hwnd() {
                 let hwnd = HWND(raw_hwnd.0);
                 unsafe {
-                    let current_ex = GetWindowLongW(hwnd, GWL_EXSTYLE);
+                    let current_ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+                    let clean_base = enforce_frameless_ex_style_bits(
+                        (current_ex as u32 & !(WS_EX_TRANSPARENT.0 | WS_EX_LAYERED.0)) as isize,
+                    );
                     let _ = with_overlay_core(&app_handle, &win_label, |core| {
                         if let Ok(mut base) = core.base_ex_style.lock() {
                             if base.is_none() {
-                                *base = Some(current_ex);
+                                *base = Some(clean_base as i32);
                             }
                         }
                     });
-                    let passthrough_ex = current_ex
-                        | WS_EX_TRANSPARENT.0 as i32
-                        | WS_EX_LAYERED.0 as i32
-                        | WS_EX_NOACTIVATE.0 as i32;
-                    SetWindowLongW(hwnd, GWL_EXSTYLE, passthrough_ex);
+                    let passthrough_ex = clean_base
+                        | (WS_EX_TRANSPARENT.0 | WS_EX_LAYERED.0 | WS_EX_NOACTIVATE.0) as isize;
+                    SetWindowLongPtrW(hwnd, GWL_EXSTYLE, passthrough_ex);
                     let _ = SetWindowPos(
                         hwnd,
                         None,
@@ -470,7 +569,7 @@ fn apply_overlay_fullscreen_hidden(
         });
     } else {
         app.run_on_main_thread(move || {
-            apply_frameless_win32_style(&win, false);
+            apply_frameless_win32_style(&win, false, true);
             if let Ok(raw_hwnd) = win.hwnd() {
                 let hwnd = HWND(raw_hwnd.0);
                 unsafe {
@@ -479,13 +578,13 @@ fn apply_overlay_fullscreen_hidden(
                     })
                     .flatten();
 
-                    let restored_ex = saved_base.unwrap_or_else(|| {
-                        GetWindowLongW(hwnd, GWL_EXSTYLE)
-                            & !(WS_EX_TRANSPARENT.0 as i32
-                                | WS_EX_LAYERED.0 as i32
-                                | WS_EX_NOACTIVATE.0 as i32)
+                    let restored_raw = saved_base.map(|v| v as isize).unwrap_or_else(|| {
+                        (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32
+                            & !(WS_EX_TRANSPARENT.0 | WS_EX_LAYERED.0 | WS_EX_NOACTIVATE.0))
+                            as isize
                     });
-                    SetWindowLongW(hwnd, GWL_EXSTYLE, restored_ex);
+                    let restored_ex = enforce_frameless_ex_style_bits(restored_raw);
+                    SetWindowLongPtrW(hwnd, GWL_EXSTYLE, restored_ex);
                     let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
                     if let Some(b) = bounds {
                         let _ = SetWindowPos(
@@ -679,6 +778,49 @@ pub fn set_bottom_dock_fullscreen_hidden(app: &AppHandle, hidden: bool) -> Resul
     apply_overlay_fullscreen_hidden(app, "bottom-dock", hidden, bounds)
 }
 
+/// Toggles Win32 click-through (`WS_EX_TRANSPARENT | WS_EX_LAYERED`) directly via `GWL_EXSTYLE`
+/// instead of `tao`'s `set_ignore_cursor_events`, avoiding `tao` overwriting `GWL_STYLE` with `WS_CAPTION`.
+fn set_bottom_dock_click_through(app: &AppHandle, window: &WebviewWindow, ignore: bool) -> bool {
+    let app_handle = app.clone();
+    let win = window.clone();
+    app.run_on_main_thread(move || {
+        let is_fs_hidden = with_overlay_core(&app_handle, "bottom-dock", |core| {
+            core.fullscreen_hidden.load(Ordering::Acquire)
+        })
+        .unwrap_or(false);
+        if is_fs_hidden {
+            return;
+        }
+        apply_frameless_win32_style(&win, false, true);
+        if let Ok(raw_hwnd) = win.hwnd() {
+            let hwnd = HWND(raw_hwnd.0);
+            unsafe {
+                let current_ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+                let base_ex = enforce_frameless_ex_style_bits(current_ex) as u32;
+                let passthrough_bits = WS_EX_TRANSPARENT.0 | WS_EX_LAYERED.0;
+                let next_ex = if ignore {
+                    base_ex | passthrough_bits
+                } else {
+                    base_ex & !passthrough_bits
+                };
+                if next_ex != (current_ex as u32) {
+                    SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next_ex as isize);
+                    let _ = SetWindowPos(
+                        hwnd,
+                        None,
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                    );
+                }
+            }
+        }
+    })
+    .is_ok()
+}
+
 /// Hit-tests the mouse cursor against `bottom-dock`'s interactive zone & popover rectangles so
 /// transparent gaps and closed popover regions pass clicks cleanly through to apps behind.
 pub fn start_bottom_dock_hit_tester(app: &AppHandle) {
@@ -696,7 +838,7 @@ pub fn start_bottom_dock_hit_tester(app: &AppHandle) {
                     app_handle.get_webview_window("bottom-dock"),
                 ) {
                     if state.core.fullscreen_hidden.load(Ordering::Acquire) {
-                        last_ignore = Some(true);
+                        last_ignore = None;
                         std::thread::sleep(Duration::from_millis(HIT_TEST_IDLE_MS));
                         continue;
                     }
@@ -736,10 +878,10 @@ pub fn start_bottom_dock_hit_tester(app: &AppHandle) {
                                 !is_point_in_interactive_rects(pt.x, pt.y, b, scale, &rects)
                             };
 
-                            if last_ignore != Some(should_ignore) {
-                                if window.set_ignore_cursor_events(should_ignore).is_ok() {
-                                    last_ignore = Some(should_ignore);
-                                }
+                            if last_ignore != Some(should_ignore)
+                                && set_bottom_dock_click_through(&app_handle, &window, should_ignore)
+                            {
+                                last_ignore = Some(should_ignore);
                             }
                         }
                     }
@@ -876,17 +1018,38 @@ mod tests {
     #[test]
     fn strip_frameless_style_bits_removes_caption_frame_and_box_flags() {
         use windows::Win32::UI::WindowsAndMessaging::{
-            WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_POPUP, WS_VISIBLE,
+            WS_BORDER, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_DLGFRAME, WS_OVERLAPPED, WS_POPUP,
+            WS_VISIBLE,
         };
-        let base_popup =
+        let expected_popup =
             (WS_POPUP.0 | WS_VISIBLE.0 | WS_CLIPSIBLINGS.0 | WS_CLIPCHILDREN.0) as isize;
-        let polluted = base_popup
-            | (WS_CAPTION.0
-                | WS_THICKFRAME.0
-                | WS_SYSMENU.0
-                | WS_MINIMIZEBOX.0
-                | WS_MAXIMIZEBOX.0) as isize;
-        assert_eq!(strip_frameless_style_bits(polluted), base_popup);
-        assert_eq!(strip_frameless_style_bits(base_popup), base_popup);
+        let polluted = (WS_OVERLAPPED.0
+            | WS_CLIPSIBLINGS.0
+            | WS_CLIPCHILDREN.0
+            | WS_CAPTION.0
+            | WS_THICKFRAME.0
+            | WS_SYSMENU.0
+            | WS_MINIMIZEBOX.0
+            | WS_MAXIMIZEBOX.0
+            | WS_BORDER.0
+            | WS_DLGFRAME.0) as isize;
+        assert_eq!(enforce_frameless_style_bits(polluted, true), expected_popup);
+        assert_eq!(
+            enforce_frameless_style_bits(expected_popup & !(WS_VISIBLE.0 as isize), false),
+            expected_popup & !(WS_VISIBLE.0 as isize)
+        );
+    }
+
+    #[test]
+    fn enforce_frameless_ex_style_bits_sets_toolwindow_and_strips_app_edge_flags() {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            WS_EX_ACCEPTFILES, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW, WS_EX_WINDOWEDGE,
+        };
+        let polluted = (WS_EX_APPWINDOW.0
+            | WS_EX_WINDOWEDGE.0
+            | WS_EX_NOACTIVATE.0
+            | WS_EX_ACCEPTFILES.0) as isize;
+        let expected = (WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0 | WS_EX_ACCEPTFILES.0) as isize;
+        assert_eq!(enforce_frameless_ex_style_bits(polluted), expected);
     }
 }

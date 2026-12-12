@@ -12,8 +12,10 @@ import {
   type FullscreenEvent,
   type PinnedAppConfig,
   type RunningApp,
+  type WindowPreview,
 } from "@/types/ipc";
 import { CenterDock } from "./CenterDock";
+import { DockWindowPreviewCard } from "./DockWindowPreviewCard";
 import {
   QuickControlsPill,
   QuickControlsPopover,
@@ -30,6 +32,8 @@ import {
   useOpenMeteoWeather,
 } from "./WeatherMiniPill";
 import {
+  PREVIEW_MAX_WINDOWS,
+  buildDockItems,
   hasStoredPinnedApps,
   isDefaultOrEmptyPins,
   loadPinnedApps,
@@ -43,15 +47,27 @@ import {
 } from "./dockHelpers";
 
 type ActivePopover = "system" | "weather" | "controls" | null;
+type OverlayHeightMode = "closed" | "preview" | "open";
 
 interface ContextMenuState {
   item: DockDisplayItem | null;
   x: number;
 }
 
+interface HoverPreviewState {
+  item: DockDisplayItem;
+  resolvedIcon: string | null;
+  anchorCenterX: number;
+  previews: WindowPreview[];
+  loading: boolean;
+}
+
 const DOCK_CLOSED_HEIGHT = 120;
+const DOCK_PREVIEW_HEIGHT = 280;
 const DOCK_OPEN_HEIGHT = 440;
 const DOCK_PAD_X = 32;
+const PREVIEW_OPEN_DELAY_MS = 150;
+const PREVIEW_CLOSE_GRACE_MS = 200;
 
 export function BottomDockApp() {
   const {
@@ -63,7 +79,8 @@ export function BottomDockApp() {
 
   const [activePopover, setActivePopover] = useState<ActivePopover>(null);
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
-  const [overlayHeightHeld, setOverlayHeightHeld] = useState(false);
+  const [hoverPreview, setHoverPreview] = useState<HoverPreviewState | null>(null);
+  const [overlayHeightMode, setOverlayHeightMode] = useState<OverlayHeightMode>("closed");
   const [runningApps, setRunningApps] = useState<RunningApp[]>([]);
   const [pinnedApps, setPinnedApps] = useState<PinnedAppConfig[]>(() => loadPinnedApps());
   const [importedIcons, setImportedIcons] = useState<Record<string, string>>({});
@@ -77,12 +94,39 @@ export function BottomDockApp() {
   const rightRef = useRef<HTMLDivElement | null>(null);
   const popoverRef = useRef<HTMLDivElement | null>(null);
   const contextMenuRef = useRef<HTMLDivElement | null>(null);
+  const previewRef = useRef<HTMLDivElement | null>(null);
+  const previewOpenTimerRef = useRef<number | null>(null);
+  const previewCloseTimerRef = useRef<number | null>(null);
+  const previewRequestSeqRef = useRef(0);
 
   const systemStats = useSystemStatsPolling(activePopover === "system");
   const weatherReading = useOpenMeteoWeather(weatherConfig);
   const { controls, setControls, refresh: refreshControls } = useQuickControlsState(
     activePopover === "controls",
   );
+
+  const clearPreviewTimers = useCallback(() => {
+    if (previewOpenTimerRef.current !== null) {
+      window.clearTimeout(previewOpenTimerRef.current);
+      previewOpenTimerRef.current = null;
+    }
+    if (previewCloseTimerRef.current !== null) {
+      window.clearTimeout(previewCloseTimerRef.current);
+      previewCloseTimerRef.current = null;
+    }
+  }, []);
+
+  const closeHoverPreviewImmediately = useCallback(() => {
+    clearPreviewTimers();
+    previewRequestSeqRef.current += 1;
+    setHoverPreview(null);
+  }, [clearPreviewTimers]);
+
+  useEffect(() => {
+    return () => {
+      clearPreviewTimers();
+    };
+  }, [clearPreviewTimers]);
 
   const collectPinIcons = useCallback((pins: PinnedAppConfig[]) => {
     const iconEntries: Record<string, string> = {};
@@ -153,7 +197,8 @@ export function BottomDockApp() {
       if (hidden) {
         setActivePopover(null);
         setContextMenu(null);
-        setOverlayHeightHeld(false);
+        closeHoverPreviewImmediately();
+        setOverlayHeightMode("closed");
       }
     });
 
@@ -163,13 +208,14 @@ export function BottomDockApp() {
         unlisten();
       }
     };
-  }, [collectPinIcons, setBatteryDevices, setFullscreenHidden]);
+  }, [closeHoverPreviewImmediately, collectPinIcons, setBatteryDevices, setFullscreenHidden]);
 
-  // Dismiss popovers on Escape or window blur
+  // Dismiss popovers and hover previews on Escape or window blur
   useEffect(() => {
     const closeAll = () => {
       setActivePopover(null);
       setContextMenu(null);
+      closeHoverPreviewImmediately();
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
@@ -182,7 +228,22 @@ export function BottomDockApp() {
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("blur", closeAll);
     };
-  }, []);
+  }, [closeHoverPreviewImmediately]);
+
+  // Keep an open hover preview synced with live running window list updates
+  useEffect(() => {
+    setHoverPreview((prev) => {
+      if (!prev) return null;
+      const { pinnedItems, runningUnpinnedItems } = buildDockItems(pinnedApps, runningApps);
+      const updated = [...pinnedItems, ...runningUnpinnedItems].find(
+        (candidate) => candidate.key === prev.item.key,
+      );
+      if (!updated || !updated.isRunning || updated.windows.length === 0) {
+        return null;
+      }
+      return { ...prev, item: updated };
+    });
+  }, [pinnedApps, runningApps]);
 
   const syncDockLayout = useCallback(() => {
     if (isFullscreenHidden) return;
@@ -190,9 +251,29 @@ export function BottomDockApp() {
     if (!rowEl) return;
 
     const rowRect = rowEl.getBoundingClientRect();
-    const hasOverlay = activePopover !== null || contextMenu !== null || overlayHeightHeld;
-    const targetWidth = Math.max(Math.ceil(rowRect.width) + DOCK_PAD_X, hasOverlay ? 680 : 320);
-    const targetHeight = hasOverlay ? DOCK_OPEN_HEIGHT : DOCK_CLOSED_HEIGHT;
+    const hasOpenOverlay = activePopover !== null || contextMenu !== null;
+    const hasPreview = hoverPreview !== null;
+    const effectiveMode: OverlayHeightMode = hasOpenOverlay
+      ? "open"
+      : hasPreview
+        ? overlayHeightMode === "open"
+          ? "open"
+          : "preview"
+        : overlayHeightMode;
+    const previewWidth = hasPreview
+      ? (previewRef.current?.getBoundingClientRect().width ?? 0)
+      : 0;
+    const targetWidth = Math.max(
+      Math.ceil(rowRect.width) + DOCK_PAD_X,
+      Math.ceil(previewWidth) + DOCK_PAD_X,
+      effectiveMode === "open" ? 680 : 320,
+    );
+    const targetHeight =
+      effectiveMode === "open"
+        ? DOCK_OPEN_HEIGHT
+        : effectiveMode === "preview"
+          ? DOCK_PREVIEW_HEIGHT
+          : DOCK_CLOSED_HEIGHT;
 
     const interactiveRects: DockRect[] = [];
     const activeNodes: Array<HTMLDivElement | null> = [
@@ -201,6 +282,7 @@ export function BottomDockApp() {
       rightRef.current,
       activePopover !== null ? popoverRef.current : null,
       contextMenu !== null ? contextMenuRef.current : null,
+      hoverPreview !== null ? previewRef.current : null,
     ];
     for (const node of activeNodes) {
       if (!node) continue;
@@ -220,13 +302,15 @@ export function BottomDockApp() {
       height: targetHeight,
       interactiveRects,
     }).catch(() => {});
-  }, [activePopover, contextMenu, overlayHeightHeld, isFullscreenHidden]);
+  }, [activePopover, contextMenu, hoverPreview, overlayHeightMode, isFullscreenHidden]);
 
   useLayoutEffect(() => {
     if (activePopover !== null || contextMenu !== null) {
-      setOverlayHeightHeld(true);
+      setOverlayHeightMode("open");
+    } else if (hoverPreview !== null) {
+      setOverlayHeightMode((prev) => (prev === "open" ? "open" : "preview"));
     }
-  }, [activePopover, contextMenu]);
+  }, [activePopover, contextMenu, hoverPreview]);
 
   useLayoutEffect(() => {
     syncDockLayout();
@@ -237,7 +321,16 @@ export function BottomDockApp() {
     const observer = new ResizeObserver(() => {
       syncDockLayout();
     });
-    for (const ref of [rootRef, rowRef, leftRef, centerRef, rightRef, popoverRef, contextMenuRef]) {
+    for (const ref of [
+      rootRef,
+      rowRef,
+      leftRef,
+      centerRef,
+      rightRef,
+      popoverRef,
+      contextMenuRef,
+      previewRef,
+    ]) {
       if (ref.current) observer.observe(ref.current);
     }
 
@@ -251,6 +344,8 @@ export function BottomDockApp() {
     syncDockLayout,
     activePopover,
     contextMenu,
+    hoverPreview,
+    overlayHeightMode,
     runningApps.length,
     pinnedApps.length,
     weatherConfig.enabled,
@@ -258,6 +353,7 @@ export function BottomDockApp() {
   ]);
 
   const handleTogglePopover = (next: Exclude<ActivePopover, null>) => {
+    closeHoverPreviewImmediately();
     setContextMenu(null);
     setActivePopover((prev) => (prev === next ? null : next));
   };
@@ -272,12 +368,142 @@ export function BottomDockApp() {
     clientX: number,
     _clientY: number,
   ) => {
+    closeHoverPreviewImmediately();
     setActivePopover(null);
     const rowRect = rowRef.current?.getBoundingClientRect();
     const relX = rowRect ? clientX - rowRect.left - 92 : clientX - 92;
     const maxOffset = Math.max(0, (rowRect?.width ?? 360) - 184);
     setContextMenu({ item, x: Math.max(0, Math.min(maxOffset, relX)) });
   };
+
+  const openHoverPreviewForItem = useCallback(
+    (item: DockDisplayItem, clientCenterX: number, resolvedIcon: string | null) => {
+      if (isFullscreenHidden || activePopover !== null || contextMenu !== null) {
+        return;
+      }
+      const rowRect = rowRef.current?.getBoundingClientRect();
+      const anchorCenterX = rowRect ? clientCenterX - rowRect.left : clientCenterX;
+      const reqSeq = ++previewRequestSeqRef.current;
+
+      setHoverPreview({
+        item,
+        resolvedIcon,
+        anchorCenterX,
+        previews: [],
+        loading: true,
+      });
+
+      const hwnds = item.windows.slice(0, PREVIEW_MAX_WINDOWS).map((w) => w.hwnd);
+      if (hwnds.length === 0 && item.hwnd !== null) {
+        hwnds.push(item.hwnd);
+      }
+      if (hwnds.length === 0) {
+        return;
+      }
+
+      void invoke<WindowPreview[]>("get_app_window_previews", { hwnds })
+        .then((previews) => {
+          if (previewRequestSeqRef.current !== reqSeq) return;
+          setHoverPreview((prev) =>
+            prev && prev.item.key === item.key ? { ...prev, previews, loading: false } : prev,
+          );
+        })
+        .catch(() => {
+          if (previewRequestSeqRef.current !== reqSeq) return;
+          setHoverPreview((prev) =>
+            prev && prev.item.key === item.key ? { ...prev, loading: false } : prev,
+          );
+        });
+    },
+    [activePopover, contextMenu, isFullscreenHidden],
+  );
+
+  const schedulePreviewClose = useCallback(() => {
+    if (previewCloseTimerRef.current !== null) {
+      window.clearTimeout(previewCloseTimerRef.current);
+    }
+    previewCloseTimerRef.current = window.setTimeout(() => {
+      previewCloseTimerRef.current = null;
+      previewRequestSeqRef.current += 1;
+      setHoverPreview(null);
+    }, PREVIEW_CLOSE_GRACE_MS);
+  }, []);
+
+  const handleIconHoverStart = useCallback(
+    (item: DockDisplayItem, clientCenterX: number, resolvedIcon: string | null) => {
+      clearPreviewTimers();
+      if (!item.isRunning) {
+        closeHoverPreviewImmediately();
+        return;
+      }
+      if (isFullscreenHidden || activePopover !== null || contextMenu !== null) {
+        return;
+      }
+      if (hoverPreview?.item.key === item.key) {
+        return;
+      }
+      previewOpenTimerRef.current = window.setTimeout(() => {
+        previewOpenTimerRef.current = null;
+        openHoverPreviewForItem(item, clientCenterX, resolvedIcon);
+      }, PREVIEW_OPEN_DELAY_MS);
+    },
+    [
+      activePopover,
+      clearPreviewTimers,
+      closeHoverPreviewImmediately,
+      contextMenu,
+      hoverPreview?.item.key,
+      isFullscreenHidden,
+      openHoverPreviewForItem,
+    ],
+  );
+
+  const handleIconHoverEnd = useCallback(() => {
+    if (previewOpenTimerRef.current !== null) {
+      window.clearTimeout(previewOpenTimerRef.current);
+      previewOpenTimerRef.current = null;
+    }
+    schedulePreviewClose();
+  }, [schedulePreviewClose]);
+
+  const handlePreviewMouseEnter = useCallback(() => {
+    if (previewCloseTimerRef.current !== null) {
+      window.clearTimeout(previewCloseTimerRef.current);
+      previewCloseTimerRef.current = null;
+    }
+  }, []);
+
+  const handleFocusPreviewWindow = useCallback(
+    (hwnd: number) => {
+      closeHoverPreviewImmediately();
+      void invoke("focus_or_toggle_window", { hwnd }).catch(() => {});
+    },
+    [closeHoverPreviewImmediately],
+  );
+
+  const handleClosePreviewWindow = useCallback(
+    (hwnd: number) => {
+      void invoke("close_window", { hwnd }).catch(() => {});
+      setHoverPreview((prev) => {
+        if (!prev) return null;
+        const remainingWindows = prev.item.windows.filter((w) => w.hwnd !== hwnd);
+        if (remainingWindows.length === 0) {
+          return null;
+        }
+        return {
+          ...prev,
+          item: {
+            ...prev.item,
+            windows: remainingWindows,
+            windowCount: remainingWindows.length,
+            hwnd: remainingWindows[0].hwnd,
+          },
+          previews: prev.previews.filter((p) => p.hwnd !== hwnd),
+        };
+      });
+    },
+    [],
+  );
 
   const handleSyncWindowsPins = () => {
     setSyncingPins(true);
@@ -333,6 +559,7 @@ export function BottomDockApp() {
   };
 
   const laptopBattery = batteryDevices.find((d) => d.source === "laptop") ?? null;
+  const rowWidth = rowRef.current?.getBoundingClientRect().width ?? 640;
 
   return (
     <div
@@ -340,6 +567,7 @@ export function BottomDockApp() {
       onClick={() => {
         setActivePopover(null);
         setContextMenu(null);
+        closeHoverPreviewImmediately();
       }}
       className={`relative flex h-full w-full flex-col items-center justify-end bg-transparent px-4 pb-2 ${
         isFullscreenHidden ? "pointer-events-none" : ""
@@ -358,7 +586,7 @@ export function BottomDockApp() {
             <AnimatePresence
               onExitComplete={() => {
                 if (activePopover === null && contextMenu === null) {
-                  setOverlayHeightHeld(false);
+                  setOverlayHeightMode(hoverPreview !== null ? "preview" : "closed");
                 }
               }}
             >
@@ -396,11 +624,37 @@ export function BottomDockApp() {
               )}
             </AnimatePresence>
 
+            {/* Hover Visual Window Preview Card above Center Dock */}
+            <AnimatePresence
+              onExitComplete={() => {
+                if (activePopover === null && contextMenu === null && hoverPreview === null) {
+                  setOverlayHeightMode("closed");
+                }
+              }}
+            >
+              {hoverPreview && activePopover === null && contextMenu === null && (
+                <DockWindowPreviewCard
+                  ref={previewRef}
+                  key="dock-window-preview"
+                  item={hoverPreview.item}
+                  resolvedIcon={hoverPreview.resolvedIcon}
+                  previews={hoverPreview.previews}
+                  loading={hoverPreview.loading}
+                  anchorCenterX={hoverPreview.anchorCenterX}
+                  containerWidth={rowWidth}
+                  onMouseEnter={handlePreviewMouseEnter}
+                  onMouseLeave={schedulePreviewClose}
+                  onFocusWindow={handleFocusPreviewWindow}
+                  onCloseWindow={handleClosePreviewWindow}
+                />
+              )}
+            </AnimatePresence>
+
             {/* Right-Click Context Menu above Center Dock */}
             <AnimatePresence
               onExitComplete={() => {
                 if (activePopover === null && contextMenu === null) {
-                  setOverlayHeightHeld(false);
+                  setOverlayHeightMode(hoverPreview !== null ? "preview" : "closed");
                 }
               }}
             >
@@ -515,6 +769,10 @@ export function BottomDockApp() {
                   pinnedApps={pinnedApps}
                   runningApps={runningApps}
                   importedIcons={importedIcons}
+                  activePreviewKey={hoverPreview?.item.key ?? null}
+                  onIconHoverStart={handleIconHoverStart}
+                  onIconHoverEnd={handleIconHoverEnd}
+                  onIconAction={closeHoverPreviewImmediately}
                   onContextMenuOpen={handleOpenContextMenu}
                 />
               </div>

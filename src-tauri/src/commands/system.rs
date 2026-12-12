@@ -218,7 +218,7 @@ fn read_window_class(hwnd: HWND) -> String {
     String::from_utf16_lossy(&buf[..len as usize])
 }
 
-fn read_window_title(hwnd: HWND) -> String {
+pub(crate) fn read_window_title(hwnd: HWND) -> String {
     let len = unsafe { GetWindowTextLengthW(hwnd) };
     if len <= 0 {
         return String::new();

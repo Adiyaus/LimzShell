@@ -101,6 +101,15 @@ pub struct RunningApp {
     pub app_key: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WindowPreview {
+    pub hwnd: isize,
+    pub title: String,
+    pub is_minimized: bool,
+    pub thumbnail_base64: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct QuickControlsState {
@@ -291,5 +300,17 @@ mod tests {
         assert!(pin.get("launchPath").is_some());
         assert!(pin.get("args").is_none());
         assert!(pin.get("iconBase64").is_some());
+
+        let preview = serde_json::to_value(WindowPreview {
+            hwnd: 1234,
+            title: "Editor".into(),
+            is_minimized: true,
+            thumbnail_base64: Some("data:image/jpeg;base64,abc".into()),
+        })
+        .unwrap();
+        assert_eq!(preview["hwnd"], 1234);
+        assert_eq!(preview["title"], "Editor");
+        assert_eq!(preview["isMinimized"], true);
+        assert_eq!(preview["thumbnailBase64"], "data:image/jpeg;base64,abc");
     }
 }

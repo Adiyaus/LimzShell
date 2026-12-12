@@ -79,6 +79,13 @@ export interface RunningApp {
   appKey: string;
 }
 
+export interface WindowPreview {
+  hwnd: number;
+  title: string;
+  isMinimized: boolean;
+  thumbnailBase64: string | null;
+}
+
 export interface QuickControlsState {
   volumePercent: number;
   isMuted: boolean;

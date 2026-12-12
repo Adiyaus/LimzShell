@@ -63,6 +63,34 @@ export interface DockDisplayItem {
   isFocused: boolean;
   isMinimized: boolean;
   windowCount: number;
+  windows: RunningApp[];
+}
+
+export const PREVIEW_CARD_SINGLE_WIDTH = 248;
+export const PREVIEW_CARD_MULTI_WIDTH = 204;
+export const PREVIEW_CARD_GAP = 8;
+export const PREVIEW_MAX_WINDOWS = 4;
+
+export function computePreviewCardWidth(windowCount: number): number {
+  const count = Math.max(1, Math.min(PREVIEW_MAX_WINDOWS, Math.floor(windowCount)));
+  if (count === 1) {
+    return PREVIEW_CARD_SINGLE_WIDTH;
+  }
+  return count * PREVIEW_CARD_MULTI_WIDTH + (count - 1) * PREVIEW_CARD_GAP;
+}
+
+export function clampPreviewOffsetX(
+  anchorCenterX: number,
+  cardWidth: number,
+  containerWidth: number,
+  pad = 4,
+): number {
+  if (cardWidth + pad * 2 > containerWidth) {
+    return Math.round((containerWidth - cardWidth) / 2);
+  }
+  const centered = Math.round(anchorCenterX - cardWidth / 2);
+  const maxLeft = Math.floor(containerWidth - cardWidth - pad);
+  return Math.max(pad, Math.min(maxLeft, centered));
 }
 
 export type WeatherIconKind = "sun" | "moon" | "cloud" | "rain" | "snow" | "storm";
@@ -94,6 +122,9 @@ export function buildDockItems(
       matches.find((m) => !m.isMinimized) ??
       matches[0] ??
       null;
+    const orderedWindows = primary
+      ? [primary, ...matches.filter((m) => m.hwnd !== primary.hwnd)]
+      : [];
 
     return {
       key: `pin:${pin.id}`,
@@ -108,6 +139,7 @@ export function buildDockItems(
       isFocused: matches.some((m) => m.isFocused),
       isMinimized: matches.length > 0 && matches.every((m) => m.isMinimized),
       windowCount: matches.length,
+      windows: orderedWindows,
     };
   });
 
@@ -125,6 +157,7 @@ export function buildDockItems(
       isFocused: win.isFocused,
       isMinimized: win.isMinimized,
       windowCount: 1,
+      windows: [win],
     }));
 
   return { pinnedItems, runningUnpinnedItems };

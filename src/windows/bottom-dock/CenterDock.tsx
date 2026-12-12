@@ -10,27 +10,46 @@ interface CenterDockProps {
   pinnedApps: PinnedAppConfig[];
   runningApps: RunningApp[];
   importedIcons: Record<string, string>;
+  activePreviewKey: string | null;
+  onIconHoverStart: (
+    item: DockDisplayItem,
+    clientCenterX: number,
+    resolvedIcon: string | null,
+  ) => void;
+  onIconHoverEnd: (item: DockDisplayItem) => void;
+  onIconAction: () => void;
   onContextMenuOpen: (item: DockDisplayItem | null, clientX: number, clientY: number) => void;
 }
 
 function DockAppButton({
   item,
   resolvedIcon,
+  isPreviewActive,
+  onHoverStart,
+  onHoverEnd,
   onLeftClick,
   onRightClick,
 }: {
   item: DockDisplayItem;
   resolvedIcon: string | null;
+  isPreviewActive: boolean;
+  onHoverStart: (
+    item: DockDisplayItem,
+    clientCenterX: number,
+    resolvedIcon: string | null,
+  ) => void;
+  onHoverEnd: (item: DockDisplayItem) => void;
   onLeftClick: (item: DockDisplayItem) => void;
   onRightClick: (item: DockDisplayItem, e: MouseEvent<HTMLButtonElement>) => void;
 }) {
   const [hovered, setHovered] = useState(false);
   const iconSrc = item.iconBase64 ?? resolvedIcon;
+  const showCompactTooltip = hovered && !item.isRunning;
 
   return (
     <div className="relative flex flex-col items-center">
       <AnimatePresence>
-        {hovered && (
+        {showCompactTooltip && (
           <motion.div
             initial={{ opacity: 0, y: 4, scale: 0.94 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
@@ -52,8 +71,15 @@ function DockAppButton({
           e.stopPropagation();
           onRightClick(item, e);
         }}
-        onMouseEnter={() => setHovered(true)}
-        onMouseLeave={() => setHovered(false)}
+        onMouseEnter={(e) => {
+          setHovered(true);
+          const rect = e.currentTarget.getBoundingClientRect();
+          onHoverStart(item, rect.left + rect.width / 2, resolvedIcon);
+        }}
+        onMouseLeave={() => {
+          setHovered(false);
+          onHoverEnd(item);
+        }}
         whileHover={{ y: -4, scale: 1.1 }}
         whileTap={{ scale: 0.93 }}
         transition={DOCK_ICON_SPRING_TRANSITION}
@@ -63,7 +89,9 @@ function DockAppButton({
           item.isFocused
             ? "border-white/30 bg-[#1d1d24] shadow-[0_0_12px_rgba(255,255,255,0.12)]"
             : item.isRunning
-              ? "border-white/12 bg-[#141418] hover:border-white/24 hover:bg-[#1b1b22]"
+              ? isPreviewActive
+                ? "border-white/24 bg-[#1b1b22]"
+                : "border-white/12 bg-[#141418] hover:border-white/24 hover:bg-[#1b1b22]"
               : "border-transparent bg-[#111114] hover:border-white/16 hover:bg-[#18181d]"
         }`}
       >
@@ -99,6 +127,10 @@ export function CenterDock({
   pinnedApps,
   runningApps,
   importedIcons,
+  activePreviewKey,
+  onIconHoverStart,
+  onIconHoverEnd,
+  onIconAction,
   onContextMenuOpen,
 }: CenterDockProps) {
   const [pinnedIcons, setPinnedIcons] = useState<Record<string, string | null>>({});
@@ -129,6 +161,7 @@ export function CenterDock({
   const { pinnedItems, runningUnpinnedItems } = buildDockItems(pinnedApps, runningApps);
 
   const handleLeftClick = (item: DockDisplayItem) => {
+    onIconAction();
     if (item.isRunning && item.hwnd !== null) {
       void invoke("focus_or_toggle_window", { hwnd: item.hwnd }).catch(() => {});
     } else {
@@ -140,6 +173,7 @@ export function CenterDock({
   };
 
   const handleRightClick = (item: DockDisplayItem, e: MouseEvent<HTMLButtonElement>) => {
+    onIconAction();
     onContextMenuOpen(item, e.clientX, e.clientY);
   };
 
@@ -148,6 +182,7 @@ export function CenterDock({
       onContextMenu={(e) => {
         e.preventDefault();
         e.stopPropagation();
+        onIconAction();
         onContextMenuOpen(null, e.clientX, e.clientY);
       }}
       className="flex h-12 items-center gap-1.5 rounded-2xl px-2.5 pt-1"
@@ -157,6 +192,9 @@ export function CenterDock({
           key={item.key}
           item={item}
           resolvedIcon={importedIcons[item.launchPath] ?? pinnedIcons[item.launchPath] ?? null}
+          isPreviewActive={activePreviewKey === item.key}
+          onHoverStart={onIconHoverStart}
+          onHoverEnd={onIconHoverEnd}
           onLeftClick={handleLeftClick}
           onRightClick={handleRightClick}
         />
@@ -171,6 +209,9 @@ export function CenterDock({
           key={item.key}
           item={item}
           resolvedIcon={null}
+          isPreviewActive={activePreviewKey === item.key}
+          onHoverStart={onIconHoverStart}
+          onHoverEnd={onIconHoverEnd}
           onLeftClick={handleLeftClick}
           onRightClick={handleRightClick}
         />

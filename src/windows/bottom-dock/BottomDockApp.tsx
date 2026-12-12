@@ -70,7 +70,7 @@ interface HoverPreviewState {
 
 const DOCK_CLOSED_HEIGHT = 120;
 const DOCK_PREVIEW_HEIGHT = 280;
-const DOCK_OPEN_HEIGHT = 440;
+const DOCK_OPEN_HEIGHT = 460;
 const DOCK_PAD_X = 32;
 const PREVIEW_OPEN_DELAY_MS = 160;
 const PREVIEW_WARM_IPC_DEBOUNCE_MS = 50;
@@ -89,10 +89,7 @@ export function BottomDockApp() {
   } = useShellStore();
 
   const [activePopover, setActivePopover] = useState<ActivePopover>(null);
-  const [controlsSubViewRequest, setControlsSubViewRequest] = useState<{
-    view: ControlsSubView;
-    nonce: number;
-  } | null>(null);
+  const [controlsSubView, setControlsSubView] = useState<ControlsSubView>("main");
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
   const [hoverPreview, setHoverPreview] = useState<HoverPreviewState | null>(null);
   const [overlayHeightMode, setOverlayHeightMode] = useState<OverlayHeightMode>("closed");
@@ -338,14 +335,22 @@ export function BottomDockApp() {
     const previewWidth = hasPreview
       ? Math.max(measuredPreviewRect?.width ?? 0, expectedPreviewWidth)
       : 0;
+    const measuredPopoverRect =
+      activePopover !== null
+        ? (popoverRef.current?.getBoundingClientRect() ?? null)
+        : null;
     const targetWidth = Math.max(
       Math.ceil(rowRect.width) + DOCK_PAD_X,
       Math.ceil(previewWidth) + DOCK_PAD_X,
+      Math.ceil(measuredPopoverRect?.width ?? 0) + DOCK_PAD_X,
       effectiveMode === "open" ? 680 : 320,
     );
     const targetHeight =
       effectiveMode === "open"
-        ? DOCK_OPEN_HEIGHT
+        ? Math.max(
+            DOCK_OPEN_HEIGHT,
+            Math.min(520, Math.ceil(measuredPopoverRect?.height ?? 0) + 84),
+          )
         : effectiveMode === "preview"
           ? DOCK_PREVIEW_HEIGHT
           : DOCK_CLOSED_HEIGHT;
@@ -426,6 +431,7 @@ export function BottomDockApp() {
     const raf1 = window.requestAnimationFrame(syncDockLayout);
     const timer1 = window.setTimeout(syncDockLayout, 110);
     const timer2 = window.setTimeout(syncDockLayout, 250);
+    const timer3 = window.setTimeout(syncDockLayout, 380);
 
     const observer = new ResizeObserver(() => {
       syncDockLayout();
@@ -447,12 +453,14 @@ export function BottomDockApp() {
       window.cancelAnimationFrame(raf1);
       window.clearTimeout(timer1);
       window.clearTimeout(timer2);
+      window.clearTimeout(timer3);
       observer.disconnect();
     };
   }, [
     syncDockLayout,
     isDockHidden,
     activePopover,
+    controlsSubView,
     contextMenu,
     hoverPreview,
     overlayHeightMode,
@@ -465,22 +473,33 @@ export function BottomDockApp() {
   const handleTogglePopover = (next: Exclude<ActivePopover, null>) => {
     closeHoverPreviewImmediately();
     setContextMenu(null);
-    if (next === "controls" && activePopover !== "controls") {
-      setControlsSubViewRequest((prev) => ({
-        view: "main",
-        nonce: (prev?.nonce ?? 0) + 1,
-      }));
+    if (next === "controls") {
+      if (activePopover === "controls" && controlsSubView === "shell") {
+        setControlsSubView("main");
+        return;
+      }
+      if (activePopover !== "controls") {
+        setControlsSubView("main");
+      }
     }
     setActivePopover((prev) => (prev === next ? null : next));
+  };
+
+  const handleToggleShellSettings = () => {
+    closeHoverPreviewImmediately();
+    setContextMenu(null);
+    if (activePopover === "controls" && controlsSubView === "shell") {
+      setActivePopover(null);
+      return;
+    }
+    setControlsSubView("shell");
+    setActivePopover("controls");
   };
 
   const handleOpenShellSettings = () => {
     closeHoverPreviewImmediately();
     setContextMenu(null);
-    setControlsSubViewRequest((prev) => ({
-      view: "shell",
-      nonce: (prev?.nonce ?? 0) + 1,
-    }));
+    setControlsSubView("shell");
     setActivePopover("controls");
   };
 
@@ -869,7 +888,8 @@ export function BottomDockApp() {
                     <QuickControlsPopover
                       controls={controls}
                       taskbarSettings={taskbarSettings}
-                      requestedSubView={controlsSubViewRequest}
+                      subView={controlsSubView}
+                      onChangeSubView={setControlsSubView}
                       onUpdateControls={setControls}
                       onRefreshControls={refreshControls}
                       onUpdateTaskbarSettings={handleUpdateTaskbarSettings}
@@ -1058,13 +1078,15 @@ export function BottomDockApp() {
                 />
               </div>
 
-              {/* Zone Right: Quick Controls + Tray/Quick Settings */}
+              {/* Zone Right: Quick Controls + Tray/Quick Settings + Shell Settings */}
               <div ref={rightRef}>
                 <QuickControlsPill
                   controls={controls}
                   laptopBattery={laptopBattery}
-                  isOpen={activePopover === "controls"}
+                  isOpen={activePopover === "controls" && controlsSubView !== "shell"}
+                  isShellOpen={activePopover === "controls" && controlsSubView === "shell"}
                   onToggle={() => handleTogglePopover("controls")}
+                  onToggleShellSettings={handleToggleShellSettings}
                   onTriggerQuickSettings={handleTriggerQuickSettings}
                 />
               </div>

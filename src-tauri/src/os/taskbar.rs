@@ -61,6 +61,7 @@ static WATCHDOG_CHILD: OnceLock<Mutex<Option<Child>>> = OnceLock::new();
 pub struct TaskbarSharedState {
     settings: Mutex<TaskbarSettings>,
     settings_path: Mutex<Option<PathBuf>>,
+    session_emergency_restored: AtomicBool,
     auto_hidden: AtomicBool,
     last_non_self_hwnd: Mutex<Option<isize>>,
     revealed_by_cursor: Mutex<bool>,
@@ -73,6 +74,7 @@ impl Default for TaskbarSharedState {
         Self {
             settings: Mutex::new(TaskbarSettings::default()),
             settings_path: Mutex::new(None),
+            session_emergency_restored: AtomicBool::new(false),
             auto_hidden: AtomicBool::new(false),
             last_non_self_hwnd: Mutex::new(None),
             revealed_by_cursor: Mutex::new(false),
@@ -80,6 +82,55 @@ impl Default for TaskbarSharedState {
             watcher_notify: Arc::new(Notify::new()),
         }
     }
+}
+
+impl TaskbarSharedState {
+    fn effective_settings(&self) -> TaskbarSettings {
+        let persisted = self
+            .settings
+            .lock()
+            .ok()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        let emergency_restored = self.session_emergency_restored.load(Ordering::Acquire);
+        resolve_effective_taskbar_settings(&persisted, emergency_restored)
+    }
+}
+
+pub fn resolve_effective_taskbar_settings(
+    persisted: &TaskbarSettings,
+    session_emergency_restored: bool,
+) -> TaskbarSettings {
+    TaskbarSettings {
+        hide_taskbar: persisted.hide_taskbar && !session_emergency_restored,
+        maximized_behavior: persisted.maximized_behavior,
+    }
+}
+
+pub fn apply_ui_taskbar_settings_update(
+    persisted: &TaskbarSettings,
+    session_emergency_restored: bool,
+    requested_hide_taskbar: bool,
+    requested_maximized_behavior: MaximizedDockBehavior,
+) -> (TaskbarSettings, bool, TaskbarSettings) {
+    // Only an explicit UI toggle resets the in-memory emergency override or changes persisted hide_taskbar.
+    let next_emergency_restored = if requested_hide_taskbar {
+        false
+    } else {
+        session_emergency_restored
+    };
+    let next_persisted = TaskbarSettings {
+        hide_taskbar: if requested_hide_taskbar {
+            true
+        } else if session_emergency_restored {
+            persisted.hide_taskbar
+        } else {
+            false
+        },
+        maximized_behavior: requested_maximized_behavior,
+    };
+    let effective = resolve_effective_taskbar_settings(&next_persisted, next_emergency_restored);
+    (next_persisted, next_emergency_restored, effective)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -509,32 +560,18 @@ fn apply_settings_to_os(app: &AppHandle, settings: &TaskbarSettings) {
 }
 
 pub fn trigger_emergency_restore(app: &AppHandle) -> TaskbarSettings {
-    HIDE_TASKBAR_ACTIVE.store(false, Ordering::Release);
-    show_all_taskbar_windows();
-    if let Some(orig) = read_original_work_area() {
-        let _ = apply_work_area_rect(orig);
-    }
-
     let updated = if let Some(state) = app.try_state::<TaskbarSharedState>() {
-        let next = if let Ok(mut guard) = state.settings.lock() {
-            guard.hide_taskbar = false;
-            guard.clone()
-        } else {
-            TaskbarSettings {
-                hide_taskbar: false,
-                ..Default::default()
-            }
-        };
-        let path = state.settings_path.lock().ok().and_then(|p| p.clone());
-        save_settings_to_disk(path.as_ref(), &next);
+        // Keep disk preference intact; only mark the in-memory session override as restored.
+        state
+            .session_emergency_restored
+            .store(true, Ordering::Release);
         if let Ok(mut rev) = state.revealed_by_cursor.lock() {
             *rev = false;
         }
         if let Ok(mut leave) = state.last_cursor_leave.lock() {
             *leave = None;
         }
-        state.watcher_notify.notify_one();
-        next
+        state.effective_settings()
     } else {
         TaskbarSettings {
             hide_taskbar: false,
@@ -542,8 +579,13 @@ pub fn trigger_emergency_restore(app: &AppHandle) -> TaskbarSettings {
         }
     };
 
+    let _ = restore_windows_taskbar();
     window_pos::set_bottom_dock_taskbar_hidden_flag(app, false);
     set_dock_auto_hidden(app, false, None);
+
+    if let Some(state) = app.try_state::<TaskbarSharedState>() {
+        state.watcher_notify.notify_one();
+    }
 
     let _ = app.emit(TASKBAR_SETTINGS_CHANGED_EVENT, &updated);
     let _ = app.emit(
@@ -710,10 +752,13 @@ fn start_taskbar_and_autohide_watcher(app: &AppHandle) {
         loop {
             let settings = app_handle
                 .try_state::<TaskbarSharedState>()
-                .and_then(|s| s.settings.lock().ok().map(|g| g.clone()))
+                .map(|s| s.effective_settings())
                 .unwrap_or_default();
 
-            if settings.hide_taskbar && last_guard_check.elapsed().as_millis() >= TASKBAR_GUARD_INTERVAL_MS as u128 {
+            if settings.hide_taskbar
+                && HIDE_TASKBAR_ACTIVE.load(Ordering::Acquire)
+                && last_guard_check.elapsed().as_millis() >= TASKBAR_GUARD_INTERVAL_MS as u128
+            {
                 last_guard_check = Instant::now();
                 let _ = ensure_watchdog_running();
                 hide_visible_taskbar_windows();
@@ -821,7 +866,7 @@ fn start_taskbar_and_autohide_watcher(app: &AppHandle) {
 pub fn refresh_work_area_on_display_change(app: &AppHandle) {
     let settings = app
         .try_state::<TaskbarSharedState>()
-        .and_then(|s| s.settings.lock().ok().map(|g| g.clone()))
+        .map(|s| s.effective_settings())
         .unwrap_or_default();
     sync_work_area_for_settings(app, &settings);
 }
@@ -834,6 +879,9 @@ pub fn init_taskbar_subsystem(app: &AppHandle) {
     let loaded = load_settings_from_disk(path.as_ref());
 
     if let Some(state) = app.try_state::<TaskbarSharedState>() {
+        state
+            .session_emergency_restored
+            .store(false, Ordering::Release);
         if let Ok(mut path_guard) = state.settings_path.lock() {
             *path_guard = path;
         }
@@ -867,37 +915,55 @@ pub fn shutdown_and_restore(_app: Option<&AppHandle>) {
     }
 }
 
-/// Returns the current persisted Shell & Taskbar configuration.
+/// Returns the current effective Shell & Taskbar state for the active session.
 #[tauri::command]
 pub fn get_taskbar_settings(app: AppHandle) -> TaskbarSettings {
     app.try_state::<TaskbarSharedState>()
-        .and_then(|s| s.settings.lock().ok().map(|g| g.clone()))
+        .map(|s| s.effective_settings())
         .unwrap_or_default()
 }
 
-/// Updates Shell & Taskbar configuration live and persists it locally.
+/// Updates Shell & Taskbar configuration live and persists user preference locally.
 #[tauri::command]
 pub fn set_taskbar_settings(
     app: AppHandle,
     hide_taskbar: bool,
     maximized_behavior: MaximizedDockBehavior,
 ) -> Result<TaskbarSettings, String> {
-    let next = TaskbarSettings {
-        hide_taskbar,
-        maximized_behavior,
-    };
+    let effective = if let Some(state) = app.try_state::<TaskbarSharedState>() {
+        let current_persisted = state
+            .settings
+            .lock()
+            .ok()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        let was_restored = state.session_emergency_restored.load(Ordering::Acquire);
+        let (next_persisted, next_restored, effective) = apply_ui_taskbar_settings_update(
+            &current_persisted,
+            was_restored,
+            hide_taskbar,
+            maximized_behavior,
+        );
 
-    if let Some(state) = app.try_state::<TaskbarSharedState>() {
+        state
+            .session_emergency_restored
+            .store(next_restored, Ordering::Release);
         if let Ok(mut guard) = state.settings.lock() {
-            *guard = next.clone();
+            *guard = next_persisted.clone();
         }
         let path = state.settings_path.lock().ok().and_then(|p| p.clone());
-        save_settings_to_disk(path.as_ref(), &next);
-    }
+        save_settings_to_disk(path.as_ref(), &next_persisted);
+        effective
+    } else {
+        TaskbarSettings {
+            hide_taskbar,
+            maximized_behavior,
+        }
+    };
 
-    apply_settings_to_os(&app, &next);
-    let _ = app.emit(TASKBAR_SETTINGS_CHANGED_EVENT, &next);
-    Ok(next)
+    apply_settings_to_os(&app, &effective);
+    let _ = app.emit(TASKBAR_SETTINGS_CHANGED_EVENT, &effective);
+    Ok(effective)
 }
 
 /// Returns current maximized auto-hide visibility state for `bottom-dock`.
@@ -1128,5 +1194,57 @@ mod tests {
         );
         assert!(rehidden.should_auto_hide);
         assert!(!rehidden.next_revealed_by_cursor);
+    }
+
+    #[test]
+    fn emergency_restore_override_preserves_disk_preference_and_allows_rehide() {
+        let persisted = TaskbarSettings {
+            hide_taskbar: true,
+            maximized_behavior: MaximizedDockBehavior::AutoHide,
+        };
+
+        // Emergency restore turns effective hide off without mutating persisted preference.
+        let effective_after_restore = resolve_effective_taskbar_settings(&persisted, true);
+        assert!(!effective_after_restore.hide_taskbar);
+        assert!(persisted.hide_taskbar);
+
+        // Changing maximized mode while restored does not overwrite persisted hide_taskbar=true.
+        let (persisted_after_mode, restored_still_on, effective_after_mode) =
+            apply_ui_taskbar_settings_update(
+                &persisted,
+                true,
+                false,
+                MaximizedDockBehavior::WorkArea,
+            );
+        assert!(persisted_after_mode.hide_taskbar);
+        assert_eq!(
+            persisted_after_mode.maximized_behavior,
+            MaximizedDockBehavior::WorkArea
+        );
+        assert!(restored_still_on);
+        assert!(!effective_after_mode.hide_taskbar);
+
+        // Re-enabling Hide Windows Taskbar in UI clears the emergency override in the same session.
+        let (persisted_rehidden, restored_cleared, effective_rehidden) =
+            apply_ui_taskbar_settings_update(
+                &persisted_after_mode,
+                restored_still_on,
+                true,
+                MaximizedDockBehavior::WorkArea,
+            );
+        assert!(persisted_rehidden.hide_taskbar);
+        assert!(!restored_cleared);
+        assert!(effective_rehidden.hide_taskbar);
+
+        // Explicit toggle OFF persists false to disk.
+        let (persisted_off, restored_off, effective_off) = apply_ui_taskbar_settings_update(
+            &persisted_rehidden,
+            restored_cleared,
+            false,
+            MaximizedDockBehavior::Float,
+        );
+        assert!(!persisted_off.hide_taskbar);
+        assert!(!restored_off);
+        assert!(!effective_off.hide_taskbar);
     }
 }

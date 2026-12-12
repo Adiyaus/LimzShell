@@ -72,13 +72,17 @@ export function QuickControlsPill({
   controls,
   laptopBattery,
   isOpen,
+  isShellOpen,
   onToggle,
+  onToggleShellSettings,
   onTriggerQuickSettings,
 }: {
   controls: QuickControlsState;
   laptopBattery: BatteryDevice | null;
   isOpen: boolean;
+  isShellOpen: boolean;
   onToggle: () => void;
+  onToggleShellSettings: () => void;
   onTriggerQuickSettings: (kind: "quick-settings" | "notifications") => void;
 }) {
   return (
@@ -157,6 +161,24 @@ export function QuickControlsPill({
           <Bell className="h-3.5 w-3.5" />
         </GlassSurface>
       </button>
+
+      <button
+        type="button"
+        onClick={onToggleShellSettings}
+        title="Shell & Taskbar Settings"
+        aria-label="Shell & Taskbar Settings"
+        className="cursor-pointer outline-none"
+      >
+        <GlassSurface
+          className={`flex h-11 w-11 items-center justify-center transition-colors ${
+            isShellOpen
+              ? "border-emerald-400/50 bg-[#141418] text-white"
+              : "text-white/80 hover:border-white/22 hover:bg-[#111114] hover:text-white"
+          }`}
+        >
+          <Settings className="h-3.5 w-3.5" />
+        </GlassSurface>
+      </button>
     </div>
   );
 }
@@ -197,7 +219,8 @@ function formatBtKindLabel(kind: string): string {
 export function QuickControlsPopover({
   controls,
   taskbarSettings,
-  requestedSubView,
+  subView,
+  onChangeSubView,
   onUpdateControls,
   onRefreshControls,
   onUpdateTaskbarSettings,
@@ -205,15 +228,13 @@ export function QuickControlsPopover({
 }: {
   controls: QuickControlsState;
   taskbarSettings: TaskbarSettings;
-  requestedSubView?: { view: ControlsSubView; nonce: number } | null;
+  subView: ControlsSubView;
+  onChangeSubView: (view: ControlsSubView) => void;
   onUpdateControls: (updater: (prev: QuickControlsState) => QuickControlsState) => void;
   onRefreshControls?: () => void;
   onUpdateTaskbarSettings: (next: TaskbarSettings) => void;
   onQuitLimzShell: () => void;
 }) {
-  const [subView, setSubView] = useState<ControlsSubView>(
-    requestedSubView?.view ?? "main",
-  );
   const [wifiNetworks, setWifiNetworks] = useState<WifiNetwork[]>([]);
   const [loadingWifi, setLoadingWifi] = useState(false);
   const [connectingSsid, setConnectingSsid] = useState<string | null>(null);
@@ -222,12 +243,6 @@ export function QuickControlsPopover({
   const [btDevices, setBtDevices] = useState<BluetoothDeviceInfo[]>([]);
   const [loadingBt, setLoadingBt] = useState(false);
   const [btNotice, setBtNotice] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (requestedSubView) {
-      setSubView(requestedSubView.view);
-    }
-  }, [requestedSubView?.nonce, requestedSubView?.view]);
 
   const loadWifiList = useCallback((triggerScan: boolean) => {
     setLoadingWifi(true);
@@ -398,7 +413,7 @@ export function QuickControlsPopover({
                 </button>
                 <button
                   type="button"
-                  onClick={() => setSubView("shell")}
+                  onClick={() => onChangeSubView("shell")}
                   title="Shell & Taskbar Settings"
                   aria-label="Shell & Taskbar Settings"
                   className="oled-interactive flex h-6 w-6 cursor-pointer items-center justify-center rounded-lg text-white/70 transition-colors hover:text-white"
@@ -503,7 +518,7 @@ export function QuickControlsPopover({
                 </button>
                 <button
                   type="button"
-                  onClick={() => setSubView("wifi")}
+                  onClick={() => onChangeSubView("wifi")}
                   title="Show Wi-Fi networks"
                   aria-label="Show Wi-Fi networks"
                   className="flex h-full cursor-pointer items-center border-l border-white/10 px-2 text-white/55 transition-colors hover:bg-white/[0.08] hover:text-white"
@@ -539,7 +554,7 @@ export function QuickControlsPopover({
                 </button>
                 <button
                   type="button"
-                  onClick={() => setSubView("bluetooth")}
+                  onClick={() => onChangeSubView("bluetooth")}
                   title="Show paired Bluetooth devices"
                   aria-label="Show paired Bluetooth devices"
                   className="flex h-full cursor-pointer items-center border-l border-white/10 px-2 text-white/55 transition-colors hover:bg-white/[0.08] hover:text-white"
@@ -570,7 +585,7 @@ export function QuickControlsPopover({
               <div className="flex items-center gap-1.5">
                 <button
                   type="button"
-                  onClick={() => setSubView("main")}
+                  onClick={() => onChangeSubView("main")}
                   aria-label="Back to Quick Controls"
                   className="oled-interactive flex h-6 w-6 cursor-pointer items-center justify-center rounded-lg text-white/75 hover:text-white"
                 >
@@ -734,7 +749,7 @@ export function QuickControlsPopover({
               <div className="flex items-center gap-1.5">
                 <button
                   type="button"
-                  onClick={() => setSubView("main")}
+                  onClick={() => onChangeSubView("main")}
                   aria-label="Back to Quick Controls"
                   className="oled-interactive flex h-6 w-6 cursor-pointer items-center justify-center rounded-lg text-white/75 hover:text-white"
                 >
@@ -870,7 +885,7 @@ export function QuickControlsPopover({
               <div className="flex items-center gap-1.5">
                 <button
                   type="button"
-                  onClick={() => setSubView("main")}
+                  onClick={() => onChangeSubView("main")}
                   aria-label="Back to Quick Controls"
                   className="oled-interactive flex h-6 w-6 cursor-pointer items-center justify-center rounded-lg text-white/75 hover:text-white"
                 >
@@ -967,7 +982,7 @@ export function QuickControlsPopover({
             <div className="mb-2 flex items-center justify-between rounded-xl border border-white/10 bg-[#0d0d10] px-2.5 py-1.5 text-[10px] text-white/55">
               <span>Emergency Restore</span>
               <kbd className="rounded border border-white/14 bg-[#18181e] px-1.5 py-0.5 font-mono text-[9px] text-white/85">
-                Ctrl+Alt+Shift+R
+                Ctrl + Alt + Shift + R
               </kbd>
             </div>
 

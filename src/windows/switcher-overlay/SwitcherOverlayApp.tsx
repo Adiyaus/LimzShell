@@ -84,6 +84,13 @@ export function SwitcherOverlayApp() {
     });
   }, []);
 
+  const syncBackendSelection = useCallback((hwnd: number | undefined, filtered: boolean) => {
+    void invoke("sync_switcher_selection", {
+      hwnd: hwnd ?? null,
+      customFiltered: filtered,
+    }).catch(() => {});
+  }, []);
+
   const commitWindow = useCallback((hwnd: number | undefined) => {
     if (!hwnd) {
       void invoke("hide_switcher_overlay").catch(() => {});
@@ -93,6 +100,8 @@ export function SwitcherOverlayApp() {
   }, []);
 
   const cancelSwitcher = useCallback(() => {
+    filterQueryRef.current = "";
+    stickyModeRef.current = false;
     setFilterQuery("");
     setStickyMode(false);
     void invoke("hide_switcher_overlay").catch(() => {});
@@ -110,12 +119,20 @@ export function SwitcherOverlayApp() {
     setWindows((prev) => {
       const next = prev.filter((w) => w.hwnd !== hwnd);
       windowsRef.current = next;
+      const nextFiltered = filterSwitcherWindows(next, filterQueryRef.current);
+      const nextIdx =
+        nextFiltered.length > 0
+          ? Math.min(selectedIndexRef.current, nextFiltered.length - 1)
+          : 0;
+      selectedIndexRef.current = nextIdx;
+      setSelectedIndex(nextIdx);
+      syncBackendSelection(nextFiltered[nextIdx]?.hwnd, filterQueryRef.current.trim().length > 0);
       if (next.length === 0) {
         void invoke("hide_switcher_overlay").catch(() => {});
       }
       return next;
     });
-  }, []);
+  }, [syncBackendSelection]);
 
   useEffect(() => {
     if (selectedIndex >= filteredWindows.length && filteredWindows.length > 0) {
@@ -165,6 +182,7 @@ export function SwitcherOverlayApp() {
     });
 
     register<SwitcherStepEvent>(SHELL_EVENTS.SWITCHER_STEP, (payload) => {
+      const isFiltered = filterQueryRef.current.trim().length > 0;
       const filtered = filterSwitcherWindows(
         windowsRef.current,
         filterQueryRef.current,
@@ -176,23 +194,22 @@ export function SwitcherOverlayApp() {
       );
       selectedIndexRef.current = nextIdx;
       setSelectedIndex(nextIdx);
+      if (isFiltered) {
+        syncBackendSelection(filtered[nextIdx]?.hwnd, true);
+      }
     });
 
-    register(SHELL_EVENTS.SWITCHER_COMMIT, () => {
-      const filtered = filterSwitcherWindows(
-        windowsRef.current,
-        filterQueryRef.current,
-      );
-      const target = filtered[selectedIndexRef.current] ?? filtered[0];
-      commitWindow(target?.hwnd);
-    });
-
-    register(SHELL_EVENTS.SWITCHER_CANCEL, () => {
+    const resetOverlayUi = () => {
       filterQueryRef.current = "";
       stickyModeRef.current = false;
+      selectedIndexRef.current = 0;
       setFilterQuery("");
       setStickyMode(false);
-    });
+      setSelectedIndex(0);
+    };
+
+    register(SHELL_EVENTS.SWITCHER_COMMIT, resetOverlayUi);
+    register(SHELL_EVENTS.SWITCHER_CANCEL, resetOverlayUi);
 
     // Hydrate on initial mount if launched directly during dev testing.
     void invoke<RunningApp[]>("get_switcher_windows")
@@ -211,7 +228,7 @@ export function SwitcherOverlayApp() {
         unlisten();
       }
     };
-  }, [commitWindow, fetchWindowPreviews]);
+  }, [fetchWindowPreviews, syncBackendSelection]);
 
   // Global keyboard support for arrows, Enter, Esc, and Type-to-Filter (with Alt held or sticky).
   useEffect(() => {
@@ -235,6 +252,7 @@ export function SwitcherOverlayApp() {
 
       if (e.key === "ArrowRight" || e.key === "ArrowDown" || e.key === "Tab") {
         e.preventDefault();
+        const isFiltered = filterQueryRef.current.trim().length > 0;
         const filtered = filterSwitcherWindows(
           windowsRef.current,
           filterQueryRef.current,
@@ -246,11 +264,13 @@ export function SwitcherOverlayApp() {
         );
         selectedIndexRef.current = nextIdx;
         setSelectedIndex(nextIdx);
+        syncBackendSelection(filtered[nextIdx]?.hwnd, isFiltered);
         return;
       }
 
       if (e.key === "ArrowLeft" || e.key === "ArrowUp") {
         e.preventDefault();
+        const isFiltered = filterQueryRef.current.trim().length > 0;
         const filtered = filterSwitcherWindows(
           windowsRef.current,
           filterQueryRef.current,
@@ -262,26 +282,31 @@ export function SwitcherOverlayApp() {
         );
         selectedIndexRef.current = nextIdx;
         setSelectedIndex(nextIdx);
+        syncBackendSelection(filtered[nextIdx]?.hwnd, isFiltered);
         return;
       }
 
       if (e.key === "Backspace") {
         e.preventDefault();
         const nextQuery = e.ctrlKey ? "" : filterQueryRef.current.slice(0, -1);
+        const nextFiltered = filterSwitcherWindows(windowsRef.current, nextQuery);
         filterQueryRef.current = nextQuery;
         selectedIndexRef.current = 0;
         setFilterQuery(nextQuery);
         setSelectedIndex(0);
+        syncBackendSelection(nextFiltered[0]?.hwnd, nextQuery.trim().length > 0);
         return;
       }
 
       if (e.key.length === 1 && !e.ctrlKey && !e.metaKey) {
         e.preventDefault();
         const nextQuery = filterQueryRef.current + e.key;
+        const nextFiltered = filterSwitcherWindows(windowsRef.current, nextQuery);
         filterQueryRef.current = nextQuery;
         selectedIndexRef.current = 0;
         setFilterQuery(nextQuery);
         setSelectedIndex(0);
+        syncBackendSelection(nextFiltered[0]?.hwnd, nextQuery.trim().length > 0);
       }
     };
 
@@ -298,7 +323,7 @@ export function SwitcherOverlayApp() {
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("blur", onBlur);
     };
-  }, [cancelSwitcher, commitWindow]);
+  }, [cancelSwitcher, commitWindow, syncBackendSelection]);
 
   return (
     <div
@@ -346,6 +371,7 @@ export function SwitcherOverlayApp() {
                       selectedIndexRef.current = 0;
                       setFilterQuery("");
                       setSelectedIndex(0);
+                      syncBackendSelection(windowsRef.current[0]?.hwnd, false);
                     }}
                     className="ml-0.5 cursor-pointer rounded-full p-0.5 text-white/55 hover:bg-white/10 hover:text-white"
                   >
@@ -407,6 +433,7 @@ export function SwitcherOverlayApp() {
                   onMouseEnter={() => {
                     selectedIndexRef.current = idx;
                     setSelectedIndex(idx);
+                    syncBackendSelection(win.hwnd, filterQueryRef.current.trim().length > 0);
                   }}
                   onClick={() => commitWindow(win.hwnd)}
                   onKeyDown={(e) => {

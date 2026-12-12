@@ -153,13 +153,22 @@ export function SearchOverlayApp() {
       closeOverlay();
     };
 
+    const onWindowKeyDown = (e: globalThis.KeyboardEvent) => {
+      if (e.key === "Escape" && !e.defaultPrevented) {
+        e.preventDefault();
+        closeOverlay();
+      }
+    };
+
     window.addEventListener("focus", onWindowFocus);
     window.addEventListener("blur", onWindowBlur);
+    window.addEventListener("keydown", onWindowKeyDown);
 
     return () => {
       active = false;
       window.removeEventListener("focus", onWindowFocus);
       window.removeEventListener("blur", onWindowBlur);
+      window.removeEventListener("keydown", onWindowKeyDown);
       for (const unlisten of unlisteners) {
         unlisten();
       }

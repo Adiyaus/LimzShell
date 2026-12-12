@@ -395,9 +395,16 @@ pub fn set_switcher_sticky_mode(sticky: bool) -> Result<(), String> {
 }
 
 #[tauri::command]
+pub fn sync_switcher_selection(hwnd: Option<isize>, custom_filtered: Option<bool>) -> Result<(), String> {
+    hooks::set_switcher_selected_hwnd(hwnd, custom_filtered.unwrap_or(false));
+    Ok(())
+}
+
+#[tauri::command]
 pub async fn commit_switcher_window(app: AppHandle, hwnd: isize) -> Result<(), String> {
     hooks::set_switcher_overlay_state(false, false);
     let _ = window_pos::hide_overlay_window(&app, "switcher-overlay");
+    let _ = app.emit_to("switcher-overlay", hooks::SWITCHER_CANCEL_EVENT, ());
     activate_window_hwnd(&app, hwnd)
 }
 

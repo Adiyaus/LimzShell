@@ -508,6 +508,14 @@ pub fn position_center_overlay(app: &AppHandle, label: &str) -> Result<(), Strin
     .map_err(|e| format!("failed to schedule {label} center positioning: {e}"))
 }
 
+fn is_center_overlay_expected_open(label: &str) -> bool {
+    match label {
+        "search-overlay" => crate::os::hooks::is_search_overlay_open(),
+        "switcher-overlay" => crate::os::hooks::is_switcher_ui_open(),
+        _ => true,
+    }
+}
+
 /// Shows a centered overlay window (`search-overlay` / `switcher-overlay`) and acquires OS keyboard focus reliably.
 pub fn show_and_focus_overlay(app: &AppHandle, label: &str) -> Result<(), String> {
     let window = app
@@ -515,9 +523,13 @@ pub fn show_and_focus_overlay(app: &AppHandle, label: &str) -> Result<(), String
         .ok_or_else(|| format!("{label} window is not registered"))?;
     let bounds = resolve_center_overlay_bounds(app, &window, label)?;
     let win = window.clone();
+    let win_label = label.to_string();
 
     app.run_on_main_thread(move || {
-        apply_frameless_win32_style(&win, false, true);
+        if !is_center_overlay_expected_open(&win_label) {
+            return;
+        }
+        apply_frameless_win32_style(&win, false, false);
         if let Ok(raw_hwnd) = win.hwnd() {
             let hwnd = HWND(raw_hwnd.0);
             unsafe {
@@ -562,7 +574,11 @@ pub fn hide_overlay_window(app: &AppHandle, label: &str) -> Result<(), String> {
         .get_webview_window(label)
         .ok_or_else(|| format!("{label} window is not registered"))?;
     let win = window.clone();
+    let win_label = label.to_string();
     app.run_on_main_thread(move || {
+        if is_center_overlay_expected_open(&win_label) {
+            return;
+        }
         if let Ok(raw_hwnd) = win.hwnd() {
             unsafe {
                 let _ = ShowWindow(HWND(raw_hwnd.0), SW_HIDE);

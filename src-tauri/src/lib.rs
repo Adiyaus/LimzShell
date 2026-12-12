@@ -55,6 +55,7 @@ pub fn run() {
             commands::search::hide_search_overlay,
             commands::search::hide_switcher_overlay,
             commands::search::set_switcher_sticky_mode,
+            commands::search::sync_switcher_selection,
             commands::search::commit_switcher_window,
             commands::search::get_switcher_windows,
             commands::preview::get_window_preview,

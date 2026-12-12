@@ -6,9 +6,12 @@ pub mod os;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    os::taskbar::install_panic_restore_hook();
+
+    let app = tauri::Builder::default()
         .manage(os::window_pos::TopPillLayoutState::default())
         .manage(os::window_pos::BottomDockLayoutState::default())
+        .manage(os::taskbar::TaskbarSharedState::default())
         .manage(Arc::new(commands::media::MediaSharedState::default()))
         .manage(os::fullscreen::FullscreenSharedState::default())
         .manage(commands::stash::StashSharedState::default())
@@ -30,6 +33,11 @@ pub fn run() {
             os::window_pos::set_top_pill_bounds,
             os::window_pos::set_bottom_dock_layout,
             os::fullscreen::get_fullscreen_state,
+            os::taskbar::get_taskbar_settings,
+            os::taskbar::set_taskbar_settings,
+            os::taskbar::get_dock_visibility_state,
+            os::taskbar::emergency_restore_taskbar,
+            os::taskbar::quit_limzshell,
             commands::battery::get_battery_devices,
             commands::system::get_system_stats,
             commands::system::list_open_windows,
@@ -61,6 +69,15 @@ pub fn run() {
             commands::stash::copy_stash_item_to_clipboard,
             commands::stash::start_stash_drag,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running LimzShell application");
+        .build(tauri::generate_context!())
+        .expect("error while building LimzShell application");
+
+    app.run(|app_handle, event| {
+        if matches!(
+            event,
+            tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit
+        ) {
+            os::taskbar::shutdown_and_restore(Some(app_handle));
+        }
+    });
 }

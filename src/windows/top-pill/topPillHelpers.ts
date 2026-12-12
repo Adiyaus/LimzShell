@@ -1,10 +1,21 @@
 import type { BatteryDevice } from "../../types/ipc.ts";
 
 export interface PillToastPayload {
-  kind: "bt-connected" | "low-battery";
+  kind: "bt-connected" | "low-battery" | "emergency-restore";
   title: string;
   subtitle: string;
-  percentage: number;
+  percentage?: number;
+  badgeText?: string;
+}
+
+export function createEmergencyRestoreToast(message?: string): PillToastPayload {
+  const title = message && message.trim().length > 0 ? message.trim() : "Windows Taskbar Restored";
+  return {
+    kind: "emergency-restore",
+    title,
+    subtitle: "Ctrl+Alt+Shift+R • Taskbar visible",
+    badgeText: "Restored",
+  };
 }
 
 export function formatBytes(bytes: number): string {

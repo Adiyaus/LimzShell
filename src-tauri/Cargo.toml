@@ -4,10 +4,19 @@ version = "0.1.0"
 description = "LimzShell — Modern Windows 11 glassmorphic desktop shell overlay"
 authors = ["LimzShell"]
 edition = "2021"
+default-run = "limzshell"
 
 [lib]
 name = "limzshell_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
+
+[[bin]]
+name = "limzshell"
+path = "src/main.rs"
+
+[[bin]]
+name = "limzshell-watchdog"
+path = "src/bin/limzshell-watchdog.rs"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

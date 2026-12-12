@@ -8,8 +8,10 @@ import {
   computeHoverPreviewInteractiveRects,
   computeLayoutViewportShift,
   computePreviewCardWidth,
+  describeMaximizedBehavior,
   formatUptime,
   isDefaultOrEmptyPins,
+  MAXIMIZED_BEHAVIOR_OPTIONS,
   mapWeatherCode,
   mergeSyncedWindowsPins,
   togglePinnedApp,
@@ -214,4 +216,14 @@ test("computeHoverPreviewInteractiveRects includes target destination and hover 
   // Bridge spans vertically across the seam between centerRect top (224) and card bottom
   const bridge = rects[2];
   assert.ok(bridge.y < 224 && bridge.y + bridge.height > 224);
+});
+
+test("MAXIMIZED_BEHAVIOR_OPTIONS exposes the three shell dock modes with hints", () => {
+  assert.deepEqual(
+    MAXIMIZED_BEHAVIOR_OPTIONS.map((opt) => opt.value),
+    ["autohide", "workarea", "float"],
+  );
+  assert.ok(describeMaximizedBehavior("autohide").toLowerCase().includes("bottom"));
+  assert.ok(describeMaximizedBehavior("workarea").toLowerCase().includes("above"));
+  assert.ok(describeMaximizedBehavior("float").toLowerCase().includes("float"));
 });

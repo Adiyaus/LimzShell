@@ -11,6 +11,7 @@ import {
   Disc3,
   FolderArchive,
   Music2,
+  RotateCcw,
   Timer,
   UploadCloud,
 } from "lucide-react";
@@ -19,6 +20,7 @@ import { useShellStore } from "@/stores/useShellStore";
 import {
   SHELL_EVENTS,
   type BatteryDevice,
+  type EmergencyRestoreEvent,
   type FullscreenEvent,
   type MediaState,
   type PomodoroPhase,
@@ -35,7 +37,11 @@ import {
   playCompletionChime,
   warmUpAudioContext,
 } from "./pomodoro";
-import { detectBatteryToastEvent, type PillToastPayload } from "./topPillHelpers";
+import {
+  createEmergencyRestoreToast,
+  detectBatteryToastEvent,
+  type PillToastPayload,
+} from "./topPillHelpers";
 
 const WINDOW_PAD_X = 20;
 const WINDOW_PAD_Y = 20;
@@ -248,6 +254,10 @@ export function TopPillApp() {
     register<MediaState>(SHELL_EVENTS.MEDIA_CHANGED, setMedia);
     register<StashItem[]>(SHELL_EVENTS.STASH_UPDATED, setStashItems);
     register<BatteryDevice[]>(SHELL_EVENTS.BATTERY_UPDATED, applyBatterySnapshot);
+    register<EmergencyRestoreEvent>(SHELL_EVENTS.EMERGENCY_RESTORE_TRIGGERED, (payload) => {
+      setPillExpanded(false);
+      showLiveToast(createEmergencyRestoreToast(payload.message));
+    });
     register<FullscreenEvent>(SHELL_EVENTS.FULLSCREEN_CHANGED, (payload) => {
       const hidden = payload.isFullscreen;
       setFullscreenHidden(hidden);
@@ -308,6 +318,7 @@ export function TopPillApp() {
     setMedia,
     setPillExpanded,
     setStashItems,
+    showLiveToast,
   ]);
 
   // Pomodoro accurate countdown loop driven by target end timestamp
@@ -716,11 +727,15 @@ export function TopPillApp() {
                             className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full ${
                               activeToast.kind === "low-battery"
                                 ? "bg-[#221015] text-rose-300"
-                                : "bg-[#0e1a26] text-sky-300"
+                                : activeToast.kind === "emergency-restore"
+                                  ? "bg-[#0d2117] text-emerald-300"
+                                  : "bg-[#0e1a26] text-sky-300"
                             }`}
                           >
                             {activeToast.kind === "low-battery" ? (
                               <BatteryWarning className="h-3.5 w-3.5" />
+                            ) : activeToast.kind === "emergency-restore" ? (
+                              <RotateCcw className="h-3.5 w-3.5" />
                             ) : (
                               <Bluetooth className="h-3.5 w-3.5" />
                             )}
@@ -741,7 +756,7 @@ export function TopPillApp() {
                               : "text-emerald-300"
                           }`}
                         >
-                          {activeToast.percentage}%
+                          {activeToast.badgeText ?? `${activeToast.percentage ?? 0}%`}
                         </span>
                       </div>
                     </motion.div>

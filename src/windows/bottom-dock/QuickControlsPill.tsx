@@ -14,7 +14,10 @@ import {
   Laptop,
   Lock,
   Mouse,
+  PanelBottom,
+  Power,
   RefreshCw,
+  Settings,
   SlidersHorizontal,
   Smartphone,
   Sun,
@@ -27,11 +30,14 @@ import { GLASS_SPRING_TRANSITION, GlassSurface } from "@/components/glass/GlassS
 import type {
   BatteryDevice,
   BluetoothDeviceInfo,
+  MaximizedDockBehavior,
   QuickControlsState,
+  TaskbarSettings,
   WifiNetwork,
 } from "@/types/ipc";
+import { MAXIMIZED_BEHAVIOR_OPTIONS, describeMaximizedBehavior } from "./dockHelpers";
 
-type ControlsSubView = "main" | "wifi" | "bluetooth";
+export type ControlsSubView = "main" | "wifi" | "bluetooth" | "shell";
 
 const DEFAULT_CONTROLS: QuickControlsState = {
   volumePercent: 50,
@@ -140,6 +146,7 @@ export function QuickControlsPill({
         onClick={() => onTriggerQuickSettings("quick-settings")}
         onContextMenu={(e) => {
           e.preventDefault();
+          e.stopPropagation();
           onTriggerQuickSettings("notifications");
         }}
         title="Windows Quick Settings (Win+A) • Right-click: Notifications (Win+N)"
@@ -189,14 +196,24 @@ function formatBtKindLabel(kind: string): string {
 
 export function QuickControlsPopover({
   controls,
+  taskbarSettings,
+  requestedSubView,
   onUpdateControls,
   onRefreshControls,
+  onUpdateTaskbarSettings,
+  onQuitLimzShell,
 }: {
   controls: QuickControlsState;
+  taskbarSettings: TaskbarSettings;
+  requestedSubView?: { view: ControlsSubView; nonce: number } | null;
   onUpdateControls: (updater: (prev: QuickControlsState) => QuickControlsState) => void;
   onRefreshControls?: () => void;
+  onUpdateTaskbarSettings: (next: TaskbarSettings) => void;
+  onQuitLimzShell: () => void;
 }) {
-  const [subView, setSubView] = useState<ControlsSubView>("main");
+  const [subView, setSubView] = useState<ControlsSubView>(
+    requestedSubView?.view ?? "main",
+  );
   const [wifiNetworks, setWifiNetworks] = useState<WifiNetwork[]>([]);
   const [loadingWifi, setLoadingWifi] = useState(false);
   const [connectingSsid, setConnectingSsid] = useState<string | null>(null);
@@ -205,6 +222,12 @@ export function QuickControlsPopover({
   const [btDevices, setBtDevices] = useState<BluetoothDeviceInfo[]>([]);
   const [loadingBt, setLoadingBt] = useState(false);
   const [btNotice, setBtNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (requestedSubView) {
+      setSubView(requestedSubView.view);
+    }
+  }, [requestedSubView?.nonce, requestedSubView?.view]);
 
   const loadWifiList = useCallback((triggerScan: boolean) => {
     setLoadingWifi(true);
@@ -365,13 +388,24 @@ export function QuickControlsPopover({
                 <SlidersHorizontal className="h-3.5 w-3.5 text-emerald-300" />
                 <span>Quick Controls</span>
               </div>
-              <button
-                type="button"
-                onClick={() => openSettings("ms-settings:sound")}
-                className="cursor-pointer text-[10px] text-white/50 transition-colors hover:text-white"
-              >
-                Sound Settings
-              </button>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => openSettings("ms-settings:sound")}
+                  className="cursor-pointer text-[10px] text-white/50 transition-colors hover:text-white"
+                >
+                  Sound
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSubView("shell")}
+                  title="Shell & Taskbar Settings"
+                  aria-label="Shell & Taskbar Settings"
+                  className="oled-interactive flex h-6 w-6 cursor-pointer items-center justify-center rounded-lg text-white/70 transition-colors hover:text-white"
+                >
+                  <Settings className="h-3.5 w-3.5" />
+                </button>
+              </div>
             </div>
 
             {/* Volume Slider */}
@@ -820,6 +854,132 @@ export function QuickControlsPopover({
                 <ExternalLink className="h-2.5 w-2.5" />
               </button>
             </div>
+          </motion.div>
+        )}
+
+        {subView === "shell" && (
+          <motion.div
+            key="shell"
+            initial={{ opacity: 0, x: 10 }}
+            animate={{ opacity: 1, x: 0 }}
+            exit={{ opacity: 0, x: 10 }}
+            transition={GLASS_SPRING_TRANSITION}
+            style={{ willChange: "transform, opacity" }}
+          >
+            <div className="mb-2.5 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setSubView("main")}
+                  aria-label="Back to Quick Controls"
+                  className="oled-interactive flex h-6 w-6 cursor-pointer items-center justify-center rounded-lg text-white/75 hover:text-white"
+                >
+                  <ArrowLeft className="h-3.5 w-3.5" />
+                </button>
+                <div className="flex items-center gap-1.5 font-semibold text-white/95">
+                  <PanelBottom className="h-3.5 w-3.5 text-emerald-300" />
+                  <span>Shell &amp; Taskbar</span>
+                </div>
+              </div>
+              <span
+                className={`rounded-full border px-2 py-0.5 text-[9px] font-medium ${
+                  taskbarSettings.hideTaskbar
+                    ? "border-emerald-400/35 bg-emerald-500/18 text-emerald-200"
+                    : "border-white/12 bg-[#141418] text-white/60"
+                }`}
+              >
+                {taskbarSettings.hideTaskbar ? "Active" : "Restored"}
+              </span>
+            </div>
+
+            {/* Hide Windows Taskbar Toggle */}
+            <div className="oled-card mb-2 flex items-center justify-between gap-2.5 rounded-xl p-2.5">
+              <div className="min-w-0">
+                <p className="text-[11px] font-medium text-white/95">
+                  Hide Windows Taskbar
+                </p>
+                <p className="text-[10px] text-white/50">
+                  Native multi-monitor taskbar replacement
+                </p>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={taskbarSettings.hideTaskbar}
+                aria-label="Hide Windows Taskbar"
+                onClick={() =>
+                  onUpdateTaskbarSettings({
+                    ...taskbarSettings,
+                    hideTaskbar: !taskbarSettings.hideTaskbar,
+                  })
+                }
+                className={`relative h-5 w-9 shrink-0 cursor-pointer rounded-full border transition-colors ${
+                  taskbarSettings.hideTaskbar
+                    ? "border-emerald-400/50 bg-emerald-500/35"
+                    : "border-white/15 bg-[#1b1b21]"
+                }`}
+              >
+                <span
+                  className={`block h-3.5 w-3.5 rounded-full transition-transform ${
+                    taskbarSettings.hideTaskbar
+                      ? "translate-x-4 bg-emerald-300"
+                      : "translate-x-0.5 bg-white/65"
+                  }`}
+                />
+              </button>
+            </div>
+
+            {/* Maximized Behavior Selector */}
+            <div className="oled-card mb-2 rounded-xl p-2.5">
+              <p className="mb-1.5 text-[11px] font-medium text-white/95">
+                Maximized Behavior
+              </p>
+              <div className="grid grid-cols-3 gap-1 rounded-lg border border-white/10 bg-[#0b0b0e] p-0.5">
+                {MAXIMIZED_BEHAVIOR_OPTIONS.map((opt) => {
+                  const selected = taskbarSettings.maximizedBehavior === opt.value;
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      onClick={() =>
+                        onUpdateTaskbarSettings({
+                          ...taskbarSettings,
+                          maximizedBehavior: opt.value as MaximizedDockBehavior,
+                        })
+                      }
+                      className={`cursor-pointer rounded-md px-1.5 py-1 text-[10px] font-medium transition-colors ${
+                        selected
+                          ? "border border-white/15 bg-[#1d1d24] text-white"
+                          : "border border-transparent text-white/55 hover:text-white/85"
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+              <p className="mt-1.5 text-[10px] leading-snug text-white/50">
+                {describeMaximizedBehavior(taskbarSettings.maximizedBehavior)}
+              </p>
+            </div>
+
+            {/* Emergency Shortcut Info */}
+            <div className="mb-2 flex items-center justify-between rounded-xl border border-white/10 bg-[#0d0d10] px-2.5 py-1.5 text-[10px] text-white/55">
+              <span>Emergency Restore</span>
+              <kbd className="rounded border border-white/14 bg-[#18181e] px-1.5 py-0.5 font-mono text-[9px] text-white/85">
+                Ctrl+Alt+Shift+R
+              </kbd>
+            </div>
+
+            {/* Restore & Quit Button */}
+            <button
+              type="button"
+              onClick={onQuitLimzShell}
+              className="flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-rose-400/30 bg-[#1a0f13] px-2.5 py-2 text-[11px] font-medium text-rose-200 transition-colors hover:border-rose-400/50 hover:bg-rose-500/20"
+            >
+              <Power className="h-3.5 w-3.5 text-rose-300" />
+              <span>Restore Taskbar &amp; Quit LimzShell</span>
+            </button>
           </motion.div>
         )}
       </AnimatePresence>

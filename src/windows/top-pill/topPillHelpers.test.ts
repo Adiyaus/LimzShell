@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { BatteryDevice } from "../../types/ipc.ts";
 import {
+  createEmergencyRestoreToast,
   detectBatteryToastEvent,
   formatBytes,
   formatEtaMinutes,
@@ -68,4 +69,17 @@ test("getBatteryColorClass distinguishes charging, low, and healthy levels", () 
   assert.equal(getBatteryColorClass(15, false), "bg-rose-400");
   assert.equal(getBatteryColorClass(35, false), "bg-amber-400");
   assert.equal(getBatteryColorClass(85, false), "bg-emerald-400");
+});
+
+test("createEmergencyRestoreToast builds emergency restore pill toast payload", () => {
+  assert.deepEqual(createEmergencyRestoreToast(), {
+    kind: "emergency-restore",
+    title: "Windows Taskbar Restored",
+    subtitle: "Ctrl+Alt+Shift+R • Taskbar visible",
+    badgeText: "Restored",
+  });
+  assert.equal(
+    createEmergencyRestoreToast("Custom Restore").title,
+    "Custom Restore",
+  );
 });

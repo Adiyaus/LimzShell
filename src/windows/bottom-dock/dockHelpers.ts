@@ -1,4 +1,9 @@
-import type { DockRect, PinnedAppConfig, RunningApp } from "../../types/ipc.ts";
+import type {
+  DockRect,
+  MaximizedDockBehavior,
+  PinnedAppConfig,
+  RunningApp,
+} from "../../types/ipc.ts";
 
 export const PINNED_APPS_STORAGE_KEY = "limzshell:pinned-apps:v1";
 export const WEATHER_CONFIG_STORAGE_KEY = "limzshell:weather-config:v1";
@@ -23,6 +28,35 @@ export const DEFAULT_PINNED_APPS: PinnedAppConfig[] = [
     launchPath: "notepad.exe",
   },
 ];
+
+export const MAXIMIZED_BEHAVIOR_OPTIONS: Array<{
+  value: MaximizedDockBehavior;
+  label: string;
+  hint: string;
+}> = [
+  {
+    value: "autohide",
+    label: "Auto-Hide",
+    hint: "Hide dock on maximized apps; touch bottom edge to reveal.",
+  },
+  {
+    value: "workarea",
+    label: "Reserve Space",
+    hint: "Keep maximized windows neatly above the dock capsule.",
+  },
+  {
+    value: "float",
+    label: "Always Float",
+    hint: "Dock floats above maximized windows without shifting layout.",
+  },
+];
+
+export function describeMaximizedBehavior(behavior: MaximizedDockBehavior): string {
+  return (
+    MAXIMIZED_BEHAVIOR_OPTIONS.find((opt) => opt.value === behavior)?.hint ??
+    MAXIMIZED_BEHAVIOR_OPTIONS[0].hint
+  );
+}
 
 export interface WeatherConfig {
   enabled: boolean;

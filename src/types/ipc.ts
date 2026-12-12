@@ -4,6 +4,9 @@ export const SHELL_EVENTS = {
   BATTERY_UPDATED: "battery-updated",
   STASH_UPDATED: "stash-updated",
   RUNNING_APPS_CHANGED: "running-apps-changed",
+  TASKBAR_SETTINGS_CHANGED: "taskbar-settings-changed",
+  DOCK_VISIBILITY_CHANGED: "dock-visibility-changed",
+  EMERGENCY_RESTORE_TRIGGERED: "emergency-restore-triggered",
 } as const;
 
 export interface MediaState {
@@ -145,4 +148,20 @@ export interface FullscreenEvent {
   reason: string | null;
   foregroundHwnd: number | null;
   bypassHooks: boolean;
+}
+
+export type MaximizedDockBehavior = "autohide" | "workarea" | "float";
+
+export interface TaskbarSettings {
+  hideTaskbar: boolean;
+  maximizedBehavior: MaximizedDockBehavior;
+}
+
+export interface DockVisibilityEvent {
+  autoHidden: boolean;
+  reason: string | null;
+}
+
+export interface EmergencyRestoreEvent {
+  message: string;
 }

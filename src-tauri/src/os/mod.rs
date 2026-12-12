@@ -34,6 +34,7 @@ pub fn init_os_subsystems(app: &AppHandle) {
         bottom_dock.on_window_event(move |event| match event {
             WindowEvent::ScaleFactorChanged { .. } => {
                 window_pos::enforce_window_frameless(&app_handle, "bottom-dock");
+                taskbar::refresh_work_area_on_display_change(&app_handle);
                 let _ = window_pos::position_bottom_dock(&app_handle);
             }
             WindowEvent::Focused(true) => {
@@ -48,4 +49,5 @@ pub fn init_os_subsystems(app: &AppHandle) {
     fullscreen::start_fullscreen_watcher(app);
     system::start_running_apps_watcher(app);
     window_pos::start_bottom_dock_hit_tester(app);
+    taskbar::init_taskbar_subsystem(app);
 }

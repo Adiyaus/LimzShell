@@ -6,6 +6,8 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
+    "build:watchdog": "cargo build --manifest-path src-tauri/Cargo.toml --bin limzshell-watchdog",
+    "build:watchdog:release": "cargo build --release --manifest-path src-tauri/Cargo.toml --bin limzshell-watchdog",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
     "tauri": "tauri"

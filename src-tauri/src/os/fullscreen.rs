@@ -209,6 +209,13 @@ pub fn get_fullscreen_state(app: AppHandle) -> FullscreenEvent {
         .unwrap_or_else(detect_fullscreen_state)
 }
 
+/// Returns `true` when Smart Fullscreen Auto-Hide is currently hiding shell overlays.
+pub fn is_fullscreen_active(app: &AppHandle) -> bool {
+    app.try_state::<FullscreenSharedState>()
+        .and_then(|s| s.last_event.lock().ok().map(|g| g.is_fullscreen))
+        .unwrap_or(false)
+}
+
 /// Starts a lightweight 350ms background watcher that emits `fullscreen-changed` only on state transitions.
 pub fn start_fullscreen_watcher(app: &AppHandle) {
     let app_handle = app.clone();

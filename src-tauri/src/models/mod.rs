@@ -186,6 +186,44 @@ pub struct FullscreenEvent {
     pub bypass_hooks: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum MaximizedDockBehavior {
+    #[default]
+    AutoHide,
+    WorkArea,
+    Float,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskbarSettings {
+    pub hide_taskbar: bool,
+    pub maximized_behavior: MaximizedDockBehavior,
+}
+
+impl Default for TaskbarSettings {
+    fn default() -> Self {
+        Self {
+            hide_taskbar: true,
+            maximized_behavior: MaximizedDockBehavior::AutoHide,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct DockVisibilityEvent {
+    pub auto_hidden: bool,
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EmergencyRestoreEvent {
+    pub message: String,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -312,5 +350,31 @@ mod tests {
         assert_eq!(preview["title"], "Editor");
         assert_eq!(preview["isMinimized"], true);
         assert_eq!(preview["thumbnailBase64"], "data:image/jpeg;base64,abc");
+
+        let tb = serde_json::to_value(TaskbarSettings::default()).unwrap();
+        assert_eq!(tb["hideTaskbar"], true);
+        assert_eq!(tb["maximizedBehavior"], "autohide");
+
+        let tb_workarea = serde_json::to_value(TaskbarSettings {
+            hide_taskbar: false,
+            maximized_behavior: MaximizedDockBehavior::WorkArea,
+        })
+        .unwrap();
+        assert_eq!(tb_workarea["hideTaskbar"], false);
+        assert_eq!(tb_workarea["maximizedBehavior"], "workarea");
+
+        let vis = serde_json::to_value(DockVisibilityEvent {
+            auto_hidden: true,
+            reason: Some("maximized".into()),
+        })
+        .unwrap();
+        assert_eq!(vis["autoHidden"], true);
+        assert_eq!(vis["reason"], "maximized");
+
+        let emg = serde_json::to_value(EmergencyRestoreEvent {
+            message: "Windows Taskbar Restored".into(),
+        })
+        .unwrap();
+        assert_eq!(emg["message"], "Windows Taskbar Restored");
     }
 }

@@ -1,9 +1,1132 @@
-/// Hides `Shell_TrayWnd` / `Shell_SecondaryTrayWnd` and attaches `SetWinEventHook` (Phase 3).
-pub fn hide_windows_taskbar() -> Result<(), String> {
+use std::ffi::c_void;
+use std::fs;
+use std::mem::size_of;
+use std::os::windows::process::CommandExt;
+use std::path::PathBuf;
+use std::process::{Child, Command};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, Once, OnceLock};
+use std::time::{Duration, Instant};
+
+use tauri::{AppHandle, Emitter, Manager};
+use tokio::sync::Notify;
+use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
+use windows::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTOPRIMARY,
+    MONITOR_DEFAULTTONEAREST,
+};
+use windows::Win32::System::Threading::{
+    GetCurrentThreadId, CREATE_BREAKAWAY_FROM_JOB, CREATE_NO_WINDOW, DETACHED_PROCESS,
+};
+use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    RegisterHotKey, UnregisterHotKey, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    DispatchMessageW, FindWindowExW, GetClassNameW, GetCursorPos, GetForegroundWindow, GetMessageW,
+    GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, IsZoomed, PostThreadMessageW,
+    ShowWindow, SystemParametersInfoW, TranslateMessage, CHILDID_SELF, EVENT_OBJECT_SHOW, MSG,
+    OBJID_WINDOW, SPIF_SENDCHANGE, SPI_GETWORKAREA, SPI_SETWORKAREA, SW_HIDE, SW_SHOW,
+    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_HOTKEY,
+    WM_QUIT,
+};
+use windows::core::{w, PCWSTR};
+
+use crate::models::{
+    DockVisibilityEvent, EmergencyRestoreEvent, MaximizedDockBehavior, TaskbarSettings,
+};
+use crate::os::fullscreen::{self, is_ignored_shell_class, RectBounds};
+use crate::os::window_pos;
+
+pub const TASKBAR_SETTINGS_CHANGED_EVENT: &str = "taskbar-settings-changed";
+pub const DOCK_VISIBILITY_CHANGED_EVENT: &str = "dock-visibility-changed";
+pub const EMERGENCY_RESTORE_TRIGGERED_EVENT: &str = "emergency-restore-triggered";
+
+const DOCK_RESERVED_BOTTOM_LOGICAL: f64 = 64.0;
+const AUTOHIDE_POLL_MS: u64 = 100;
+const IDLE_GUARD_POLL_MS: u64 = 400;
+const TASKBAR_GUARD_INTERVAL_MS: u64 = 1000;
+const CURSOR_LEAVE_GRACE_MS: u64 = 260;
+const EMERGENCY_HOTKEY_ID: i32 = 1;
+const VK_R_CODE: u32 = 0x52;
+
+static HIDE_TASKBAR_ACTIVE: AtomicBool = AtomicBool::new(false);
+static WIN32_THREAD_ID: AtomicU32 = AtomicU32::new(0);
+static SHUTDOWN_STARTED: AtomicBool = AtomicBool::new(false);
+static PANIC_HOOK_ONCE: Once = Once::new();
+static ORIGINAL_WORK_AREA: OnceLock<Mutex<Option<RectBounds>>> = OnceLock::new();
+static WATCHDOG_CHILD: OnceLock<Mutex<Option<Child>>> = OnceLock::new();
+
+pub struct TaskbarSharedState {
+    settings: Mutex<TaskbarSettings>,
+    settings_path: Mutex<Option<PathBuf>>,
+    auto_hidden: AtomicBool,
+    last_non_self_hwnd: Mutex<Option<isize>>,
+    revealed_by_cursor: Mutex<bool>,
+    last_cursor_leave: Mutex<Option<Instant>>,
+    watcher_notify: Arc<Notify>,
+}
+
+impl Default for TaskbarSharedState {
+    fn default() -> Self {
+        Self {
+            settings: Mutex::new(TaskbarSettings::default()),
+            settings_path: Mutex::new(None),
+            auto_hidden: AtomicBool::new(false),
+            last_non_self_hwnd: Mutex::new(None),
+            revealed_by_cursor: Mutex::new(false),
+            last_cursor_leave: Mutex::new(None),
+            watcher_notify: Arc::new(Notify::new()),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AutoHideDecision {
+    pub should_auto_hide: bool,
+    pub next_revealed_by_cursor: bool,
+    pub reset_leave_timer: bool,
+}
+
+pub fn compute_target_work_area(
+    monitor: RectBounds,
+    original_work: RectBounds,
+    scale_factor: f64,
+    hide_taskbar: bool,
+    behavior: MaximizedDockBehavior,
+) -> RectBounds {
+    if !hide_taskbar || behavior == MaximizedDockBehavior::Float {
+        return original_work;
+    }
+
+    match behavior {
+        MaximizedDockBehavior::Float => original_work,
+        MaximizedDockBehavior::AutoHide => RectBounds {
+            left: original_work.left,
+            top: original_work.top,
+            right: original_work.right,
+            bottom: monitor.bottom.max(original_work.bottom),
+        },
+        MaximizedDockBehavior::WorkArea => {
+            let scale = if scale_factor.is_finite() && scale_factor > 0.0 {
+                scale_factor
+            } else {
+                1.0
+            };
+            let reserved_px = (DOCK_RESERVED_BOTTOM_LOGICAL * scale).round() as i32;
+            let min_bottom = (original_work.top + 200).min(monitor.bottom);
+            let target_bottom = (monitor.bottom - reserved_px)
+                .max(min_bottom)
+                .min(monitor.bottom);
+            RectBounds {
+                left: original_work.left,
+                top: original_work.top,
+                right: original_work.right,
+                bottom: target_bottom,
+            }
+        }
+    }
+}
+
+pub fn is_cursor_in_bottom_reveal_zone(
+    cursor_x: i32,
+    cursor_y: i32,
+    monitor: RectBounds,
+    work_area: RectBounds,
+    hide_taskbar: bool,
+) -> bool {
+    if cursor_x < monitor.left || cursor_x > monitor.right {
+        return false;
+    }
+    let edge_y = if hide_taskbar {
+        monitor.bottom
+    } else {
+        work_area.bottom
+    };
+    cursor_y >= edge_y - 5 && cursor_y <= edge_y + 4
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn evaluate_auto_hide_transition(
+    is_fullscreen: bool,
+    behavior: MaximizedDockBehavior,
+    maximized_active: bool,
+    cursor_at_bottom_edge: bool,
+    cursor_inside_dock_or_overlay: bool,
+    was_revealed_by_cursor: bool,
+    leave_elapsed_ms: Option<u64>,
+) -> AutoHideDecision {
+    if is_fullscreen || behavior != MaximizedDockBehavior::AutoHide || !maximized_active {
+        return AutoHideDecision {
+            should_auto_hide: false,
+            next_revealed_by_cursor: false,
+            reset_leave_timer: true,
+        };
+    }
+
+    if cursor_at_bottom_edge {
+        return AutoHideDecision {
+            should_auto_hide: false,
+            next_revealed_by_cursor: true,
+            reset_leave_timer: true,
+        };
+    }
+
+    if was_revealed_by_cursor {
+        if cursor_inside_dock_or_overlay {
+            return AutoHideDecision {
+                should_auto_hide: false,
+                next_revealed_by_cursor: true,
+                reset_leave_timer: true,
+            };
+        }
+        if leave_elapsed_ms.unwrap_or(0) < CURSOR_LEAVE_GRACE_MS {
+            return AutoHideDecision {
+                should_auto_hide: false,
+                next_revealed_by_cursor: true,
+                reset_leave_timer: false,
+            };
+        }
+    }
+
+    AutoHideDecision {
+        should_auto_hide: true,
+        next_revealed_by_cursor: false,
+        reset_leave_timer: true,
+    }
+}
+
+fn original_work_area_cell() -> &'static Mutex<Option<RectBounds>> {
+    ORIGINAL_WORK_AREA.get_or_init(|| Mutex::new(None))
+}
+
+fn watchdog_cell() -> &'static Mutex<Option<Child>> {
+    WATCHDOG_CHILD.get_or_init(|| Mutex::new(None))
+}
+
+fn rect_bounds_to_rect(bounds: RectBounds) -> RECT {
+    RECT {
+        left: bounds.left,
+        top: bounds.top,
+        right: bounds.right,
+        bottom: bounds.bottom,
+    }
+}
+
+fn get_current_work_area() -> Option<RectBounds> {
+    let mut rect = RECT::default();
+    let ok = unsafe {
+        SystemParametersInfoW(
+            SPI_GETWORKAREA,
+            0,
+            Some((&mut rect as *mut RECT).cast::<c_void>()),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+        .is_ok()
+    };
+    if ok && rect.right > rect.left && rect.bottom > rect.top {
+        Some(rect.into())
+    } else {
+        None
+    }
+}
+
+fn apply_work_area_rect(bounds: RectBounds) -> bool {
+    if bounds.right <= bounds.left || bounds.bottom <= bounds.top {
+        return false;
+    }
+    let mut rect = rect_bounds_to_rect(bounds);
+    unsafe {
+        SystemParametersInfoW(
+            SPI_SETWORKAREA,
+            0,
+            Some((&mut rect as *mut RECT).cast::<c_void>()),
+            SPIF_SENDCHANGE,
+        )
+        .is_ok()
+    }
+}
+
+fn capture_original_work_area_once() -> Option<RectBounds> {
+    if let Ok(mut guard) = original_work_area_cell().lock() {
+        if guard.is_none() {
+            *guard = get_current_work_area();
+        }
+        return *guard;
+    }
+    get_current_work_area()
+}
+
+fn read_original_work_area() -> Option<RectBounds> {
+    original_work_area_cell()
+        .lock()
+        .ok()
+        .and_then(|g| *g)
+        .or_else(capture_original_work_area_once)
+}
+
+fn read_primary_monitor_rect() -> Option<(windows::Win32::Graphics::Gdi::HMONITOR, RectBounds, RectBounds)> {
+    let hmon = unsafe { MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY) };
+    if hmon.is_invalid() {
+        return None;
+    }
+    let mut info = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    let ok = unsafe { GetMonitorInfoW(hmon, &mut info).as_bool() };
+    if !ok {
+        return None;
+    }
+    Some((hmon, info.rcMonitor.into(), info.rcWork.into()))
+}
+
+fn collect_taskbar_hwnds() -> Vec<HWND> {
+    let mut hwnds = Vec::new();
+    for class_name in [w!("Shell_TrayWnd"), w!("Shell_SecondaryTrayWnd")] {
+        let mut after = HWND::default();
+        for _ in 0..32 {
+            let found = unsafe { FindWindowExW(HWND::default(), after, class_name, PCWSTR::null()) };
+            match found {
+                Ok(hwnd) if !hwnd.0.is_null() => {
+                    if !hwnds.contains(&hwnd) {
+                        hwnds.push(hwnd);
+                    }
+                    after = hwnd;
+                }
+                _ => break,
+            }
+        }
+    }
+    hwnds
+}
+
+fn hide_visible_taskbar_windows() {
+    for hwnd in collect_taskbar_hwnds() {
+        unsafe {
+            if IsWindowVisible(hwnd).as_bool() {
+                let _ = ShowWindow(hwnd, SW_HIDE);
+            }
+        }
+    }
+}
+
+fn show_all_taskbar_windows() {
+    for hwnd in collect_taskbar_hwnds() {
+        unsafe {
+            let _ = ShowWindow(hwnd, SW_SHOW);
+        }
+    }
+}
+
+/// Ensures the standalone `limzshell-watchdog.exe` is running against the current PID.
+pub fn ensure_watchdog_running() -> Result<(), String> {
+    let mut guard = watchdog_cell()
+        .lock()
+        .map_err(|_| String::from("watchdog mutex poisoned"))?;
+
+    if let Some(child) = guard.as_mut() {
+        match child.try_wait() {
+            Ok(None) => return Ok(()),
+            Ok(Some(_)) | Err(_) => {
+                *guard = None;
+            }
+        }
+    }
+
+    let current_exe =
+        std::env::current_exe().map_err(|e| format!("failed to resolve current_exe: {e}"))?;
+    let exe_dir = current_exe
+        .parent()
+        .ok_or_else(|| String::from("current_exe has no parent directory"))?;
+    let watchdog_path = exe_dir.join("limzshell-watchdog.exe");
+    if !watchdog_path.is_file() {
+        return Err(format!(
+            "watchdog binary not found at {}",
+            watchdog_path.display()
+        ));
+    }
+
+    let pid_arg = std::process::id().to_string();
+    let work_arg = read_original_work_area()
+        .map(|r| format!("{},{},{},{}", r.left, r.top, r.right, r.bottom));
+
+    let spawn_with_flags = |flags: u32| -> std::io::Result<Child> {
+        let mut cmd = Command::new(&watchdog_path);
+        cmd.arg("--pid").arg(&pid_arg);
+        if let Some(ref wa) = work_arg {
+            cmd.arg("--work-area").arg(wa);
+        }
+        cmd.creation_flags(flags);
+        cmd.spawn()
+    };
+
+    let base_flags = CREATE_NO_WINDOW.0 | DETACHED_PROCESS.0;
+    let child = spawn_with_flags(base_flags | CREATE_BREAKAWAY_FROM_JOB.0)
+        .or_else(|_| spawn_with_flags(base_flags))
+        .map_err(|e| format!("failed to spawn limzshell-watchdog.exe: {e}"))?;
+
+    *guard = Some(child);
     Ok(())
 }
 
-/// Restores the native Windows taskbar and system work area (Phase 3 failsafe).
-pub fn restore_windows_taskbar() -> Result<(), String> {
+/// Hides `Shell_TrayWnd` / `Shell_SecondaryTrayWnd` after ensuring watchdog protection is active.
+pub fn hide_windows_taskbar() -> Result<(), String> {
+    capture_original_work_area_once();
+    if let Err(err) = ensure_watchdog_running() {
+        eprintln!("[LimzShell] Watchdog warning: {err}");
+    }
+    HIDE_TASKBAR_ACTIVE.store(true, Ordering::Release);
+    hide_visible_taskbar_windows();
     Ok(())
+}
+
+/// Restores all native Windows taskbar windows and the original primary monitor work area.
+pub fn restore_windows_taskbar() -> Result<(), String> {
+    HIDE_TASKBAR_ACTIVE.store(false, Ordering::Release);
+    show_all_taskbar_windows();
+
+    if let Some(orig) = read_original_work_area() {
+        if get_current_work_area() != Some(orig) {
+            let _ = apply_work_area_rect(orig);
+        }
+    }
+    Ok(())
+}
+
+/// Installs a panic hook that preserves the existing hook and restores the Windows taskbar first.
+pub fn install_panic_restore_hook() {
+    PANIC_HOOK_ONCE.call_once(|| {
+        let prev_hook = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            let _ = restore_windows_taskbar();
+            prev_hook(info);
+        }));
+    });
+}
+
+fn sync_work_area_for_settings(app: &AppHandle, settings: &TaskbarSettings) {
+    let Some(orig) = read_original_work_area() else {
+        return;
+    };
+    let Some((_, monitor_rect, _)) = read_primary_monitor_rect() else {
+        return;
+    };
+    let scale = app
+        .primary_monitor()
+        .ok()
+        .flatten()
+        .map(|m| m.scale_factor())
+        .unwrap_or(1.0);
+
+    let target = compute_target_work_area(
+        monitor_rect,
+        orig,
+        scale,
+        settings.hide_taskbar,
+        settings.maximized_behavior,
+    );
+    if get_current_work_area() != Some(target) {
+        let _ = apply_work_area_rect(target);
+    }
+}
+
+fn resolve_settings_path(app: &AppHandle) -> Option<PathBuf> {
+    if let Ok(config_dir) = app.path().app_config_dir() {
+        return Some(config_dir.join("taskbar-settings.json"));
+    }
+    std::env::var_os("APPDATA")
+        .map(|dir| PathBuf::from(dir).join("LimzShell").join("taskbar-settings.json"))
+}
+
+fn load_settings_from_disk(path: Option<&PathBuf>) -> TaskbarSettings {
+    let Some(file_path) = path else {
+        return TaskbarSettings::default();
+    };
+    fs::read_to_string(file_path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<TaskbarSettings>(&raw).ok())
+        .unwrap_or_default()
+}
+
+fn save_settings_to_disk(path: Option<&PathBuf>, settings: &TaskbarSettings) {
+    let Some(file_path) = path else {
+        return;
+    };
+    if let Some(parent) = file_path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    if let Ok(json) = serde_json::to_string_pretty(settings) {
+        let _ = fs::write(file_path, json);
+    }
+}
+
+fn set_dock_auto_hidden(app: &AppHandle, hidden: bool, reason: Option<&str>) {
+    let changed = app
+        .try_state::<TaskbarSharedState>()
+        .map(|s| s.auto_hidden.swap(hidden, Ordering::AcqRel) != hidden)
+        .unwrap_or(false);
+    if !changed {
+        return;
+    }
+
+    let _ = window_pos::set_bottom_dock_auto_hidden(app, hidden);
+    let _ = app.emit(
+        DOCK_VISIBILITY_CHANGED_EVENT,
+        &DockVisibilityEvent {
+            auto_hidden: hidden,
+            reason: reason.map(str::to_string),
+        },
+    );
+}
+
+fn apply_settings_to_os(app: &AppHandle, settings: &TaskbarSettings) {
+    if settings.hide_taskbar {
+        let _ = hide_windows_taskbar();
+    } else {
+        let _ = restore_windows_taskbar();
+    }
+
+    sync_work_area_for_settings(app, settings);
+    window_pos::set_bottom_dock_taskbar_hidden_flag(app, settings.hide_taskbar);
+
+    if settings.maximized_behavior != MaximizedDockBehavior::AutoHide {
+        if let Some(state) = app.try_state::<TaskbarSharedState>() {
+            if let Ok(mut rev) = state.revealed_by_cursor.lock() {
+                *rev = false;
+            }
+            if let Ok(mut leave) = state.last_cursor_leave.lock() {
+                *leave = None;
+            }
+        }
+        set_dock_auto_hidden(app, false, None);
+    }
+
+    if let Some(state) = app.try_state::<TaskbarSharedState>() {
+        state.watcher_notify.notify_one();
+    }
+}
+
+pub fn trigger_emergency_restore(app: &AppHandle) -> TaskbarSettings {
+    HIDE_TASKBAR_ACTIVE.store(false, Ordering::Release);
+    show_all_taskbar_windows();
+    if let Some(orig) = read_original_work_area() {
+        let _ = apply_work_area_rect(orig);
+    }
+
+    let updated = if let Some(state) = app.try_state::<TaskbarSharedState>() {
+        let next = if let Ok(mut guard) = state.settings.lock() {
+            guard.hide_taskbar = false;
+            guard.clone()
+        } else {
+            TaskbarSettings {
+                hide_taskbar: false,
+                ..Default::default()
+            }
+        };
+        let path = state.settings_path.lock().ok().and_then(|p| p.clone());
+        save_settings_to_disk(path.as_ref(), &next);
+        if let Ok(mut rev) = state.revealed_by_cursor.lock() {
+            *rev = false;
+        }
+        if let Ok(mut leave) = state.last_cursor_leave.lock() {
+            *leave = None;
+        }
+        state.watcher_notify.notify_one();
+        next
+    } else {
+        TaskbarSettings {
+            hide_taskbar: false,
+            ..Default::default()
+        }
+    };
+
+    window_pos::set_bottom_dock_taskbar_hidden_flag(app, false);
+    set_dock_auto_hidden(app, false, None);
+
+    let _ = app.emit(TASKBAR_SETTINGS_CHANGED_EVENT, &updated);
+    let _ = app.emit(
+        EMERGENCY_RESTORE_TRIGGERED_EVENT,
+        &EmergencyRestoreEvent {
+            message: String::from("Windows Taskbar Restored"),
+        },
+    );
+
+    updated
+}
+
+fn read_window_class_name(hwnd: HWND) -> String {
+    let mut buf = [0u16; 128];
+    let len = unsafe { GetClassNameW(hwnd, &mut buf) };
+    if len <= 0 {
+        return String::new();
+    }
+    String::from_utf16_lossy(&buf[..len as usize])
+}
+
+fn is_window_maximized_on_primary(
+    hwnd: HWND,
+    primary_hmon: windows::Win32::Graphics::Gdi::HMONITOR,
+) -> bool {
+    if hwnd.0.is_null() {
+        return false;
+    }
+    unsafe {
+        if !IsWindow(hwnd).as_bool() || !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
+            return false;
+        }
+        let class_name = read_window_class_name(hwnd);
+        if is_ignored_shell_class(&class_name) {
+            return false;
+        }
+        let mut cloaked = 0u32;
+        let _ = DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_CLOAKED,
+            (&mut cloaked as *mut u32).cast::<c_void>(),
+            size_of::<u32>() as u32,
+        );
+        if cloaked != 0 {
+            return false;
+        }
+        if !IsZoomed(hwnd).as_bool() {
+            return false;
+        }
+        MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) == primary_hmon
+    }
+}
+
+fn detect_primary_foreground_maximized(
+    state: &TaskbarSharedState,
+    primary_hmon: windows::Win32::Graphics::Gdi::HMONITOR,
+) -> bool {
+    let fg = unsafe { GetForegroundWindow() };
+    if fg.0.is_null() {
+        return false;
+    }
+    let mut pid = 0u32;
+    unsafe {
+        GetWindowThreadProcessId(fg, Some(&mut pid));
+    }
+    if pid == std::process::id() {
+        let prev = state.last_non_self_hwnd.lock().ok().and_then(|g| *g);
+        return prev
+            .map(|raw| is_window_maximized_on_primary(HWND(raw as *mut c_void), primary_hmon))
+            .unwrap_or(false);
+    }
+
+    if let Ok(mut guard) = state.last_non_self_hwnd.lock() {
+        *guard = Some(fg.0 as isize);
+    }
+    is_window_maximized_on_primary(fg, primary_hmon)
+}
+
+unsafe extern "system" fn taskbar_win_event_proc(
+    _hook: HWINEVENTHOOK,
+    event: u32,
+    hwnd: HWND,
+    id_object: i32,
+    id_child: i32,
+    _event_thread: u32,
+    _event_time: u32,
+) {
+    if event != EVENT_OBJECT_SHOW
+        || id_object != OBJID_WINDOW.0
+        || id_child != CHILDID_SELF as i32
+        || hwnd.0.is_null()
+        || !HIDE_TASKBAR_ACTIVE.load(Ordering::Acquire)
+    {
+        return;
+    }
+    let class_name = read_window_class_name(hwnd);
+    if class_name == "Shell_TrayWnd" || class_name == "Shell_SecondaryTrayWnd" {
+        let _ = ShowWindow(hwnd, SW_HIDE);
+    }
+}
+
+fn start_taskbar_win32_thread(app: &AppHandle) {
+    let app_handle = app.clone();
+    let _ = std::thread::Builder::new()
+        .name(String::from("limzshell-taskbar-win32"))
+        .spawn(move || unsafe {
+            let tid = GetCurrentThreadId();
+            WIN32_THREAD_ID.store(tid, Ordering::Release);
+
+            let hotkey_ok = RegisterHotKey(
+                HWND::default(),
+                EMERGENCY_HOTKEY_ID,
+                MOD_CONTROL | MOD_ALT | MOD_SHIFT | MOD_NOREPEAT,
+                VK_R_CODE,
+            )
+            .is_ok();
+            if !hotkey_ok {
+                eprintln!("[LimzShell] Warning: failed to register Ctrl+Alt+Shift+R hotkey");
+            }
+
+            let hook = SetWinEventHook(
+                EVENT_OBJECT_SHOW,
+                EVENT_OBJECT_SHOW,
+                None,
+                Some(taskbar_win_event_proc),
+                0,
+                0,
+                WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+            );
+
+            let mut msg = MSG::default();
+            loop {
+                let ret = GetMessageW(&mut msg, HWND::default(), 0, 0);
+                if ret.0 <= 0 {
+                    break;
+                }
+                if msg.message == WM_HOTKEY && msg.wParam.0 == EMERGENCY_HOTKEY_ID as usize {
+                    let _ = trigger_emergency_restore(&app_handle);
+                }
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+
+            if !hook.is_invalid() {
+                let _ = UnhookWinEvent(hook);
+            }
+            if hotkey_ok {
+                let _ = UnregisterHotKey(HWND::default(), EMERGENCY_HOTKEY_ID);
+            }
+            WIN32_THREAD_ID.store(0, Ordering::Release);
+        });
+}
+
+fn start_taskbar_and_autohide_watcher(app: &AppHandle) {
+    let app_handle = app.clone();
+    let notify = app
+        .try_state::<TaskbarSharedState>()
+        .map(|s| Arc::clone(&s.watcher_notify))
+        .unwrap_or_else(|| Arc::new(Notify::new()));
+
+    tauri::async_runtime::spawn(async move {
+        let mut last_guard_check = Instant::now();
+
+        loop {
+            let settings = app_handle
+                .try_state::<TaskbarSharedState>()
+                .and_then(|s| s.settings.lock().ok().map(|g| g.clone()))
+                .unwrap_or_default();
+
+            if settings.hide_taskbar && last_guard_check.elapsed().as_millis() >= TASKBAR_GUARD_INTERVAL_MS as u128 {
+                last_guard_check = Instant::now();
+                let _ = ensure_watchdog_running();
+                hide_visible_taskbar_windows();
+            }
+
+            let is_fullscreen = fullscreen::is_fullscreen_active(&app_handle);
+            let is_autohide_mode = settings.maximized_behavior == MaximizedDockBehavior::AutoHide;
+
+            if is_autohide_mode {
+                if let (Some(state), Some((primary_hmon, monitor_rect, _))) = (
+                    app_handle.try_state::<TaskbarSharedState>(),
+                    read_primary_monitor_rect(),
+                ) {
+                    let maximized_active = if is_fullscreen {
+                        false
+                    } else {
+                        detect_primary_foreground_maximized(&state, primary_hmon)
+                    };
+
+                    let mut pt = POINT::default();
+                    let has_cursor = unsafe { GetCursorPos(&mut pt).is_ok() };
+                    let orig_work = read_original_work_area().unwrap_or(monitor_rect);
+
+                    let cursor_at_edge = has_cursor
+                        && is_cursor_in_bottom_reveal_zone(
+                            pt.x,
+                            pt.y,
+                            monitor_rect,
+                            orig_work,
+                            settings.hide_taskbar,
+                        );
+                    let cursor_inside_dock = has_cursor
+                        && window_pos::is_bottom_dock_cursor_inside_or_overlay_open(
+                            &app_handle,
+                            pt.x,
+                            pt.y,
+                        );
+
+                    let was_revealed = state
+                        .revealed_by_cursor
+                        .lock()
+                        .ok()
+                        .map(|g| *g)
+                        .unwrap_or(false);
+
+                    let leave_elapsed_ms = if was_revealed && !cursor_inside_dock && !cursor_at_edge {
+                        if let Ok(mut leave_guard) = state.last_cursor_leave.lock() {
+                            let started = leave_guard.get_or_insert_with(Instant::now);
+                            Some(started.elapsed().as_millis() as u64)
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    };
+
+                    let decision = evaluate_auto_hide_transition(
+                        is_fullscreen,
+                        settings.maximized_behavior,
+                        maximized_active,
+                        cursor_at_edge,
+                        cursor_inside_dock,
+                        was_revealed,
+                        leave_elapsed_ms,
+                    );
+
+                    if let Ok(mut rev_guard) = state.revealed_by_cursor.lock() {
+                        *rev_guard = decision.next_revealed_by_cursor;
+                    }
+                    if decision.reset_leave_timer {
+                        if let Ok(mut leave_guard) = state.last_cursor_leave.lock() {
+                            *leave_guard = None;
+                        }
+                    }
+
+                    set_dock_auto_hidden(
+                        &app_handle,
+                        decision.should_auto_hide,
+                        if decision.should_auto_hide {
+                            Some("maximized")
+                        } else {
+                            None
+                        },
+                    );
+                }
+            } else {
+                set_dock_auto_hidden(&app_handle, false, None);
+            }
+
+            let interval_ms = if is_autohide_mode && !is_fullscreen {
+                AUTOHIDE_POLL_MS
+            } else {
+                IDLE_GUARD_POLL_MS
+            };
+
+            tokio::select! {
+                _ = tokio::time::sleep(Duration::from_millis(interval_ms)) => {}
+                _ = notify.notified() => {}
+            }
+        }
+    });
+}
+
+/// Re-applies work area bounds after monitor DPI or display geometry changes.
+pub fn refresh_work_area_on_display_change(app: &AppHandle) {
+    let settings = app
+        .try_state::<TaskbarSharedState>()
+        .and_then(|s| s.settings.lock().ok().map(|g| g.clone()))
+        .unwrap_or_default();
+    sync_work_area_for_settings(app, &settings);
+}
+
+/// Initializes native taskbar replacement, failsafe watchdog, global hotkey, and watchers.
+pub fn init_taskbar_subsystem(app: &AppHandle) {
+    capture_original_work_area_once();
+
+    let path = resolve_settings_path(app);
+    let loaded = load_settings_from_disk(path.as_ref());
+
+    if let Some(state) = app.try_state::<TaskbarSharedState>() {
+        if let Ok(mut path_guard) = state.settings_path.lock() {
+            *path_guard = path;
+        }
+        if let Ok(mut settings_guard) = state.settings.lock() {
+            *settings_guard = loaded.clone();
+        }
+    }
+
+    apply_settings_to_os(app, &loaded);
+    start_taskbar_win32_thread(app);
+    start_taskbar_and_autohide_watcher(app);
+}
+
+/// Gracefully restores the Windows taskbar, tears down Win32 hooks/hotkey, and cleans up watchdog.
+pub fn shutdown_and_restore(_app: Option<&AppHandle>) {
+    let _ = restore_windows_taskbar();
+
+    if !SHUTDOWN_STARTED.swap(true, Ordering::AcqRel) {
+        let tid = WIN32_THREAD_ID.swap(0, Ordering::AcqRel);
+        if tid != 0 {
+            unsafe {
+                let _ = PostThreadMessageW(tid, WM_QUIT, WPARAM(0), LPARAM(0));
+            }
+        }
+        if let Ok(mut guard) = watchdog_cell().lock() {
+            if let Some(mut child) = guard.take() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        }
+    }
+}
+
+/// Returns the current persisted Shell & Taskbar configuration.
+#[tauri::command]
+pub fn get_taskbar_settings(app: AppHandle) -> TaskbarSettings {
+    app.try_state::<TaskbarSharedState>()
+        .and_then(|s| s.settings.lock().ok().map(|g| g.clone()))
+        .unwrap_or_default()
+}
+
+/// Updates Shell & Taskbar configuration live and persists it locally.
+#[tauri::command]
+pub fn set_taskbar_settings(
+    app: AppHandle,
+    hide_taskbar: bool,
+    maximized_behavior: MaximizedDockBehavior,
+) -> Result<TaskbarSettings, String> {
+    let next = TaskbarSettings {
+        hide_taskbar,
+        maximized_behavior,
+    };
+
+    if let Some(state) = app.try_state::<TaskbarSharedState>() {
+        if let Ok(mut guard) = state.settings.lock() {
+            *guard = next.clone();
+        }
+        let path = state.settings_path.lock().ok().and_then(|p| p.clone());
+        save_settings_to_disk(path.as_ref(), &next);
+    }
+
+    apply_settings_to_os(&app, &next);
+    let _ = app.emit(TASKBAR_SETTINGS_CHANGED_EVENT, &next);
+    Ok(next)
+}
+
+/// Returns current maximized auto-hide visibility state for `bottom-dock`.
+#[tauri::command]
+pub fn get_dock_visibility_state(app: AppHandle) -> DockVisibilityEvent {
+    let auto_hidden = app
+        .try_state::<TaskbarSharedState>()
+        .map(|s| s.auto_hidden.load(Ordering::Acquire))
+        .unwrap_or(false);
+    DockVisibilityEvent {
+        auto_hidden,
+        reason: if auto_hidden {
+            Some(String::from("maximized"))
+        } else {
+            None
+        },
+    }
+}
+
+/// Immediately restores the Windows taskbar and turns `hide_taskbar` off (same as `Ctrl+Alt+Shift+R`).
+#[tauri::command]
+pub fn emergency_restore_taskbar(app: AppHandle) -> TaskbarSettings {
+    trigger_emergency_restore(&app)
+}
+
+/// Restores the native Windows taskbar synchronously and quits LimzShell cleanly.
+#[tauri::command]
+pub fn quit_limzshell(app: AppHandle) {
+    shutdown_and_restore(Some(&app));
+    app.exit(0);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MON_1080: RectBounds = RectBounds {
+        left: 0,
+        top: 0,
+        right: 1920,
+        bottom: 1080,
+    };
+    const ORIG_WORK_1080: RectBounds = RectBounds {
+        left: 0,
+        top: 0,
+        right: 1920,
+        bottom: 1032,
+    };
+
+    #[test]
+    fn compute_target_work_area_respects_mode_dpi_and_taskbar_toggle() {
+        assert_eq!(
+            compute_target_work_area(
+                MON_1080,
+                ORIG_WORK_1080,
+                1.0,
+                false,
+                MaximizedDockBehavior::WorkArea
+            ),
+            ORIG_WORK_1080
+        );
+
+        assert_eq!(
+            compute_target_work_area(
+                MON_1080,
+                ORIG_WORK_1080,
+                1.0,
+                true,
+                MaximizedDockBehavior::Float
+            ),
+            ORIG_WORK_1080
+        );
+
+        assert_eq!(
+            compute_target_work_area(
+                MON_1080,
+                ORIG_WORK_1080,
+                1.0,
+                true,
+                MaximizedDockBehavior::AutoHide
+            ),
+            MON_1080
+        );
+
+        assert_eq!(
+            compute_target_work_area(
+                MON_1080,
+                ORIG_WORK_1080,
+                1.0,
+                true,
+                MaximizedDockBehavior::WorkArea
+            ),
+            RectBounds {
+                left: 0,
+                top: 0,
+                right: 1920,
+                bottom: 1016,
+            }
+        );
+
+        let mon_4k = RectBounds {
+            left: 0,
+            top: 0,
+            right: 3840,
+            bottom: 2160,
+        };
+        let work_4k = RectBounds {
+            left: 0,
+            top: 0,
+            right: 3840,
+            bottom: 2088,
+        };
+        assert_eq!(
+            compute_target_work_area(
+                mon_4k,
+                work_4k,
+                1.5,
+                true,
+                MaximizedDockBehavior::WorkArea
+            ),
+            RectBounds {
+                left: 0,
+                top: 0,
+                right: 3840,
+                bottom: 2064,
+            }
+        );
+    }
+
+    #[test]
+    fn is_cursor_in_bottom_reveal_zone_checks_edge_within_five_pixels() {
+        assert!(is_cursor_in_bottom_reveal_zone(
+            960,
+            1079,
+            MON_1080,
+            ORIG_WORK_1080,
+            true
+        ));
+        assert!(is_cursor_in_bottom_reveal_zone(
+            960,
+            1075,
+            MON_1080,
+            ORIG_WORK_1080,
+            true
+        ));
+        assert!(!is_cursor_in_bottom_reveal_zone(
+            960,
+            1060,
+            MON_1080,
+            ORIG_WORK_1080,
+            true
+        ));
+        assert!(!is_cursor_in_bottom_reveal_zone(
+            -10,
+            1079,
+            MON_1080,
+            ORIG_WORK_1080,
+            true
+        ));
+        assert!(is_cursor_in_bottom_reveal_zone(
+            960,
+            1030,
+            MON_1080,
+            ORIG_WORK_1080,
+            false
+        ));
+    }
+
+    #[test]
+    fn evaluate_auto_hide_transition_handles_fullscreen_cursor_and_overlay_hold() {
+        let fs = evaluate_auto_hide_transition(
+            true,
+            MaximizedDockBehavior::AutoHide,
+            true,
+            true,
+            false,
+            false,
+            None,
+        );
+        assert!(!fs.should_auto_hide);
+        assert!(!fs.next_revealed_by_cursor);
+
+        let hidden = evaluate_auto_hide_transition(
+            false,
+            MaximizedDockBehavior::AutoHide,
+            true,
+            false,
+            false,
+            false,
+            None,
+        );
+        assert!(hidden.should_auto_hide);
+        assert!(!hidden.next_revealed_by_cursor);
+
+        let revealed = evaluate_auto_hide_transition(
+            false,
+            MaximizedDockBehavior::AutoHide,
+            true,
+            true,
+            false,
+            false,
+            None,
+        );
+        assert!(!revealed.should_auto_hide);
+        assert!(revealed.next_revealed_by_cursor);
+
+        let held = evaluate_auto_hide_transition(
+            false,
+            MaximizedDockBehavior::AutoHide,
+            true,
+            false,
+            true,
+            true,
+            Some(500),
+        );
+        assert!(!held.should_auto_hide);
+        assert!(held.next_revealed_by_cursor);
+        assert!(held.reset_leave_timer);
+
+        let rehidden = evaluate_auto_hide_transition(
+            false,
+            MaximizedDockBehavior::AutoHide,
+            true,
+            false,
+            false,
+            true,
+            Some(300),
+        );
+        assert!(rehidden.should_auto_hide);
+        assert!(!rehidden.next_revealed_by_cursor);
+    }
 }

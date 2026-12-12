@@ -5,10 +5,16 @@ import type {
   PomodoroPhase,
   PomodoroState,
   StashItem,
+  TaskbarSettings,
 } from "@/types/ipc";
 
 export type ShellTheme = "dark" | "light";
 export type TopPillTab = "media" | "pomodoro" | "stash" | "battery";
+
+export const DEFAULT_TASKBAR_SETTINGS: TaskbarSettings = {
+  hideTaskbar: true,
+  maximizedBehavior: "autohide",
+};
 
 export const DEFAULT_MEDIA_STATE: MediaState = {
   hasSession: false,
@@ -32,6 +38,8 @@ export const DEFAULT_POMODORO_STATE: PomodoroState = {
 
 interface ShellState {
   isFullscreenHidden: boolean;
+  isAutoHidden: boolean;
+  taskbarSettings: TaskbarSettings;
   activeTheme: ShellTheme;
   isPillExpanded: boolean;
   activePillTab: TopPillTab;
@@ -40,6 +48,8 @@ interface ShellState {
   stashItems: StashItem[];
   batteryDevices: BatteryDevice[];
   setFullscreenHidden: (hidden: boolean) => void;
+  setAutoHidden: (hidden: boolean) => void;
+  setTaskbarSettings: (settings: TaskbarSettings) => void;
   setActiveTheme: (theme: ShellTheme) => void;
   setPillExpanded: (expanded: boolean) => void;
   togglePillExpanded: () => void;
@@ -55,6 +65,8 @@ interface ShellState {
 
 export const useShellStore = create<ShellState>((set) => ({
   isFullscreenHidden: false,
+  isAutoHidden: false,
+  taskbarSettings: DEFAULT_TASKBAR_SETTINGS,
   activeTheme: "dark",
   isPillExpanded: false,
   activePillTab: "media",
@@ -63,6 +75,8 @@ export const useShellStore = create<ShellState>((set) => ({
   stashItems: [],
   batteryDevices: [],
   setFullscreenHidden: (hidden) => set({ isFullscreenHidden: hidden }),
+  setAutoHidden: (hidden) => set({ isAutoHidden: hidden }),
+  setTaskbarSettings: (taskbarSettings) => set({ taskbarSettings }),
   setActiveTheme: (theme) => set({ activeTheme: theme }),
   setPillExpanded: (expanded) => set({ isPillExpanded: expanded }),
   togglePillExpanded: () =>

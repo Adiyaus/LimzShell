@@ -38,6 +38,7 @@ const MAX_DOCK_WIDTH: f64 = 1600.0;
 const MIN_DOCK_HEIGHT: f64 = 44.0;
 const MAX_DOCK_HEIGHT: f64 = 520.0;
 const BOTTOM_MARGIN_LOGICAL: f64 = 8.0;
+const BOTTOM_MARGIN_TASKBAR_HIDDEN_LOGICAL: f64 = 3.0;
 
 const FULLSCREEN_HIDE_DELAY_MS: u64 = 260;
 const HIT_TEST_ACTIVE_MS: u64 = 24;
@@ -59,6 +60,8 @@ pub struct OverlayWindowCore {
     base_ex_style: Mutex<Option<i32>>,
     hide_generation: AtomicU64,
     fullscreen_hidden: AtomicBool,
+    auto_hidden: AtomicBool,
+    effective_hidden: AtomicBool,
 }
 
 impl OverlayWindowCore {
@@ -70,7 +73,13 @@ impl OverlayWindowCore {
             base_ex_style: Mutex::new(None),
             hide_generation: AtomicU64::new(0),
             fullscreen_hidden: AtomicBool::new(false),
+            auto_hidden: AtomicBool::new(false),
+            effective_hidden: AtomicBool::new(false),
         }
+    }
+
+    fn is_hidden(&self) -> bool {
+        self.fullscreen_hidden.load(Ordering::Acquire) || self.auto_hidden.load(Ordering::Acquire)
     }
 }
 
@@ -89,6 +98,8 @@ impl Default for TopPillLayoutState {
 pub struct BottomDockLayoutState {
     core: OverlayWindowCore,
     interactive_rects: Mutex<Vec<DockRect>>,
+    has_active_overlay: AtomicBool,
+    hide_taskbar_active: AtomicBool,
 }
 
 impl Default for BottomDockLayoutState {
@@ -96,7 +107,17 @@ impl Default for BottomDockLayoutState {
         Self {
             core: OverlayWindowCore::new(DEFAULT_DOCK_WIDTH, DEFAULT_DOCK_HEIGHT),
             interactive_rects: Mutex::new(Vec::new()),
+            has_active_overlay: AtomicBool::new(false),
+            hide_taskbar_active: AtomicBool::new(false),
         }
+    }
+}
+
+pub fn compute_dock_bottom_margin_logical(hide_taskbar: bool) -> f64 {
+    if hide_taskbar {
+        BOTTOM_MARGIN_TASKBAR_HIDDEN_LOGICAL
+    } else {
+        BOTTOM_MARGIN_LOGICAL
     }
 }
 
@@ -365,10 +386,7 @@ pub fn enforce_window_frameless_sync(app: &AppHandle, label: &str) {
     let Some(window) = app.get_webview_window(label) else {
         return;
     };
-    let ensure_visible = !with_overlay_core(app, label, |c| {
-        c.fullscreen_hidden.load(Ordering::Acquire)
-    })
-    .unwrap_or(false);
+    let ensure_visible = !with_overlay_core(app, label, |c| c.is_hidden()).unwrap_or(false);
     apply_frameless_win32_style(&window, true, ensure_visible);
 }
 
@@ -380,10 +398,8 @@ pub fn enforce_window_frameless(app: &AppHandle, label: &str) {
     let app_handle = app.clone();
     let win_label = label.to_string();
     let _ = app.run_on_main_thread(move || {
-        let ensure_visible = !with_overlay_core(&app_handle, &win_label, |c| {
-            c.fullscreen_hidden.load(Ordering::Acquire)
-        })
-        .unwrap_or(false);
+        let ensure_visible =
+            !with_overlay_core(&app_handle, &win_label, |c| c.is_hidden()).unwrap_or(false);
         apply_frameless_win32_style(&window, true, ensure_visible);
     });
 }
@@ -433,19 +449,37 @@ fn resolve_bottom_dock_bounds(
     logical_height: f64,
 ) -> Result<(TopPillPhysicalBounds, f64), String> {
     let monitor = resolve_primary_monitor(app, window, "bottom-dock")?;
-    let work = monitor.work_area();
     let scale = monitor.scale_factor();
+    let taskbar_hidden = app
+        .try_state::<BottomDockLayoutState>()
+        .map(|s| s.hide_taskbar_active.load(Ordering::Acquire))
+        .unwrap_or(false);
+    let margin = compute_dock_bottom_margin_logical(taskbar_hidden);
 
-    Ok((
-        compute_bottom_centered_bounds(
+    let (area_x, area_y, area_w, area_h) = if taskbar_hidden {
+        let pos = monitor.position();
+        let size = monitor.size();
+        (pos.x, pos.y, size.width, size.height)
+    } else {
+        let work = monitor.work_area();
+        (
             work.position.x,
             work.position.y,
             work.size.width,
             work.size.height,
+        )
+    };
+
+    Ok((
+        compute_bottom_centered_bounds(
+            area_x,
+            area_y,
+            area_w,
+            area_h,
             scale,
             logical_width,
             logical_height,
-            BOTTOM_MARGIN_LOGICAL,
+            margin,
         ),
         scale,
     ))
@@ -461,10 +495,8 @@ fn apply_physical_bounds_on_main_thread(
     let win_label = label.to_string();
     let win = window.clone();
     app.run_on_main_thread(move || {
-        let ensure_visible = !with_overlay_core(&app_handle, &win_label, |c| {
-            c.fullscreen_hidden.load(Ordering::Acquire)
-        })
-        .unwrap_or(false);
+        let ensure_visible =
+            !with_overlay_core(&app_handle, &win_label, |c| c.is_hidden()).unwrap_or(false);
         apply_frameless_win32_style(&win, false, ensure_visible);
         if let Ok(raw_hwnd) = win.hwnd() {
             let hwnd = HWND(raw_hwnd.0);
@@ -492,22 +524,28 @@ fn current_core_size(core: &OverlayWindowCore, fallback: (f64, f64)) -> (f64, f6
         .unwrap_or(fallback)
 }
 
-fn apply_overlay_fullscreen_hidden(
+fn sync_overlay_visibility(
     app: &AppHandle,
     label: &str,
-    hidden: bool,
-    bounds: Option<TopPillPhysicalBounds>,
+    bounds_if_showing: impl FnOnce() -> Option<TopPillPhysicalBounds>,
 ) -> Result<(), String> {
     let window = app
         .get_webview_window(label)
         .ok_or_else(|| format!("{label} window is not registered"))?;
 
-    let generation = with_overlay_core(app, label, |core| {
-        core.fullscreen_hidden.store(hidden, Ordering::Release);
-        core.hide_generation.fetch_add(1, Ordering::SeqCst) + 1
+    let (hidden, changed, generation) = with_overlay_core(app, label, |core| {
+        let next_hidden = core.is_hidden();
+        let prev_hidden = core.effective_hidden.swap(next_hidden, Ordering::AcqRel);
+        let gen = core.hide_generation.fetch_add(1, Ordering::SeqCst) + 1;
+        (next_hidden, prev_hidden != next_hidden, gen)
     })
-    .unwrap_or(0);
+    .unwrap_or((false, false, 0));
 
+    if !changed {
+        return Ok(());
+    }
+
+    let bounds = if hidden { None } else { bounds_if_showing() };
     let app_handle = app.clone();
     let win = window.clone();
     let win_label = label.to_string();
@@ -544,17 +582,17 @@ fn apply_overlay_fullscreen_hidden(
                 }
             }
         })
-        .map_err(|e| format!("failed to apply fullscreen click-through for {label}: {e}"))?;
+        .map_err(|e| format!("failed to apply click-through hide for {label}: {e}"))?;
 
         let delayed_app = app.clone();
         let delayed_label = label.to_string();
         tauri::async_runtime::spawn(async move {
             tokio::time::sleep(Duration::from_millis(FULLSCREEN_HIDE_DELAY_MS)).await;
-            let still_current = with_overlay_core(&delayed_app, &delayed_label, |core| {
-                core.hide_generation.load(Ordering::SeqCst) == generation
+            let should_hide = with_overlay_core(&delayed_app, &delayed_label, |core| {
+                core.hide_generation.load(Ordering::SeqCst) == generation && core.is_hidden()
             })
             .unwrap_or(false);
-            if !still_current {
+            if !should_hide {
                 return;
             }
             if let Some(win) = delayed_app.get_webview_window(&delayed_label) {
@@ -610,7 +648,7 @@ fn apply_overlay_fullscreen_hidden(
                 }
             }
         })
-        .map_err(|e| format!("failed to restore {label} after fullscreen: {e}"))?;
+        .map_err(|e| format!("failed to restore {label}: {e}"))?;
     }
 
     Ok(())
@@ -688,17 +726,17 @@ pub fn set_top_pill_bounds(app: AppHandle, width: f64, height: f64) -> Result<()
 
 /// Disables/restores mouse interaction and visibility of `top-pill` during fullscreen transitions.
 pub fn set_top_pill_fullscreen_hidden(app: &AppHandle, hidden: bool) -> Result<(), String> {
-    let bounds = if hidden {
-        None
-    } else {
-        let window = app.get_webview_window("top-pill");
+    if let Some(state) = app.try_state::<TopPillLayoutState>() {
+        state.core.fullscreen_hidden.store(hidden, Ordering::Release);
+    }
+    sync_overlay_visibility(app, "top-pill", || {
+        let window = app.get_webview_window("top-pill")?;
         let (w, h) = app
             .try_state::<TopPillLayoutState>()
             .map(|s| current_core_size(&s.core, (DEFAULT_PILL_WIDTH, DEFAULT_PILL_HEIGHT)))
             .unwrap_or((DEFAULT_PILL_WIDTH, DEFAULT_PILL_HEIGHT));
-        window.and_then(|win| resolve_top_pill_bounds(app, &win, w, h).ok().map(|b| b.0))
-    };
-    apply_overlay_fullscreen_hidden(app, "top-pill", hidden, bounds)
+        resolve_top_pill_bounds(app, &window, w, h).ok().map(|b| b.0)
+    })
 }
 
 /// Centers `bottom-dock` along the bottom work-area edge of the primary monitor with exact DPI scaling.
@@ -731,6 +769,7 @@ pub fn set_bottom_dock_layout(
     width: f64,
     height: f64,
     interactive_rects: Vec<DockRect>,
+    has_active_overlay: Option<bool>,
 ) -> Result<(), String> {
     let (sanitized_w, sanitized_h) = sanitize_bottom_dock_logical_size(width, height);
     let window = app
@@ -743,6 +782,11 @@ pub fn set_bottom_dock_layout(
         }
         if let Ok(mut rects_guard) = state.interactive_rects.lock() {
             *rects_guard = interactive_rects;
+        }
+        if let Some(overlay_open) = has_active_overlay {
+            state
+                .has_active_overlay
+                .store(overlay_open, Ordering::Release);
         }
     }
 
@@ -763,19 +807,82 @@ pub fn set_bottom_dock_layout(
     apply_physical_bounds_on_main_thread(&app, &window, bounds, "bottom-dock")
 }
 
+fn current_bottom_dock_bounds(app: &AppHandle) -> Option<TopPillPhysicalBounds> {
+    let window = app.get_webview_window("bottom-dock")?;
+    let (w, h) = app
+        .try_state::<BottomDockLayoutState>()
+        .map(|s| current_core_size(&s.core, (DEFAULT_DOCK_WIDTH, DEFAULT_DOCK_HEIGHT)))
+        .unwrap_or((DEFAULT_DOCK_WIDTH, DEFAULT_DOCK_HEIGHT));
+    resolve_bottom_dock_bounds(app, &window, w, h)
+        .ok()
+        .map(|b| b.0)
+}
+
 /// Disables/restores mouse interaction and visibility of `bottom-dock` during fullscreen transitions.
 pub fn set_bottom_dock_fullscreen_hidden(app: &AppHandle, hidden: bool) -> Result<(), String> {
-    let bounds = if hidden {
-        None
-    } else {
-        let window = app.get_webview_window("bottom-dock");
-        let (w, h) = app
-            .try_state::<BottomDockLayoutState>()
-            .map(|s| current_core_size(&s.core, (DEFAULT_DOCK_WIDTH, DEFAULT_DOCK_HEIGHT)))
-            .unwrap_or((DEFAULT_DOCK_WIDTH, DEFAULT_DOCK_HEIGHT));
-        window.and_then(|win| resolve_bottom_dock_bounds(app, &win, w, h).ok().map(|b| b.0))
+    if let Some(state) = app.try_state::<BottomDockLayoutState>() {
+        state.core.fullscreen_hidden.store(hidden, Ordering::Release);
+    }
+    sync_overlay_visibility(app, "bottom-dock", || current_bottom_dock_bounds(app))
+}
+
+/// Hides/restores `bottom-dock` for maximized-window auto-hide without overriding fullscreen priority.
+pub fn set_bottom_dock_auto_hidden(app: &AppHandle, hidden: bool) -> Result<(), String> {
+    if let Some(state) = app.try_state::<BottomDockLayoutState>() {
+        state.core.auto_hidden.store(hidden, Ordering::Release);
+    }
+    sync_overlay_visibility(app, "bottom-dock", || current_bottom_dock_bounds(app))
+}
+
+/// Updates whether the Windows taskbar is hidden so `bottom-dock` anchors to monitor edge vs work area.
+pub fn set_bottom_dock_taskbar_hidden_flag(app: &AppHandle, taskbar_hidden: bool) {
+    if let Some(state) = app.try_state::<BottomDockLayoutState>() {
+        state
+            .hide_taskbar_active
+            .store(taskbar_hidden, Ordering::Release);
+    }
+    let _ = position_bottom_dock(app);
+}
+
+/// Returns `true` when any dock popover/context-menu/preview is open or cursor is over the dock strip.
+pub fn is_bottom_dock_cursor_inside_or_overlay_open(
+    app: &AppHandle,
+    cursor_x: i32,
+    cursor_y: i32,
+) -> bool {
+    let Some(state) = app.try_state::<BottomDockLayoutState>() else {
+        return false;
     };
-    apply_overlay_fullscreen_hidden(app, "bottom-dock", hidden, bounds)
+    if state.has_active_overlay.load(Ordering::Acquire) {
+        return true;
+    }
+    let bounds = state.core.last_bounds.lock().ok().and_then(|g| *g);
+    let scale = state
+        .core
+        .scale_factor
+        .lock()
+        .ok()
+        .map(|g| *g)
+        .unwrap_or(1.0);
+    let Some(b) = bounds else {
+        return false;
+    };
+    let rects = state
+        .interactive_rects
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+    if is_point_in_interactive_rects(cursor_x, cursor_y, b, scale, &rects) {
+        return true;
+    }
+    let norm_scale = normalize_scale(scale);
+    let pad = (14.0 * norm_scale).round() as i32;
+    let capsule_band_h = (64.0 * norm_scale).round() as i32;
+    let capsule_top = (b.y + b.height as i32 - capsule_band_h).max(b.y);
+    cursor_x >= b.x - pad
+        && cursor_x <= b.x + b.width as i32 + pad
+        && cursor_y >= capsule_top - pad
+        && cursor_y <= b.y + b.height as i32 + pad
 }
 
 /// Toggles Win32 click-through (`WS_EX_TRANSPARENT | WS_EX_LAYERED`) directly via `GWL_EXSTYLE`
@@ -784,11 +891,9 @@ fn set_bottom_dock_click_through(app: &AppHandle, window: &WebviewWindow, ignore
     let app_handle = app.clone();
     let win = window.clone();
     app.run_on_main_thread(move || {
-        let is_fs_hidden = with_overlay_core(&app_handle, "bottom-dock", |core| {
-            core.fullscreen_hidden.load(Ordering::Acquire)
-        })
-        .unwrap_or(false);
-        if is_fs_hidden {
+        let is_hidden = with_overlay_core(&app_handle, "bottom-dock", |core| core.is_hidden())
+            .unwrap_or(false);
+        if is_hidden {
             return;
         }
         apply_frameless_win32_style(&win, false, true);
@@ -837,7 +942,7 @@ pub fn start_bottom_dock_hit_tester(app: &AppHandle) {
                     app_handle.try_state::<BottomDockLayoutState>(),
                     app_handle.get_webview_window("bottom-dock"),
                 ) {
-                    if state.core.fullscreen_hidden.load(Ordering::Acquire) {
+                    if state.core.is_hidden() {
                         last_ignore = None;
                         std::thread::sleep(Duration::from_millis(HIT_TEST_IDLE_MS));
                         continue;
@@ -1051,5 +1156,11 @@ mod tests {
             | WS_EX_ACCEPTFILES.0) as isize;
         let expected = (WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0 | WS_EX_ACCEPTFILES.0) as isize;
         assert_eq!(enforce_frameless_ex_style_bits(polluted), expected);
+    }
+
+    #[test]
+    fn compute_dock_bottom_margin_adapts_to_taskbar_visibility() {
+        assert_eq!(compute_dock_bottom_margin_logical(true), 3.0);
+        assert_eq!(compute_dock_bottom_margin_logical(false), 8.0);
     }
 }

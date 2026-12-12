@@ -2,16 +2,18 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { AnimatePresence, motion } from "framer-motion";
-import { Pin, PinOff, PlusSquare, RefreshCw, XCircle } from "lucide-react";
+import { Pin, PinOff, PlusSquare, Power, RefreshCw, Settings, XCircle } from "lucide-react";
 import { GLASS_SPRING_TRANSITION, GlassSurface } from "@/components/glass/GlassSurface";
 import { useShellStore } from "@/stores/useShellStore";
 import {
   SHELL_EVENTS,
   type BatteryDevice,
   type DockRect,
+  type DockVisibilityEvent,
   type FullscreenEvent,
   type PinnedAppConfig,
   type RunningApp,
+  type TaskbarSettings,
   type WindowPreview,
 } from "@/types/ipc";
 import { CenterDock } from "./CenterDock";
@@ -20,6 +22,7 @@ import {
   QuickControlsPill,
   QuickControlsPopover,
   useQuickControlsState,
+  type ControlsSubView,
 } from "./QuickControlsPill";
 import {
   SystemMonitorPill,
@@ -76,12 +79,20 @@ const PREVIEW_CLOSE_GRACE_MS = 180;
 export function BottomDockApp() {
   const {
     isFullscreenHidden,
+    isAutoHidden,
+    taskbarSettings,
     batteryDevices,
     setFullscreenHidden,
+    setAutoHidden,
+    setTaskbarSettings,
     setBatteryDevices,
   } = useShellStore();
 
   const [activePopover, setActivePopover] = useState<ActivePopover>(null);
+  const [controlsSubViewRequest, setControlsSubViewRequest] = useState<{
+    view: ControlsSubView;
+    nonce: number;
+  } | null>(null);
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
   const [hoverPreview, setHoverPreview] = useState<HoverPreviewState | null>(null);
   const [overlayHeightMode, setOverlayHeightMode] = useState<OverlayHeightMode>("closed");
@@ -109,8 +120,9 @@ export function BottomDockApp() {
   const ipcStartedKeyRef = useRef<string | null>(null);
   const canShowPreviewRef = useRef(true);
 
+  const isDockHidden = isFullscreenHidden || isAutoHidden;
   canShowPreviewRef.current =
-    !isFullscreenHidden && activePopover === null && contextMenu === null;
+    !isDockHidden && activePopover === null && contextMenu === null;
 
   const systemStats = useSystemStatsPolling(activePopover === "system");
   const weatherReading = useOpenMeteoWeather(weatherConfig);
@@ -172,6 +184,18 @@ export function BottomDockApp() {
       })
       .catch(() => {});
 
+    void invoke<DockVisibilityEvent>("get_dock_visibility_state")
+      .then((initial) => {
+        if (active) setAutoHidden(initial.autoHidden);
+      })
+      .catch(() => {});
+
+    void invoke<TaskbarSettings>("get_taskbar_settings")
+      .then((initial) => {
+        if (active) setTaskbarSettings(initial);
+      })
+      .catch(() => {});
+
     void invoke<RunningApp[]>("get_running_apps")
       .then((apps) => {
         if (active) setRunningApps(apps);
@@ -212,6 +236,16 @@ export function BottomDockApp() {
 
     register<RunningApp[]>(SHELL_EVENTS.RUNNING_APPS_CHANGED, setRunningApps);
     register<BatteryDevice[]>(SHELL_EVENTS.BATTERY_UPDATED, setBatteryDevices);
+    register<TaskbarSettings>(SHELL_EVENTS.TASKBAR_SETTINGS_CHANGED, setTaskbarSettings);
+    register<DockVisibilityEvent>(SHELL_EVENTS.DOCK_VISIBILITY_CHANGED, (payload) => {
+      setAutoHidden(payload.autoHidden);
+      if (payload.autoHidden) {
+        setActivePopover(null);
+        setContextMenu(null);
+        closeHoverPreviewImmediately();
+        setOverlayHeightMode("closed");
+      }
+    });
     register<FullscreenEvent>(SHELL_EVENTS.FULLSCREEN_CHANGED, (payload) => {
       const hidden = payload.isFullscreen;
       setFullscreenHidden(hidden);
@@ -229,7 +263,14 @@ export function BottomDockApp() {
         unlisten();
       }
     };
-  }, [closeHoverPreviewImmediately, collectPinIcons, setBatteryDevices, setFullscreenHidden]);
+  }, [
+    closeHoverPreviewImmediately,
+    collectPinIcons,
+    setAutoHidden,
+    setBatteryDevices,
+    setFullscreenHidden,
+    setTaskbarSettings,
+  ]);
 
   // Dismiss popovers and hover previews on Escape or window blur
   useEffect(() => {
@@ -273,7 +314,7 @@ export function BottomDockApp() {
   }, [pinnedApps, runningApps, closeHoverPreviewImmediately]);
 
   const syncDockLayout = useCallback(() => {
-    if (isFullscreenHidden) return;
+    if (isDockHidden) return;
     const rowEl = rowRef.current;
     if (!rowEl) return;
 
@@ -361,12 +402,16 @@ export function BottomDockApp() {
       );
     }
 
+    const hasActiveOverlay =
+      activePopover !== null || contextMenu !== null || hoverPreview !== null;
+
     void invoke("set_bottom_dock_layout", {
       width: targetWidth,
       height: targetHeight,
       interactiveRects,
+      hasActiveOverlay,
     }).catch(() => {});
-  }, [activePopover, contextMenu, hoverPreview, overlayHeightMode, isFullscreenHidden]);
+  }, [activePopover, contextMenu, hoverPreview, overlayHeightMode, isDockHidden]);
 
   useLayoutEffect(() => {
     if (activePopover !== null || contextMenu !== null) {
@@ -406,6 +451,7 @@ export function BottomDockApp() {
     };
   }, [
     syncDockLayout,
+    isDockHidden,
     activePopover,
     contextMenu,
     hoverPreview,
@@ -419,7 +465,39 @@ export function BottomDockApp() {
   const handleTogglePopover = (next: Exclude<ActivePopover, null>) => {
     closeHoverPreviewImmediately();
     setContextMenu(null);
+    if (next === "controls" && activePopover !== "controls") {
+      setControlsSubViewRequest((prev) => ({
+        view: "main",
+        nonce: (prev?.nonce ?? 0) + 1,
+      }));
+    }
     setActivePopover((prev) => (prev === next ? null : next));
+  };
+
+  const handleOpenShellSettings = () => {
+    closeHoverPreviewImmediately();
+    setContextMenu(null);
+    setControlsSubViewRequest((prev) => ({
+      view: "shell",
+      nonce: (prev?.nonce ?? 0) + 1,
+    }));
+    setActivePopover("controls");
+  };
+
+  const handleUpdateTaskbarSettings = (next: TaskbarSettings) => {
+    setTaskbarSettings(next);
+    void invoke<TaskbarSettings>("set_taskbar_settings", {
+      hideTaskbar: next.hideTaskbar,
+      maximizedBehavior: next.maximizedBehavior,
+    })
+      .then((confirmed) => setTaskbarSettings(confirmed))
+      .catch(() => {});
+  };
+
+  const handleQuitLimzShell = () => {
+    setActivePopover(null);
+    setContextMenu(null);
+    void invoke("quit_limzshell").catch(() => {});
   };
 
   const handleWeatherConfigChange = (next: WeatherConfig) => {
@@ -744,11 +822,11 @@ export function BottomDockApp() {
         closeHoverPreviewImmediately();
       }}
       className={`relative flex h-full w-full flex-col items-center justify-end bg-transparent px-4 pb-2 ${
-        isFullscreenHidden ? "pointer-events-none" : ""
+        isDockHidden ? "pointer-events-none" : ""
       }`}
     >
       <AnimatePresence>
-        {!isFullscreenHidden && (
+        {!isDockHidden && (
           <motion.div
             initial={{ opacity: 0, y: 34, scale: 0.96 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
@@ -790,8 +868,12 @@ export function BottomDockApp() {
                   {activePopover === "controls" && (
                     <QuickControlsPopover
                       controls={controls}
+                      taskbarSettings={taskbarSettings}
+                      requestedSubView={controlsSubViewRequest}
                       onUpdateControls={setControls}
                       onRefreshControls={refreshControls}
+                      onUpdateTaskbarSettings={handleUpdateTaskbarSettings}
+                      onQuitLimzShell={handleQuitLimzShell}
                     />
                   )}
                 </motion.div>
@@ -911,6 +993,26 @@ export function BottomDockApp() {
                       />
                       <span>Sync Windows Pins</span>
                     </button>
+
+                    <div className="my-1 h-px bg-white/10" />
+
+                    <button
+                      type="button"
+                      onClick={handleOpenShellSettings}
+                      className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-left text-white/90 transition-colors hover:bg-[#1a1a20]"
+                    >
+                      <Settings className="h-3.5 w-3.5 text-emerald-300" />
+                      <span>Shell &amp; Taskbar</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={handleQuitLimzShell}
+                      className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-left text-rose-200 transition-colors hover:bg-rose-500/20"
+                    >
+                      <Power className="h-3.5 w-3.5 text-rose-300" />
+                      <span>Restore &amp; Quit</span>
+                    </button>
                   </GlassSurface>
                 </motion.div>
               )}
@@ -920,6 +1022,11 @@ export function BottomDockApp() {
             <div
               ref={rowRef}
               onClick={(e) => e.stopPropagation()}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                handleOpenContextMenu(null, e.clientX, e.clientY);
+              }}
               className="flex items-end justify-center gap-3"
             >
               {/* Zone Left: System Monitor + Weather Mini-Pills */}

@@ -8,6 +8,7 @@ export const SHELL_EVENTS = {
   NOTIFICATIONS_UPDATED: "notifications-updated",
   TASKBAR_SETTINGS_CHANGED: "taskbar-settings-changed",
   DOCK_VISIBILITY_CHANGED: "dock-visibility-changed",
+  BOTTOM_DOCK_OUTSIDE_CLICK: "bottom-dock-outside-click",
   EMERGENCY_RESTORE_TRIGGERED: "emergency-restore-triggered",
   SEARCH_OPEN: "search-open",
   SWITCHER_OPEN: "switcher-open",

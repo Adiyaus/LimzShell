@@ -3,14 +3,14 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 
-use tauri::{AppHandle, Manager, WebviewWindow};
+use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute, DWMNCRP_DISABLED, DWMWCP_DONOTROUND, DWMWA_BORDER_COLOR,
     DWMWA_COLOR_NONE, DWMWA_NCRENDERING_POLICY, DWMWA_WINDOW_CORNER_PREFERENCE,
 };
 use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, SetFocus, VK_LBUTTON};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, SetFocus, VK_LBUTTON, VK_RBUTTON};
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, BringWindowToTop, GetCursorPos, GetForegroundWindow,
@@ -33,14 +33,14 @@ const PILL_HIT_TEST_ACTIVE_MS: u64 = 20;
 const PILL_HIT_TEST_IDLE_MS: u64 = 40;
 const PILL_HIT_TEST_NEAR_MARGIN_PX: i32 = 40;
 
-pub const BOTTOM_DOCK_CANVAS_WIDTH: f64 = 1200.0;
-pub const BOTTOM_DOCK_CANVAS_HEIGHT: f64 = 500.0;
+pub const BOTTOM_DOCK_CANVAS_WIDTH: f64 = 1240.0;
+pub const BOTTOM_DOCK_CANVAS_HEIGHT: f64 = 560.0;
 const DEFAULT_DOCK_WIDTH: f64 = 840.0;
 const DEFAULT_DOCK_HEIGHT: f64 = 120.0;
 const MIN_DOCK_WIDTH: f64 = 240.0;
 const MAX_DOCK_WIDTH: f64 = 1600.0;
 const MIN_DOCK_HEIGHT: f64 = 44.0;
-const MAX_DOCK_HEIGHT: f64 = 520.0;
+const MAX_DOCK_HEIGHT: f64 = 580.0;
 const BOTTOM_MARGIN_LOGICAL: f64 = 8.0;
 const BOTTOM_MARGIN_TASKBAR_HIDDEN_LOGICAL: f64 = 3.0;
 
@@ -51,9 +51,9 @@ pub const SWITCHER_OVERLAY_HEIGHT: f64 = 380.0;
 
 const FULLSCREEN_HIDE_DELAY_MS: u64 = 260;
 const HIT_TEST_ACTIVE_MS: u64 = 18;
-const HIT_TEST_IDLE_MS: u64 = 45;
+const HIT_TEST_IDLE_MS: u64 = 32;
 const HIT_TEST_NEAR_MARGIN_PX: i32 = 40;
-const DOCK_HOVER_HYSTERESIS_PX: f64 = 7.0;
+const DOCK_HOVER_HYSTERESIS_PX: f64 = 6.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TopPillPhysicalBounds {
@@ -1033,6 +1033,24 @@ pub fn compute_bottom_dock_should_ignore(
     )
 }
 
+/// Detects a fresh click outside all island rects while an island is expanded so it collapses cleanly.
+#[allow(clippy::too_many_arguments)]
+pub fn should_emit_bottom_dock_outside_click(
+    cursor_x: i32,
+    cursor_y: i32,
+    bounds: TopPillPhysicalBounds,
+    scale_factor: f64,
+    rects: &[DockRect],
+    has_active_overlay: bool,
+    prev_mouse_down: bool,
+    mouse_down: bool,
+) -> bool {
+    if !has_active_overlay || prev_mouse_down || !mouse_down || rects.is_empty() {
+        return false;
+    }
+    !is_point_in_interactive_rects_with_margin(cursor_x, cursor_y, bounds, scale_factor, rects, 0.0)
+}
+
 fn current_bottom_dock_bounds(app: &AppHandle) -> Option<TopPillPhysicalBounds> {
     let window = app.get_webview_window("bottom-dock")?;
     resolve_bottom_dock_bounds(
@@ -1255,6 +1273,7 @@ pub fn start_bottom_dock_hit_tester(app: &AppHandle) {
         .name(String::from("limzshell-dock-hittest"))
         .spawn(move || {
             let mut last_ignore: Option<bool> = None;
+            let mut prev_mouse_down = false;
 
             loop {
                 let mut sleep_ms = HIT_TEST_IDLE_MS;
@@ -1265,6 +1284,7 @@ pub fn start_bottom_dock_hit_tester(app: &AppHandle) {
                 ) {
                     if state.core.is_hidden() {
                         last_ignore = None;
+                        prev_mouse_down = false;
                         std::thread::sleep(Duration::from_millis(HIT_TEST_IDLE_MS));
                         continue;
                     }
@@ -1277,6 +1297,7 @@ pub fn start_bottom_dock_hit_tester(app: &AppHandle) {
                         .ok()
                         .map(|g| *g)
                         .unwrap_or(1.0);
+                    let has_active_overlay = state.has_active_overlay.load(Ordering::Acquire);
 
                     if let Some(b) = bounds {
                         let mut pt = POINT::default();
@@ -1286,17 +1307,34 @@ pub fn start_bottom_dock_hit_tester(app: &AppHandle) {
                                 && pt.y >= b.y - HIT_TEST_NEAR_MARGIN_PX
                                 && pt.y <= b.y + b.height as i32 + HIT_TEST_NEAR_MARGIN_PX;
 
-                            if near_window {
+                            if near_window || has_active_overlay {
                                 sleep_ms = HIT_TEST_ACTIVE_MS;
                             }
 
                             let left_button_held =
                                 unsafe { (GetAsyncKeyState(VK_LBUTTON.0 as i32) as u16 & 0x8000) != 0 };
+                            let right_button_held =
+                                unsafe { (GetAsyncKeyState(VK_RBUTTON.0 as i32) as u16 & 0x8000) != 0 };
+                            let mouse_down = left_button_held || right_button_held;
                             let rects = state
                                 .interactive_rects
                                 .lock()
                                 .map(|g| g.clone())
                                 .unwrap_or_default();
+
+                            if should_emit_bottom_dock_outside_click(
+                                pt.x,
+                                pt.y,
+                                b,
+                                scale,
+                                &rects,
+                                has_active_overlay,
+                                prev_mouse_down,
+                                mouse_down,
+                            ) {
+                                let _ = app_handle.emit_to("bottom-dock", "bottom-dock-outside-click", ());
+                            }
+                            prev_mouse_down = mouse_down;
 
                             let should_ignore = compute_bottom_dock_should_ignore(
                                 pt.x,
@@ -1499,8 +1537,9 @@ mod tests {
             height: 48.0,
         }];
 
-        assert_eq!(BOTTOM_DOCK_CANVAS_WIDTH, 1200.0);
-        assert_eq!(BOTTOM_DOCK_CANVAS_HEIGHT, 500.0);
+        assert_eq!(BOTTOM_DOCK_CANVAS_WIDTH, 1240.0);
+        assert_eq!(BOTTOM_DOCK_CANVAS_HEIGHT, 560.0);
+        assert_eq!(DOCK_HOVER_HYSTERESIS_PX, 6.0);
 
         // Empty rects before frontend mounts stay click-through.
         assert!(compute_bottom_dock_should_ignore(
@@ -1516,7 +1555,7 @@ mod tests {
         assert!(compute_bottom_dock_should_ignore(
             960, 1007, bounds, 1.0, &capsule, false, Some(true)
         ));
-        // ...but stays interactive (hysteresis <= 7px) when already inside to stop edge flapping.
+        // ...but stays interactive (hysteresis <= 6px) when already inside to stop edge flapping.
         assert!(!compute_bottom_dock_should_ignore(
             960, 1007, bounds, 1.0, &capsule, false, Some(false)
         ));
@@ -1528,6 +1567,60 @@ mod tests {
         // ...but holds capture while left mouse button is dragged (sliders).
         assert!(!compute_bottom_dock_should_ignore(
             960, 1000, bounds, 1.0, &capsule, true, Some(false)
+        ));
+    }
+
+    #[test]
+    fn should_emit_bottom_dock_outside_click_detects_fresh_outside_clicks_only() {
+        let bounds = TopPillPhysicalBounds {
+            x: 340,
+            y: 512,
+            width: 1240,
+            height: 560,
+        };
+        let islands = vec![
+            DockRect {
+                x: 220.0,
+                y: 496.0,
+                width: 170.0,
+                height: 52.0,
+            },
+            DockRect {
+                x: 402.0,
+                y: 496.0,
+                width: 440.0,
+                height: 52.0,
+            },
+            DockRect {
+                x: 854.0,
+                y: 200.0,
+                width: 332.0,
+                height: 348.0,
+            },
+        ];
+
+        // Fresh left/right click outside all 3 islands while overlay is open -> emit dismiss.
+        assert!(should_emit_bottom_dock_outside_click(
+            120, 200, bounds, 1.0, &islands, true, false, true
+        ));
+        // Clicking inside an active island does not emit outside click.
+        assert!(!should_emit_bottom_dock_outside_click(
+            340 + 900,
+            512 + 280,
+            bounds,
+            1.0,
+            &islands,
+            true,
+            false,
+            true,
+        ));
+        // Holding mouse button while dragging slider out of bounds does not dismiss.
+        assert!(!should_emit_bottom_dock_outside_click(
+            120, 200, bounds, 1.0, &islands, true, true, true
+        ));
+        // Idle dock with no expanded island does not emit outside click.
+        assert!(!should_emit_bottom_dock_outside_click(
+            120, 200, bounds, 1.0, &islands, false, false, true
         ));
     }
 

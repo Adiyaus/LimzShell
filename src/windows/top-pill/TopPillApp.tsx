@@ -895,7 +895,7 @@ export function TopPillApp() {
             className={`relative pointer-events-auto overflow-hidden text-white/95 ${
               isDragHovering
                 ? "border border-emerald-400/55 bg-[#05120c] px-3 py-2 shadow-[0_10px_28px_rgba(16,185,129,0.24)]"
-                : "border border-white/10 bg-black shadow-[0_14px_34px_rgba(0,0,0,0.86),inset_0_1px_0_rgba(255,255,255,0.06)]"
+                : "glass-surface glass-border"
             }`}
           >
             {isDragHovering ? (
@@ -988,7 +988,7 @@ export function TopPillApp() {
                               <span className="text-xs font-bold tracking-tight text-white tabular-nums">
                                 {formatHeaderTime(now)}
                               </span>
-                              <span className="text-[11px] font-medium text-white/50">
+                              <span className="text-[11px] font-medium text-[#8E8E93]">
                                 {formatIdleDate(now)}
                               </span>
                             </div>
@@ -1060,7 +1060,7 @@ export function TopPillApp() {
                                 <p className="truncate text-[11px] font-medium text-white/95">
                                   {activeToast.title}
                                 </p>
-                                <p className="truncate text-[10px] text-white/55">
+                                <p className="truncate text-[10px] text-[#8E8E93]">
                                   {activeToast.subtitle}
                                 </p>
                               </div>
@@ -1113,7 +1113,7 @@ export function TopPillApp() {
                       />
                     </button>
                     <div className="flex items-center gap-1.5">
-                      <span className="text-[11px] font-medium text-white/45">
+                      <span className="text-[11px] font-medium text-[#8E8E93]">
                         {formatExpandedHeaderDate(now)}
                       </span>
                       <span className="text-[12px] font-bold text-white tabular-nums">
@@ -1142,7 +1142,7 @@ export function TopPillApp() {
                     whileTap={{ scale: 0.94 }}
                     transition={MICRO_BUTTON_SPRING}
                     aria-label="Previous pill page"
-                    className="flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-full border border-white/10 bg-[#141418] text-white/65 transition-colors hover:border-white/20 hover:bg-[#1E1E24] hover:text-white"
+                    className="oled-interactive flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-full text-white/70 transition-colors hover:text-white"
                   >
                     <ChevronLeft className="h-3.5 w-3.5" />
                   </motion.button>
@@ -1211,7 +1211,7 @@ export function TopPillApp() {
                     whileTap={{ scale: 0.94 }}
                     transition={MICRO_BUTTON_SPRING}
                     aria-label="Next pill page"
-                    className="flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-full border border-white/10 bg-[#141418] text-white/65 transition-colors hover:border-white/20 hover:bg-[#1E1E24] hover:text-white"
+                    className="oled-interactive flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-full text-white/70 transition-colors hover:text-white"
                   >
                     <ChevronRight className="h-3.5 w-3.5" />
                   </motion.button>

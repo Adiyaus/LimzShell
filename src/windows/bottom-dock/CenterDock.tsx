@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import {
-  AnimatePresence,
   motion,
   useMotionValue,
   useSpring,
@@ -9,7 +8,6 @@ import {
   type MotionValue,
 } from "framer-motion";
 import { AppWindow } from "lucide-react";
-import { DOCK_ICON_SPRING_TRANSITION, GlassSurface } from "@/components/glass/GlassSurface";
 import type { PinnedAppConfig, RunningApp } from "@/types/ipc";
 import { buildDockItems, type DockDisplayItem } from "./dockHelpers";
 
@@ -31,6 +29,7 @@ interface CenterDockProps {
   ) => void;
   onIconHoverEnd: (item: DockDisplayItem) => void;
   onIconAction: () => void;
+  onTooltipChange: (tooltip: { label: string; clientCenterX: number } | null) => void;
   onContextMenuOpen: (item: DockDisplayItem | null, clientX: number, clientY: number) => void;
 }
 
@@ -52,8 +51,6 @@ function WindowsLauncherGlyph() {
 
 function DockMotionButton({
   mouseX,
-  tooltip,
-  showTooltip,
   ariaLabel,
   className,
   onClick,
@@ -64,8 +61,6 @@ function DockMotionButton({
   indicator,
 }: {
   mouseX: MotionValue<number>;
-  tooltip?: string;
-  showTooltip?: boolean;
   ariaLabel: string;
   className: string;
   onClick: () => void;
@@ -83,28 +78,14 @@ function DockMotionButton({
     return val - (rect.left + rect.width / 2);
   });
 
-  const rawScale = useTransform(distance, [-95, -45, 0, 45, 95], [1, 1.09, 1.22, 1.09, 1]);
-  const rawY = useTransform(distance, [-95, -45, 0, 45, 95], [0, -2.5, -6.5, -2.5, 0]);
+  // Kept within 52px idle capsule headroom (34px * 1.18 + 3.5px lift + 8px bottom = 51.6px)
+  const rawScale = useTransform(distance, [-95, -45, 0, 45, 95], [1, 1.07, 1.18, 1.07, 1]);
+  const rawY = useTransform(distance, [-95, -45, 0, 45, 95], [0, -1.5, -3.5, -1.5, 0]);
   const scale = useSpring(rawScale, DOCK_MAGNIFY_SPRING);
   const y = useSpring(rawY, DOCK_MAGNIFY_SPRING);
 
   return (
     <div className="relative flex flex-col items-center">
-      <AnimatePresence>
-        {showTooltip && tooltip && (
-          <motion.div
-            initial={{ opacity: 0, y: 4, scale: 0.94 }}
-            animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: 2, scale: 0.95 }}
-            transition={DOCK_ICON_SPRING_TRANSITION}
-            style={{ willChange: "transform, opacity" }}
-            className="pointer-events-none absolute bottom-full z-30 mb-3 max-w-[210px] truncate whitespace-nowrap rounded-lg border border-white/14 bg-[#0b0b0e] px-2.5 py-1 text-[10px] font-medium text-white shadow-[0_8px_20px_rgba(0,0,0,0.85)]"
-          >
-            {tooltip}
-          </motion.div>
-        )}
-      </AnimatePresence>
-
       <motion.button
         ref={btnRef}
         type="button"
@@ -140,6 +121,7 @@ function DockAppButton({
   isPreviewActive,
   onHoverStart,
   onHoverEnd,
+  onTooltipChange,
   onLeftClick,
   onRightClick,
 }: {
@@ -153,18 +135,15 @@ function DockAppButton({
     resolvedIcon: string | null,
   ) => void;
   onHoverEnd: (item: DockDisplayItem) => void;
+  onTooltipChange: (tooltip: { label: string; clientCenterX: number } | null) => void;
   onLeftClick: (item: DockDisplayItem) => void;
   onRightClick: (item: DockDisplayItem, e: MouseEvent<HTMLButtonElement>) => void;
 }) {
-  const [hovered, setHovered] = useState(false);
   const iconSrc = item.iconBase64 ?? resolvedIcon;
-  const showCompactTooltip = hovered && !item.isRunning;
 
   return (
     <DockMotionButton
       mouseX={mouseX}
-      tooltip={item.name}
-      showTooltip={showCompactTooltip}
       ariaLabel={item.name}
       onClick={() => onLeftClick(item)}
       onContextMenu={(e) => {
@@ -173,30 +152,30 @@ function DockAppButton({
         onRightClick(item, e);
       }}
       onHoverEnter={(centerX) => {
-        setHovered(true);
+        onTooltipChange(item.isRunning ? null : { label: item.name, clientCenterX: centerX });
         onHoverStart(item, centerX, resolvedIcon);
       }}
       onHoverLeave={() => {
-        setHovered(false);
+        onTooltipChange(null);
         onHoverEnd(item);
       }}
-      className={`relative flex h-9 w-9 cursor-pointer items-center justify-center rounded-xl border transition-colors ${
+      className={`relative flex h-[34px] w-[34px] cursor-pointer items-center justify-center rounded-xl border transition-colors ${
         item.isFocused
           ? "border-white/30 bg-[#1d1d24] shadow-[0_0_12px_rgba(255,255,255,0.12)]"
           : item.isRunning
             ? isPreviewActive
-              ? "border-white/24 bg-[#1b1b22]"
-              : "border-white/12 bg-[#141418] hover:border-white/24 hover:bg-[#1b1b22]"
-            : "border-transparent bg-[#111114] hover:border-white/16 hover:bg-[#18181d]"
+              ? "border-white/25 bg-[#1b1b22]"
+              : "border-white/12 bg-[#141419] hover:border-white/24 hover:bg-[#1b1b22]"
+            : "border-transparent bg-[#111115] hover:border-white/16 hover:bg-[#191920]"
       }`}
       indicator={
         <span
           style={{ willChange: "transform, opacity" }}
-          className={`mt-0.5 h-1 w-3 origin-center rounded-full transition-[transform,opacity] duration-200 ${
+          className={`mt-0.5 h-[3px] w-3 origin-center rounded-full transition-[transform,opacity] duration-200 ${
             item.isFocused
               ? "scale-x-100 bg-sky-300 opacity-100 shadow-[0_0_6px_rgba(125,211,252,0.85)]"
               : item.isRunning
-                ? "scale-x-[0.35] bg-white/70 opacity-100"
+                ? "scale-x-[0.38] bg-white/70 opacity-100"
                 : "scale-x-0 bg-transparent opacity-0"
           }`}
         />
@@ -226,10 +205,10 @@ export function CenterDock({
   onIconHoverStart,
   onIconHoverEnd,
   onIconAction,
+  onTooltipChange,
   onContextMenuOpen,
 }: CenterDockProps) {
   const [pinnedIcons, setPinnedIcons] = useState<Record<string, string | null>>({});
-  const [launcherHovered, setLauncherHovered] = useState(false);
   const mouseX = useMotionValue<number>(Number.POSITIVE_INFINITY);
 
   useEffect(() => {
@@ -258,6 +237,7 @@ export function CenterDock({
   const { pinnedItems, runningUnpinnedItems } = buildDockItems(pinnedApps, runningApps);
 
   const handleLeftClick = (item: DockDisplayItem) => {
+    onTooltipChange(null);
     onIconAction();
     if (item.isRunning && item.hwnd !== null) {
       void invoke("focus_or_toggle_window", { hwnd: item.hwnd }).catch(() => {});
@@ -270,41 +250,38 @@ export function CenterDock({
   };
 
   const handleRightClick = (item: DockDisplayItem, e: MouseEvent<HTMLButtonElement>) => {
+    onTooltipChange(null);
     onIconAction();
     onContextMenuOpen(item, e.clientX, e.clientY);
   };
 
   const handleToggleLauncher = () => {
+    onTooltipChange(null);
     onIconAction();
     void invoke("toggle_search_overlay").catch(() => {});
   };
 
   return (
-    <GlassSurface
+    <div
       onMouseMove={(e) => mouseX.set(e.clientX)}
-      onMouseLeave={() => mouseX.set(Number.POSITIVE_INFINITY)}
-      onContextMenu={(e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        onIconAction();
-        onContextMenuOpen(null, e.clientX, e.clientY);
+      onMouseLeave={() => {
+        mouseX.set(Number.POSITIVE_INFINITY);
+        onTooltipChange(null);
       }}
-      className="flex h-12 items-center gap-2 rounded-2xl px-2.5 pt-1"
+      className="flex h-full items-center gap-1.5 px-2.5 pt-1"
     >
       {/* Leftmost Windows / Search Launcher Trigger */}
       <DockMotionButton
         mouseX={mouseX}
-        tooltip="Search Launcher"
-        showTooltip={launcherHovered}
         ariaLabel="Open Search Launcher"
         onClick={handleToggleLauncher}
-        onHoverEnter={() => {
-          setLauncherHovered(true);
+        onHoverEnter={(centerX) => {
+          onTooltipChange({ label: "Search Launcher", clientCenterX: centerX });
           onIconAction();
         }}
-        onHoverLeave={() => setLauncherHovered(false)}
-        className="group relative flex h-9 w-9 cursor-pointer items-center justify-center rounded-xl border border-white/10 bg-[#121318] transition-colors hover:border-sky-400/35 hover:bg-[#191c25]"
-        indicator={<span className="mt-0.5 h-1 w-3 opacity-0" />}
+        onHoverLeave={() => onTooltipChange(null)}
+        className="group relative flex h-[34px] w-[34px] cursor-pointer items-center justify-center rounded-xl border border-white/10 bg-[#121319] transition-colors hover:border-sky-400/35 hover:bg-[#191c25]"
+        indicator={<span className="mt-0.5 h-[3px] w-3 opacity-0" />}
       >
         <WindowsLauncherGlyph />
       </DockMotionButton>
@@ -312,7 +289,7 @@ export function CenterDock({
       {(pinnedItems.length > 0 || runningUnpinnedItems.length > 0) && (
         <span
           aria-hidden="true"
-          className="mb-1 h-6 w-px shrink-0 bg-[rgba(255,255,255,0.12)]"
+          className="mb-1 h-5 w-px shrink-0 bg-white/[0.10]"
         />
       )}
 
@@ -325,13 +302,14 @@ export function CenterDock({
           isPreviewActive={activePreviewKey === item.key}
           onHoverStart={onIconHoverStart}
           onHoverEnd={onIconHoverEnd}
+          onTooltipChange={onTooltipChange}
           onLeftClick={handleLeftClick}
           onRightClick={handleRightClick}
         />
       ))}
 
       {pinnedItems.length > 0 && runningUnpinnedItems.length > 0 && (
-        <span className="mb-1 h-6 w-px shrink-0 bg-[rgba(255,255,255,0.12)]" />
+        <span className="mb-1 h-5 w-px shrink-0 bg-white/[0.10]" />
       )}
 
       {runningUnpinnedItems.map((item) => (
@@ -343,14 +321,15 @@ export function CenterDock({
           isPreviewActive={activePreviewKey === item.key}
           onHoverStart={onIconHoverStart}
           onHoverEnd={onIconHoverEnd}
+          onTooltipChange={onTooltipChange}
           onLeftClick={handleLeftClick}
           onRightClick={handleRightClick}
         />
       ))}
 
       {pinnedItems.length === 0 && runningUnpinnedItems.length === 0 && (
-        <span className="px-2 text-[11px] text-white/55">No open apps</span>
+        <span className="px-2 text-[11px] text-[#8E8E93]">No open apps</span>
       )}
-    </GlassSurface>
+    </div>
   );
 }

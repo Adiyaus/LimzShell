@@ -52,7 +52,7 @@ export function MediaView({
   return (
     <div className="flex flex-col gap-2.5 px-0.5 py-0.5">
       <div className="flex items-center gap-3">
-        <div className="relative h-14 w-14 shrink-0 overflow-hidden rounded-2xl border border-white/10 bg-[#141418]">
+        <div className="relative h-14 w-14 shrink-0 overflow-hidden rounded-2xl border border-white/[0.08] bg-[#111115]">
           {media.hasSession && media.thumbnailBase64 ? (
             <img
               src={media.thumbnailBase64}
@@ -78,12 +78,12 @@ export function MediaView({
                 : "No Active Media"}
             </p>
             {media.hasSession && media.sourceApp && (
-              <span className="shrink-0 rounded-full border border-white/10 bg-[#1A1A1E] px-1.5 py-0.5 text-[9px] font-medium text-white/60">
+              <span className="shrink-0 rounded-full border border-white/10 bg-[#16161b] px-1.5 py-0.5 text-[9px] font-medium text-[#8E8E93]">
                 {media.sourceApp}
               </span>
             )}
           </div>
-          <p className="mt-0.5 truncate text-[11px] text-white/55">
+          <p className="mt-0.5 truncate text-[11px] text-[#8E8E93]">
             {media.hasSession
               ? media.artist || media.album || "Playing via Windows SMTC"
               : "Start Spotify, Chrome, or a local player"}
@@ -91,7 +91,7 @@ export function MediaView({
 
           {hasTimeline && (
             <div className="mt-2">
-              <div className="h-1 w-full overflow-hidden rounded-full bg-[#1A1A1E]">
+              <div className="h-1 w-full overflow-hidden rounded-full bg-[#1a1a21]">
                 <div
                   className="h-full w-full origin-left rounded-full bg-emerald-400 transition-transform duration-300 ease-out"
                   style={{
@@ -100,7 +100,7 @@ export function MediaView({
                   }}
                 />
               </div>
-              <div className="mt-1 flex justify-between text-[10px] text-white/45 tabular-nums">
+              <div className="mt-1 flex justify-between text-[10px] text-[#8E8E93] tabular-nums">
                 <span>{formatDurationSecs(displayPosSecs)}</span>
                 <span>{formatDurationSecs(media.durationSecs)}</span>
               </div>
@@ -118,7 +118,7 @@ export function MediaView({
           whileTap={media.hasSession ? { scale: 0.94 } : undefined}
           transition={MICRO_SPRING}
           aria-label="Previous track"
-          className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-full border border-white/10 bg-[#1A1A1E] text-white/80 transition-colors hover:border-white/20 hover:bg-[#232329] hover:text-white disabled:cursor-not-allowed disabled:opacity-35"
+          className="oled-interactive flex h-8 w-8 cursor-pointer items-center justify-center rounded-full text-white/80 transition-colors hover:text-white disabled:cursor-not-allowed disabled:opacity-35"
         >
           <SkipBack className="h-3.5 w-3.5" />
         </motion.button>
@@ -148,7 +148,7 @@ export function MediaView({
           whileTap={media.hasSession ? { scale: 0.94 } : undefined}
           transition={MICRO_SPRING}
           aria-label="Next track"
-          className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-full border border-white/10 bg-[#1A1A1E] text-white/80 transition-colors hover:border-white/20 hover:bg-[#232329] hover:text-white disabled:cursor-not-allowed disabled:opacity-35"
+          className="oled-interactive flex h-8 w-8 cursor-pointer items-center justify-center rounded-full text-white/80 transition-colors hover:text-white disabled:cursor-not-allowed disabled:opacity-35"
         >
           <SkipForward className="h-3.5 w-3.5" />
         </motion.button>

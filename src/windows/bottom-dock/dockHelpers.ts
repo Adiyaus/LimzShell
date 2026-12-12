@@ -1,5 +1,4 @@
 import type {
-  DockRect,
   LocationSource,
   MaximizedDockBehavior,
   PinnedAppConfig,
@@ -213,6 +212,55 @@ export function extractUpcomingHourlyWeather(
   return slots;
 }
 
+export type CenterIslandMode = "idle" | "preview" | "search" | "switcher";
+
+export const ISLAND_IDLE_HEIGHT = 52;
+export const ISLAND_IDLE_RADIUS = 26;
+export const ISLAND_EXPANDED_RADIUS = 22;
+
+export function computeIslandTargetMetrics(params: {
+  isExpanded: boolean;
+  idleWidth: number;
+  idleHeight?: number;
+  expandedMinWidth: number;
+  expandedContentHeight: number;
+  idleRadius?: number;
+  expandedRadius?: number;
+}): { width: number; height: number; borderRadius: number } {
+  const idleH = Math.max(40, Math.round(params.idleHeight ?? ISLAND_IDLE_HEIGHT));
+  const idleW = Math.max(
+    48,
+    Math.ceil(Number.isFinite(params.idleWidth) ? params.idleWidth : 120),
+  );
+  const idleR = params.idleRadius ?? ISLAND_IDLE_RADIUS;
+  const expandedR = params.expandedRadius ?? ISLAND_EXPANDED_RADIUS;
+
+  if (!params.isExpanded) {
+    return { width: idleW, height: idleH, borderRadius: idleR };
+  }
+
+  const expW = Math.max(
+    idleW,
+    Math.ceil(
+      Number.isFinite(params.expandedMinWidth) ? params.expandedMinWidth : idleW,
+    ),
+  );
+  const expContentH = Math.max(
+    0,
+    Math.ceil(
+      Number.isFinite(params.expandedContentHeight)
+        ? params.expandedContentHeight
+        : 0,
+    ),
+  );
+
+  return {
+    width: expW,
+    height: idleH + expContentH,
+    borderRadius: expandedR,
+  };
+}
+
 export interface DockDisplayItem {
   key: string;
   appKey: string;
@@ -272,94 +320,6 @@ export function collectPreviewHwnds(item: DockDisplayItem): number[] {
     hwnds.push(item.hwnd);
   }
   return hwnds;
-}
-
-export function computeLayoutViewportShift(
-  currentWidth: number,
-  currentHeight: number,
-  targetWidth: number,
-  targetHeight: number,
-): { shiftX: number; shiftY: number } {
-  const rawShiftX = (targetWidth - currentWidth) / 2;
-  const rawShiftY = targetHeight - currentHeight;
-  return {
-    shiftX: Math.abs(rawShiftX) <= 1.5 ? 0 : rawShiftX,
-    shiftY: Math.abs(rawShiftY) <= 1.5 ? 0 : rawShiftY,
-  };
-}
-
-export interface RectLike {
-  left: number;
-  top: number;
-  right: number;
-  bottom: number;
-  width: number;
-  height: number;
-}
-
-export function computeHoverPreviewInteractiveRects(params: {
-  rowRect: RectLike;
-  centerRect: RectLike | null;
-  previewRect: RectLike | null;
-  anchorCenterX: number;
-  windowCount: number;
-  shiftX: number;
-  shiftY: number;
-}): DockRect[] {
-  const {
-    rowRect,
-    centerRect,
-    previewRect,
-    anchorCenterX,
-    windowCount,
-    shiftX,
-    shiftY,
-  } = params;
-
-  const rects: DockRect[] = [];
-  const cardWidth = computePreviewCardWidth(windowCount);
-  const offsetX = clampPreviewOffsetX(anchorCenterX, cardWidth, rowRect.width);
-  const cardHeight =
-    previewRect && previewRect.height > 40 ? previewRect.height : 176;
-  const targetLeft = rowRect.left + offsetX + shiftX;
-  const targetTop = rowRect.bottom - 48 - cardHeight + shiftY;
-
-  rects.push({
-    x: Math.max(0, targetLeft - 4),
-    y: Math.max(0, targetTop - 4),
-    width: cardWidth + 8,
-    height: cardHeight + 8,
-  });
-
-  if (previewRect && previewRect.width > 0 && previewRect.height > 0) {
-    rects.push({
-      x: Math.max(0, previewRect.left + shiftX - 4),
-      y: Math.max(0, previewRect.top + shiftY - 4),
-      width: previewRect.width + 8,
-      height: previewRect.height + 8,
-    });
-  }
-
-  const centerLeft = (centerRect?.left ?? targetLeft) + shiftX;
-  const centerRight = (centerRect?.right ?? targetLeft + cardWidth) + shiftX;
-  const previewLeft = previewRect ? previewRect.left + shiftX : targetLeft;
-  const previewRight = previewRect ? previewRect.right + shiftX : targetLeft + cardWidth;
-
-  const bridgeLeft = Math.max(0, Math.min(centerLeft, targetLeft, previewLeft) - 4);
-  const bridgeRight = Math.max(centerRight, targetLeft + cardWidth, previewRight) + 4;
-  const bridgeTop = Math.max(0, rowRect.bottom - 48 - 18 + shiftY);
-  const bridgeBottom = (centerRect?.top ?? rowRect.bottom - 48) + shiftY + 8;
-
-  if (bridgeRight > bridgeLeft && bridgeBottom > bridgeTop) {
-    rects.push({
-      x: bridgeLeft,
-      y: bridgeTop,
-      width: bridgeRight - bridgeLeft,
-      height: bridgeBottom - bridgeTop,
-    });
-  }
-
-  return rects;
 }
 
 export type WeatherIconKind = "sun" | "moon" | "cloud" | "rain" | "snow" | "storm";

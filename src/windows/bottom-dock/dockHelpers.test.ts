@@ -7,14 +7,16 @@ import {
   collectPreviewHwnds,
   computeAppMemoryBarRatio,
   computeAppMemoryPercent,
-  computeHoverPreviewInteractiveRects,
-  computeLayoutViewportShift,
+  computeIslandTargetMetrics,
   computePreviewCardWidth,
   describeMaximizedBehavior,
   extractUpcomingHourlyWeather,
   formatMemoryMb,
   formatNotificationRelativeTime,
   formatUptime,
+  ISLAND_EXPANDED_RADIUS,
+  ISLAND_IDLE_HEIGHT,
+  ISLAND_IDLE_RADIUS,
   isDefaultOrEmptyPins,
   MAXIMIZED_BEHAVIOR_OPTIONS,
   mapWeatherCode,
@@ -23,6 +25,7 @@ import {
   parseIpWhoLocation,
   parseOpenMeteoGeocodingResult,
   togglePinnedApp,
+  type CenterIslandMode,
 } from "./dockHelpers.ts";
 
 function makeRunning(overrides: Partial<RunningApp>): RunningApp {
@@ -192,40 +195,6 @@ test("collectPreviewHwnds deduplicates and caps active window handles", () => {
   assert.deepEqual(collectPreviewHwnds(item), [11, 12, 13, 14]);
 });
 
-test("computeLayoutViewportShift aligns coordinates across window height/width transitions", () => {
-  assert.deepEqual(computeLayoutViewportShift(640, 120, 640, 280), {
-    shiftX: 0,
-    shiftY: 160,
-  });
-  assert.deepEqual(computeLayoutViewportShift(640, 280, 880, 280), {
-    shiftX: 120,
-    shiftY: 0,
-  });
-  // Sub-pixel DPI rounding jitter stays 0
-  assert.deepEqual(computeLayoutViewportShift(640.8, 280, 640, 280), {
-    shiftX: 0,
-    shiftY: 0,
-  });
-});
-
-test("computeHoverPreviewInteractiveRects includes target destination and hover bridge", () => {
-  const rects = computeHoverPreviewInteractiveRects({
-    rowRect: { left: 16, top: 64, right: 656, bottom: 112, width: 640, height: 48 },
-    centerRect: { left: 180, top: 64, right: 480, bottom: 112, width: 300, height: 48 },
-    previewRect: { left: 200, top: -110, right: 448, bottom: 64, width: 248, height: 174 },
-    anchorCenterX: 430,
-    windowCount: 1,
-    shiftX: 0,
-    shiftY: 160,
-  });
-  assert.equal(rects.length, 3);
-  // Target card rect sits in the 280px-tall viewport (positive y, shifted by +160)
-  assert.ok(rects[0].y > 0);
-  // Bridge spans vertically across the seam between centerRect top (224) and card bottom
-  const bridge = rects[2];
-  assert.ok(bridge.y < 224 && bridge.y + bridge.height > 224);
-});
-
 test("MAXIMIZED_BEHAVIOR_OPTIONS exposes the three shell dock modes with hints", () => {
   assert.deepEqual(
     MAXIMIZED_BEHAVIOR_OPTIONS.map((opt) => opt.value),
@@ -313,4 +282,52 @@ test("formatNotificationRelativeTime formats compact relative timestamps", () =>
   assert.equal(formatNotificationRelativeTime(now - 5 * 60_000, now), "5m ago");
   assert.equal(formatNotificationRelativeTime(now - 3 * 3_600_000, now), "3h ago");
   assert.equal(formatNotificationRelativeTime(now - 2 * 86_400_000, now), "2d ago");
+});
+
+test("computeIslandTargetMetrics computes numeric-only morph targets for idle and expanded states", () => {
+  const modes: CenterIslandMode[] = ["idle", "preview", "search", "switcher"];
+  assert.equal(modes.length, 4);
+
+  assert.deepEqual(
+    computeIslandTargetMetrics({
+      isExpanded: false,
+      idleWidth: 184,
+      expandedMinWidth: 320,
+      expandedContentHeight: 280,
+    }),
+    {
+      width: 184,
+      height: ISLAND_IDLE_HEIGHT,
+      borderRadius: ISLAND_IDLE_RADIUS,
+    },
+  );
+
+  assert.deepEqual(
+    computeIslandTargetMetrics({
+      isExpanded: true,
+      idleWidth: 184,
+      expandedMinWidth: 320,
+      expandedContentHeight: 280,
+    }),
+    {
+      width: 320,
+      height: ISLAND_IDLE_HEIGHT + 280,
+      borderRadius: ISLAND_EXPANDED_RADIUS,
+    },
+  );
+
+  // Expanded island never shrinks narrower than its bottom trigger bar
+  assert.deepEqual(
+    computeIslandTargetMetrics({
+      isExpanded: true,
+      idleWidth: 520,
+      expandedMinWidth: 280,
+      expandedContentHeight: 196,
+    }),
+    {
+      width: 520,
+      height: ISLAND_IDLE_HEIGHT + 196,
+      borderRadius: ISLAND_EXPANDED_RADIUS,
+    },
+  );
 });

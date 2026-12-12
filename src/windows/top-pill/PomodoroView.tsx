@@ -121,7 +121,7 @@ export function PomodoroView({
             transition={MICRO_SPRING}
             aria-label="Reset timer"
             title="Reset timer"
-            className="absolute inset-y-0 left-full my-auto ml-2.5 flex h-7 w-7 cursor-pointer items-center justify-center rounded-full border border-white/10 bg-[#1A1A1E] text-white/75 transition-colors hover:border-white/20 hover:bg-[#232329] hover:text-white"
+            className="oled-interactive absolute inset-y-0 left-full my-auto ml-2.5 flex h-7 w-7 cursor-pointer items-center justify-center rounded-full text-white/80 transition-colors hover:text-white"
           >
             <RotateCcw className="h-3.5 w-3.5" />
           </motion.button>
@@ -132,12 +132,12 @@ export function PomodoroView({
             type="button"
             onClick={handleCyclePhase}
             title="Click to cycle Focus / Short break / Long break"
-            className="cursor-pointer text-center text-[11.5px] font-medium text-white/55 transition-colors hover:text-white/85"
+            className="cursor-pointer text-center text-[11.5px] font-medium text-[#8E8E93] transition-colors hover:text-white/90"
           >
             {PHASE_SUBTITLES[pomodoro.phase]}
           </button>
 
-          <div className="flex items-center gap-1 rounded-full border border-white/8 bg-[#121215] px-1 py-0.5">
+          <div className="flex items-center gap-1 rounded-full border border-white/[0.08] bg-[#111115] px-1 py-0.5">
             <motion.button
               type="button"
               onClick={() => handleAdjustMinutes(-1)}
@@ -176,7 +176,7 @@ export function PomodoroView({
             className={`flex h-8 w-full cursor-pointer items-center justify-center gap-1 rounded-full border px-2 text-[10.5px] font-medium whitespace-nowrap transition-colors ${
               isBreak
                 ? "border-[#22C55E]/40 bg-[#122619] text-emerald-300"
-                : "border-white/10 bg-[#1A1A1E] text-white/80 hover:border-white/20 hover:bg-[#232329] hover:text-white"
+                : "border-white/10 bg-[#16161b] text-white/80 hover:border-white/20 hover:bg-[#1e1e25] hover:text-white"
             }`}
           >
             <Coffee className="h-3 w-3 shrink-0" />
@@ -208,7 +208,7 @@ export function PomodoroView({
             className={`flex h-8 w-full cursor-pointer items-center justify-center gap-1 rounded-full border px-2 text-[10.5px] font-medium whitespace-nowrap transition-colors ${
               pomodoro.phase === "focus"
                 ? "border-[#FF4D5A]/45 bg-[#291317] text-rose-200"
-                : "border-white/10 bg-[#1A1A1E] text-white/80 hover:border-white/20 hover:bg-[#232329] hover:text-white"
+                : "border-white/10 bg-[#16161b] text-white/80 hover:border-white/20 hover:bg-[#1e1e25] hover:text-white"
             }`}
           >
             <Target className="h-3 w-3 shrink-0" />

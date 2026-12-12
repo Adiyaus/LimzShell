@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { motion } from "framer-motion";
 import {
   Check,
   Cloud,
   CloudLightning,
-  CloudOff,
   CloudRain,
   CloudSnow,
   Droplets,
@@ -15,8 +15,8 @@ import {
   Sun,
   X,
 } from "lucide-react";
-import { GlassSurface } from "@/components/glass/GlassSurface";
 import type { AccurateLocation } from "@/types/ipc";
+import { ISLAND_MICRO_SPRING, PillSwitch } from "./MorphingIslandShell";
 import {
   extractUpcomingHourlyWeather,
   hasStoredWeatherConfig,
@@ -203,7 +203,7 @@ export function useOpenMeteoWeather(
   };
 }
 
-function WeatherGlyph({ kind, className }: { kind: WeatherIconKind; className?: string }) {
+export function WeatherGlyph({ kind, className }: { kind: WeatherIconKind; className?: string }) {
   switch (kind) {
     case "sun":
       return <Sun className={`text-amber-300 ${className ?? ""}`} />;
@@ -220,50 +220,7 @@ function WeatherGlyph({ kind, className }: { kind: WeatherIconKind; className?: 
   }
 }
 
-export function WeatherMiniPill({
-  config,
-  reading,
-  isOpen,
-  onToggle,
-}: {
-  config: WeatherConfig;
-  reading: WeatherReading | null;
-  isOpen: boolean;
-  onToggle: () => void;
-}) {
-  return (
-    <button
-      type="button"
-      onClick={onToggle}
-      title={config.enabled ? `Weather in ${config.city}` : "Weather hidden — click to enable"}
-      className="cursor-pointer outline-none"
-    >
-      <GlassSurface
-        className={`flex h-11 items-center gap-1.5 px-2.5 text-[11px] transition-colors ${
-          isOpen
-            ? "border-amber-300/45 bg-[#141418] text-white"
-            : "text-white/85 hover:border-white/22 hover:bg-[#111114]"
-        }`}
-      >
-        {!config.enabled ? (
-          <CloudOff className="h-3.5 w-3.5 text-white/45" />
-        ) : reading ? (
-          <>
-            <WeatherGlyph kind={reading.iconKind} className="h-3.5 w-3.5" />
-            <span className="font-medium tabular-nums">{reading.temperatureC}°C</span>
-          </>
-        ) : (
-          <>
-            <Cloud className="h-3.5 w-3.5 text-white/55" />
-            <span className="text-white/55 tabular-nums">--°</span>
-          </>
-        )}
-      </GlassSurface>
-    </button>
-  );
-}
-
-export function WeatherPopover({
+export function WeatherPanel({
   config,
   reading,
   refreshing,
@@ -339,15 +296,15 @@ export function WeatherPopover({
 
   const sourceHint =
     config.source === "windows_location"
-      ? "Windows Location"
+      ? "WinRT"
       : config.source === "manual"
-        ? "Manual pin"
+        ? "Pinned"
         : config.source === "ip"
-          ? "IP fallback"
+          ? "IP"
           : "Auto";
 
   return (
-    <GlassSurface className="w-[316px] rounded-2xl p-3 text-xs">
+    <div className="p-3.5 text-xs">
       <div className="mb-2.5 flex items-center justify-between gap-2">
         {editingCity ? (
           <form
@@ -373,7 +330,7 @@ export function WeatherPopover({
               }}
               placeholder="City name..."
               aria-label="Manual city name"
-              className="h-6 min-w-0 flex-1 rounded-lg border border-white/15 bg-[#111114] px-2 text-[11px] font-medium text-white outline-none placeholder:text-white/35 focus:border-amber-300/60"
+              className="h-6 min-w-0 flex-1 rounded-lg border border-white/15 bg-[#111115] px-2 text-[11px] font-medium text-white outline-none placeholder:text-[#8E8E93] focus:border-amber-300/60"
             />
             <button
               type="submit"
@@ -397,7 +354,7 @@ export function WeatherPopover({
               onClick={cancelCityEdit}
               title="Cancel"
               aria-label="Cancel city edit"
-              className="oled-interactive flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-lg text-white/55 hover:text-white"
+              className="oled-interactive flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-lg text-[#8E8E93] hover:text-white"
             >
               <X className="h-3 w-3" />
             </button>
@@ -411,33 +368,34 @@ export function WeatherPopover({
           >
             <MapPin className="h-3.5 w-3.5 shrink-0 text-amber-300" />
             <span className="truncate">{config.city}</span>
-            <Pencil className="h-2.5 w-2.5 shrink-0 text-white/40 transition-colors group-hover:text-white/80" />
+            <span className="shrink-0 rounded-full border border-white/[0.08] bg-white/[0.04] px-1.5 py-0.2 text-[9px] font-medium text-[#8E8E93]">
+              {sourceHint}
+            </span>
+            <Pencil className="h-2.5 w-2.5 shrink-0 text-[#8E8E93] transition-colors group-hover:text-white/85" />
           </button>
         )}
 
         {!editingCity && (
           <div className="flex shrink-0 items-center gap-1.5">
-            <button
+            <motion.button
               type="button"
               onClick={onRefresh}
               disabled={refreshing}
+              whileHover={{ scale: 1.05 }}
+              whileTap={{ scale: 0.94 }}
+              transition={ISLAND_MICRO_SPRING}
               title="Detect location & refresh weather"
               aria-label="Detect location and refresh weather"
-              className="oled-interactive flex h-6 w-6 cursor-pointer items-center justify-center rounded-lg text-white/75 hover:text-white disabled:opacity-45"
+              className="oled-interactive flex h-6 w-6 cursor-pointer items-center justify-center rounded-lg text-white/80 hover:text-white disabled:opacity-45"
             >
               <RefreshCw className={`h-3 w-3 ${refreshing ? "animate-spin" : ""}`} />
-            </button>
-            <button
-              type="button"
-              onClick={() => onChangeConfig({ ...config, enabled: !config.enabled })}
-              className={`cursor-pointer rounded-full border px-2 py-0.5 text-[10px] font-medium transition-colors ${
-                config.enabled
-                  ? "border-emerald-400/35 bg-[#102019] text-emerald-200"
-                  : "border-white/12 bg-[#141418] text-white/60"
-              }`}
-            >
-              {config.enabled ? "On" : "Off"}
-            </button>
+            </motion.button>
+            <PillSwitch
+              checked={config.enabled}
+              onToggle={() => onChangeConfig({ ...config, enabled: !config.enabled })}
+              ariaLabel="Toggle weather widget"
+              accent="emerald"
+            />
           </div>
         )}
       </div>
@@ -448,12 +406,12 @@ export function WeatherPopover({
 
       {config.enabled ? (
         <>
-          <div className="oled-card mb-2.5 flex items-center justify-between rounded-xl px-3 py-2.5">
+          <div className="oled-card mb-2.5 flex items-center justify-between rounded-2xl px-3 py-2.5">
             <div>
-              <p className="text-xl font-semibold leading-tight text-white tabular-nums">
+              <p className="text-[22px] font-semibold leading-tight tracking-tight text-white tabular-nums">
                 {reading ? `${reading.temperatureC}°C` : "--°C"}
               </p>
-              <p className="text-[10.5px] text-white/55">
+              <p className="mt-0.5 text-[11px] text-[#8E8E93]">
                 {reading ? reading.label : "Connecting Open-Meteo..."}
               </p>
             </div>
@@ -464,18 +422,18 @@ export function WeatherPopover({
             )}
           </div>
 
-          <div className="border-t border-white/10 pt-2">
-            <p className="mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-white/45">
+          <div className="pt-0.5">
+            <p className="mb-1.5 px-0.5 text-[10px] font-semibold uppercase tracking-wider text-[#8E8E93]">
               Hourly Forecast
             </p>
             {reading && reading.hourly.length > 0 ? (
-              <div className="grid grid-cols-6 gap-1">
+              <div className="grid grid-cols-6 gap-1.5">
                 {reading.hourly.map((slot) => (
                   <div
                     key={slot.timeIso}
-                    className="flex flex-col items-center rounded-xl border border-white/[0.07] bg-[#111114] px-1 py-1.5 text-center"
+                    className="oled-card flex flex-col items-center rounded-xl px-1 py-1.5 text-center"
                   >
-                    <span className="text-[9.5px] text-white/55 tabular-nums">
+                    <span className="text-[9.5px] text-[#8E8E93] tabular-nums">
                       {slot.hourLabel}
                     </span>
                     <WeatherGlyph kind={slot.iconKind} className="my-1.5 h-4 w-4" />
@@ -496,17 +454,17 @@ export function WeatherPopover({
                 ))}
               </div>
             ) : (
-              <p className="py-2 text-center text-[10.5px] text-white/45">
+              <p className="oled-card rounded-xl py-3 text-center text-[10.5px] text-[#8E8E93]">
                 Loading hourly forecast...
               </p>
             )}
           </div>
         </>
       ) : (
-        <p className="oled-card rounded-xl px-3 py-4 text-center text-[11px] text-white/50">
+        <p className="oled-card rounded-xl px-3 py-5 text-center text-[11px] text-[#8E8E93]">
           Weather widget disabled
         </p>
       )}
-    </GlassSurface>
+    </div>
   );
 }

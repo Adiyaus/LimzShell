@@ -189,7 +189,7 @@ export function StashView({
     <div className="flex flex-col gap-2">
       {/* Segmented Switch + Contextual Clear Action */}
       <div className="flex items-center justify-between gap-2">
-        <div className="inline-flex items-center rounded-full border border-white/10 bg-[#121215] p-0.5">
+        <div className="inline-flex items-center rounded-full border border-white/[0.08] bg-[#111115] p-0.5">
           {(
             [
               {
@@ -213,14 +213,14 @@ export function StashView({
                 type="button"
                 onClick={() => onSubTabChange(id)}
                 className={`relative flex cursor-pointer items-center gap-1 rounded-full px-2.5 py-1 text-[10.5px] font-medium transition-colors ${
-                  active ? "text-white" : "text-white/50 hover:text-white/80"
+                  active ? "text-white" : "text-[#8E8E93] hover:text-white/85"
                 }`}
               >
                 {active && (
                   <motion.span
                     layoutId="stash-subtab-pill"
                     transition={{ type: "spring", stiffness: 420, damping: 30 }}
-                    className="absolute inset-0 rounded-full border border-white/10 bg-[#232329]"
+                    className="absolute inset-0 rounded-full border border-white/10 bg-[#1e1e25]"
                   />
                 )}
                 <Icon className="relative z-10 h-3 w-3" />
@@ -242,7 +242,7 @@ export function StashView({
             whileHover={{ scale: 1.04 }}
             whileTap={{ scale: 0.94 }}
             transition={MICRO_SPRING}
-            className="flex cursor-pointer items-center gap-1 rounded-full border border-white/10 bg-[#1A1A1E] px-2 py-1 text-[10px] font-medium text-white/70 hover:border-rose-400/35 hover:bg-rose-500/15 hover:text-rose-200"
+            className="oled-interactive flex cursor-pointer items-center gap-1 rounded-full px-2 py-1 text-[10px] font-medium text-white/75 hover:border-rose-400/35 hover:bg-rose-500/15 hover:text-rose-200"
           >
             <Trash2 className="h-2.5 w-2.5" />
             <span>Clear</span>
@@ -258,7 +258,7 @@ export function StashView({
             whileTap={hasUnpinnedClipboard ? { scale: 0.94 } : undefined}
             transition={MICRO_SPRING}
             title="Clear unpinned clipboard history"
-            className="flex cursor-pointer items-center gap-1 rounded-full border border-white/10 bg-[#1A1A1E] px-2 py-1 text-[10px] font-medium text-white/70 hover:border-rose-400/35 hover:bg-rose-500/15 hover:text-rose-200 disabled:cursor-not-allowed disabled:opacity-35"
+            className="oled-interactive flex cursor-pointer items-center gap-1 rounded-full px-2 py-1 text-[10px] font-medium text-white/75 hover:border-rose-400/35 hover:bg-rose-500/15 hover:text-rose-200 disabled:cursor-not-allowed disabled:opacity-35"
           >
             <Trash2 className="h-2.5 w-2.5" />
             <span>Clear</span>
@@ -268,10 +268,10 @@ export function StashView({
 
       {activeSubTab === "files" ? (
         items.length === 0 ? (
-          <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-white/10 bg-[#121215] px-4 py-4 text-center">
+          <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-white/[0.08] bg-[#111115] px-4 py-4 text-center">
             <UploadCloud className="mb-1 h-4 w-4 text-sky-300/80" />
             <p className="text-[11px] font-medium text-white/85">Drop files onto the Pill</p>
-            <p className="mt-0.5 text-[10px] text-white/45">
+            <p className="mt-0.5 text-[10px] text-[#8E8E93]">
               Stage files safely, then drag out to any app
             </p>
           </div>
@@ -297,11 +297,11 @@ export function StashView({
                     };
                   }}
                   title="Drag out to another app"
-                  className="group flex cursor-grab items-center gap-2 rounded-xl border border-white/10 bg-[#121215] px-2 py-1.5 transition-colors hover:border-white/20 hover:bg-[#19191f] active:cursor-grabbing"
+                  className="group oled-card flex cursor-grab items-center gap-2 rounded-xl px-2 py-1.5 transition-colors hover:border-white/20 hover:bg-[#17171d] active:cursor-grabbing"
                 >
                   <GripVertical className="h-3.5 w-3.5 shrink-0 text-white/25 group-hover:text-white/55" />
 
-                  <div className="flex h-7 w-7 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-white/10 bg-[#1A1A1E]">
+                  <div className="flex h-7 w-7 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-white/10 bg-[#16161b]">
                     <StashFileIcon item={item} />
                   </div>
 
@@ -309,7 +309,7 @@ export function StashView({
                     <p className="truncate text-[11px] font-medium text-white/92">
                       {item.name}
                     </p>
-                    <p className="truncate text-[9.5px] text-white/45 tabular-nums">
+                    <p className="truncate text-[9.5px] text-[#8E8E93] tabular-nums">
                       {item.isDir ? "Folder" : formatBytes(item.sizeBytes)}
                       {item.extension && !item.isDir ? ` • .${item.extension}` : ""}
                     </p>
@@ -373,10 +373,10 @@ export function StashView({
           </div>
         )
       ) : clipboardItems.length === 0 ? (
-        <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-white/10 bg-[#121215] px-4 py-4 text-center">
-          <ClipboardList className="mb-1 h-4 w-4 text-white/55" />
+        <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-white/[0.08] bg-[#111115] px-4 py-4 text-center">
+          <ClipboardList className="mb-1 h-4 w-4 text-[#8E8E93]" />
           <p className="text-[11px] font-medium text-white/85">Clipboard History Empty</p>
-          <p className="mt-0.5 text-[10px] text-white/45">
+          <p className="mt-0.5 text-[10px] text-[#8E8E93]">
             Copy text, screenshots, or files anywhere to save here
           </p>
         </div>
@@ -400,9 +400,9 @@ export function StashView({
                   }
                 }}
                 title="Click to copy back to clipboard"
-                className="group flex cursor-pointer items-center gap-2 rounded-xl border border-white/10 bg-[#121215] px-2 py-1.5 text-left transition-colors hover:border-white/20 hover:bg-[#19191f]"
+                className="group oled-card flex cursor-pointer items-center gap-2 rounded-xl px-2 py-1.5 text-left transition-colors hover:border-white/20 hover:bg-[#17171d]"
               >
-                <div className="flex h-7 w-7 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-white/10 bg-[#1A1A1E]">
+                <div className="flex h-7 w-7 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-white/10 bg-[#16161b]">
                   <ClipboardItemThumb item={item} />
                 </div>
 

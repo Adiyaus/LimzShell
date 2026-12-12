@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { Activity, AppWindow, Cpu, ExternalLink, MemoryStick } from "lucide-react";
-import { GlassSurface } from "@/components/glass/GlassSurface";
+import { motion } from "framer-motion";
+import { Activity, AppWindow, ExternalLink } from "lucide-react";
 import type { SystemStats } from "@/types/ipc";
+import { ISLAND_MICRO_SPRING } from "./MorphingIslandShell";
 import {
   computeAppMemoryBarRatio,
   computeAppMemoryPercent,
@@ -20,45 +21,7 @@ const DEFAULT_STATS: SystemStats = {
   runningApps: [],
 };
 
-interface SystemMonitorPillProps {
-  stats: SystemStats;
-  isOpen: boolean;
-  onToggle: () => void;
-}
-
-export function SystemMonitorPill({ stats, isOpen, onToggle }: SystemMonitorPillProps) {
-  const cpuPct = Math.round(stats.cpuUsagePercent);
-  const ramPct = Math.round(stats.memoryUsagePercent);
-
-  return (
-    <button
-      type="button"
-      onClick={onToggle}
-      title="System Monitor — CPU, RAM & Running Applications"
-      className="cursor-pointer outline-none"
-    >
-      <GlassSurface
-        className={`flex h-11 items-center gap-2.5 px-3 text-[11px] transition-colors ${
-          isOpen
-            ? "border-sky-400/45 bg-[#141418] text-white"
-            : "text-white/85 hover:border-white/22 hover:bg-[#111114]"
-        }`}
-      >
-        <div className="flex items-center gap-1 tabular-nums">
-          <Cpu className="h-3.5 w-3.5 text-sky-300" />
-          <span className="font-medium">{cpuPct}%</span>
-        </div>
-        <span className="h-3 w-px bg-white/15" />
-        <div className="flex items-center gap-1 tabular-nums">
-          <MemoryStick className="h-3.5 w-3.5 text-emerald-300" />
-          <span className="font-medium">{ramPct}%</span>
-        </div>
-      </GlassSurface>
-    </button>
-  );
-}
-
-export function SystemMonitorPopover({ stats }: { stats: SystemStats }) {
+export function SystemMonitorPanel({ stats }: { stats: SystemStats }) {
   const usedGb = (stats.memoryUsedMb / 1024).toFixed(1);
   const totalGb = (stats.memoryTotalMb / 1024).toFixed(1);
   const maxAppMem = stats.runningApps[0]?.memoryMb ?? 1;
@@ -68,28 +31,28 @@ export function SystemMonitorPopover({ stats }: { stats: SystemStats }) {
   };
 
   return (
-    <GlassSurface className="w-[296px] rounded-2xl p-3 text-xs">
+    <div className="p-3.5 text-xs">
       <div className="mb-2.5 flex items-center justify-between">
         <div className="flex items-center gap-1.5 font-semibold text-white/95">
           <Activity className="h-3.5 w-3.5 text-sky-300" />
           <span>System Monitor</span>
         </div>
-        <span className="text-[10px] text-white/55 tabular-nums">
+        <span className="text-[10.5px] text-[#8E8E93] tabular-nums">
           Up {formatUptime(stats.uptimeSecs)}
         </span>
       </div>
 
-      <div className="space-y-2">
+      <div className="oled-card space-y-2.5 rounded-2xl p-2.5">
         <div>
-          <div className="mb-1 flex justify-between text-[11px] text-white/75 tabular-nums">
+          <div className="mb-1 flex justify-between text-[11px] text-[#8E8E93] tabular-nums">
             <span>CPU Usage</span>
-            <span className="font-medium text-white/95">
+            <span className="font-semibold text-white/95">
               {stats.cpuUsagePercent.toFixed(1)}%
             </span>
           </div>
-          <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#18181b]">
+          <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#1a1a21]">
             <div
-              className="h-full w-full origin-left rounded-full bg-sky-400 transition-transform duration-300 ease-out"
+              className="h-full w-full origin-left rounded-full bg-gradient-to-r from-sky-400 to-cyan-300 transition-transform duration-300 ease-out"
               style={{
                 transform: `scaleX(${Math.min(1, Math.max(0, stats.cpuUsagePercent / 100))})`,
                 willChange: "transform",
@@ -99,15 +62,15 @@ export function SystemMonitorPopover({ stats }: { stats: SystemStats }) {
         </div>
 
         <div>
-          <div className="mb-1 flex justify-between text-[11px] text-white/75 tabular-nums">
+          <div className="mb-1 flex justify-between text-[11px] text-[#8E8E93] tabular-nums">
             <span>Memory</span>
-            <span className="font-medium text-white/95">
+            <span className="font-semibold text-white/95">
               {usedGb} / {totalGb} GB ({Math.round(stats.memoryUsagePercent)}%)
             </span>
           </div>
-          <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#18181b]">
+          <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#1a1a21]">
             <div
-              className="h-full w-full origin-left rounded-full bg-emerald-400 transition-transform duration-300 ease-out"
+              className="h-full w-full origin-left rounded-full bg-gradient-to-r from-emerald-400 to-teal-300 transition-transform duration-300 ease-out"
               style={{
                 transform: `scaleX(${Math.min(1, Math.max(0, stats.memoryUsagePercent / 100))})`,
                 willChange: "transform",
@@ -117,18 +80,18 @@ export function SystemMonitorPopover({ stats }: { stats: SystemStats }) {
         </div>
       </div>
 
-      <div className="mt-3 border-t border-white/10 pt-2.5">
-        <div className="mb-1.5 flex items-center justify-between">
-          <p className="text-[10px] font-semibold uppercase tracking-wider text-white/45">
+      <div className="mt-3">
+        <div className="mb-1.5 flex items-center justify-between px-0.5">
+          <p className="text-[10px] font-semibold uppercase tracking-wider text-[#8E8E93]">
             Running Applications
           </p>
-          <span className="text-[10px] text-white/40 tabular-nums">
+          <span className="text-[10px] text-[#8E8E93] tabular-nums">
             {stats.runningApps.length} open
           </span>
         </div>
 
         {stats.runningApps.length === 0 ? (
-          <p className="py-2 text-center text-[11px] text-white/45">
+          <p className="oled-card rounded-xl py-3 text-center text-[11px] text-[#8E8E93]">
             Sampling open applications...
           </p>
         ) : (
@@ -142,7 +105,7 @@ export function SystemMonitorPopover({ stats }: { stats: SystemStats }) {
               return (
                 <div
                   key={app.appKey}
-                  className="rounded-xl border border-white/[0.07] bg-[#111114] px-2.5 py-1.5"
+                  className="oled-card rounded-xl px-2.5 py-1.5"
                 >
                   <div className="flex items-center justify-between gap-2 text-[11px]">
                     <div className="flex min-w-0 flex-1 items-center gap-2">
@@ -156,27 +119,27 @@ export function SystemMonitorPopover({ stats }: { stats: SystemStats }) {
                       ) : (
                         <AppWindow className="h-4 w-4 shrink-0 text-white/60" />
                       )}
-                      <span className="truncate font-medium text-white/90">
+                      <span className="truncate font-medium text-white/92">
                         {app.name}
                       </span>
                       {app.processCount > 1 && (
-                        <span className="shrink-0 rounded bg-white/[0.06] px-1 py-0.2 text-[9px] text-white/45 tabular-nums">
+                        <span className="shrink-0 rounded bg-white/[0.06] px-1 py-0.2 text-[9px] text-[#8E8E93] tabular-nums">
                           ×{app.processCount}
                         </span>
                       )}
                     </div>
 
                     <div className="flex shrink-0 items-center gap-1.5 tabular-nums">
-                      <span className="text-[10px] text-white/45">
+                      <span className="text-[10px] text-[#8E8E93]">
                         {ramSharePct > 0 ? `${ramSharePct}%` : "<1%"}
                       </span>
-                      <span className="w-13 text-right font-semibold text-white/90">
+                      <span className="w-13 text-right font-semibold text-white/95">
                         {formatMemoryMb(app.memoryMb)}
                       </span>
                     </div>
                   </div>
 
-                  <div className="mt-1 h-1 w-full overflow-hidden rounded-full bg-[#1a1a20]">
+                  <div className="mt-1.5 h-1 w-full overflow-hidden rounded-full bg-[#1a1a21]">
                     <div
                       className="h-full w-full origin-left rounded-full bg-gradient-to-r from-sky-400 to-emerald-400 transition-transform duration-300 ease-out"
                       style={{
@@ -192,15 +155,18 @@ export function SystemMonitorPopover({ stats }: { stats: SystemStats }) {
         )}
       </div>
 
-      <button
+      <motion.button
         type="button"
         onClick={handleOpenTaskManager}
-        className="oled-interactive mt-2.5 flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl px-2.5 py-1.5 text-[11px] font-medium text-white/85 transition-colors hover:text-white"
+        whileHover={{ scale: 1.015 }}
+        whileTap={{ scale: 0.985 }}
+        transition={ISLAND_MICRO_SPRING}
+        className="oled-interactive mt-2.5 flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl px-2.5 py-2 text-[11px] font-medium text-white/90 transition-colors hover:text-white"
       >
         <ExternalLink className="h-3.5 w-3.5 text-sky-300" />
         <span>Open Task Manager</span>
-      </button>
-    </GlassSurface>
+      </motion.button>
+    </div>
   );
 }
 

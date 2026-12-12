@@ -121,3 +121,17 @@ Aplikasi tidak memakai satu kanvas *fullscreen* transparan (untuk menghindari pe
 | **Phase 2: Advanced Pill & Hybrid Dock** | File Stash (Drag-in & Native Drag-out via `tauri-plugin-drag`), Multi-Device Battery (Laptop + BT), dan `bottom-dock` (Left/Center/Right zones). | File bisa di-drag masuk/keluar ke aplikasi lain, baterai laptop & Bluetooth tampil, Dock mampu meluncurkan/mengganti app serta kontrol volume/brightness. |
 | **Phase 3: Taskbar Replacement & Watchdog** | Hide `Shell_TrayWnd` & `Shell_SecondaryTrayWnd`, `SetWinEventHook` watcher, Work Area / Auto-hide on Maximize, `limzshell-watchdog.exe`, dan `Ctrl+Alt+Shift+R`. | Taskbar asli hilang rapi; saat proses utama di-End Task dari Task Manager, taskbar asli Windows otomatis pulih dalam < 1 detik. |
 | **Phase 4: Polished Search & Alt+Tab** | `WH_KEYBOARD_LL` hook (dengan bypass fullscreen/game), `search-overlay` (App launcher + kalkulator + quick commands), dan `switcher-overlay` (Window preview + type-to-filter). | Tekan `Win` membuka Search Launcher (`Win+E`/`Win+D` tetap normal); tekan `Alt+Tab` membuka Switcher baru dengan preview jendela dan filter ketik. |
+
+---
+
+## v1.0.0 Shipped Architecture Notes
+
+> **Status Rilis:** Seluruh fase (**Phase 0 -> Phase 4**) telah **selesai dan dirilis sebagai v1.0.0**. Untuk seluruh pengembangan `v1.1+`, [AGENTS.md](./AGENTS.md) adalah panduan wajib (*source of truth*) yang menggantikan bagian draf di atas apabila ada perbedaan.
+
+Ringkasan penyelarasan arsitektur aktual `v1.0.0` terhadap draf awal PRD:
+
+* **Arsitektur 2-Window Terpadu (Menggantikan 4-Window Overlay):** Tidak ada `search-overlay.html` maupun `switcher-overlay.html` terpisah. LimzShell hanya menjalankan **2 native WebView2 windows** (`top-pill` kanvas tetap `476x276` dan `bottom-dock` kanvas tetap `1380x560`) + `limzshell-watchdog.exe`. Search (`Win`) dan Window Switcher (`Alt+Tab`) menyatu di dalam `CenterIsland` milik `bottom-dock` dengan animasi morphing *zero-resize* dan multi-rect click-through (`SetWindowLongPtrW`).
+* **Design System & Drag-Out Native (Tanpa `window-vibrancy` / `tauri-plugin-drag`):** Tampilan menggunakan **OLED Matte Black** (`#050507`, `#111115`, `#16161b` di `src/styles/globals.css`) dengan 3-layer Win32 frameless subclassing (`src-tauri/src/os/window_pos.rs`). Native drag-out File Stash memakai Win32 OLE/Shell `SHDoDragDrop` langsung (`src-tauri/src/commands/stash.rs`).
+* **Smart Fullscreen & Global Input Hooks:** `src-tauri/src/os/fullscreen.rs` hanya memakai `QUNS_RUNNING_D3D_FULL_SCREEN` atau jendela borderless unzoomed full-monitor rect — **`QUNS_BUSY` dan jendela `IsZoomed` / ber-`WS_CAPTION` / `WS_THICKFRAME` tidak dianggap fullscreen**. `src-tauri/src/lib.rs` mempertahankan `.device_event_filter(tauri::DeviceEventFilter::Always)` agar `WH_KEYBOARD_LL` tetap menerima input saat jendela LimzShell fokus.
+* **Preview, Taskbar & Failsafe:** Live window preview menggunakan `PrintWindow` + encoder JPEG WIC (`src-tauri/src/commands/preview.rs`, cache max `16` entri / TTL `1800ms`) dan state preview UI dibersihkan saat idle. Reservasi *work area* (`SPI_SETWORKAREA`) memakai tinggi idle dock (`64px` logical), release profile mempertahankan `panic = "unwind"`, dan single-instance dijaga dengan Win32 Mutex `Local\LimzShell_SingleInstance_Mutex`.
+* **Tambahan Fitur v1.0.0:** Clipboard History di `top-pill`, Notification Center + DND, Sound Output & Per-App Volume Mixer di `bottom-dock`, sinkronisasi pin taskbar Windows, serta opsi *Launch at Windows Startup* (`HKCU\...\Run`).

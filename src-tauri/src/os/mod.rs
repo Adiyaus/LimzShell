@@ -12,28 +12,8 @@ pub mod window_pos;
 pub fn init_os_subsystems(app: &AppHandle) {
     window_pos::enforce_window_frameless_sync(app, "top-pill");
     window_pos::enforce_window_frameless_sync(app, "bottom-dock");
-    window_pos::enforce_hidden_overlay_frameless_sync(app, "search-overlay");
-    window_pos::enforce_hidden_overlay_frameless_sync(app, "switcher-overlay");
     let _ = window_pos::position_top_pill(app);
     let _ = window_pos::position_bottom_dock(app);
-    let _ = window_pos::position_center_overlay(app, "search-overlay");
-    let _ = window_pos::position_center_overlay(app, "switcher-overlay");
-
-    for label in ["search-overlay", "switcher-overlay"] {
-        if let Some(overlay) = app.get_webview_window(label) {
-            let app_handle = app.clone();
-            let win_label = label.to_string();
-            overlay.on_window_event(move |event| match event {
-                WindowEvent::ScaleFactorChanged { .. } => {
-                    let _ = window_pos::position_center_overlay(&app_handle, &win_label);
-                }
-                WindowEvent::Focused(true) => {
-                    window_pos::enforce_window_frameless(&app_handle, &win_label);
-                }
-                _ => {}
-            });
-        }
-    }
 
     if let Some(top_pill) = app.get_webview_window("top-pill") {
         let app_handle = app.clone();
@@ -59,6 +39,9 @@ pub fn init_os_subsystems(app: &AppHandle) {
             }
             WindowEvent::Focused(true) => {
                 window_pos::enforce_window_frameless(&app_handle, "bottom-dock");
+            }
+            WindowEvent::Focused(false) => {
+                hooks::handle_bottom_dock_blur(&app_handle);
             }
             _ => {}
         });

@@ -22,6 +22,7 @@ interface CenterDockProps {
   runningApps: RunningApp[];
   importedIcons: Record<string, string>;
   activePreviewKey: string | null;
+  isSearchOpen?: boolean;
   onIconHoverStart: (
     item: DockDisplayItem,
     clientCenterX: number,
@@ -202,6 +203,7 @@ export function CenterDock({
   runningApps,
   importedIcons,
   activePreviewKey,
+  isSearchOpen = false,
   onIconHoverStart,
   onIconHoverEnd,
   onIconAction,
@@ -273,15 +275,30 @@ export function CenterDock({
       {/* Leftmost Windows / Search Launcher Trigger */}
       <DockMotionButton
         mouseX={mouseX}
-        ariaLabel="Open Search Launcher"
+        ariaLabel={isSearchOpen ? "Close Search Launcher" : "Open Search Launcher"}
         onClick={handleToggleLauncher}
         onHoverEnter={(centerX) => {
-          onTooltipChange({ label: "Search Launcher", clientCenterX: centerX });
+          if (!isSearchOpen) {
+            onTooltipChange({ label: "Search Launcher", clientCenterX: centerX });
+          }
           onIconAction();
         }}
         onHoverLeave={() => onTooltipChange(null)}
-        className="group relative flex h-[34px] w-[34px] cursor-pointer items-center justify-center rounded-xl border border-white/10 bg-[#121319] transition-colors hover:border-sky-400/35 hover:bg-[#191c25]"
-        indicator={<span className="mt-0.5 h-[3px] w-3 opacity-0" />}
+        className={`group relative flex h-[34px] w-[34px] cursor-pointer items-center justify-center rounded-xl border transition-colors ${
+          isSearchOpen
+            ? "border-sky-400/55 bg-sky-500/20 shadow-[0_0_14px_rgba(56,189,248,0.28)]"
+            : "border-white/10 bg-[#121319] hover:border-sky-400/35 hover:bg-[#191c25]"
+        }`}
+        indicator={
+          <span
+            style={{ willChange: "transform, opacity" }}
+            className={`mt-0.5 h-[3px] w-3 origin-center rounded-full transition-[transform,opacity] duration-200 ${
+              isSearchOpen
+                ? "scale-x-100 bg-sky-300 opacity-100 shadow-[0_0_6px_rgba(125,211,252,0.85)]"
+                : "scale-x-0 bg-transparent opacity-0"
+            }`}
+          />
+        }
       >
         <WindowsLauncherGlyph />
       </DockMotionButton>

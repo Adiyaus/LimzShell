@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { RunningApp } from "../../types/ipc.ts";
 import {
+  computeSwitcherDeckWidth,
   filterSwitcherWindows,
   stepSelectionIndex,
 } from "./switcherHelpers.ts";
@@ -47,4 +48,12 @@ test("stepSelectionIndex wraps forward and backward cleanly", () => {
   assert.equal(stepSelectionIndex(0, 4, true), 3);
   assert.equal(stepSelectionIndex(2, 4, true), 1);
   assert.equal(stepSelectionIndex(0, 0, false), 0);
+});
+
+test("computeSwitcherDeckWidth scales smoothly by window count and respects bounds", () => {
+  assert.equal(computeSwitcherDeckWidth(1, 980, 320), 480);
+  assert.equal(computeSwitcherDeckWidth(3, 980, 320), 636);
+  assert.equal(computeSwitcherDeckWidth(4, 980, 320), 842);
+  assert.equal(computeSwitcherDeckWidth(8, 960, 320), 960);
+  assert.equal(computeSwitcherDeckWidth(6, 1200, 320), 1040);
 });

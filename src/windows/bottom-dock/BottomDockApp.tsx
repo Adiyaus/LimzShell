@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { AnimatePresence, motion, type Transition } from "framer-motion";
@@ -12,9 +12,12 @@ import {
   type DockVisibilityEvent,
   type EmergencyRestoreEvent,
   type FullscreenEvent,
+  type InstalledApp,
   type NotificationsState,
   type PinnedAppConfig,
   type RunningApp,
+  type SwitcherOpenEvent,
+  type SwitcherStepEvent,
   type TaskbarSettings,
   type WindowPreview,
 } from "@/types/ipc";
@@ -40,6 +43,7 @@ import {
   type WeatherConfig,
   type WeatherLocation,
 } from "./dockHelpers";
+import { filterSwitcherWindows, stepSelectionIndex } from "./switcherHelpers";
 
 interface ContextMenuState {
   item: DockDisplayItem | null;
@@ -47,6 +51,8 @@ interface ContextMenuState {
 }
 
 interface HoverPreviewState extends CenterPreviewData {}
+
+type CenterOverlayMode = "search" | "switcher" | null;
 
 const DEFAULT_NOTIFICATIONS_STATE: NotificationsState = {
   items: [],
@@ -64,6 +70,9 @@ const CONTEXT_MENU_SPRING: Transition = {
 const PREVIEW_OPEN_DELAY_MS = 145;
 const PREVIEW_WARM_IPC_DEBOUNCE_MS = 50;
 const PREVIEW_CLOSE_GRACE_MS = 180;
+const SEARCH_BLUR_GRACE_MS = 200;
+const SWITCHER_BLUR_GRACE_MS = 250;
+const SWITCHER_PREVIEW_CHUNK_SIZE = 8;
 
 export function BottomDockApp() {
   const {
@@ -81,6 +90,27 @@ export function BottomDockApp() {
   const [rightMode, setRightMode] = useState<RightIslandMode>(null);
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
   const [hoverPreview, setHoverPreview] = useState<HoverPreviewState | null>(null);
+  const [centerOverlayMode, setCenterOverlayMode] = useState<CenterOverlayMode>(null);
+  const [viewportWidth, setViewportWidth] = useState<number>(() =>
+    typeof window !== "undefined" ? window.innerWidth : 1380,
+  );
+
+  // Unified Search Launcher state
+  const [installedApps, setInstalledApps] = useState<InstalledApp[]>([]);
+  const [loadingApps, setLoadingApps] = useState(false);
+  const [refreshingApps, setRefreshingApps] = useState(false);
+  const [searchOpenSeq, setSearchOpenSeq] = useState(0);
+
+  // Unified Alt+Tab Switcher state
+  const [switcherWindows, setSwitcherWindows] = useState<RunningApp[]>([]);
+  const [switcherSelectedIndex, setSwitcherSelectedIndex] = useState(0);
+  const [switcherFilterQuery, setSwitcherFilterQuery] = useState("");
+  const [switcherStickyMode, setSwitcherStickyMode] = useState(false);
+  const [switcherPreviewsByHwnd, setSwitcherPreviewsByHwnd] = useState<
+    Record<number, WindowPreview>
+  >({});
+  const [switcherLoadingPreviews, setSwitcherLoadingPreviews] = useState(false);
+
   const [runningApps, setRunningApps] = useState<RunningApp[]>([]);
   const [pinnedApps, setPinnedApps] = useState<PinnedAppConfig[]>(() => loadPinnedApps());
   const [importedIcons, setImportedIcons] = useState<Record<string, string>>({});
@@ -111,14 +141,46 @@ export function BottomDockApp() {
   const prevBatterySnapshotRef = useRef<BatteryDevice[]>([]);
   const hadBatterySnapshotRef = useRef(false);
 
+  const isFullscreenHiddenRef = useRef(isFullscreenHidden);
+  isFullscreenHiddenRef.current = isFullscreenHidden;
+  const centerOverlayModeRef = useRef<CenterOverlayMode>(centerOverlayMode);
+  centerOverlayModeRef.current = centerOverlayMode;
+  const installedAppsCountRef = useRef(0);
+  installedAppsCountRef.current = installedApps.length;
+  const searchOpenedAtRef = useRef<number>(0);
+
+  const switcherWindowsRef = useRef<RunningApp[]>([]);
+  switcherWindowsRef.current = switcherWindows;
+  const switcherFilterRef = useRef("");
+  switcherFilterRef.current = switcherFilterQuery;
+  const switcherSelectedIdxRef = useRef(0);
+  switcherSelectedIdxRef.current = switcherSelectedIndex;
+  const switcherStickyRef = useRef(false);
+  switcherStickyRef.current = switcherStickyMode;
+  const switcherOpenedAtRef = useRef<number>(0);
+  const switcherPreviewSeqRef = useRef(0);
+
   const isDockHidden = isFullscreenHidden || isAutoHidden;
   const hasSideIslandOpen = leftMode !== null || rightMode !== null;
-  canShowPreviewRef.current = !isDockHidden && !hasSideIslandOpen && contextMenu === null;
+  canShowPreviewRef.current =
+    !isDockHidden &&
+    !hasSideIslandOpen &&
+    contextMenu === null &&
+    centerOverlayMode === null;
 
   const centerMode: CenterIslandMode =
-    hoverPreview !== null && !hasSideIslandOpen && contextMenu === null
-      ? "preview"
-      : "idle";
+    centerOverlayMode === "search"
+      ? "search"
+      : centerOverlayMode === "switcher"
+        ? "switcher"
+        : hoverPreview !== null && !hasSideIslandOpen && contextMenu === null
+          ? "preview"
+          : "idle";
+
+  const filteredSwitcherWindows = useMemo(
+    () => filterSwitcherWindows(switcherWindows, switcherFilterQuery),
+    [switcherWindows, switcherFilterQuery],
+  );
 
   const handleWeatherLocationDetected = useCallback((loc: WeatherLocation) => {
     setWeatherConfig((prev) => {
@@ -173,12 +235,118 @@ export function BottomDockApp() {
     setHoverPreview(null);
   }, [clearPreviewTimers]);
 
+  const loadInstalledApps = useCallback((forceRefresh = false) => {
+    if (forceRefresh) {
+      setRefreshingApps(true);
+    } else if (installedAppsCountRef.current === 0) {
+      setLoadingApps(true);
+    }
+    void invoke<InstalledApp[]>("get_installed_apps", { forceRefresh })
+      .then((list) => {
+        setInstalledApps(list);
+      })
+      .catch(() => {})
+      .finally(() => {
+        setLoadingApps(false);
+        setRefreshingApps(false);
+      });
+  }, []);
+
+  const resetSwitcherUiState = useCallback(() => {
+    switcherPreviewSeqRef.current += 1;
+    switcherWindowsRef.current = [];
+    switcherFilterRef.current = "";
+    switcherStickyRef.current = false;
+    switcherSelectedIdxRef.current = 0;
+    setSwitcherWindows([]);
+    setSwitcherFilterQuery("");
+    setSwitcherStickyMode(false);
+    setSwitcherSelectedIndex(0);
+    setSwitcherPreviewsByHwnd({});
+    setSwitcherLoadingPreviews(false);
+  }, []);
+
+  const syncSwitcherSelectionToBackend = useCallback(
+    (hwnd: number | undefined, filtered: boolean) => {
+      void invoke("sync_switcher_selection", {
+        hwnd: hwnd ?? null,
+        customFiltered: filtered,
+      }).catch(() => {});
+    },
+    [],
+  );
+
+  const fetchSwitcherPreviews = useCallback((list: RunningApp[]) => {
+    const seq = ++switcherPreviewSeqRef.current;
+    const hwnds = list.map((w) => w.hwnd).filter((h) => h !== 0);
+    if (hwnds.length === 0) {
+      setSwitcherLoadingPreviews(false);
+      return;
+    }
+
+    setSwitcherLoadingPreviews(true);
+    const chunks: number[][] = [];
+    for (let i = 0; i < hwnds.length; i += SWITCHER_PREVIEW_CHUNK_SIZE) {
+      chunks.push(hwnds.slice(i, i + SWITCHER_PREVIEW_CHUNK_SIZE));
+    }
+
+    void Promise.allSettled(
+      chunks.map((chunk) =>
+        invoke<WindowPreview[]>("get_app_window_previews", { hwnds: chunk }).then(
+          (batch) => {
+            if (switcherPreviewSeqRef.current !== seq) return;
+            setSwitcherPreviewsByHwnd((prev) => {
+              const next = { ...prev };
+              for (const p of batch) {
+                next[p.hwnd] = p;
+              }
+              return next;
+            });
+          },
+        ),
+      ),
+    ).finally(() => {
+      if (switcherPreviewSeqRef.current === seq) {
+        setSwitcherLoadingPreviews(false);
+      }
+    });
+  }, []);
+
+  const closeCenterOverlay = useCallback(
+    (notifyBackend: boolean) => {
+      const current = centerOverlayModeRef.current;
+      if (current === null) return;
+      centerOverlayModeRef.current = null;
+      setCenterOverlayMode(null);
+
+      if (current === "search") {
+        if (notifyBackend) {
+          void invoke("hide_search_overlay").catch(() => {});
+        }
+        return;
+      }
+
+      resetSwitcherUiState();
+      if (notifyBackend) {
+        void invoke("hide_switcher_overlay").catch(() => {});
+      }
+    },
+    [resetSwitcherUiState],
+  );
+
   const closeAllIslands = useCallback(() => {
     setLeftMode(null);
     setRightMode(null);
     setContextMenu(null);
     closeHoverPreviewImmediately();
-  }, [closeHoverPreviewImmediately]);
+    closeCenterOverlay(true);
+  }, [closeCenterOverlay, closeHoverPreviewImmediately]);
+
+  useEffect(() => {
+    const onResize = () => setViewportWidth(window.innerWidth);
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
 
   useEffect(() => {
     return () => {
@@ -242,7 +410,7 @@ export function BottomDockApp() {
     [setBatteryDevices],
   );
 
-  // Hydrate fullscreen, running apps, Windows taskbar pins, battery, and notifications state
+  // Hydrate dock data + listen for Search/Switcher & shell events routed to `bottom-dock`
   useEffect(() => {
     let active = true;
     const unlisteners: Array<() => void> = [];
@@ -344,6 +512,90 @@ export function BottomDockApp() {
       closeAllIslands();
     });
 
+    // Search Launcher events routed to `bottom-dock` Center Island
+    register<void>(SHELL_EVENTS.SEARCH_OPEN, () => {
+      if (isFullscreenHiddenRef.current) return;
+      setAutoHidden(false);
+      setLeftMode(null);
+      setRightMode(null);
+      setContextMenu(null);
+      closeHoverPreviewImmediately();
+      resetSwitcherUiState();
+      searchOpenedAtRef.current = Date.now();
+      centerOverlayModeRef.current = "search";
+      setCenterOverlayMode("search");
+      setSearchOpenSeq((seq) => seq + 1);
+      if (installedAppsCountRef.current === 0) {
+        loadInstalledApps(false);
+      }
+    });
+
+    register<void>(SHELL_EVENTS.SEARCH_CLOSE, () => {
+      if (centerOverlayModeRef.current === "search") {
+        centerOverlayModeRef.current = null;
+        setCenterOverlayMode(null);
+      }
+    });
+
+    // Alt+Tab Switcher events routed to `bottom-dock` Center Island
+    register<SwitcherOpenEvent>(SHELL_EVENTS.SWITCHER_OPEN, (payload) => {
+      if (isFullscreenHiddenRef.current) return;
+      setAutoHidden(false);
+      setLeftMode(null);
+      setRightMode(null);
+      setContextMenu(null);
+      closeHoverPreviewImmediately();
+      switcherOpenedAtRef.current = Date.now();
+
+      const safeIndex =
+        payload.windows.length > 0
+          ? Math.min(payload.initialIndex, payload.windows.length - 1)
+          : 0;
+      switcherWindowsRef.current = payload.windows;
+      switcherFilterRef.current = "";
+      switcherStickyRef.current = false;
+      switcherSelectedIdxRef.current = safeIndex;
+
+      setSwitcherWindows(payload.windows);
+      setSwitcherFilterQuery("");
+      setSwitcherStickyMode(false);
+      setSwitcherSelectedIndex(safeIndex);
+      setSwitcherPreviewsByHwnd({});
+      centerOverlayModeRef.current = "switcher";
+      setCenterOverlayMode("switcher");
+      fetchSwitcherPreviews(payload.windows);
+    });
+
+    register<SwitcherStepEvent>(SHELL_EVENTS.SWITCHER_STEP, (payload) => {
+      if (centerOverlayModeRef.current !== "switcher") return;
+      const isFiltered = switcherFilterRef.current.trim().length > 0;
+      const filtered = filterSwitcherWindows(
+        switcherWindowsRef.current,
+        switcherFilterRef.current,
+      );
+      const nextIdx = stepSelectionIndex(
+        switcherSelectedIdxRef.current,
+        filtered.length,
+        payload.reverse,
+      );
+      switcherSelectedIdxRef.current = nextIdx;
+      setSwitcherSelectedIndex(nextIdx);
+      if (isFiltered) {
+        syncSwitcherSelectionToBackend(filtered[nextIdx]?.hwnd, true);
+      }
+    });
+
+    const handleSwitcherCloseEvent = () => {
+      if (centerOverlayModeRef.current === "switcher") {
+        centerOverlayModeRef.current = null;
+        setCenterOverlayMode(null);
+        resetSwitcherUiState();
+      }
+    };
+
+    register<void>(SHELL_EVENTS.SWITCHER_COMMIT, handleSwitcherCloseEvent);
+    register<void>(SHELL_EVENTS.SWITCHER_CANCEL, handleSwitcherCloseEvent);
+
     return () => {
       active = false;
       for (const unlisten of unlisteners) {
@@ -352,27 +604,186 @@ export function BottomDockApp() {
     };
   }, [
     closeAllIslands,
+    closeHoverPreviewImmediately,
     collectPinIcons,
+    fetchSwitcherPreviews,
+    loadInstalledApps,
     processBatterySnapshot,
+    resetSwitcherUiState,
     setAutoHidden,
     setFullscreenHidden,
     setTaskbarSettings,
+    syncSwitcherSelectionToBackend,
   ]);
 
-  // Dismiss expanded islands on Escape or window blur
+  const commitSwitcherWindow = useCallback(
+    (hwnd: number | undefined) => {
+      if (!hwnd) {
+        closeCenterOverlay(true);
+        return;
+      }
+      centerOverlayModeRef.current = null;
+      setCenterOverlayMode(null);
+      resetSwitcherUiState();
+      void invoke("commit_switcher_window", { hwnd }).catch(() => {});
+    },
+    [closeCenterOverlay, resetSwitcherUiState],
+  );
+
+  // Guarded keyboard + focus/blur management for Search, Switcher, and side islands
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (centerOverlayModeRef.current === "switcher") {
+        if (e.key === "Escape") {
+          e.preventDefault();
+          closeCenterOverlay(true);
+          return;
+        }
+
+        if (e.key === "Enter") {
+          e.preventDefault();
+          const filtered = filterSwitcherWindows(
+            switcherWindowsRef.current,
+            switcherFilterRef.current,
+          );
+          const target = filtered[switcherSelectedIdxRef.current] ?? filtered[0];
+          commitSwitcherWindow(target?.hwnd);
+          return;
+        }
+
+        if (e.key === "ArrowRight" || e.key === "ArrowDown" || e.key === "Tab") {
+          e.preventDefault();
+          const isFiltered = switcherFilterRef.current.trim().length > 0;
+          const filtered = filterSwitcherWindows(
+            switcherWindowsRef.current,
+            switcherFilterRef.current,
+          );
+          const nextIdx = stepSelectionIndex(
+            switcherSelectedIdxRef.current,
+            filtered.length,
+            e.shiftKey && e.key === "Tab",
+          );
+          switcherSelectedIdxRef.current = nextIdx;
+          setSwitcherSelectedIndex(nextIdx);
+          syncSwitcherSelectionToBackend(filtered[nextIdx]?.hwnd, isFiltered);
+          return;
+        }
+
+        if (e.key === "ArrowLeft" || e.key === "ArrowUp") {
+          e.preventDefault();
+          const isFiltered = switcherFilterRef.current.trim().length > 0;
+          const filtered = filterSwitcherWindows(
+            switcherWindowsRef.current,
+            switcherFilterRef.current,
+          );
+          const nextIdx = stepSelectionIndex(
+            switcherSelectedIdxRef.current,
+            filtered.length,
+            true,
+          );
+          switcherSelectedIdxRef.current = nextIdx;
+          setSwitcherSelectedIndex(nextIdx);
+          syncSwitcherSelectionToBackend(filtered[nextIdx]?.hwnd, isFiltered);
+          return;
+        }
+
+        if (e.key === "Backspace") {
+          e.preventDefault();
+          const nextQuery = e.ctrlKey ? "" : switcherFilterRef.current.slice(0, -1);
+          const nextFiltered = filterSwitcherWindows(
+            switcherWindowsRef.current,
+            nextQuery,
+          );
+          switcherFilterRef.current = nextQuery;
+          switcherSelectedIdxRef.current = 0;
+          setSwitcherFilterQuery(nextQuery);
+          setSwitcherSelectedIndex(0);
+          syncSwitcherSelectionToBackend(
+            nextFiltered[0]?.hwnd,
+            nextQuery.trim().length > 0,
+          );
+          return;
+        }
+
+        if (e.key.length === 1 && !e.ctrlKey && !e.metaKey) {
+          e.preventDefault();
+          const nextQuery = switcherFilterRef.current + e.key;
+          const nextFiltered = filterSwitcherWindows(
+            switcherWindowsRef.current,
+            nextQuery,
+          );
+          switcherFilterRef.current = nextQuery;
+          switcherSelectedIdxRef.current = 0;
+          setSwitcherFilterQuery(nextQuery);
+          setSwitcherSelectedIndex(0);
+          if (!switcherStickyRef.current) {
+            switcherStickyRef.current = true;
+            setSwitcherStickyMode(true);
+            void invoke("set_switcher_sticky_mode", { sticky: true }).catch(() => {});
+          }
+          syncSwitcherSelectionToBackend(
+            nextFiltered[0]?.hwnd,
+            nextQuery.trim().length > 0,
+          );
+          return;
+        }
+        return;
+      }
+
       if (e.key === "Escape" && !e.defaultPrevented) {
         closeAllIslands();
       }
     };
+
+    const onWindowFocus = () => {
+      if (centerOverlayModeRef.current === "search") {
+        searchOpenedAtRef.current = Date.now();
+      }
+    };
+
+    const onWindowBlur = () => {
+      const mode = centerOverlayModeRef.current;
+      if (mode === "search") {
+        if (Date.now() - searchOpenedAtRef.current >= SEARCH_BLUR_GRACE_MS) {
+          void invoke("hide_search_overlay", { fromBlur: true }).catch(() => {});
+        }
+        return;
+      }
+      if (mode === "switcher") {
+        if (Date.now() - switcherOpenedAtRef.current >= SWITCHER_BLUR_GRACE_MS) {
+          void invoke("hide_switcher_overlay", { fromBlur: true }).catch(() => {});
+        }
+        return;
+      }
+      closeAllIslands();
+    };
+
     window.addEventListener("keydown", onKeyDown);
-    window.addEventListener("blur", closeAllIslands);
+    window.addEventListener("focus", onWindowFocus);
+    window.addEventListener("blur", onWindowBlur);
     return () => {
       window.removeEventListener("keydown", onKeyDown);
-      window.removeEventListener("blur", closeAllIslands);
+      window.removeEventListener("focus", onWindowFocus);
+      window.removeEventListener("blur", onWindowBlur);
     };
-  }, [closeAllIslands]);
+  }, [
+    closeAllIslands,
+    closeCenterOverlay,
+    commitSwitcherWindow,
+    syncSwitcherSelectionToBackend,
+  ]);
+
+  // Clamp switcher selection when filtered count shrinks
+  useEffect(() => {
+    if (
+      centerOverlayMode === "switcher" &&
+      switcherSelectedIndex >= filteredSwitcherWindows.length &&
+      filteredSwitcherWindows.length > 0
+    ) {
+      switcherSelectedIdxRef.current = 0;
+      setSwitcherSelectedIndex(0);
+    }
+  }, [centerOverlayMode, filteredSwitcherWindows.length, switcherSelectedIndex]);
 
   // Mark notifications read whenever Notification Center is open and unread > 0
   useEffect(() => {
@@ -503,6 +914,9 @@ export function BottomDockApp() {
     rightMode,
     centerMode,
     contextMenu,
+    searchOpenSeq,
+    filteredSwitcherWindows.length,
+    switcherFilterQuery,
     runningApps.length,
     pinnedApps.length,
     weatherConfig.enabled,
@@ -512,6 +926,7 @@ export function BottomDockApp() {
 
   const handleToggleLeftMode = (target: Exclude<LeftIslandMode, null>) => {
     closeHoverPreviewImmediately();
+    closeCenterOverlay(true);
     setContextMenu(null);
     setRightMode(null);
     setLeftMode((prev) => (prev === target ? null : target));
@@ -519,6 +934,7 @@ export function BottomDockApp() {
 
   const handleSelectRightMode = (next: RightIslandMode) => {
     closeHoverPreviewImmediately();
+    closeCenterOverlay(true);
     setContextMenu(null);
     setLeftMode(null);
     setRightMode(next);
@@ -551,6 +967,7 @@ export function BottomDockApp() {
     _clientY: number,
   ) => {
     closeHoverPreviewImmediately();
+    closeCenterOverlay(true);
     setLeftMode(null);
     setRightMode(null);
     const rowRect = rowRef.current?.getBoundingClientRect();
@@ -850,6 +1267,69 @@ export function BottomDockApp() {
     void invoke("trigger_quick_settings", { kind: "notifications" }).catch(() => {});
   };
 
+  const handleSelectSwitcherIndex = useCallback(
+    (idx: number, hwnd: number) => {
+      switcherSelectedIdxRef.current = idx;
+      setSwitcherSelectedIndex(idx);
+      syncSwitcherSelectionToBackend(
+        hwnd,
+        switcherFilterRef.current.trim().length > 0,
+      );
+    },
+    [syncSwitcherSelectionToBackend],
+  );
+
+  const handleCloseSwitcherWindowItem = useCallback(
+    (hwnd: number) => {
+      void invoke("close_window", { hwnd }).catch(() => {});
+      setSwitcherWindows((prev) => {
+        const next = prev.filter((w) => w.hwnd !== hwnd);
+        switcherWindowsRef.current = next;
+        const nextFiltered = filterSwitcherWindows(
+          next,
+          switcherFilterRef.current,
+        );
+        const nextIdx =
+          nextFiltered.length > 0
+            ? Math.min(switcherSelectedIdxRef.current, nextFiltered.length - 1)
+            : 0;
+        switcherSelectedIdxRef.current = nextIdx;
+        setSwitcherSelectedIndex(nextIdx);
+        syncSwitcherSelectionToBackend(
+          nextFiltered[nextIdx]?.hwnd,
+          switcherFilterRef.current.trim().length > 0,
+        );
+        if (next.length === 0) {
+          closeCenterOverlay(true);
+        }
+        return next;
+      });
+    },
+    [closeCenterOverlay, syncSwitcherSelectionToBackend],
+  );
+
+  const handleClearSwitcherFilter = useCallback(() => {
+    switcherFilterRef.current = "";
+    switcherSelectedIdxRef.current = 0;
+    setSwitcherFilterQuery("");
+    setSwitcherSelectedIndex(0);
+    syncSwitcherSelectionToBackend(switcherWindowsRef.current[0]?.hwnd, false);
+  }, [syncSwitcherSelectionToBackend]);
+
+  const handleToggleSwitcherSticky = useCallback(() => {
+    const next = !switcherStickyRef.current;
+    switcherStickyRef.current = next;
+    setSwitcherStickyMode(next);
+    void invoke("set_switcher_sticky_mode", { sticky: next }).catch(() => {});
+  }, []);
+
+  const leftReserveWidth = leftIslandRef.current?.offsetWidth ?? 176;
+  const rightReserveWidth = rightIslandRef.current?.offsetWidth ?? 182;
+  const maxCenterWidth = Math.max(
+    480,
+    Math.min(1040, viewportWidth - leftReserveWidth - rightReserveWidth - 56),
+  );
+
   const laptopBattery = batteryDevices.find((d) => d.source === "laptop") ?? null;
 
   return (
@@ -1008,7 +1488,30 @@ export function BottomDockApp() {
               <CenterIsland
                 islandRef={centerIslandRef}
                 mode={centerMode}
+                maxCenterWidth={maxCenterWidth}
                 previewData={hoverPreview}
+                searchData={{
+                  openSeq: searchOpenSeq,
+                  apps: installedApps,
+                  loadingApps,
+                  refreshingApps,
+                  onRefreshApps: () => loadInstalledApps(true),
+                  onCloseSearch: () => closeCenterOverlay(true),
+                  onItemExecuted: () => closeCenterOverlay(false),
+                }}
+                switcherData={{
+                  windows: filteredSwitcherWindows,
+                  selectedIndex: switcherSelectedIndex,
+                  filterQuery: switcherFilterQuery,
+                  stickyMode: switcherStickyMode,
+                  previewsByHwnd: switcherPreviewsByHwnd,
+                  loadingPreviews: switcherLoadingPreviews,
+                  onSelectIndex: handleSelectSwitcherIndex,
+                  onCommitWindow: (hwnd) => commitSwitcherWindow(hwnd),
+                  onCloseWindowItem: handleCloseSwitcherWindowItem,
+                  onClearFilter: handleClearSwitcherFilter,
+                  onToggleSticky: handleToggleSwitcherSticky,
+                }}
                 pinnedApps={pinnedApps}
                 runningApps={runningApps}
                 importedIcons={importedIcons}

@@ -29,8 +29,6 @@ export default defineConfig({
       input: {
         "top-pill": resolve(rootDir, "windows/top-pill.html"),
         "bottom-dock": resolve(rootDir, "windows/bottom-dock.html"),
-        "search-overlay": resolve(rootDir, "windows/search-overlay.html"),
-        "switcher-overlay": resolve(rootDir, "windows/switcher-overlay.html"),
       },
     },
   },

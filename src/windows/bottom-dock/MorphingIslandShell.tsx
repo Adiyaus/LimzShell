@@ -41,6 +41,7 @@ interface MorphingIslandShellProps {
   expandedKey: string;
   expandedWidth: number;
   fallbackExpandedHeight?: number;
+  morphTransition?: Transition;
   expandedContent: ReactNode;
   bottomBar: ReactNode;
   className?: string;
@@ -57,6 +58,7 @@ export function MorphingIslandShell({
   expandedKey,
   expandedWidth,
   fallbackExpandedHeight = 240,
+  morphTransition = ISLAND_MORPH_SPRING,
   expandedContent,
   bottomBar,
   className = "",
@@ -131,7 +133,7 @@ export function MorphingIslandShell({
         height: metrics.height,
         borderRadius: metrics.borderRadius,
       }}
-      transition={ISLAND_MORPH_SPRING}
+      transition={morphTransition}
       onUpdate={() => onBoundsChange?.()}
       onAnimationComplete={() => onSettled?.()}
       onMouseEnter={onMouseEnter}

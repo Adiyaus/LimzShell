@@ -1,10 +1,18 @@
 import { useCallback, useState, type RefObject } from "react";
-import { AnimatePresence, motion } from "framer-motion";
-import type { PinnedAppConfig, RunningApp, WindowPreview } from "@/types/ipc";
+import { AnimatePresence, motion, type Transition } from "framer-motion";
+import type {
+  InstalledApp,
+  PinnedAppConfig,
+  RunningApp,
+  WindowPreview,
+} from "@/types/ipc";
 import { CenterDock } from "./CenterDock";
+import { CenterSearchPanel } from "./CenterSearchPanel";
+import { CenterSwitcherPanel } from "./CenterSwitcherPanel";
 import { DockWindowPreviewShelf } from "./DockWindowPreviewCard";
 import {
   ISLAND_MICRO_SPRING,
+  ISLAND_MORPH_SPRING,
   MorphingIslandShell,
 } from "./MorphingIslandShell";
 import {
@@ -13,6 +21,21 @@ import {
   type CenterIslandMode,
   type DockDisplayItem,
 } from "./dockHelpers";
+import { computeSwitcherDeckWidth } from "./switcherHelpers";
+
+const SEARCH_MORPH_SPRING: Transition = {
+  type: "spring",
+  stiffness: 360,
+  damping: 30,
+  mass: 0.85,
+};
+
+const SWITCHER_MORPH_SPRING: Transition = {
+  type: "spring",
+  stiffness: 400,
+  damping: 32,
+  mass: 0.8,
+};
 
 export interface CenterPreviewData {
   item: DockDisplayItem;
@@ -22,10 +45,37 @@ export interface CenterPreviewData {
   loading: boolean;
 }
 
+export interface CenterSearchData {
+  openSeq: number;
+  apps: InstalledApp[];
+  loadingApps: boolean;
+  refreshingApps: boolean;
+  onRefreshApps: () => void;
+  onCloseSearch: () => void;
+  onItemExecuted: () => void;
+}
+
+export interface CenterSwitcherData {
+  windows: RunningApp[];
+  selectedIndex: number;
+  filterQuery: string;
+  stickyMode: boolean;
+  previewsByHwnd: Record<number, WindowPreview>;
+  loadingPreviews: boolean;
+  onSelectIndex: (idx: number, hwnd: number) => void;
+  onCommitWindow: (hwnd: number) => void;
+  onCloseWindowItem: (hwnd: number) => void;
+  onClearFilter: () => void;
+  onToggleSticky: () => void;
+}
+
 interface CenterIslandProps {
   islandRef: RefObject<HTMLDivElement | null>;
   mode: CenterIslandMode;
+  maxCenterWidth: number;
   previewData: CenterPreviewData | null;
+  searchData: CenterSearchData;
+  switcherData: CenterSwitcherData;
   pinnedApps: PinnedAppConfig[];
   runningApps: RunningApp[];
   importedIcons: Record<string, string>;
@@ -52,7 +102,10 @@ interface CenterIslandProps {
 export function CenterIsland({
   islandRef,
   mode,
+  maxCenterWidth,
   previewData,
+  searchData,
+  switcherData,
   pinnedApps,
   runningApps,
   importedIcons,
@@ -94,14 +147,19 @@ export function CenterIsland({
       ? computePreviewCardWidth(windowCount) + 26
       : 0;
 
-  // Sprint 2 slots ('search' | 'switcher') plug into these width/height/content branches cleanly.
+  const searchExpandedWidth = Math.min(584, Math.max(460, maxCenterWidth));
+  const switcherExpandedWidth = computeSwitcherDeckWidth(
+    switcherData.windows.length,
+    maxCenterWidth,
+  );
+
   const expandedWidth =
     mode === "preview"
       ? previewShelfWidth
       : mode === "search"
-        ? 640
+        ? searchExpandedWidth
         : mode === "switcher"
-          ? 740
+          ? switcherExpandedWidth
           : 0;
 
   const fallbackExpandedHeight =
@@ -109,11 +167,23 @@ export function CenterIsland({
       ? windowCount > 1
         ? 194
         : 216
-      : mode === "search" || mode === "switcher"
-        ? 340
-        : 0;
+      : mode === "search"
+        ? 320
+        : mode === "switcher"
+          ? 204
+          : 0;
 
-  const isExpanded = mode === "preview" && previewData !== null;
+  const morphTransition =
+    mode === "switcher"
+      ? SWITCHER_MORPH_SPRING
+      : mode === "search"
+        ? SEARCH_MORPH_SPRING
+        : ISLAND_MORPH_SPRING;
+
+  const isExpanded =
+    (mode === "preview" && previewData !== null) ||
+    mode === "search" ||
+    mode === "switcher";
 
   return (
     <div className="relative flex flex-col items-center">
@@ -144,9 +214,12 @@ export function CenterIsland({
         expandedKey={mode}
         expandedWidth={expandedWidth}
         fallbackExpandedHeight={fallbackExpandedHeight}
+        morphTransition={morphTransition}
         onMouseLeave={() => {
           setTooltip(null);
-          onPreviewMouseLeave();
+          if (mode === "preview") {
+            onPreviewMouseLeave();
+          }
         }}
         onContextMenu={(e) => {
           e.preventDefault();
@@ -169,6 +242,31 @@ export function CenterIsland({
               onFocusWindow={onFocusPreviewWindow}
               onCloseWindow={onClosePreviewWindow}
             />
+          ) : mode === "search" ? (
+            <CenterSearchPanel
+              isOpen
+              openSeq={searchData.openSeq}
+              apps={searchData.apps}
+              loadingApps={searchData.loadingApps}
+              refreshingApps={searchData.refreshingApps}
+              onRefreshApps={searchData.onRefreshApps}
+              onCloseSearch={searchData.onCloseSearch}
+              onItemExecuted={searchData.onItemExecuted}
+            />
+          ) : mode === "switcher" ? (
+            <CenterSwitcherPanel
+              windows={switcherData.windows}
+              selectedIndex={switcherData.selectedIndex}
+              filterQuery={switcherData.filterQuery}
+              stickyMode={switcherData.stickyMode}
+              previewsByHwnd={switcherData.previewsByHwnd}
+              loadingPreviews={switcherData.loadingPreviews}
+              onSelectIndex={switcherData.onSelectIndex}
+              onCommitWindow={switcherData.onCommitWindow}
+              onCloseWindowItem={switcherData.onCloseWindowItem}
+              onClearFilter={switcherData.onClearFilter}
+              onToggleSticky={switcherData.onToggleSticky}
+            />
           ) : null
         }
         bottomBar={
@@ -177,6 +275,7 @@ export function CenterIsland({
             runningApps={runningApps}
             importedIcons={importedIcons}
             activePreviewKey={previewData?.item.key ?? null}
+            isSearchOpen={mode === "search"}
             onIconHoverStart={onIconHoverStart}
             onIconHoverEnd={onIconHoverEnd}
             onIconAction={onIconAction}

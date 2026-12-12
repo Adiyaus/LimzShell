@@ -18,7 +18,7 @@ use crate::commands::system::{
     AppsSharedState,
 };
 use crate::models::{InstalledApp, RunningApp, StartPomodoroEvent, SystemCommandResult};
-use crate::os::{hooks, taskbar, window_pos};
+use crate::os::{fullscreen, hooks, taskbar, window_pos};
 
 pub const START_POMODORO_EVENT: &str = "start-pomodoro";
 const MAX_START_MENU_DEPTH: usize = 6;
@@ -276,15 +276,20 @@ pub async fn get_installed_apps(
     Ok(apps)
 }
 
-/// Launches an installed app from Search Launcher and closes `search-overlay`.
+fn collapse_search_in_dock(app: &AppHandle) {
+    hooks::set_search_overlay_open(false);
+    let _ = app.emit_to("bottom-dock", hooks::SEARCH_CLOSE_EVENT, ());
+    taskbar::sync_overlay_autohide_override(app);
+}
+
+/// Launches an installed app from Search Launcher and collapses Center Island in `bottom-dock`.
 #[tauri::command]
 pub async fn launch_search_app(
     app: AppHandle,
     path: String,
     args: Option<String>,
 ) -> Result<(), String> {
-    hooks::set_search_overlay_open(false);
-    let _ = window_pos::hide_overlay_window(&app, "search-overlay");
+    collapse_search_in_dock(&app);
     launch_app(app, path, args).await
 }
 
@@ -297,8 +302,7 @@ pub async fn execute_system_command(
     let parsed = parse_system_command(&cmd)
         .ok_or_else(|| format!("Unsupported system command: '{}'", cmd.trim()))?;
 
-    hooks::set_search_overlay_open(false);
-    let _ = window_pos::hide_overlay_window(&app, "search-overlay");
+    collapse_search_in_dock(&app);
 
     match parsed {
         ParsedSystemCommand::Pomodoro { minutes } => {
@@ -378,18 +382,21 @@ pub async fn copy_search_result(text: String) -> Result<(), String> {
 
 #[tauri::command]
 pub fn toggle_search_overlay(app: AppHandle) -> Result<bool, String> {
+    if fullscreen::is_fullscreen_active(&app) {
+        return Ok(false);
+    }
+
     if hooks::is_search_overlay_open() {
-        hooks::set_search_overlay_open(false);
-        window_pos::hide_overlay_window(&app, "search-overlay")?;
+        collapse_search_in_dock(&app);
         return Ok(false);
     }
 
     hooks::set_switcher_overlay_state(false, false);
-    let _ = window_pos::hide_overlay_window(&app, "switcher-overlay");
     hooks::set_search_overlay_open(true);
-    let _ = app.emit_to("search-overlay", hooks::SEARCH_OPEN_EVENT, ());
-    if let Err(err) = window_pos::show_and_focus_overlay(&app, "search-overlay") {
-        hooks::set_search_overlay_open(false);
+    taskbar::sync_overlay_autohide_override(&app);
+    let _ = app.emit_to("bottom-dock", hooks::SEARCH_OPEN_EVENT, ());
+    if let Err(err) = window_pos::focus_bottom_dock(&app) {
+        collapse_search_in_dock(&app);
         return Err(err);
     }
     Ok(true)
@@ -401,8 +408,8 @@ pub fn hide_search_overlay(app: AppHandle, from_blur: Option<bool>) -> Result<()
         hooks::dismiss_search_on_blur(&app);
         return Ok(());
     }
-    hooks::set_search_overlay_open(false);
-    window_pos::hide_overlay_window(&app, "search-overlay")
+    collapse_search_in_dock(&app);
+    Ok(())
 }
 
 #[tauri::command]
@@ -412,7 +419,9 @@ pub fn hide_switcher_overlay(app: AppHandle, from_blur: Option<bool>) -> Result<
         return Ok(());
     }
     hooks::set_switcher_overlay_state(false, false);
-    window_pos::hide_overlay_window(&app, "switcher-overlay")
+    let _ = app.emit_to("bottom-dock", hooks::SWITCHER_CANCEL_EVENT, ());
+    taskbar::sync_overlay_autohide_override(&app);
+    Ok(())
 }
 
 #[tauri::command]
@@ -430,9 +439,10 @@ pub fn sync_switcher_selection(hwnd: Option<isize>, custom_filtered: Option<bool
 #[tauri::command]
 pub async fn commit_switcher_window(app: AppHandle, hwnd: isize) -> Result<(), String> {
     hooks::set_switcher_overlay_state(false, false);
-    let _ = window_pos::hide_overlay_window(&app, "switcher-overlay");
-    let _ = app.emit_to("switcher-overlay", hooks::SWITCHER_CANCEL_EVENT, ());
-    activate_window_hwnd(&app, hwnd)
+    let _ = app.emit_to("bottom-dock", hooks::SWITCHER_CANCEL_EVENT, ());
+    let res = activate_window_hwnd(&app, hwnd);
+    taskbar::sync_overlay_autohide_override(&app);
+    res
 }
 
 #[tauri::command]

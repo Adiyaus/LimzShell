@@ -51,6 +51,7 @@
 
 .pill-scroll::-webkit-scrollbar {
   width: 4px;
+  height: 4px;
 }
 
 .pill-scroll::-webkit-scrollbar-track {

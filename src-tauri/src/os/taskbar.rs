@@ -63,6 +63,7 @@ pub struct TaskbarSharedState {
     settings_path: Mutex<Option<PathBuf>>,
     session_emergency_restored: AtomicBool,
     auto_hidden: AtomicBool,
+    overlay_autohide_override: AtomicBool,
     last_non_self_hwnd: Mutex<Option<isize>>,
     revealed_by_cursor: Mutex<bool>,
     last_cursor_leave: Mutex<Option<Instant>>,
@@ -76,6 +77,7 @@ impl Default for TaskbarSharedState {
             settings_path: Mutex::new(None),
             session_emergency_restored: AtomicBool::new(false),
             auto_hidden: AtomicBool::new(false),
+            overlay_autohide_override: AtomicBool::new(false),
             last_non_self_hwnd: Mutex::new(None),
             revealed_by_cursor: Mutex::new(false),
             last_cursor_leave: Mutex::new(None),
@@ -134,6 +136,10 @@ pub fn apply_ui_taskbar_settings_update(
     };
     let effective = resolve_effective_taskbar_settings(&next_persisted, next_emergency_restored);
     (next_persisted, next_emergency_restored, effective)
+}
+
+pub fn should_hold_autohide_for_overlay(is_fullscreen: bool, overlay_active: bool) -> bool {
+    overlay_active && !is_fullscreen
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -535,6 +541,24 @@ fn set_dock_auto_hidden(app: &AppHandle, hidden: bool, reason: Option<&str>) {
     );
 }
 
+/// Temporarily overrides maximized-window auto-hide while Search or Switcher is open in `bottom-dock`.
+pub fn sync_overlay_autohide_override(app: &AppHandle) {
+    let overlay_active = hooks::is_center_overlay_active();
+    let is_fullscreen = fullscreen::is_fullscreen_active(app);
+    let hold = should_hold_autohide_for_overlay(is_fullscreen, overlay_active);
+
+    if let Some(state) = app.try_state::<TaskbarSharedState>() {
+        state
+            .overlay_autohide_override
+            .store(hold, Ordering::Release);
+        if hold {
+            set_dock_auto_hidden(app, false, None);
+        } else {
+            state.watcher_notify.notify_one();
+        }
+    }
+}
+
 fn apply_settings_to_os(app: &AppHandle, settings: &TaskbarSettings) {
     if settings.hide_taskbar {
         let _ = hide_windows_taskbar();
@@ -802,52 +826,69 @@ fn start_taskbar_and_autohide_watcher(app: &AppHandle) {
                             pt.y,
                         );
 
-                    let was_revealed = state
-                        .revealed_by_cursor
-                        .lock()
-                        .ok()
-                        .map(|g| *g)
-                        .unwrap_or(false);
-
-                    let leave_elapsed_ms = if was_revealed && !cursor_inside_dock && !cursor_at_edge {
-                        if let Ok(mut leave_guard) = state.last_cursor_leave.lock() {
-                            let started = leave_guard.get_or_insert_with(Instant::now);
-                            Some(started.elapsed().as_millis() as u64)
-                        } else {
-                            None
-                        }
-                    } else {
-                        None
-                    };
-
-                    let decision = evaluate_auto_hide_transition(
+                    let overlay_hold = should_hold_autohide_for_overlay(
                         is_fullscreen,
-                        settings.maximized_behavior,
-                        maximized_active,
-                        cursor_at_edge,
-                        cursor_inside_dock,
-                        was_revealed,
-                        leave_elapsed_ms,
+                        state.overlay_autohide_override.load(Ordering::Acquire)
+                            || hooks::is_center_overlay_active(),
                     );
 
-                    if let Ok(mut rev_guard) = state.revealed_by_cursor.lock() {
-                        *rev_guard = decision.next_revealed_by_cursor;
-                    }
-                    if decision.reset_leave_timer {
+                    if overlay_hold {
+                        if let Ok(mut rev_guard) = state.revealed_by_cursor.lock() {
+                            *rev_guard = cursor_at_edge || cursor_inside_dock;
+                        }
                         if let Ok(mut leave_guard) = state.last_cursor_leave.lock() {
                             *leave_guard = None;
                         }
-                    }
+                        set_dock_auto_hidden(&app_handle, false, None);
+                    } else {
+                        let was_revealed = state
+                            .revealed_by_cursor
+                            .lock()
+                            .ok()
+                            .map(|g| *g)
+                            .unwrap_or(false);
 
-                    set_dock_auto_hidden(
-                        &app_handle,
-                        decision.should_auto_hide,
-                        if decision.should_auto_hide {
-                            Some("maximized")
-                        } else {
-                            None
-                        },
-                    );
+                        let leave_elapsed_ms =
+                            if was_revealed && !cursor_inside_dock && !cursor_at_edge {
+                                if let Ok(mut leave_guard) = state.last_cursor_leave.lock() {
+                                    let started = leave_guard.get_or_insert_with(Instant::now);
+                                    Some(started.elapsed().as_millis() as u64)
+                                } else {
+                                    None
+                                }
+                            } else {
+                                None
+                            };
+
+                        let decision = evaluate_auto_hide_transition(
+                            is_fullscreen,
+                            settings.maximized_behavior,
+                            maximized_active,
+                            cursor_at_edge,
+                            cursor_inside_dock,
+                            was_revealed,
+                            leave_elapsed_ms,
+                        );
+
+                        if let Ok(mut rev_guard) = state.revealed_by_cursor.lock() {
+                            *rev_guard = decision.next_revealed_by_cursor;
+                        }
+                        if decision.reset_leave_timer {
+                            if let Ok(mut leave_guard) = state.last_cursor_leave.lock() {
+                                *leave_guard = None;
+                            }
+                        }
+
+                        set_dock_auto_hidden(
+                            &app_handle,
+                            decision.should_auto_hide,
+                            if decision.should_auto_hide {
+                                Some("maximized")
+                            } else {
+                                None
+                            },
+                        );
+                    }
                 }
             } else {
                 set_dock_auto_hidden(&app_handle, false, None);
@@ -1203,6 +1244,13 @@ mod tests {
         );
         assert!(rehidden.should_auto_hide);
         assert!(!rehidden.next_revealed_by_cursor);
+    }
+
+    #[test]
+    fn overlay_autohide_override_yields_to_fullscreen_and_holds_when_active() {
+        assert!(should_hold_autohide_for_overlay(false, true));
+        assert!(!should_hold_autohide_for_overlay(true, true));
+        assert!(!should_hold_autohide_for_overlay(false, false));
     }
 
     #[test]

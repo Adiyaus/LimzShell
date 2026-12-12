@@ -30,9 +30,10 @@ extern "system" {
 
 use crate::commands::system::{activate_window_hwnd, collect_running_apps_ordered};
 use crate::models::{SwitcherOpenEvent, SwitcherStepEvent};
-use crate::os::window_pos;
+use crate::os::{taskbar, window_pos};
 
 pub const SEARCH_OPEN_EVENT: &str = "search-open";
+pub const SEARCH_CLOSE_EVENT: &str = "search-close";
 pub const SWITCHER_OPEN_EVENT: &str = "switcher-open";
 pub const SWITCHER_STEP_EVENT: &str = "switcher-step";
 pub const SWITCHER_COMMIT_EVENT: &str = "switcher-commit";
@@ -597,6 +598,7 @@ fn commit_and_close_switcher(app: &AppHandle, source: &str) {
     let was_open = HOOK_STATE.switcher_ui_open.swap(false, Ordering::SeqCst);
     HOOK_STATE.switcher_active.store(false, Ordering::SeqCst);
     HOOK_STATE.switcher_sticky.store(false, Ordering::SeqCst);
+    HOOK_STATE.switcher_opened_at_ms.store(0, Ordering::SeqCst);
     HOOK_STATE.alt_down.store(false, Ordering::SeqCst);
     HOOK_STATE.swallow_next_tab_up.store(false, Ordering::SeqCst);
     HOOK_STATE.swallow_next_esc_up.store(false, Ordering::SeqCst);
@@ -607,8 +609,7 @@ fn commit_and_close_switcher(app: &AppHandle, source: &str) {
     }
 
     inject_benign_alt_mask_key();
-    let _ = window_pos::hide_overlay_window(app, "switcher-overlay");
-    let _ = app.emit_to("switcher-overlay", SWITCHER_CANCEL_EVENT, ());
+    let _ = app.emit_to("bottom-dock", SWITCHER_CANCEL_EVENT, ());
 
     #[cfg(debug_assertions)]
     eprintln!("[HOOK] AltTabCommit ({source}) -> target_hwnd={target_hwnd:?}");
@@ -616,6 +617,7 @@ fn commit_and_close_switcher(app: &AppHandle, source: &str) {
     if let Some(hwnd) = target_hwnd {
         let _ = activate_window_hwnd(app, hwnd);
     }
+    taskbar::sync_overlay_autohide_override(app);
 }
 
 #[cfg(debug_assertions)]
@@ -686,33 +688,37 @@ fn handle_hook_action(app: &AppHandle, action: HookAction) -> bool {
     match action {
         HookAction::OpenSearch => {
             #[cfg(debug_assertions)]
-            eprintln!("[HOOK] Win solo tap -> open search (100% pure swallow)");
+            eprintln!("[HOOK] Win solo tap -> open search in bottom-dock (100% pure swallow)");
 
             HOOK_STATE.switcher_active.store(false, Ordering::SeqCst);
             HOOK_STATE.switcher_ui_open.store(false, Ordering::SeqCst);
             HOOK_STATE.switcher_sticky.store(false, Ordering::SeqCst);
+            HOOK_STATE.switcher_opened_at_ms.store(0, Ordering::SeqCst);
             clear_switcher_backend_state();
-            let _ = window_pos::hide_overlay_window(app, "switcher-overlay");
 
             if HOOK_STATE.search_open.load(Ordering::SeqCst) {
                 HOOK_STATE
                     .search_opened_at_ms
                     .store(current_epoch_ms(), Ordering::SeqCst);
-                let _ = app.emit_to("search-overlay", SEARCH_OPEN_EVENT, ());
-                if window_pos::show_and_focus_overlay(app, "search-overlay").is_err() {
+                taskbar::sync_overlay_autohide_override(app);
+                let _ = app.emit_to("bottom-dock", SEARCH_OPEN_EVENT, ());
+                if window_pos::focus_bottom_dock(app).is_err() {
                     HOOK_STATE.search_open.store(false, Ordering::SeqCst);
                     HOOK_STATE.search_opened_at_ms.store(0, Ordering::SeqCst);
+                    let _ = app.emit_to("bottom-dock", SEARCH_CLOSE_EVENT, ());
+                    taskbar::sync_overlay_autohide_override(app);
                 }
             }
             true
         }
         HookAction::CloseSearch => {
             #[cfg(debug_assertions)]
-            eprintln!("[HOOK] Win solo tap -> close search (100% pure swallow)");
+            eprintln!("[HOOK] Win solo tap -> close search in bottom-dock (100% pure swallow)");
 
             if !HOOK_STATE.search_open.load(Ordering::SeqCst) {
                 HOOK_STATE.search_opened_at_ms.store(0, Ordering::SeqCst);
-                let _ = window_pos::hide_overlay_window(app, "search-overlay");
+                let _ = app.emit_to("bottom-dock", SEARCH_CLOSE_EVENT, ());
+                taskbar::sync_overlay_autohide_override(app);
             }
             true
         }
@@ -723,7 +729,8 @@ fn handle_hook_action(app: &AppHandle, action: HookAction) -> bool {
             extended,
         } => {
             if HOOK_STATE.search_opened_at_ms.swap(0, Ordering::SeqCst) != 0 {
-                let _ = window_pos::hide_overlay_window(app, "search-overlay");
+                let _ = app.emit_to("bottom-dock", SEARCH_CLOSE_EVENT, ());
+                taskbar::sync_overlay_autohide_override(app);
             }
             replay_win_combo(win_vk, key_vk, scan_code, extended);
             #[cfg(debug_assertions)]
@@ -735,7 +742,8 @@ fn handle_hook_action(app: &AppHandle, action: HookAction) -> bool {
         HookAction::LockWorkstation => {
             HOOK_STATE.reset_transient_keys();
             if HOOK_STATE.search_opened_at_ms.swap(0, Ordering::SeqCst) != 0 {
-                let _ = window_pos::hide_overlay_window(app, "search-overlay");
+                let _ = app.emit_to("bottom-dock", SEARCH_CLOSE_EVENT, ());
+                taskbar::sync_overlay_autohide_override(app);
             }
             let ok = unsafe { LockWorkStation().as_bool() };
             #[cfg(debug_assertions)]
@@ -761,7 +769,6 @@ fn handle_hook_action(app: &AppHandle, action: HookAction) -> bool {
                     .store(current_epoch_ms(), Ordering::SeqCst);
                 HOOK_STATE.search_open.store(false, Ordering::SeqCst);
                 HOOK_STATE.search_opened_at_ms.store(0, Ordering::SeqCst);
-                let _ = window_pos::hide_overlay_window(app, "search-overlay");
 
                 let fg_hwnd = unsafe { GetForegroundWindow() };
                 #[cfg(debug_assertions)]
@@ -803,7 +810,9 @@ fn handle_hook_action(app: &AppHandle, action: HookAction) -> bool {
                     HOOK_STATE.switcher_active.store(false, Ordering::SeqCst);
                     HOOK_STATE.switcher_ui_open.store(false, Ordering::SeqCst);
                     HOOK_STATE.switcher_sticky.store(false, Ordering::SeqCst);
+                    HOOK_STATE.switcher_opened_at_ms.store(0, Ordering::SeqCst);
                     clear_switcher_backend_state();
+                    taskbar::sync_overlay_autohide_override(app);
                     return true;
                 }
 
@@ -818,23 +827,27 @@ fn handle_hook_action(app: &AppHandle, action: HookAction) -> bool {
                 };
 
                 set_switcher_backend_open(&windows, initial_index);
+                taskbar::sync_overlay_autohide_override(app);
 
                 let payload = SwitcherOpenEvent {
                     windows,
                     initial_index,
                     reverse,
                 };
-                let _ = app.emit_to("switcher-overlay", SWITCHER_OPEN_EVENT, &payload);
-                if window_pos::show_and_focus_overlay(app, "switcher-overlay").is_err() {
+                let _ = app.emit_to("bottom-dock", SWITCHER_OPEN_EVENT, &payload);
+                if window_pos::focus_bottom_dock(app).is_err() {
                     HOOK_STATE.switcher_active.store(false, Ordering::SeqCst);
                     HOOK_STATE.switcher_ui_open.store(false, Ordering::SeqCst);
                     HOOK_STATE.switcher_sticky.store(false, Ordering::SeqCst);
+                    HOOK_STATE.switcher_opened_at_ms.store(0, Ordering::SeqCst);
                     clear_switcher_backend_state();
+                    let _ = app.emit_to("bottom-dock", SWITCHER_CANCEL_EVENT, ());
+                    taskbar::sync_overlay_autohide_override(app);
                 }
             } else {
                 step_switcher_backend(reverse);
                 let _ = app.emit_to(
-                    "switcher-overlay",
+                    "bottom-dock",
                     SWITCHER_STEP_EVENT,
                     &SwitcherStepEvent { reverse },
                 );
@@ -846,12 +859,9 @@ fn handle_hook_action(app: &AppHandle, action: HookAction) -> bool {
             true
         }
         HookAction::AltTabCancel => {
-            HOOK_STATE.switcher_active.store(false, Ordering::SeqCst);
-            HOOK_STATE.switcher_ui_open.store(false, Ordering::SeqCst);
-            HOOK_STATE.switcher_sticky.store(false, Ordering::SeqCst);
-            clear_switcher_backend_state();
-            let _ = app.emit_to("switcher-overlay", SWITCHER_CANCEL_EVENT, ());
-            let _ = window_pos::hide_overlay_window(app, "switcher-overlay");
+            set_switcher_overlay_state(false, false);
+            let _ = app.emit_to("bottom-dock", SWITCHER_CANCEL_EVENT, ());
+            taskbar::sync_overlay_autohide_override(app);
             true
         }
         HookAction::InjectAltMask => {
@@ -878,14 +888,14 @@ fn handle_hook_action(app: &AppHandle, action: HookAction) -> bool {
     }
 }
 
-/// Closes both Search and Switcher overlays and resets hook overlay state flags.
+/// Closes both Search and Switcher states inside `bottom-dock` (never hides `bottom-dock`).
 pub fn close_all_overlays(app: &AppHandle) {
     HOOK_STATE.reset_all();
     clear_switcher_backend_state();
 
-    let _ = app.emit_to("switcher-overlay", SWITCHER_CANCEL_EVENT, ());
-    let _ = window_pos::hide_overlay_window(app, "search-overlay");
-    let _ = window_pos::hide_overlay_window(app, "switcher-overlay");
+    let _ = app.emit_to("bottom-dock", SEARCH_CLOSE_EVENT, ());
+    let _ = app.emit_to("bottom-dock", SWITCHER_CANCEL_EVENT, ());
+    taskbar::sync_overlay_autohide_override(app);
 }
 
 pub fn is_search_overlay_open() -> bool {
@@ -894,6 +904,55 @@ pub fn is_search_overlay_open() -> bool {
 
 pub fn is_switcher_ui_open() -> bool {
     HOOK_STATE.switcher_ui_open.load(Ordering::SeqCst)
+}
+
+pub fn is_center_overlay_active() -> bool {
+    is_search_overlay_open() || is_switcher_ui_open()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BottomDockBlurAction {
+    CloseSearch,
+    CancelSwitcher,
+}
+
+pub fn resolve_bottom_dock_blur_action(
+    search_open: bool,
+    search_in_grace: bool,
+    switcher_open: bool,
+    switcher_alt_held: bool,
+    switcher_in_grace: bool,
+) -> Option<BottomDockBlurAction> {
+    if search_open {
+        return if should_ignore_search_blur(true, search_in_grace) {
+            None
+        } else {
+            Some(BottomDockBlurAction::CloseSearch)
+        };
+    }
+    if switcher_open {
+        return if should_ignore_switcher_blur(true, switcher_alt_held, switcher_in_grace) {
+            None
+        } else {
+            Some(BottomDockBlurAction::CancelSwitcher)
+        };
+    }
+    None
+}
+
+/// Guards `WindowEvent::Focused(false)` on `bottom-dock` so idle/side-island blurs never touch hook state.
+pub fn handle_bottom_dock_blur(app: &AppHandle) {
+    match resolve_bottom_dock_blur_action(
+        is_search_overlay_open(),
+        is_within_search_open_grace(),
+        is_switcher_ui_open(),
+        is_switcher_alt_held(),
+        is_within_switcher_open_grace(),
+    ) {
+        Some(BottomDockBlurAction::CloseSearch) => dismiss_search_on_blur(app),
+        Some(BottomDockBlurAction::CancelSwitcher) => dismiss_switcher_on_blur(app),
+        None => {}
+    }
 }
 
 pub fn set_search_overlay_open(open: bool) {
@@ -916,14 +975,15 @@ pub fn is_within_search_open_grace() -> bool {
     opened != 0 && current_epoch_ms().saturating_sub(opened) < SEARCH_BLUR_GRACE_MS
 }
 
-/// Closes search overlay on blur/focus-loss ONLY after the ~200ms post-open grace window elapses.
+/// Collapses Search inside `bottom-dock` on blur ONLY after the ~200ms post-open grace window elapses.
 pub fn dismiss_search_on_blur(app: &AppHandle) {
     let search_open = HOOK_STATE.search_open.load(Ordering::SeqCst);
     if should_ignore_search_blur(search_open, is_within_search_open_grace()) {
         return;
     }
     set_search_overlay_open(false);
-    let _ = window_pos::hide_overlay_window(app, "search-overlay");
+    let _ = app.emit_to("bottom-dock", SEARCH_CLOSE_EVENT, ());
+    taskbar::sync_overlay_autohide_override(app);
 }
 
 pub fn set_switcher_overlay_state(open: bool, sticky: bool) {
@@ -959,7 +1019,7 @@ pub fn is_within_switcher_open_grace() -> bool {
     opened != 0 && current_epoch_ms().saturating_sub(opened) < SWITCHER_BLUR_GRACE_MS
 }
 
-/// Closes switcher on blur/focus-loss ONLY after Alt is physically released and open grace has elapsed.
+/// Collapses Switcher inside `bottom-dock` on blur ONLY after Alt is released and open grace has elapsed.
 pub fn dismiss_switcher_on_blur(app: &AppHandle) {
     let ui_open = HOOK_STATE.switcher_ui_open.load(Ordering::SeqCst);
     if should_ignore_switcher_blur(
@@ -970,8 +1030,8 @@ pub fn dismiss_switcher_on_blur(app: &AppHandle) {
         return;
     }
     set_switcher_overlay_state(false, false);
-    let _ = window_pos::hide_overlay_window(app, "switcher-overlay");
-    let _ = app.emit_to("switcher-overlay", SWITCHER_CANCEL_EVENT, ());
+    let _ = app.emit_to("bottom-dock", SWITCHER_CANCEL_EVENT, ());
+    taskbar::sync_overlay_autohide_override(app);
 }
 
 pub fn set_switcher_sticky_flag(sticky: bool) {
@@ -1199,6 +1259,7 @@ mod tests {
         assert!(!st.win_replayed.load(Ordering::SeqCst));
 
         // Tap 2 (Search open -> close): BOTH Win Down (plus repeat) & Win Up strictly swallow.
+        assert_eq!(SEARCH_CLOSE_EVENT, "search-close");
         let (d_close_down, a_close_down) =
             process_key_event(&st, false, true, false, VK_LWIN_U32, 0x5B, true, false);
         assert_eq!(d_close_down, HookKeyDecision::Swallow);
@@ -1614,6 +1675,37 @@ mod tests {
         assert!(should_ignore_search_blur(false, false));
         assert!(should_ignore_search_blur(true, true));
         assert!(!should_ignore_search_blur(true, false));
+    }
+
+    #[test]
+    fn bottom_dock_blur_guard_protects_grace_alt_held_and_idle_islands() {
+        // Idle dock / Left & Right islands never touch hook state on blur.
+        assert_eq!(
+            resolve_bottom_dock_blur_action(false, false, false, false, false),
+            None
+        );
+        // Search within 200ms open grace stays open; after grace -> CloseSearch.
+        assert_eq!(
+            resolve_bottom_dock_blur_action(true, true, false, false, false),
+            None
+        );
+        assert_eq!(
+            resolve_bottom_dock_blur_action(true, false, false, false, false),
+            Some(BottomDockBlurAction::CloseSearch)
+        );
+        // Switcher while Alt is held or within 250ms grace stays open; after both -> CancelSwitcher.
+        assert_eq!(
+            resolve_bottom_dock_blur_action(false, false, true, true, false),
+            None
+        );
+        assert_eq!(
+            resolve_bottom_dock_blur_action(false, false, true, false, true),
+            None
+        );
+        assert_eq!(
+            resolve_bottom_dock_blur_action(false, false, true, false, false),
+            Some(BottomDockBlurAction::CancelSwitcher)
+        );
     }
 
     #[test]

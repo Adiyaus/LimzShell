@@ -11,6 +11,7 @@ export const SHELL_EVENTS = {
   BOTTOM_DOCK_OUTSIDE_CLICK: "bottom-dock-outside-click",
   EMERGENCY_RESTORE_TRIGGERED: "emergency-restore-triggered",
   SEARCH_OPEN: "search-open",
+  SEARCH_CLOSE: "search-close",
   SWITCHER_OPEN: "switcher-open",
   SWITCHER_STEP: "switcher-step",
   SWITCHER_COMMIT: "switcher-commit",

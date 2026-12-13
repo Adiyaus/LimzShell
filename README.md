@@ -1,69 +1,145 @@
-# LimzShell v1.0.0
 
-Modern Windows 11 (64-bit) desktop shell overlay dengan **Top Dynamic Island Pill** dan **3-Zone Seamless Morphing Bottom Dock**, terintegrasi dengan Unified Search Launcher, Window Switcher, dan penggantian taskbar Windows secara native.
+<div align="center">
+  <img src="src-tauri/icons/icon.png" alt="LimzShell Logo" width="128" height="128" />
 
-> Spesifikasi lengkap tersedia di [PRD.md](./PRD.md).
+---
 
-## Fitur Utama v1.0
+<!--
+## Preview
+Drop a desktop screenshot or GIF into `assets/preview.png` and uncomment below:
+<p align="center">
+  <img src="assets/preview.png" alt="LimzShell Desktop Preview" width="100%" />
+</p>
+-->
 
-- **Top Dynamic Island Pill (`top-pill`):**
-  - Jam & tanggal adaptif, Pomodoro Timer presisi dengan alarm chime, Media Player & controls (WinRT SMTC), File Stash (drag-in & native drag-out) + Clipboard History, serta Multi-Device Battery Monitor (Laptop + Bluetooth LE/Classic) dengan live toast morphing.
-- **3 Seamless Morphing Islands Bottom Dock (`bottom-dock`):**
-  - **Left Island:** System Monitor (CPU/RAM live + detail RAM per-aplikasi saat dibuka) & Weather Widget (WinRT Geolocator + Open-Meteo).
-  - **Center Island:** Dock aplikasi pinned & berjalan dengan hover magnification, window thumbnail preview (`PrintWindow` + WIC JPEG cache), context menu, serta Unified **Search Launcher** (`Win`) dan **Window Switcher** (`Alt+Tab`).
-  - **Right Island:** Control Center (Wi-Fi, Bluetooth, Display Brightness, Master Volume, Sound Output & App Volume Mixer), Notification Center (Windows + internal alerts + DND), serta **Shell & Taskbar Settings** (Hide Windows Taskbar, Custom Win/Alt+Tab Hooks, Maximized Behavior, Launch at Windows Startup via `HKCU`).
-- **Reliabilitas & Keamanan OS:**
-  - Single-instance Win32 mutex guard (`Local\LimzShell_SingleInstance_Mutex`), Smart Fullscreen Auto-Hide (bypass hooks untuk game/fullscreen), serta double-layer taskbar failsafe (`std::panic::set_hook` + `limzshell-watchdog.exe`).
+## Overview
 
-## Pintasan Keyboard
+**LimzShell** replaces the native Windows 11 taskbar with a cohesive, ultra-responsive desktop shell built on **Tauri v2**, **Rust (Win32/WinRT)**, **React 19**, and **Framer Motion**. Instead of spawning heavy floating pop-ups or multiple background overlays, LimzShell runs strictly on **two GPU-accelerated WebView2 windows** whose OLED Matte Black surfaces organically expand and morph in place.
 
-| Pintasan | Aksi |
-| :--- | :--- |
-| `Win` (single tap) | Buka/tutup Unified Search Launcher (`Win+<key>` tetap diteruskan ke Windows) |
-| `Alt + Tab` / `Alt + Shift + Tab` | Buka/navigasi Window Switcher dengan live preview & type-to-filter |
-| `Ctrl + Alt + Shift + R` | Emergency restore Windows Taskbar kapan saja |
+---
 
-## Prasyarat
+## Features
 
-- **OS:** Windows 11 (64-bit, `x86_64-pc-windows-msvc`)
-- **Node.js:** v20+ & npm
-- **Rust Toolchain:** `rustup` + `cargo` + Visual Studio C++ Build Tools & Windows 11 SDK
-- **WebView2 Runtime:** Bawaan Windows 11 (atau diunduh otomatis oleh installer NSIS)
+### Dynamic Island Top Pill
 
-## Menjalankan Mode Development
+- **Clock & Date** with clean `tabular-nums` typography.
+- **Pomodoro Timer** with an integrated idle/focus mode.
+- **WinRT SMTC Media Player** with live playback controls and track artwork.
+- **File Stash & Clipboard History** unified into one drop-ready shelf.
+- **Multi-Device Battery Monitor** & live morphing toast notifications.
+
+### 3 Seamless Morphing Islands Bottom Dock
+
+- **Left Island:** Real-time **System Monitor** (CPU/RAM + grouped running apps) seamlessly cross-morphing with **Open-Meteo Weather** (WinRT geolocation + hourly forecast).
+- **Center Island:** App Dock with spring hover animations, live window thumbnail previews, unified **Search Launcher** (`Win` solo tap), and unified **Alt+Tab Window Switcher** (`Alt+Tab` with type-to-filter) expanding directly out of the dock.
+- **Right Island:** **Control Center** (Wi-Fi, Bluetooth, Brightness, Volume & Per-App Sound Mixer), **Notification Center**, and **Shell & Taskbar Settings**.
+
+### Native Windows 11 Integration & Crash Safety
+
+- **Pure-Swallow Keyboard Hooks (`WH_KEYBOARD_LL`):** Intercepts solo `Win` tap without Start Menu leaks while preserving native system shortcuts (`Win+E`, `Win+D`, `Win+Shift+S`, `Win+L` via `LockWorkStation`).
+- **Smart Fullscreen Bypass:** Automatically hides the shell and yields hooks during exclusive D3D games and borderless fullscreen videos—without false positives on maximized frameless browsers.
+- **Flexible Dock Modes:** Supports Float, Reserve Work Area (`SPI_SETWORKAREA` reserving only the idle bar height), and Auto-Hide on Maximize.
+- **Dual-Layer Taskbar Failsafe:** Combines Rust panic unwinding (`std::panic::set_hook`) with a detached bundled **`limzshell-watchdog.exe`** that restores the native Windows taskbar automatically if the shell exits unexpectedly.
+- **Daily-Driver Ready:** Single-instance Win32 Named Mutex guard and optional **Launch at Windows Startup** (HKCU Registry, no Administrator privileges required).
+
+---
+
+## Installation
+
+### Requirements
+
+- **OS:** Windows 11 (64-bit / x64)
+- **Runtime:** Microsoft Edge WebView2 Runtime *(pre-installed on Windows 11)*
+
+### Download Installer
+
+1. Head to the [Releases](<https://github.com/<your-username>/LimzShell/releases/latest>) page.
+2. Download **`LimzShell_1.0.0_x64-setup.exe`**.
+3. Run the installer and launch **LimzShell** from the Start Menu.
+4. *(Optional)* Open **Right Island -> Shell & Taskbar Settings** and enable **Launch at Windows Startup**.
+
+> **SmartScreen Note:** Because this indie build is not code-signed with an EV certificate, Windows SmartScreen may prompt *"Windows protected your PC"* on first run. Click **More info -> Run anyway** to proceed.
+
+---
+
+## Keyboard Shortcuts
+
+| Shortcut                              | Action                                                                                             |
+| :------------------------------------ | :------------------------------------------------------------------------------------------------- |
+| `Win` *(solo tap)*                | Toggle Unified Search Launcher inside Center Dock                                                  |
+| `Alt + Tab` / `Alt + Shift + Tab` | Open & cycle Unified Window Switcher inside Center Dock *(type to filter)*                       |
+| `Esc`                               | Collapse active Search, Switcher, or expanded Dock island                                          |
+| `Ctrl + Alt + Shift + R`            | **Emergency Restore** — immediately restores the native Windows taskbar and quits LimzShell |
+
+---
+
+## Architecture
+
+LimzShell is engineered for low idle overhead and smooth GPU-accelerated animations:
+
+- **Strict 2-Window Runtime:** Only `top-pill` (`476x276`) and `bottom-dock` (`1380x560`) exist as native WebView2 windows. Search and Switcher live directly inside `bottom-dock`'s Center Island.
+- **Zero-Resize Morphing & Precision Click-Through:** Native HWND dimensions stay fixed while Framer Motion animates numeric-to-numeric spring dimensions. Dedicated Win32 hit-tester threads dynamically toggle `WS_EX_TRANSPARENT` around active DOM rects so transparent areas remain 100% click-through.
+- **3-Layer Win32 Frameless Subclassing:** Forces `WS_POPUP`, disables DWM non-client borders, and intercepts `WM_NCCALCSIZE` / `WM_NCPAINT` / `WM_STYLECHANGING` to eliminate ghost title bars.
+- **Raw Input Conflict Prevention:** Configures Tauri v2 with `.device_event_filter(tauri::DeviceEventFilter::Always)` so `WH_KEYBOARD_LL` continues receiving events even when LimzShell windows hold focus.
+
+For detailed invariants and guardrails before contributing or building `v1.1+`, read [`AGENTS.md`](./AGENTS.md).
+
+---
+
+## Tech Stack
+
+| Layer                    | Technologies                                                                              |
+| :----------------------- | :---------------------------------------------------------------------------------------- |
+| **Desktop Core**   | Tauri v2, Rust, `windows-rs` (Win32 & WinRT APIs)                                       |
+| **Frontend UI**    | React 19, TypeScript, Tailwind CSS v4                                                     |
+| **Motion & State** | Framer Motion, Zustand, Lucide React                                                      |
+| **Bundling**       | Vite 6, Cargo Release Profile (`opt-level = "s"`, thin LTO, `panic = "unwind"`), NSIS |
+
+---
+
+## Development
+
+### Prerequisites
+
+- Node.js (LTS) & npm
+- Rust toolchain (`x86_64-pc-windows-msvc`) + Visual Studio C++ Build Tools
+
+### Local Setup & Run
+
+> Make sure any installed production instance of `LimzShell` is closed first (`Ctrl + Alt + Shift + R` or via Dock Settings -> Quit).
 
 ```powershell
-# 1. Aktivasi toolchain lokal (jika menggunakan .toolchain/)
+# Load local toolchain environment (if using the bundled .toolchain script)
 . .\use-env.ps1
 
-# 2. Install dependencies frontend
+# Install frontend dependencies
 npm install
 
-# 3. Jalankan LimzShell (Vite + Tauri + limzshell-watchdog.exe debug)
+# Run in development mode (auto-builds limzshell-watchdog + Vite dev server)
 npm run tauri dev
 ```
 
-## Build Installer Production (NSIS)
+### Verification & Production Build
 
 ```powershell
-. .\use-env.ps1
-npm run tauri build
-```
-
-Perintah di atas otomatis mengompilasi `limzshell-watchdog.exe` (`--release`), mem-build bundle Vite (`top-pill` & `bottom-dock`), dan menghasilkan installer Windows NSIS di:
-
-```text
-src-tauri/target/release/bundle/nsis/LimzShell_1.0.0_x64-setup.exe
-```
-
-## Verifikasi Kode & Unit Test
-
-```powershell
-. .\use-env.ps1
+# TypeScript & Vite bundle check
 npx tsc --noEmit
 npm run build
+
+# Frontend & Rust tests
 node --experimental-strip-types --test src/windows/top-pill/*.test.ts src/windows/bottom-dock/*.test.ts
 cargo test --manifest-path src-tauri/Cargo.toml
 cargo check --manifest-path src-tauri/Cargo.toml --bins
-cargo build --release --manifest-path src-tauri/Cargo.toml --bin limzshell-watchdog
+
+# Build production NSIS installer (bundles release watchdog automatically)
+npm run tauri build
 ```
+
+The final installer will be generated at:
+`src-tauri/target/release/bundle/nsis/LimzShell_<version>_x64-setup.exe`
+
+---
+
+## License
+
+This project is licensed under the MIT License — see the `LICENSE` file for details (if included).

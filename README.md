@@ -1,6 +1,29 @@
-
 <div align="center">
   <img src="src-tauri/icons/icon.png" alt="LimzShell Logo" width="128" height="128" />
+
+  <h1>LimzShell</h1>
+
+  <p>
+    <strong>A lightweight, macOS/Oriel-inspired custom desktop shell for Windows 11</strong><br />
+    Featuring a Dynamic Island Top Pill and a seamless 3-island morphing Bottom Dock in an OLED Matte Black aesthetic.
+  </p>
+
+  <p>
+    <img src="https://img.shields.io/badge/Platform-Windows%2011%20(x64)-0078D6?style=for-the-badge&logo=windows11&logoColor=white" alt="Windows 11" />
+    <img src="https://img.shields.io/badge/Tauri-v2-FFC131?style=for-the-badge&logo=tauri&logoColor=black" alt="Tauri v2" />
+    <img src="https://img.shields.io/badge/Rust-Win32%20%2F%20WinRT-000000?style=for-the-badge&logo=rust&logoColor=white" alt="Rust" />
+    <img src="https://img.shields.io/badge/React-19-61DAFB?style=for-the-badge&logo=react&logoColor=black" alt="React 19" />
+    <img src="https://img.shields.io/badge/Release-v1.0.0-10B981?style=for-the-badge" alt="Version 1.0.0" />
+  </p>
+
+  <p>
+    <a href="#features">Features</a> •
+    <a href="#installation">Installation</a> •
+    <a href="#keyboard-shortcuts">Shortcuts</a> •
+    <a href="#architecture">Architecture</a> •
+    <a href="#development">Development</a>
+  </p>
+</div>
 
 ---
 
@@ -21,7 +44,6 @@ Drop a desktop screenshot or GIF into `assets/preview.png` and uncomment below:
 ## Features
 
 ### Dynamic Island Top Pill
-
 - **Clock & Date** with clean `tabular-nums` typography.
 - **Pomodoro Timer** with an integrated idle/focus mode.
 - **WinRT SMTC Media Player** with live playback controls and track artwork.
@@ -29,13 +51,11 @@ Drop a desktop screenshot or GIF into `assets/preview.png` and uncomment below:
 - **Multi-Device Battery Monitor** & live morphing toast notifications.
 
 ### 3 Seamless Morphing Islands Bottom Dock
-
 - **Left Island:** Real-time **System Monitor** (CPU/RAM + grouped running apps) seamlessly cross-morphing with **Open-Meteo Weather** (WinRT geolocation + hourly forecast).
 - **Center Island:** App Dock with spring hover animations, live window thumbnail previews, unified **Search Launcher** (`Win` solo tap), and unified **Alt+Tab Window Switcher** (`Alt+Tab` with type-to-filter) expanding directly out of the dock.
 - **Right Island:** **Control Center** (Wi-Fi, Bluetooth, Brightness, Volume & Per-App Sound Mixer), **Notification Center**, and **Shell & Taskbar Settings**.
 
 ### Native Windows 11 Integration & Crash Safety
-
 - **Pure-Swallow Keyboard Hooks (`WH_KEYBOARD_LL`):** Intercepts solo `Win` tap without Start Menu leaks while preserving native system shortcuts (`Win+E`, `Win+D`, `Win+Shift+S`, `Win+L` via `LockWorkStation`).
 - **Smart Fullscreen Bypass:** Automatically hides the shell and yields hooks during exclusive D3D games and borderless fullscreen videos—without false positives on maximized frameless browsers.
 - **Flexible Dock Modes:** Supports Float, Reserve Work Area (`SPI_SETWORKAREA` reserving only the idle bar height), and Auto-Hide on Maximize.
@@ -47,12 +67,10 @@ Drop a desktop screenshot or GIF into `assets/preview.png` and uncomment below:
 ## Installation
 
 ### Requirements
-
 - **OS:** Windows 11 (64-bit / x64)
 - **Runtime:** Microsoft Edge WebView2 Runtime *(pre-installed on Windows 11)*
 
 ### Download Installer
-
 1. Head to the [Releases](https://github.com/Adiyaus/LimzShell/releases/latest) page.
 2. Download **`LimzShell_1.0.0_x64-setup.exe`**.
 3. Run the installer and launch **LimzShell** from the Start Menu.
@@ -64,12 +82,12 @@ Drop a desktop screenshot or GIF into `assets/preview.png` and uncomment below:
 
 ## Keyboard Shortcuts
 
-| Shortcut                              | Action                                                                                             |
-| :------------------------------------ | :------------------------------------------------------------------------------------------------- |
-| `Win` *(solo tap)*                | Toggle Unified Search Launcher inside Center Dock                                                  |
-| `Alt + Tab` / `Alt + Shift + Tab` | Open & cycle Unified Window Switcher inside Center Dock *(type to filter)*                       |
-| `Esc`                               | Collapse active Search, Switcher, or expanded Dock island                                          |
-| `Ctrl + Alt + Shift + R`            | **Emergency Restore** — immediately restores the native Windows taskbar and quits LimzShell |
+| Shortcut | Action |
+| :--- | :--- |
+| `Win` *(solo tap)* | Toggle Unified Search Launcher inside Center Dock |
+| `Alt + Tab` / `Alt + Shift + Tab` | Open & cycle Unified Window Switcher inside Center Dock *(type to filter)* |
+| `Esc` | Collapse active Search, Switcher, or expanded Dock island |
+| `Ctrl + Alt + Shift + R` | **Emergency Restore** — immediately restores the native Windows taskbar and quits LimzShell |
 
 ---
 
@@ -88,19 +106,18 @@ For detailed invariants and guardrails before contributing or building `v1.1+`, 
 
 ## Tech Stack
 
-| Layer                    | Technologies                                                                              |
-| :----------------------- | :---------------------------------------------------------------------------------------- |
-| **Desktop Core**   | Tauri v2, Rust, `windows-rs` (Win32 & WinRT APIs)                                       |
-| **Frontend UI**    | React 19, TypeScript, Tailwind CSS v4                                                     |
-| **Motion & State** | Framer Motion, Zustand, Lucide React                                                      |
-| **Bundling**       | Vite 6, Cargo Release Profile (`opt-level = "s"`, thin LTO, `panic = "unwind"`), NSIS |
+| Layer | Technologies |
+| :--- | :--- |
+| **Desktop Core** | Tauri v2, Rust, `windows-rs` (Win32 & WinRT APIs) |
+| **Frontend UI** | React 19, TypeScript, Tailwind CSS v4 |
+| **Motion & State** | Framer Motion, Zustand, Lucide React |
+| **Bundling** | Vite 6, Cargo Release Profile (`opt-level = "s"`, thin LTO, `panic = "unwind"`), NSIS |
 
 ---
 
 ## Development
 
 ### Prerequisites
-
 - Node.js (LTS) & npm
 - Rust toolchain (`x86_64-pc-windows-msvc`) + Visual Studio C++ Build Tools
 

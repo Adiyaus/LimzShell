@@ -4,8 +4,8 @@
   <h1>LimzShell</h1>
 
   <p>
-    <strong>A lightweight, macOS/Oriel-inspired custom desktop shell for Windows 11</strong><br />
-    Featuring a Dynamic Island Top Pill and a seamless 3-island morphing Bottom Dock in an OLED Matte Black aesthetic.
+    <strong>A lightweight, OLED Matte Black custom desktop shell for Windows 11</strong><br />
+Featuring a morphing Top Pill and a seamless 3-island Bottom Dock with native Win &amp; Alt+Tab integration.
   </p>
 
   <p>

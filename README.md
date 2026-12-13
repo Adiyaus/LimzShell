@@ -53,7 +53,7 @@ Drop a desktop screenshot or GIF into `assets/preview.png` and uncomment below:
 
 ### Download Installer
 
-1. Head to the [Releases](<https://github.com/<your-username>/LimzShell/releases/latest>) page.
+1. Head to the [Releases](https://github.com/Adiyaus/LimzShell/releases/latest) page.
 2. Download **`LimzShell_1.0.0_x64-setup.exe`**.
 3. Run the installer and launch **LimzShell** from the Start Menu.
 4. *(Optional)* Open **Right Island -> Shell & Taskbar Settings** and enable **Launch at Windows Startup**.

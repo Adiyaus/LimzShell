@@ -15,14 +15,13 @@ import {
   IconGrip,
   IconLink,
   IconMusicNote,
-  IconPin,
-  IconPinOff,
   IconTrash,
   IconUploadCloud,
   IconX,
 } from "@/components/icons/ShellIcons";
 import type { ClipboardItem, StashItem } from "@/types/ipc";
-import { formatBytes, formatRelativeClipboardTime } from "./topPillHelpers";
+import { formatBytes } from "../topPillHelpers";
+import { StashClipboardTab } from "./StashClipboardTab";
 
 export type StashSubTab = "files" | "clipboard";
 
@@ -78,28 +77,6 @@ function StashFileIcon({ item }: { item: StashItem }) {
   return <IconFile className="h-[19px] w-[19px] text-[#949BA8]" />;
 }
 
-function ClipboardItemThumb({ item }: { item: ClipboardItem }) {
-  if (item.kind === "image" && item.thumbnailBase64) {
-    return (
-      <img
-        src={item.thumbnailBase64}
-        alt={item.previewText}
-        width={26}
-        height={26}
-        draggable={false}
-        className="h-6.5 w-6.5 rounded-[7px] object-cover"
-      />
-    );
-  }
-  if (item.kind === "image") {
-    return <IconFileImage className="h-[19px] w-[19px] text-[#949BA8]" />;
-  }
-  if (item.kind === "files") {
-    return <IconFolder className="h-[19px] w-[19px] text-[#FBBF24]" />;
-  }
-  return <IconFileText className="h-[19px] w-[19px] text-[#949BA8]" />;
-}
-
 export function StashView({
   activeSubTab,
   onSubTabChange,
@@ -117,10 +94,8 @@ export function StashView({
   onClearClipboardHistory,
 }: StashViewProps) {
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
-  const [copiedClipId, setCopiedClipId] = useState<string | null>(null);
   const dragOriginRef = useRef<{ path: string; x: number; y: number } | null>(null);
   const copiedTimerRef = useRef<number | null>(null);
-  const copiedClipTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     const handlePointerMove = (event: PointerEvent) => {
@@ -148,9 +123,6 @@ export function StashView({
       if (copiedTimerRef.current !== null) {
         window.clearTimeout(copiedTimerRef.current);
       }
-      if (copiedClipTimerRef.current !== null) {
-        window.clearTimeout(copiedClipTimerRef.current);
-      }
     };
   }, [onStartDragOut]);
 
@@ -162,19 +134,6 @@ export function StashView({
         window.clearTimeout(copiedTimerRef.current);
       }
       copiedTimerRef.current = window.setTimeout(() => setCopiedKey(null), 1300);
-    } catch {
-      // Ignore transient clipboard failures
-    }
-  };
-
-  const handleCopyClip = async (id: string) => {
-    try {
-      await onCopyClipboardItem(id);
-      setCopiedClipId(id);
-      if (copiedClipTimerRef.current !== null) {
-        window.clearTimeout(copiedClipTimerRef.current);
-      }
-      copiedClipTimerRef.current = window.setTimeout(() => setCopiedClipId(null), 1400);
     } catch {
       // Ignore transient clipboard failures
     }
@@ -380,103 +339,14 @@ export function StashView({
             })}
           </div>
         )
-      ) : clipboardItems.length === 0 ? (
-        <div className="flex flex-col items-center justify-center py-4 text-center">
-          <IconClipboard className="mb-2 h-5 w-5 text-[#949BA8]" />
-          <p className="text-[14px] font-medium text-[#F8FAFC]">Clipboard history empty</p>
-          <p className="mt-0.5 text-[13px] text-[#949BA8]">
-            Copied text, images, and files appear here
-          </p>
-        </div>
       ) : (
-        <div
-          data-pill-scrollable="true"
-          className="pill-scroll flex max-h-[122px] flex-col divide-y divide-white/[0.05] overflow-y-auto pr-0.5"
-        >
-          {clipboardItems.map((item) => {
-            const isCopied = copiedClipId === item.id;
-            return (
-              <div
-                key={item.id}
-                role="button"
-                tabIndex={0}
-                onClick={() => void handleCopyClip(item.id)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" || e.key === " ") {
-                    e.preventDefault();
-                    void handleCopyClip(item.id);
-                  }
-                }}
-                title="Click to copy to clipboard"
-                className="group ui-transition row-hover-selected relative flex cursor-pointer items-center gap-2.5 rounded-[10px] py-1.5 pr-1.5 pl-3 text-left"
-              >
-                <span
-                  aria-hidden="true"
-                  className="active-indicator-v pointer-events-none absolute top-1.5 bottom-1.5 left-0.5 opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-visible:opacity-100"
-                />
-
-                <div className="flex h-6.5 w-6.5 shrink-0 items-center justify-center">
-                  <ClipboardItemThumb item={item} />
-                </div>
-
-                <div className="min-w-0 flex-1">
-                  <p className="line-clamp-2 text-[13px] leading-snug font-medium text-[#CBD5E1] group-hover:text-[#F8FAFC]">
-                    {item.previewText}
-                  </p>
-                </div>
-
-                <div className="flex shrink-0 items-center gap-1">
-                  {isCopied ? (
-                    <span className="flex items-center gap-1 text-[12px] font-semibold text-[#34D399]">
-                      <IconCheck className="h-3.5 w-3.5" />
-                      Copied
-                    </span>
-                  ) : (
-                    <span className="pr-0.5 text-[11.5px] text-[#949BA8] tabular-nums">
-                      {formatRelativeClipboardTime(item.timestamp, nowMs)}
-                    </span>
-                  )}
-
-                  <motion.button
-                    type="button"
-                    whileTap={{ scale: 0.95 }}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onTogglePinClipboardItem(item.id);
-                    }}
-                    title={item.pinned ? "Unpin item" : "Pin item"}
-                    aria-label={item.pinned ? "Unpin clipboard item" : "Pin clipboard item"}
-                    className={`ui-transition flex h-7 w-7 items-center justify-center rounded-[8px] hover:bg-white/[0.08] ${
-                      item.pinned
-                        ? "text-[#FBBF24] opacity-100"
-                        : "text-[#949BA8] opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 hover:text-[#F8FAFC] focus-visible:opacity-100"
-                    }`}
-                  >
-                    {item.pinned ? (
-                      <IconPinOff className="h-3.5 w-3.5" />
-                    ) : (
-                      <IconPin className="h-3.5 w-3.5" />
-                    )}
-                  </motion.button>
-
-                  <motion.button
-                    type="button"
-                    whileTap={{ scale: 0.95 }}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onDeleteClipboardItem(item.id);
-                    }}
-                    title="Delete item"
-                    aria-label="Delete clipboard item"
-                    className="ui-transition flex h-7 w-7 items-center justify-center rounded-[8px] text-[#949BA8] opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 hover:bg-white/[0.08] hover:text-[#F87171] focus-visible:opacity-100"
-                  >
-                    <IconX className="h-3.5 w-3.5" />
-                  </motion.button>
-                </div>
-              </div>
-            );
-          })}
-        </div>
+        <StashClipboardTab
+          clipboardItems={clipboardItems}
+          nowMs={nowMs}
+          onCopyClipboardItem={onCopyClipboardItem}
+          onTogglePinClipboardItem={onTogglePinClipboardItem}
+          onDeleteClipboardItem={onDeleteClipboardItem}
+        />
       )}
     </div>
   );

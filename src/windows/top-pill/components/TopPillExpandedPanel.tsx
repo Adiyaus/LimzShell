@@ -1,0 +1,351 @@
+import { AnimatePresence, motion, type Transition } from "framer-motion";
+import { IconChevronUp, IconZap } from "@/components/icons/ShellIcons";
+import { useShellStore } from "@/stores/useShellStore";
+import type { NotificationsState, PomodoroPhase, ShellSizePreset } from "@/types/ipc";
+import {
+  clearAllClipboardHistory,
+  clearAllStashItems,
+  copyClipboardHistoryItem,
+  copyStashItemToClipboard,
+  deleteClipboardHistoryItem,
+  invokeMediaAction,
+  openStashItemInOs,
+  removeStashItemById,
+  togglePinClipboardHistoryItem,
+} from "../topPillActions";
+import {
+  PILL_TABS,
+  PILL_TAB_TITLES,
+  formatExpandedHeaderDate,
+  formatHeaderTime,
+  type PillTabId,
+} from "../topPillHelpers";
+import { BatteryView } from "./BatteryView";
+import { MediaView } from "./MediaView";
+import { NotificationsView } from "./NotificationsView";
+import { PomodoroView } from "./PomodoroView";
+import { StashView, type StashSubTab } from "./StashView";
+import { AudioVisualizerBars } from "./TopPillIdleView";
+
+const CAROUSEL_VARIANTS = {
+  enter: (direction: number) => ({
+    x: direction >= 0 ? 28 : -28,
+    opacity: 0,
+    scale: 0.96,
+  }),
+  center: {
+    x: 0,
+    opacity: 1,
+    scale: 1,
+  },
+  exit: (direction: number) => ({
+    x: direction >= 0 ? -28 : 28,
+    opacity: 0,
+    scale: 0.97,
+  }),
+};
+
+function MiniBatteryRing({
+  percentage,
+  isCharging,
+}: {
+  percentage: number;
+  isCharging: boolean;
+}) {
+  const clamped = Math.min(100, Math.max(0, percentage));
+  const radius = 7.2;
+  const circumference = 2 * Math.PI * radius;
+  const offset = circumference * (1 - clamped / 100);
+  const strokeColor = isCharging
+    ? "#34D399"
+    : clamped <= 20
+      ? "#F87171"
+      : clamped <= 45
+        ? "#FBBF24"
+        : "#34D399";
+
+  return (
+    <span
+      className="relative flex h-[18px] w-[18px] shrink-0 items-center justify-center"
+      title={`Battery ${clamped}%${isCharging ? " (Charging)" : ""}`}
+    >
+      <svg className="h-[18px] w-[18px] -rotate-90" viewBox="0 0 20 20" aria-hidden="true">
+        <circle
+          cx="10"
+          cy="10"
+          r={radius}
+          fill="none"
+          stroke="rgba(255,255,255,0.12)"
+          strokeWidth="2"
+        />
+        <circle
+          cx="10"
+          cy="10"
+          r={radius}
+          fill="none"
+          stroke={strokeColor}
+          strokeWidth="2"
+          strokeLinecap="round"
+          strokeDasharray={circumference}
+          strokeDashoffset={offset}
+          style={{
+            transition: "stroke-dashoffset 280ms cubic-bezier(0.22, 1, 0.36, 1)",
+          }}
+        />
+      </svg>
+      {isCharging ? (
+        <IconZap className="absolute h-2.5 w-2.5 text-[#34D399]" />
+      ) : (
+        <span
+          className="absolute h-1.5 w-1.5 rounded-full"
+          style={{ backgroundColor: strokeColor }}
+          aria-hidden="true"
+        />
+      )}
+    </span>
+  );
+}
+
+interface TopPillExpandedPanelProps {
+  now: Date;
+  topPillSize: ShellSizePreset;
+  slideDirection: -1 | 1;
+  stashSubTab: StashSubTab;
+  isPillVisible: boolean;
+  showPaginationDot: boolean;
+  notificationsState: NotificationsState;
+  contentTransition: Transition;
+  indicatorTransition: Transition;
+  onSelectTab: (tab: PillTabId) => void;
+  onStepCarousel: (delta: -1 | 1) => void;
+  onCollapse: () => void;
+  onStashSubTabChange: (sub: StashSubTab) => void;
+  onSelectPreset: (phase: Exclude<PomodoroPhase, "idle">, minutes: number) => void;
+  onTogglePomodoro: () => void;
+  onResetPomodoro: () => void;
+  onStartDragOut: (path: string) => void;
+  onRefreshBatteries: () => void;
+  onToggleDnd: () => void;
+  onDismissNotification: (id: string) => void;
+  onClearAllNotifications: () => void;
+}
+
+export function TopPillExpandedPanel({
+  now,
+  topPillSize,
+  slideDirection,
+  stashSubTab,
+  isPillVisible,
+  showPaginationDot,
+  notificationsState,
+  contentTransition,
+  indicatorTransition,
+  onSelectTab,
+  onStepCarousel,
+  onCollapse,
+  onStashSubTabChange,
+  onSelectPreset,
+  onTogglePomodoro,
+  onResetPomodoro,
+  onStartDragOut,
+  onRefreshBatteries,
+  onToggleDnd,
+  onDismissNotification,
+  onClearAllNotifications,
+}: TopPillExpandedPanelProps) {
+  const {
+    activePillTab,
+    media,
+    pomodoro,
+    stashItems,
+    clipboardItems,
+    batteryDevices,
+    setMedia,
+  } = useShellStore();
+
+  const laptopBat = batteryDevices.find((d) => d.source === "laptop");
+  const showIdleMedia = media.hasSession && media.isPlaying;
+
+  const expandedHeaderPadClass =
+    topPillSize === "compact"
+      ? "px-3 pt-2.5 pb-1.5"
+      : topPillSize === "large"
+        ? "px-4 pt-3 pb-1.5"
+        : "px-3.5 pt-3 pb-1.5";
+  const expandedBodyPadClass =
+    topPillSize === "compact"
+      ? "px-3 pb-2.5"
+      : topPillSize === "large"
+        ? "px-4 pb-3"
+        : "px-3.5 pb-3";
+
+  return (
+    <>
+      <div className={`flex items-center justify-between gap-2 ${expandedHeaderPadClass}`}>
+        <div className="flex items-center gap-2">
+          <motion.button
+            type="button"
+            whileTap={{ scale: 0.95 }}
+            onClick={() => onSelectTab("battery")}
+            className="ui-transition flex items-center"
+            aria-label="Open Battery view"
+            title="Battery"
+          >
+            <MiniBatteryRing
+              percentage={laptopBat?.percentage ?? 100}
+              isCharging={laptopBat?.isCharging ?? false}
+            />
+          </motion.button>
+          <div className="flex items-center gap-2">
+            <span className="text-[14px] font-semibold tracking-[-0.015em] text-[#F8FAFC] tabular-nums">
+              {formatHeaderTime(now)}
+            </span>
+            <span className="text-[12.5px] font-normal text-[#949BA8] tabular-nums">
+              {formatExpandedHeaderDate(now)}
+            </span>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2.5">
+          <motion.button
+            type="button"
+            whileTap={{ scale: 0.95 }}
+            onClick={() => onSelectTab("media")}
+            className="ui-transition flex items-center justify-end py-0.5"
+            aria-label="Open Media view"
+            title={media.hasSession ? media.title || "Media" : "Media"}
+          >
+            <AudioVisualizerBars active={showIdleMedia && isPillVisible} />
+          </motion.button>
+          <motion.button
+            type="button"
+            whileTap={{ scale: 0.95 }}
+            onClick={onCollapse}
+            aria-label="Collapse Top Pill"
+            title="Collapse"
+            className="ui-transition flex h-6 w-6 items-center justify-center rounded-[8px] text-[#949BA8] hover:bg-white/[0.06] hover:text-[#F8FAFC]"
+          >
+            <IconChevronUp className="h-4 w-4" />
+          </motion.button>
+        </div>
+      </div>
+
+      <div className="px-3.5 pb-2">
+        <div
+          role="tablist"
+          aria-label="Top Pill sections"
+          onKeyDown={(e) => {
+            if (e.key === "ArrowLeft") {
+              e.preventDefault();
+              onStepCarousel(-1);
+            } else if (e.key === "ArrowRight") {
+              e.preventDefault();
+              onStepCarousel(1);
+            }
+          }}
+          className="grid grid-cols-5 border-b border-white/[0.065]"
+        >
+          {PILL_TABS.map((tab) => {
+            const isActive = activePillTab === tab;
+            const hasUnreadDot = tab === "notifications" && showPaginationDot && !isActive;
+            const shortLabel = tab === "notifications" ? "Alerts" : PILL_TAB_TITLES[tab];
+
+            return (
+              <motion.button
+                key={tab}
+                type="button"
+                role="tab"
+                whileTap={{ scale: 0.95 }}
+                aria-selected={isActive}
+                aria-label={PILL_TAB_TITLES[tab]}
+                title={PILL_TAB_TITLES[tab]}
+                onClick={() => onSelectTab(tab)}
+                className={`ui-transition relative flex h-8 items-center justify-center gap-1 px-1 text-[13px] font-medium ${
+                  isActive ? "text-[#F8FAFC]" : "text-[#949BA8] hover:text-[#CBD5E1]"
+                }`}
+              >
+                <span className="truncate">{shortLabel}</span>
+                {hasUnreadDot && (
+                  <span
+                    aria-hidden="true"
+                    className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#8B9DFF]"
+                  />
+                )}
+                {isActive && (
+                  <motion.span
+                    layoutId="pill-segmented-active"
+                    transition={indicatorTransition}
+                    className="active-indicator-h pointer-events-none absolute inset-x-3 bottom-0"
+                  />
+                )}
+              </motion.button>
+            );
+          })}
+        </div>
+      </div>
+
+      <div className={`relative overflow-hidden ${expandedBodyPadClass}`}>
+        <AnimatePresence mode="popLayout" initial={false} custom={slideDirection}>
+          <motion.div
+            key={activePillTab}
+            custom={slideDirection}
+            variants={CAROUSEL_VARIANTS}
+            initial="enter"
+            animate="center"
+            exit="exit"
+            transition={contentTransition}
+            style={{ willChange: "transform, opacity" }}
+            className="w-full"
+          >
+            {activePillTab === "media" && (
+              <MediaView
+                media={media}
+                onPlayPause={() => invokeMediaAction("media_play_pause", setMedia)}
+                onNext={() => invokeMediaAction("media_next", setMedia)}
+                onPrevious={() => invokeMediaAction("media_previous", setMedia)}
+              />
+            )}
+            {activePillTab === "pomodoro" && (
+              <PomodoroView
+                pomodoro={pomodoro}
+                onSelectPreset={onSelectPreset}
+                onToggleRun={onTogglePomodoro}
+                onReset={onResetPomodoro}
+              />
+            )}
+            {activePillTab === "stash" && (
+              <StashView
+                activeSubTab={stashSubTab}
+                onSubTabChange={onStashSubTabChange}
+                items={stashItems}
+                clipboardItems={clipboardItems}
+                nowMs={now.getTime()}
+                onOpenItem={openStashItemInOs}
+                onCopyItem={copyStashItemToClipboard}
+                onRemoveItem={removeStashItemById}
+                onClearAll={clearAllStashItems}
+                onStartDragOut={onStartDragOut}
+                onCopyClipboardItem={copyClipboardHistoryItem}
+                onTogglePinClipboardItem={togglePinClipboardHistoryItem}
+                onDeleteClipboardItem={deleteClipboardHistoryItem}
+                onClearClipboardHistory={clearAllClipboardHistory}
+              />
+            )}
+            {activePillTab === "battery" && (
+              <BatteryView devices={batteryDevices} onRefresh={onRefreshBatteries} />
+            )}
+            {activePillTab === "notifications" && (
+              <NotificationsView
+                state={notificationsState}
+                nowMs={now.getTime()}
+                onToggleDnd={onToggleDnd}
+                onDismiss={onDismissNotification}
+                onClearAll={onClearAllNotifications}
+              />
+            )}
+          </motion.div>
+        </AnimatePresence>
+      </div>
+    </>
+  );
+}

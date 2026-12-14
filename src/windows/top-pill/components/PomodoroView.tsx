@@ -14,7 +14,7 @@ import {
   POMODORO_PRESETS,
   computeProgressRatio,
   formatDurationSecs,
-} from "./pomodoro";
+} from "../pomodoro";
 
 interface PomodoroViewProps {
   pomodoro: PomodoroState;

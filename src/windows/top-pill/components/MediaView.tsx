@@ -8,7 +8,7 @@ import {
   IconSkipForward,
 } from "@/components/icons/ShellIcons";
 import type { MediaState } from "@/types/ipc";
-import { computeProgressRatio, formatDurationSecs } from "./pomodoro";
+import { computeProgressRatio, formatDurationSecs } from "../pomodoro";
 
 interface MediaViewProps {
   media: MediaState;

@@ -1,0 +1,408 @@
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import {
+  normalizeShellCustomizationConfig,
+  resetShellCustomizationToDefaults,
+} from "@/stores/shellCustomization";
+import { useShellStore } from "@/stores/useShellStore";
+import {
+  SHELL_EVENTS,
+  type DockRect,
+  type DockVisibilityEvent,
+  type EdgePeekEvent,
+  type EmergencyRestoreEvent,
+  type FullscreenEvent,
+  type FullscreenMode,
+  type ShellCustomizationConfig,
+  type TaskbarSettings,
+  type WeatherLocationMode,
+} from "@/types/ipc";
+import { playCompletionChime } from "../../top-pill/pomodoro";
+import type { LeftIslandMode } from "../LeftIsland";
+import type { RightIslandMode } from "../RightIsland";
+import type { CenterIslandMode } from "../dockHelpers";
+
+interface UseDockHitTestSyncParams {
+  leftIslandRef: RefObject<HTMLDivElement | null>;
+  centerIslandRef: RefObject<HTMLDivElement | null>;
+  rightIslandRef: RefObject<HTMLDivElement | null>;
+  contextMenuRef: RefObject<HTMLDivElement | null>;
+  isDockVisible: boolean;
+  isControlsPanelOpen: boolean;
+  leftMode: LeftIslandMode;
+  rightMode: RightIslandMode;
+  centerMode: CenterIslandMode;
+  hasContextMenu: boolean;
+  searchOpenSeq: number;
+  filteredSwitcherCount: number;
+  switcherFilterQuery: string;
+  runningAppsCount: number;
+  pinnedAppsCount: number;
+  weatherEnabled: boolean;
+  weatherTemp: number | undefined;
+  onCloseAllIslands: () => void;
+}
+
+export function useDockHitTestSync({
+  leftIslandRef,
+  centerIslandRef,
+  rightIslandRef,
+  contextMenuRef,
+  isDockVisible,
+  isControlsPanelOpen,
+  leftMode,
+  rightMode,
+  centerMode,
+  hasContextMenu,
+  searchOpenSeq,
+  filteredSwitcherCount,
+  switcherFilterQuery,
+  runningAppsCount,
+  pinnedAppsCount,
+  weatherEnabled,
+  weatherTemp,
+  onCloseAllIslands,
+}: UseDockHitTestSyncParams) {
+  const {
+    isFullscreenHidden,
+    isEdgePeeking,
+    taskbarSettings,
+    customization,
+    setFullscreenHidden,
+    setFullscreenMode,
+    setAutoHidden,
+    setEdgePeeking,
+    setTaskbarSettings,
+    setCustomization,
+  } = useShellStore();
+
+  const [viewportWidth, setViewportWidth] = useState<number>(() =>
+    typeof window !== "undefined" ? window.innerWidth : 1380,
+  );
+
+  const lastSentHitRectsRef = useRef<string>("");
+  const hitSyncRafRef = useRef<number | null>(null);
+  const isFullscreenHiddenRef = useRef(isFullscreenHidden);
+  isFullscreenHiddenRef.current = isFullscreenHidden;
+  const isEdgePeekingRef = useRef(isEdgePeeking);
+  isEdgePeekingRef.current = isEdgePeeking;
+  const onCloseAllIslandsRef = useRef(onCloseAllIslands);
+  onCloseAllIslandsRef.current = onCloseAllIslands;
+
+  useEffect(() => {
+    const onResize = () => setViewportWidth(window.innerWidth);
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (hitSyncRafRef.current !== null) {
+        window.cancelAnimationFrame(hitSyncRafRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    const unlisteners: Array<() => void> = [];
+
+    void invoke<FullscreenEvent>("get_fullscreen_state")
+      .then((initial) => {
+        if (!active) return;
+        const mode: FullscreenMode =
+          initial.mode ?? (initial.isFullscreen ? "borderlessOrVideo" : "none");
+        setFullscreenHidden(initial.isFullscreen);
+        setFullscreenMode(mode);
+      })
+      .catch(() => {});
+
+    void invoke<DockVisibilityEvent>("get_dock_visibility_state")
+      .then((initial) => {
+        if (active) setAutoHidden(initial.autoHidden);
+      })
+      .catch(() => {});
+
+    void invoke<TaskbarSettings>("get_taskbar_settings")
+      .then((initial) => {
+        if (active) setTaskbarSettings(initial);
+      })
+      .catch(() => {});
+
+    void invoke<ShellCustomizationConfig>("get_shell_customization")
+      .then((initial) => {
+        if (active) setCustomization(initial);
+      })
+      .catch(() => {});
+
+    const register = <T,>(eventName: string, handler: (payload: T) => void) => {
+      void listen<T>(eventName, (event) => {
+        if (active) handler(event.payload);
+      })
+        .then((unlisten) => {
+          if (active) unlisteners.push(unlisten);
+          else unlisten();
+        })
+        .catch(() => {});
+    };
+
+    register<EmergencyRestoreEvent>(
+      SHELL_EVENTS.EMERGENCY_RESTORE_TRIGGERED,
+      (payload) => {
+        void invoke("push_shell_notification", {
+          id: `emergency-restore-${Math.floor(Date.now() / 5000)}`,
+          appName: "LimzShell",
+          title: payload.message || "Windows Taskbar Restored",
+          body: "Triggered via Ctrl+Alt+Shift+R failsafe",
+          suppressBanner: true,
+        }).catch(() => {});
+      },
+    );
+    register<TaskbarSettings>(SHELL_EVENTS.TASKBAR_SETTINGS_CHANGED, setTaskbarSettings);
+    register<ShellCustomizationConfig>(
+      SHELL_EVENTS.SHELL_CUSTOMIZATION_UPDATED,
+      setCustomization,
+    );
+    register<DockVisibilityEvent>(SHELL_EVENTS.DOCK_VISIBILITY_CHANGED, (payload) => {
+      setAutoHidden(payload.autoHidden);
+      if (payload.autoHidden && !isEdgePeekingRef.current) {
+        onCloseAllIslandsRef.current();
+      }
+      if (!payload.autoHidden && !isFullscreenHiddenRef.current) {
+        setEdgePeeking(false);
+      }
+    });
+    register<FullscreenEvent>(SHELL_EVENTS.FULLSCREEN_CHANGED, (payload) => {
+      const hidden = payload.isFullscreen;
+      const mode: FullscreenMode =
+        payload.mode ?? (hidden ? "borderlessOrVideo" : "none");
+      setFullscreenHidden(hidden);
+      setFullscreenMode(mode);
+      if (hidden) {
+        onCloseAllIslandsRef.current();
+      }
+      if (mode !== "borderlessOrVideo") {
+        setEdgePeeking(false);
+      }
+    });
+    register<EdgePeekEvent>(SHELL_EVENTS.BOTTOM_DOCK_PEEK_CHANGED, (payload) => {
+      setEdgePeeking(payload.peeking);
+      if (!payload.peeking) {
+        onCloseAllIslandsRef.current();
+      }
+    });
+    register<void>(SHELL_EVENTS.BOTTOM_DOCK_OUTSIDE_CLICK, () => {
+      onCloseAllIslandsRef.current();
+    });
+
+    return () => {
+      active = false;
+      for (const unlisten of unlisteners) {
+        unlisten();
+      }
+    };
+  }, [
+    setAutoHidden,
+    setCustomization,
+    setEdgePeeking,
+    setFullscreenHidden,
+    setFullscreenMode,
+    setTaskbarSettings,
+  ]);
+
+  const syncDockInteractiveRects = useCallback(() => {
+    if (!isDockVisible) {
+      if (lastSentHitRectsRef.current !== "hidden") {
+        lastSentHitRectsRef.current = "hidden";
+        void invoke("set_bottom_dock_interactive_rects", {
+          interactiveRects: [],
+          hasActiveOverlay: false,
+          isControlsOpen: false,
+        }).catch(() => {});
+      }
+      return;
+    }
+
+    const interactiveRects: DockRect[] = [];
+    const pushNodeRect = (
+      node: HTMLDivElement | null,
+      padLeft = 2,
+      padTop = 2,
+      padRight = 2,
+      padBottom = 2,
+    ) => {
+      if (!node) return;
+      const r = node.getBoundingClientRect();
+      if (r.width > 0 && r.height > 0) {
+        interactiveRects.push({
+          x: Math.max(0, Math.floor(r.left - padLeft)),
+          y: Math.max(0, Math.floor(r.top - padTop)),
+          width: Math.ceil(r.width + padLeft + padRight),
+          height: Math.ceil(r.height + padTop + padBottom),
+        });
+      }
+    };
+
+    pushNodeRect(leftIslandRef.current, 2, 2, 2, 3);
+    pushNodeRect(centerIslandRef.current, 4, 4, 4, 3);
+    pushNodeRect(rightIslandRef.current, 2, 2, 2, 3);
+    if (hasContextMenu) {
+      pushNodeRect(contextMenuRef.current, 4, 4, 4, 4);
+    }
+
+    const hasActiveOverlay =
+      leftMode !== null ||
+      rightMode !== null ||
+      centerMode !== "idle" ||
+      hasContextMenu;
+    const signature = `${hasActiveOverlay ? 1 : 0}|${isControlsPanelOpen ? 1 : 0}|${interactiveRects
+      .map((r) => `${r.x}:${r.y}:${r.width}:${r.height}`)
+      .join(",")}`;
+    if (lastSentHitRectsRef.current === signature) {
+      return;
+    }
+    lastSentHitRectsRef.current = signature;
+
+    void invoke("set_bottom_dock_interactive_rects", {
+      interactiveRects,
+      hasActiveOverlay,
+      isControlsOpen: isControlsPanelOpen,
+    }).catch(() => {});
+  }, [
+    centerIslandRef,
+    centerMode,
+    contextMenuRef,
+    hasContextMenu,
+    isControlsPanelOpen,
+    isDockVisible,
+    leftIslandRef,
+    leftMode,
+    rightIslandRef,
+    rightMode,
+  ]);
+
+  const scheduleHitRectSync = useCallback(() => {
+    if (hitSyncRafRef.current !== null) return;
+    hitSyncRafRef.current = window.requestAnimationFrame(() => {
+      hitSyncRafRef.current = null;
+      syncDockInteractiveRects();
+    });
+  }, [syncDockInteractiveRects]);
+
+  useLayoutEffect(() => {
+    syncDockInteractiveRects();
+    const raf1 = window.requestAnimationFrame(syncDockInteractiveRects);
+    const timer1 = window.setTimeout(syncDockInteractiveRects, 110);
+    const timer2 = window.setTimeout(syncDockInteractiveRects, 280);
+
+    const observer = new ResizeObserver(() => {
+      scheduleHitRectSync();
+    });
+    for (const ref of [
+      leftIslandRef,
+      centerIslandRef,
+      rightIslandRef,
+      contextMenuRef,
+    ]) {
+      if (ref.current) observer.observe(ref.current);
+    }
+
+    return () => {
+      window.cancelAnimationFrame(raf1);
+      window.clearTimeout(timer1);
+      window.clearTimeout(timer2);
+      observer.disconnect();
+    };
+  }, [
+    syncDockInteractiveRects,
+    scheduleHitRectSync,
+    leftIslandRef,
+    centerIslandRef,
+    rightIslandRef,
+    contextMenuRef,
+    isDockVisible,
+    leftMode,
+    rightMode,
+    centerMode,
+    hasContextMenu,
+    searchOpenSeq,
+    filteredSwitcherCount,
+    switcherFilterQuery,
+    runningAppsCount,
+    pinnedAppsCount,
+    weatherEnabled,
+    weatherTemp,
+    customization.bottomDockSize,
+  ]);
+
+  const handleUpdateTaskbarSettings = useCallback(
+    (next: TaskbarSettings) => {
+      setTaskbarSettings(next);
+      void invoke<TaskbarSettings>("set_taskbar_settings", {
+        hideTaskbar: next.hideTaskbar,
+        maximizedBehavior: next.maximizedBehavior,
+        enableCustomHooks: next.enableCustomHooks,
+        suppressNativeToasts: next.suppressNativeToasts,
+      })
+        .then((confirmed) => setTaskbarSettings(confirmed))
+        .catch(() => {});
+    },
+    [setTaskbarSettings],
+  );
+
+  const applyAndBroadcastCustomization = useCallback(
+    (next: ShellCustomizationConfig) => {
+      const normalized = normalizeShellCustomizationConfig(next);
+      setCustomization(normalized);
+      if (taskbarSettings.suppressNativeToasts !== normalized.suppressNativeToasts) {
+        setTaskbarSettings({
+          ...taskbarSettings,
+          suppressNativeToasts: normalized.suppressNativeToasts,
+        });
+      }
+      void invoke<ShellCustomizationConfig>("set_shell_customization", {
+        config: normalized,
+      })
+        .then((confirmed) => setCustomization(confirmed))
+        .catch(() => {});
+    },
+    [setCustomization, setTaskbarSettings, taskbarSettings],
+  );
+
+  const handleUpdateCustomization = useCallback(
+    (patch: Partial<ShellCustomizationConfig>) => {
+      applyAndBroadcastCustomization({ ...customization, ...patch });
+    },
+    [applyAndBroadcastCustomization, customization],
+  );
+
+  const handleResetCustomization = useCallback(() => {
+    applyAndBroadcastCustomization(resetShellCustomizationToDefaults());
+  }, [applyAndBroadcastCustomization]);
+
+  const handleTestPomodoroChime = useCallback(() => {
+    playCompletionChime(customization.pomodoroChimeVolume);
+  }, [customization.pomodoroChimeVolume]);
+
+  const handleChangeWeatherLocationPreference = useCallback(
+    (weatherLocationMode: WeatherLocationMode, weatherManualCity: string) => {
+      handleUpdateCustomization({
+        weatherLocationMode,
+        weatherManualCity,
+      });
+    },
+    [handleUpdateCustomization],
+  );
+
+  return {
+    viewportWidth,
+    syncDockInteractiveRects,
+    scheduleHitRectSync,
+    handleUpdateTaskbarSettings,
+    handleUpdateCustomization,
+    handleResetCustomization,
+    handleTestPomodoroChime,
+    handleChangeWeatherLocationPreference,
+  };
+}

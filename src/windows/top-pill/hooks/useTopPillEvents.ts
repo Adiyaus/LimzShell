@@ -1,0 +1,419 @@
+import { useCallback, useEffect, useRef, useState, type Dispatch } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
+import { useShellStore } from "@/stores/useShellStore";
+import {
+  SHELL_EVENTS,
+  type BatteryDevice,
+  type ClipboardItem,
+  type DockControlsOpenEvent,
+  type EdgePeekEvent,
+  type EmergencyRestoreEvent,
+  type FullscreenEvent,
+  type FullscreenMode,
+  type MediaState,
+  type NotificationsState,
+  type ShellCustomizationConfig,
+  type ShellNotification,
+  type StartPomodoroEvent,
+  type StashItem,
+  type SystemBrightnessEvent,
+  type SystemVolumeEvent,
+} from "@/types/ipc";
+import type { StashSubTab } from "../components/StashView";
+import {
+  computeTopPillVisibility,
+  createEmergencyRestoreToast,
+  detectBatteryToastEvent,
+  type PillTabId,
+} from "../topPillHelpers";
+import {
+  HARDWARE_HUD_DURATION_MS,
+  INCOMING_NOTIFICATION_DURATION_MS,
+  SYSTEM_TOAST_DURATION_MS,
+  type HardwareHudState,
+  type PillToastPayload,
+  type TopPillMachineAction,
+  type TopPillResolvedMode,
+} from "../topPillStateMachine";
+
+const DEFAULT_NOTIFICATIONS_STATE: NotificationsState = {
+  items: [],
+  unreadCount: 0,
+  dndEnabled: false,
+};
+
+interface UseTopPillEventsParams {
+  isManualExpanded: boolean;
+  resolvedMode: TopPillResolvedMode;
+  incomingNotification: ShellNotification | null;
+  hardwareHud: HardwareHudState | null;
+  dispatch: Dispatch<TopPillMachineAction>;
+  selectTab: (nextTab: PillTabId, forcedDirection?: -1 | 1) => void;
+  setStashSubTab: (subTab: StashSubTab) => void;
+  onStartPomodoro: (payload: StartPomodoroEvent) => void;
+  onClearPendingClose: () => void;
+}
+
+export function useTopPillEvents({
+  isManualExpanded,
+  resolvedMode,
+  incomingNotification,
+  hardwareHud,
+  dispatch,
+  selectTab,
+  setStashSubTab,
+  onStartPomodoro,
+  onClearPendingClose,
+}: UseTopPillEventsParams) {
+  const [dragHoverCount, setDragHoverCount] = useState(0);
+  const [notificationsState, setNotificationsState] = useState<NotificationsState>(
+    DEFAULT_NOTIFICATIONS_STATE,
+  );
+
+  const {
+    customization,
+    activePillTab,
+    setFullscreenHidden,
+    setFullscreenMode,
+    setEdgePeeking,
+    setCustomization,
+    setMedia,
+    setStashItems,
+    setClipboardItems,
+    setBatteryDevices,
+  } = useShellStore();
+
+  const incomingNotifTimerRef = useRef<number | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+  const hudTimerRef = useRef<number | null>(null);
+  const isDraggingOutRef = useRef(false);
+  const prevBatteryRef = useRef<BatteryDevice[]>([]);
+  const hadBatterySnapshotRef = useRef(false);
+  const pillDndEnabledRef = useRef(false);
+  const dockControlsOpenRef = useRef(false);
+  const hudSeqRef = useRef(0);
+
+  const resolvedModeRef = useRef(resolvedMode);
+  resolvedModeRef.current = resolvedMode;
+  const customizationRef = useRef(customization);
+  customizationRef.current = customization;
+  const onStartPomodoroRef = useRef(onStartPomodoro);
+  onStartPomodoroRef.current = onStartPomodoro;
+  const onClearPendingCloseRef = useRef(onClearPendingClose);
+  onClearPendingCloseRef.current = onClearPendingClose;
+
+  const clearIncomingNotifTimer = useCallback(() => {
+    if (incomingNotifTimerRef.current !== null) {
+      window.clearTimeout(incomingNotifTimerRef.current);
+      incomingNotifTimerRef.current = null;
+    }
+  }, []);
+
+  const scheduleIncomingNotifExpiry = useCallback(
+    (id: string, delayMs?: number) => {
+      const effectiveDelay =
+        delayMs ??
+        (customizationRef.current.notificationBannerDurationMs ||
+          INCOMING_NOTIFICATION_DURATION_MS);
+      clearIncomingNotifTimer();
+      incomingNotifTimerRef.current = window.setTimeout(() => {
+        incomingNotifTimerRef.current = null;
+        dispatch({ type: "DISMISS_INCOMING_NOTIFICATION", id });
+      }, effectiveDelay);
+    },
+    [clearIncomingNotifTimer, dispatch],
+  );
+
+  const showLiveToast = useCallback(
+    (payload: PillToastPayload) => {
+      dispatch({
+        type: "RECEIVE_SYSTEM_TOAST",
+        toast: payload,
+        pillDndEnabled: pillDndEnabledRef.current,
+      });
+      if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = window.setTimeout(() => {
+        toastTimerRef.current = null;
+        dispatch({ type: "EXPIRE_SYSTEM_TOAST" });
+      }, SYSTEM_TOAST_DURATION_MS);
+    },
+    [dispatch],
+  );
+
+  const triggerHardwareHud = useCallback(
+    (kind: "volume" | "brightness", level: number, muted: boolean) => {
+      const hudEnabled = customizationRef.current.hardwareHudEnabled;
+      const seq = ++hudSeqRef.current;
+      dispatch({
+        type: "RECEIVE_HARDWARE_HUD",
+        hud: { kind, level, muted, seq },
+        dockControlsOpen: dockControlsOpenRef.current,
+        hardwareHudEnabled: hudEnabled,
+      });
+      if (!hudEnabled) return;
+      if (hudTimerRef.current !== null) window.clearTimeout(hudTimerRef.current);
+      hudTimerRef.current = window.setTimeout(() => {
+        hudTimerRef.current = null;
+        dispatch({ type: "EXPIRE_HARDWARE_HUD", seq });
+      }, HARDWARE_HUD_DURATION_MS);
+    },
+    [dispatch],
+  );
+
+  const applyBatterySnapshot = useCallback(
+    (devices: BatteryDevice[]) => {
+      const toast = detectBatteryToastEvent(
+        prevBatteryRef.current,
+        devices,
+        hadBatterySnapshotRef.current,
+      );
+      prevBatteryRef.current = devices;
+      hadBatterySnapshotRef.current = true;
+      setBatteryDevices(devices);
+      if (toast) showLiveToast(toast);
+    },
+    [setBatteryDevices, showLiveToast],
+  );
+
+  useEffect(() => {
+    if (!customization.hardwareHudEnabled && hardwareHud !== null) {
+      if (hudTimerRef.current !== null) {
+        window.clearTimeout(hudTimerRef.current);
+        hudTimerRef.current = null;
+      }
+      dispatch({ type: "EXPIRE_HARDWARE_HUD" });
+    }
+  }, [customization.hardwareHudEnabled, dispatch, hardwareHud]);
+
+  useEffect(() => {
+    if (!customization.notificationExpandEnabled && incomingNotification !== null) {
+      clearIncomingNotifTimer();
+      dispatch({ type: "DISMISS_INCOMING_NOTIFICATION" });
+      void invoke("clear_top_pill_alert_peek").catch(() => {});
+    }
+  }, [clearIncomingNotifTimer, customization.notificationExpandEnabled, dispatch, incomingNotification]);
+
+  useEffect(() => {
+    if (
+      isManualExpanded &&
+      activePillTab === "notifications" &&
+      notificationsState.unreadCount > 0
+    ) {
+      void invoke<NotificationsState>("mark_notifications_read").then(setNotificationsState).catch(() => {});
+    }
+  }, [activePillTab, isManualExpanded, notificationsState.unreadCount]);
+
+  useEffect(() => {
+    let active = true;
+    const unlisteners: Array<() => void> = [];
+
+    void invoke<MediaState>("get_current_media").then((v) => active && setMedia(v)).catch(() => {});
+    void invoke<FullscreenEvent>("get_fullscreen_state")
+      .then((initial) => {
+        if (!active) return;
+        setFullscreenHidden(initial.isFullscreen);
+        setFullscreenMode(initial.mode ?? (initial.isFullscreen ? "borderlessOrVideo" : "none"));
+      })
+      .catch(() => {});
+    void invoke<StashItem[]>("get_stash_items").then((v) => active && setStashItems(v)).catch(() => {});
+    void invoke<ClipboardItem[]>("get_clipboard_history").then((v) => active && setClipboardItems(v)).catch(() => {});
+    void invoke<BatteryDevice[]>("get_battery_devices").then((v) => active && applyBatterySnapshot(v)).catch(() => {});
+    void invoke<NotificationsState>("get_notifications_state")
+      .then((initial) => {
+        if (!active) return;
+        pillDndEnabledRef.current = initial.dndEnabled;
+        setNotificationsState(initial);
+      })
+      .catch(() => {});
+    void invoke<ShellCustomizationConfig>("get_shell_customization")
+      .then((v) => active && setCustomization(v))
+      .catch(() => {});
+
+    const register = <T,>(eventName: string, handler: (payload: T) => void) => {
+      void listen<T>(eventName, (event) => {
+        if (active) handler(event.payload);
+      })
+        .then((unlisten) => (active ? unlisteners.push(unlisten) : unlisten()))
+        .catch(() => {});
+    };
+
+    register<MediaState>(SHELL_EVENTS.MEDIA_CHANGED, setMedia);
+    register<StashItem[]>(SHELL_EVENTS.STASH_UPDATED, setStashItems);
+    register<ClipboardItem[]>(SHELL_EVENTS.CLIPBOARD_UPDATED, setClipboardItems);
+    register<BatteryDevice[]>(SHELL_EVENTS.BATTERY_UPDATED, applyBatterySnapshot);
+    register<ShellCustomizationConfig>(SHELL_EVENTS.SHELL_CUSTOMIZATION_UPDATED, setCustomization);
+    register<NotificationsState>(SHELL_EVENTS.NOTIFICATIONS_UPDATED, (payload) => {
+      pillDndEnabledRef.current = payload.dndEnabled;
+      setNotificationsState(payload);
+    });
+    register<ShellNotification>(SHELL_EVENTS.NOTIFICATION_ARRIVED, (notif) => {
+      const currentMode = resolvedModeRef.current;
+      const expandEnabled = customizationRef.current.notificationExpandEnabled;
+      dispatch({
+        type: "RECEIVE_INCOMING_NOTIFICATION",
+        notification: notif,
+        pillDndEnabled: pillDndEnabledRef.current,
+        notificationExpandEnabled: expandEnabled,
+      });
+      if (
+        expandEnabled &&
+        !pillDndEnabledRef.current &&
+        currentMode !== "manualExpanded" &&
+        currentMode !== "pomodoroAlert"
+      ) {
+        scheduleIncomingNotifExpiry(notif.id, customizationRef.current.notificationBannerDurationMs);
+      }
+    });
+    register<SystemVolumeEvent>(SHELL_EVENTS.SYSTEM_VOLUME_CHANGED, (p) =>
+      triggerHardwareHud("volume", p.level, p.muted),
+    );
+    register<SystemBrightnessEvent>(SHELL_EVENTS.SYSTEM_BRIGHTNESS_CHANGED, (p) =>
+      triggerHardwareHud("brightness", p.level, false),
+    );
+    register<DockControlsOpenEvent>(SHELL_EVENTS.DOCK_CONTROLS_OPEN_CHANGED, (p) => {
+      dockControlsOpenRef.current = p.open;
+    });
+    register<EmergencyRestoreEvent>(SHELL_EVENTS.EMERGENCY_RESTORE_TRIGGERED, (p) =>
+      showLiveToast(createEmergencyRestoreToast(p.message)),
+    );
+    register<StartPomodoroEvent>(SHELL_EVENTS.START_POMODORO, (p) => onStartPomodoroRef.current(p));
+    register<FullscreenEvent>(SHELL_EVENTS.FULLSCREEN_CHANGED, (payload) => {
+      const hidden = payload.isFullscreen;
+      const mode: FullscreenMode = payload.mode ?? (hidden ? "borderlessOrVideo" : "none");
+      setFullscreenHidden(hidden);
+      setFullscreenMode(mode);
+      if (mode === "exclusiveGame" || (hidden && customizationRef.current.autoHidePillInFullscreen)) {
+        dispatch({ type: "FULLSCREEN_HIDDEN" });
+      }
+      if (mode !== "borderlessOrVideo") setEdgePeeking(false);
+    });
+    register<EdgePeekEvent>(SHELL_EVENTS.TOP_PILL_PEEK_CHANGED, (payload) => {
+      setEdgePeeking(payload.peeking);
+      if (!payload.peeking) {
+        dispatch({ type: "FULLSCREEN_HIDDEN" });
+        dispatch({ type: "DISMISS_INCOMING_NOTIFICATION" });
+      }
+    });
+
+    void getCurrentWebview()
+      .onDragDropEvent((event) => {
+        const snap = useShellStore.getState();
+        const visibleNow = computeTopPillVisibility({
+          fullscreenHidden: snap.isFullscreenHidden,
+          fullscreenMode: snap.fullscreenMode,
+          edgePeeking: snap.isEdgePeeking,
+          autoHidePillInFullscreen: snap.customization.autoHidePillInFullscreen,
+          edgeIndicatorMode: snap.customization.edgeIndicatorMode,
+        }).isPillVisible;
+        if (!active || !visibleNow) return;
+        const payload = event.payload;
+        if (payload.type === "enter") {
+          dispatch({ type: "SET_DRAG_HOVERING", hovering: true });
+          setDragHoverCount(payload.paths.length);
+          setStashSubTab("files");
+        } else if (payload.type === "over") {
+          dispatch({ type: "SET_DRAG_HOVERING", hovering: true });
+        } else if (payload.type === "leave") {
+          dispatch({ type: "SET_DRAG_HOVERING", hovering: false });
+          setDragHoverCount(0);
+        } else if (payload.type === "drop") {
+          dispatch({ type: "SET_DRAG_HOVERING", hovering: false });
+          setDragHoverCount(0);
+          if (payload.paths.length > 0) {
+            void Promise.allSettled(payload.paths.map((path) => invoke<StashItem>("add_stash_item", { path })))
+              .then(() => invoke<StashItem[]>("get_stash_items"))
+              .then((fresh) => {
+                if (!active) return;
+                setStashItems(fresh);
+                setStashSubTab("files");
+                selectTab("stash");
+                dispatch({ type: "OPEN_MANUAL" });
+              })
+              .catch(() => {});
+          }
+        }
+      })
+      .then((unlisten) => (active ? unlisteners.push(unlisten) : unlisten()))
+      .catch(() => {});
+
+    return () => {
+      active = false;
+      for (const unlisten of unlisteners) unlisten();
+    };
+  }, [
+    applyBatterySnapshot, dispatch, scheduleIncomingNotifExpiry, selectTab,
+    setClipboardItems, setCustomization, setEdgePeeking, setFullscreenHidden,
+    setFullscreenMode, setMedia, setStashItems, setStashSubTab, showLiveToast, triggerHardwareHud,
+  ]);
+
+  useEffect(() => {
+    return () => {
+      if (incomingNotifTimerRef.current !== null) window.clearTimeout(incomingNotifTimerRef.current);
+      if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
+      if (hudTimerRef.current !== null) window.clearTimeout(hudTimerRef.current);
+    };
+  }, []);
+
+  const handleDismissIncomingNotification = useCallback(
+    (id: string) => {
+      clearIncomingNotifTimer();
+      dispatch({ type: "DISMISS_INCOMING_NOTIFICATION", id });
+      void invoke("clear_top_pill_alert_peek").catch(() => {});
+      void invoke<NotificationsState>("dismiss_notification", { id }).then(setNotificationsState).catch(() => {});
+    },
+    [clearIncomingNotifTimer, dispatch],
+  );
+
+  const handleToggleDnd = useCallback(() => {
+    const nextDnd = !notificationsState.dndEnabled;
+    pillDndEnabledRef.current = nextDnd;
+    setNotificationsState((prev) => ({ ...prev, dndEnabled: nextDnd }));
+    void invoke<NotificationsState>("set_dnd_enabled", { enabled: nextDnd })
+      .then((fresh) => {
+        pillDndEnabledRef.current = fresh.dndEnabled;
+        setNotificationsState(fresh);
+      })
+      .catch(() => {});
+  }, [notificationsState.dndEnabled]);
+
+  const handleDismissNotification = useCallback((id: string) => {
+    setNotificationsState((prev) => ({ ...prev, items: prev.items.filter((item) => item.id !== id) }));
+    void invoke<NotificationsState>("dismiss_notification", { id }).then(setNotificationsState).catch(() => {});
+  }, []);
+
+  const handleClearAllNotifications = useCallback(() => {
+    setNotificationsState((prev) => ({ ...prev, items: [], unreadCount: 0 }));
+    void invoke<NotificationsState>("clear_all_notifications").then(setNotificationsState).catch(() => {});
+  }, []);
+
+  const handleStartDragOut = useCallback((path: string) => {
+    isDraggingOutRef.current = true;
+    onClearPendingCloseRef.current();
+    void invoke<string>("start_stash_drag", { paths: [path] })
+      .catch(() => {})
+      .finally(() => {
+        isDraggingOutRef.current = false;
+      });
+  }, []);
+
+  const handleRefreshBatteries = useCallback(() => {
+    void invoke<BatteryDevice[]>("get_battery_devices").then(applyBatterySnapshot).catch(() => {});
+  }, [applyBatterySnapshot]);
+
+  return {
+    dragHoverCount,
+    notificationsState,
+    isDraggingOutRef,
+    clearIncomingNotifTimer,
+    scheduleIncomingNotifExpiry,
+    showLiveToast,
+    handleDismissIncomingNotification,
+    handleToggleDnd,
+    handleDismissNotification,
+    handleClearAllNotifications,
+    handleStartDragOut,
+    handleRefreshBatteries,
+  };
+}

@@ -1,0 +1,47 @@
+import { invoke } from "@tauri-apps/api/core";
+import type { MediaState } from "@/types/ipc";
+
+export function invokeMediaAction(
+  command: "media_play_pause" | "media_next" | "media_previous",
+  onMediaUpdated: (media: MediaState) => void,
+): void {
+  void invoke<boolean>(command)
+    .then(() => invoke<MediaState>("get_current_media"))
+    .then(onMediaUpdated)
+    .catch(() => {});
+}
+
+export function openStashItemInOs(path: string): void {
+  void invoke("open_stash_item", { path }).catch(() => {});
+}
+
+export async function copyStashItemToClipboard(
+  path: string,
+  mode: "file" | "path",
+): Promise<void> {
+  await invoke("copy_stash_item_to_clipboard", { path, mode });
+}
+
+export function removeStashItemById(id: string): void {
+  void invoke<boolean>("remove_stash_item", { id }).catch(() => {});
+}
+
+export function clearAllStashItems(): void {
+  void invoke("clear_stash").catch(() => {});
+}
+
+export async function copyClipboardHistoryItem(id: string): Promise<void> {
+  await invoke("copy_clipboard_item", { id });
+}
+
+export function togglePinClipboardHistoryItem(id: string): void {
+  void invoke<boolean>("toggle_pin_clipboard_item", { id }).catch(() => {});
+}
+
+export function deleteClipboardHistoryItem(id: string): void {
+  void invoke<boolean>("delete_clipboard_item", { id }).catch(() => {});
+}
+
+export function clearAllClipboardHistory(): void {
+  void invoke("clear_clipboard_history").catch(() => {});
+}

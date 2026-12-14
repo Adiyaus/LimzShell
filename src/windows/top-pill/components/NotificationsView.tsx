@@ -7,7 +7,7 @@ import {
   IconX,
 } from "@/components/icons/ShellIcons";
 import type { NotificationsState } from "@/types/ipc";
-import { formatNotificationRelativeTime } from "../bottom-dock/dockHelpers";
+import { formatNotificationRelativeTime } from "../../bottom-dock/dockHelpers";
 
 interface NotificationsViewProps {
   state: NotificationsState;

@@ -1,4 +1,3 @@
-import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { motion } from "framer-motion";
 import {
@@ -14,16 +13,6 @@ import {
   formatMemoryMb,
   formatUptime,
 } from "./dockHelpers";
-
-const DEFAULT_STATS: SystemStats = {
-  cpuUsagePercent: 0,
-  memoryUsedMb: 0,
-  memoryTotalMb: 0,
-  memoryUsagePercent: 0,
-  uptimeSecs: 0,
-  topProcesses: [],
-  runningApps: [],
-};
 
 function getLoadFillClass(percent: number): string {
   if (percent >= 88) return "bg-[#F87171]";
@@ -189,28 +178,4 @@ export function SystemMonitorPanel({ stats }: { stats: SystemStats }) {
       </div>
     </div>
   );
-}
-
-export function useSystemStatsPolling(includeProcesses: boolean, paused = false) {
-  const [stats, setStats] = useState<SystemStats>(DEFAULT_STATS);
-
-  useEffect(() => {
-    if (paused) return;
-    let active = true;
-    const poll = () => {
-      void invoke<SystemStats>("get_system_stats", { includeProcesses })
-        .then((next) => {
-          if (active) setStats(next);
-        })
-        .catch(() => {});
-    };
-    poll();
-    const timer = window.setInterval(poll, includeProcesses ? 2000 : 6000);
-    return () => {
-      active = false;
-      window.clearInterval(timer);
-    };
-  }, [includeProcesses, paused]);
-
-  return stats;
 }

@@ -11,7 +11,7 @@ import {
   IconZap,
 } from "@/components/icons/ShellIcons";
 import type { BatteryDevice } from "@/types/ipc";
-import { formatEtaMinutes, getBatteryColorClass } from "./topPillHelpers";
+import { formatEtaMinutes, getBatteryColorClass } from "../topPillHelpers";
 
 interface BatteryViewProps {
   devices: BatteryDevice[];

@@ -34,13 +34,40 @@ npm run tauri build
 `src-tauri/tauri.conf.json` and `vite.config.ts` register **exactly two** native WebView2 windows:
 
 1. **`top-pill`** (`windows/top-pill.html` -> `src/windows/top-pill/TopPillApp.tsx`, fixed canvas `476x276`)
-   * Clock & Date, Pomodoro Timer, WinRT SMTC Media Player, File Stash + Clipboard History, Multi-Device Battery Monitor, Unified Notification Hub (`NotificationsView.tsx`), and live morphing toasts.
+   * Clock & Date, Pomodoro Timer, WinRT SMTC Media Player, File Stash + Clipboard History, Multi-Device Battery Monitor, Unified Notification Hub (`components/NotificationsView.tsx`), and live morphing toasts/HUDs.
 2. **`bottom-dock`** (`windows/bottom-dock.html` -> `src/windows/bottom-dock/BottomDockApp.tsx`, fixed canvas `1380x560`)
-   * **Left Island** (`LeftIsland.tsx`): System Monitor + Open-Meteo Weather (`Auto` WinRT/IP or `Manual` city geocoding).
+   * **Left Island** (`LeftIsland.tsx`): System Monitor (`SystemMonitorPill.tsx`) + Open-Meteo Weather (`WeatherMiniPill.tsx`, `Auto` WinRT/IP or `Manual` city geocoding).
    * **Center Island** (`CenterIsland.tsx`): App Dock (`CenterDock.tsx`), Hover Window Previews (`DockWindowPreviewCard.tsx`), Unified Search Launcher (`CenterSearchPanel.tsx`, triggered by solo `Win`), and Unified Alt+Tab Switcher (`CenterSwitcherPanel.tsx`, triggered by `Alt+Tab` / `Alt+Shift+Tab`).
-   * **Right Island** (`RightIsland.tsx`): Control Center (`QuickControlsPill.tsx`) and Shell & Taskbar Settings (`General` + `Customization`).
+   * **Right Island** (`RightIsland.tsx`): Control Center (`QuickControlsPill.tsx` -> `components/right-island/`) and Shell & Taskbar Settings (`SettingsGeneralTab.tsx` + `SettingsCustomizationTab.tsx`).
 
 **INVARIANT:** Search and Window Switcher are permanently unified inside `bottom-dock`'s `CenterIsland`. **DO NOT** recreate separate overlay windows (`search-overlay`, `switcher-overlay`, or additional WebView2 windows).
+
+### Directory & File Map
+
+* **Frontend (`src/`):**
+  * `src/stores/` -> `useShellStore.ts`, `shellCustomization.ts`
+  * `src/components/` -> `glass/GlassSurface.tsx`, `icons/ShellIcons.tsx`
+  * `src/types/ipc.ts` & `src/styles/globals.css`
+  * `src/windows/top-pill/`:
+    * `TopPillApp.tsx` (orchestrator), `main.tsx`, `topPillActions.ts`
+    * `pomodoro.ts`, `topPillHelpers.ts`, `topPillStateMachine.ts` (+ `*.test.ts`)
+    * `hooks/` -> `useTopPillEvents.ts`, `useTopPillLayout.ts`, `usePomodoroTimer.ts`
+    * `components/` -> `TopPillIdleView.tsx`, `TopPillHudBanner.tsx`, `TopPillExpandedPanel.tsx`, `MediaView.tsx`, `PomodoroView.tsx`, `StashView.tsx`, `StashClipboardTab.tsx`, `BatteryView.tsx`, `NotificationsView.tsx`
+  * `src/windows/bottom-dock/`:
+    * `BottomDockApp.tsx` (orchestrator), `main.tsx`, `MorphingIslandShell.tsx`, `LeftIsland.tsx`, `CenterIsland.tsx`, `CenterDock.tsx`, `DockWindowPreviewCard.tsx`, `CenterSearchPanel.tsx`, `CenterSwitcherPanel.tsx`, `RightIsland.tsx`, `QuickControlsPill.tsx`, `SystemMonitorPill.tsx`, `WeatherMiniPill.tsx`
+    * `dockHelpers.ts`, `searchHelpers.ts`, `switcherHelpers.ts` (+ `*.test.ts`)
+    * `hooks/` -> `useSystemStatsPolling.ts`, `useDockHitTestSync.ts`, `useHoverPreview.ts`, `useCenterOverlay.ts`, `useSwitcherOverlay.ts`
+    * `components/DockContextMenu.tsx`
+    * `components/right-island/` -> `ControlCenterPanel.tsx`, `AudioMixerPanel.tsx`, `WifiPanel.tsx`, `BluetoothPanel.tsx`, `ShellSettingsPanel.tsx`, `SettingsGeneralTab.tsx`, `SettingsCustomizationTab.tsx`, `SegmentedPills.tsx`
+* **Rust Backend (`src-tauri/src/`):**
+  * `main.rs`, `lib.rs` (Tauri builder, single-instance mutex, IPC handler registry)
+  * `bin/limzshell-watchdog.rs` (detached taskbar/workarea failsafe daemon)
+  * `models/mod.rs` (shared serde IPC structs & sanitization helpers)
+  * `commands/` -> `battery.rs`, `media.rs`, `notifications.rs`, `preview.rs`, `search.rs`, `stash.rs`, `weather.rs`
+    * `commands/controls/` -> `mod.rs`, `audio.rs`, `brightness.rs`, `connectivity.rs`
+    * `commands/system/` -> `mod.rs`, `apps.rs`, `autostart.rs`, `customization.rs`, `stats.rs`
+  * `os/` -> `mod.rs`, `flyout_cloak.rs`, `fullscreen.rs`, `hooks.rs`, `taskbar.rs`, `wic.rs`
+    * `os/window_pos/` -> `mod.rs`, `hit_test.rs`, `positioning.rs`, `subclass.rs`
 
 ---
 
@@ -49,7 +76,7 @@ npm run tauri build
 * **Strict CSP (`src-tauri/tauri.conf.json`):** Maintain a restrictive `csp` (and `devCsp` for Vite HMR) permitting only `'self'`, Tauri IPC (`ipc:`, `http://ipc.localhost`, `https://ipc.localhost`), data/blob/asset images, inline styles for Tailwind/Framer Motion, and Open-Meteo APIs (`api.open-meteo.com`, `geocoding-api.open-meteo.com`). **NEVER** revert `"csp"` to `null`.
 * **Least-Privilege Capabilities (`src-tauri/capabilities/default.json`):** Register ONLY `"top-pill"` and `"bottom-dock"` with minimal required permissions (`core:event:allow-listen`, `core:event:allow-unlisten`).
 * **Allowlist Enforcement (`launch_app`, `open_stash_item`):**
-  * `launch_app` (`commands/system.rs`) MUST validate normalized paths/AUMIDs and exact argument pairs against `LaunchAllowlist` (Start Menu `.lnk` + `AppsFolder`, Windows Taskbar pins, validated `pinnedApps`, and running desktop window executables with `args: None`). Reject unindexed paths, scripts, UNC shares, and injected arguments.
+  * `launch_app` (`commands/system/apps.rs`) MUST validate normalized paths/AUMIDs and exact argument pairs against `LaunchAllowlist` (Start Menu `.lnk` + `AppsFolder`, Windows Taskbar pins, validated `pinnedApps`, and running desktop window executables with `args: None`). Reject unindexed paths, scripts, UNC shares, and injected arguments.
   * `open_stash_item` (`commands/stash.rs`) MUST verify the target exists in `StashSharedState`, reject non-`http(s)` URI schemes, reject UNC/traversal paths, and block direct shell execution of dangerous executable/script extensions.
 * **Privacy-Respecting Weather Location (`commands/weather.rs`):** When `weatherLocationMode` is `"manual"`, `get_accurate_location` and `WeatherMiniPill.tsx` MUST query only Open-Meteo city geocoding and skip WinRT geolocation, reverse-geocoding (`bigdatacloud` / `nominatim`), and IP fallback endpoints.
 
@@ -79,14 +106,14 @@ In `src-tauri/src/os/fullscreen.rs` (`detect_fullscreen_detail()`):
 
 ## 5. Zero-Resize Morphing, Frameless & Work Area Guardrails
 
-* **Zero-Resize Bounding Box + Precision Click-Through (`src-tauri/src/os/window_pos.rs`):**
+* **Zero-Resize Bounding Box + Precision Click-Through (`src-tauri/src/os/window_pos/`):**
   * **NEVER** call `window.set_size()` during expand/collapse transitions. Keep fixed native HWND canvas bounds (`476x276` for `top-pill`, `1380x560` for `bottom-dock`) and push DOM interactive bounds via `set_top_pill_interactive_rects` / `set_bottom_dock_interactive_rects`.
-  * Hit-tester threads (`limzshell-pill-hittest`, `limzshell-dock-hittest`) toggle `WS_EX_TRANSPARENT | WS_EX_LAYERED` directly via `SetWindowLongPtrW`; **DO NOT** use `tao`'s `set_ignore_cursor_events`, which resets `GWL_STYLE` back to `WS_CAPTION`.
+  * Hit-tester threads (`limzshell-pill-hittest`, `limzshell-dock-hittest` in `os/window_pos/hit_test.rs`) toggle `WS_EX_TRANSPARENT | WS_EX_LAYERED` directly via `SetWindowLongPtrW`; **DO NOT** use `tao`'s `set_ignore_cursor_events`, which resets `GWL_STYLE` back to `WS_CAPTION`.
 * **Numeric-Only Morph Springs:**
   * Framer Motion morph animations (`TopPillApp.tsx`, `MorphingIslandShell.tsx`) MUST animate **numeric-to-numeric** `width`, `height`, and `borderRadius` values computed from `ResizeObserver` / `computeIslandTargetMetrics`. **NEVER** animate between numeric pixels and `"auto"`.
 * **Work Area Reservation (`src-tauri/src/os/taskbar.rs`):**
   * `SPI_SETWORKAREA` in `MaximizedDockBehavior::WorkArea` ("Reserve Space") **MUST** reserve only the idle dock bar height (`DOCK_RESERVED_BOTTOM_LOGICAL = 64.0`, ~64-70px logical * DPI scale factor); **NEVER** the `560px` transparent canvas height.
-* **3-Layer Win32 Frameless Defense (`apply_frameless_win32_style` in `window_pos.rs`):**
+* **3-Layer Win32 Frameless Defense (`apply_frameless_win32_style` in `os/window_pos/positioning.rs` & `frameless_subclass_proc` in `os/window_pos/subclass.rs`):**
   1. Force `WS_POPUP` and strip `WS_CAPTION` / `WS_THICKFRAME` / frame bits; enforce `WS_EX_TOOLWINDOW`.
   2. Disable DWM non-client artifacts via `DwmSetWindowAttribute` (`DWMNCRP_DISABLED`, `DWMWCP_DONOTROUND`, `DWMWA_COLOR_NONE`).
   3. Keep `SetWindowSubclass` (`frameless_subclass_proc`) swallowing `WM_NCCALCSIZE`, `WM_NCPAINT`, `WM_NCACTIVATE`, `WM_MENUCHAR`, and filtering `WM_STYLECHANGING` so Windows can never redraw a ghost title bar.
@@ -100,11 +127,11 @@ In `src-tauri/src/os/fullscreen.rs` (`detect_fullscreen_detail()`):
 * **Release Panic Unwinding (`src-tauri/Cargo.toml`):** Keep `panic = "unwind"` in `[profile.release]` so `install_panic_restore_hook()` (`std::panic::set_hook` in `os/taskbar.rs`) runs on panic and restores `Shell_TrayWnd`, `Shell_SecondaryTrayWnd`, and `SPI_SETWORKAREA`.
 * **Watchdog, Single-Instance, Emergency & Autostart:**
   * Keep `limzshell-watchdog.exe` (`src-tauri/src/bin/limzshell-watchdog.rs`) compiled into `src-tauri/bundle-bin/` and bundled via `tauri.conf.json` `bundle.resources`, spawned detached (`CREATE_BREAKAWAY_FROM_JOB | CREATE_NO_WINDOW | DETACHED_PROCESS` with non-breakaway fallback).
-  * Keep Single-Instance Win32 Named Mutex (`Local\LimzShell_SingleInstance_Mutex` in `lib.rs`), global emergency restore hotkey `Ctrl+Alt+Shift+R`, and HKCU Startup Registry (`Software\Microsoft\Windows\CurrentVersion\Run`, value `"LimzShell"` in `commands/system.rs`).
+  * Keep Single-Instance Win32 Named Mutex (`Local\LimzShell_SingleInstance_Mutex` in `lib.rs`), global emergency restore hotkey `Ctrl+Alt+Shift+R`, and HKCU Startup Registry (`Software\Microsoft\Windows\CurrentVersion\Run`, value `"LimzShell"` in `commands/system/autostart.rs`).
 * **Lean WebView2 & Idle Discipline:**
   * Keep lean `additionalBrowserArgs` in `tauri.conf.json`. **DO NOT** add flags disabling GPU hardware acceleration (`--disable-gpu`) and **DO NOT** call Win32 `EmptyWorkingSet`.
   * Preserve preview memory cleanup when idle (`setSwitcherPreviewsByHwnd({})` and `closeHoverPreviewImmediately()` on `centerMode === "idle"` in `BottomDockApp.tsx`) and bounded Rust `WindowPreviewCache` (`PREVIEW_CACHE_LIMIT = 16`, `PREVIEW_CACHE_TTL = 1800ms` in `commands/preview.rs`).
-  * Preserve idle/hidden pausing (`paused = isDockHidden` in `useSystemStatsPolling` & `useQuickControlsState`, `isFullscreenHidden` guards in `TopPillApp.tsx`, `120ms` sleep when hidden in hit-testers, static bars in `AudioVisualizerBars` when paused).
+  * Preserve idle/hidden pausing (`paused = isDockHidden` in `useSystemStatsPolling` & `useQuickControlsState`, `isFullscreenHidden` guards in `TopPillApp.tsx` / `useTopPillLayout.ts`, `120ms` sleep when hidden in hit-testers, static bars in `AudioVisualizerBars` inside `TopPillIdleView.tsx` when paused).
 
 ---
 

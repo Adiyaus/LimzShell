@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { motion } from "framer-motion";
 import {
   ArrowLeft,
@@ -25,14 +26,17 @@ import {
   Wifi,
   WifiOff,
 } from "lucide-react";
-import type {
-  AudioOutputDevice,
-  AudioSessionVolume,
-  BluetoothDeviceInfo,
-  MaximizedDockBehavior,
-  QuickControlsState,
-  TaskbarSettings,
-  WifiNetwork,
+import {
+  SHELL_EVENTS,
+  type AudioOutputDevice,
+  type AudioSessionVolume,
+  type BluetoothDeviceInfo,
+  type MaximizedDockBehavior,
+  type QuickControlsState,
+  type SystemBrightnessEvent,
+  type SystemVolumeEvent,
+  type TaskbarSettings,
+  type WifiNetwork,
 } from "@/types/ipc";
 import {
   ISLAND_MICRO_SPRING,
@@ -69,6 +73,45 @@ export function useQuickControlsState(isOpen: boolean, paused = false) {
     const timer = window.setInterval(refresh, isOpen ? 2500 : 15000);
     return () => window.clearInterval(timer);
   }, [isOpen, paused, refresh]);
+
+  useEffect(() => {
+    if (paused) return;
+    let active = true;
+    const unlisteners: Array<() => void> = [];
+
+    void listen<SystemVolumeEvent>(SHELL_EVENTS.SYSTEM_VOLUME_CHANGED, (event) => {
+      if (!active) return;
+      setControls((prev) => ({
+        ...prev,
+        volumePercent: event.payload.level,
+        isMuted: event.payload.muted,
+      }));
+    })
+      .then((u) => {
+        if (active) unlisteners.push(u);
+        else u();
+      })
+      .catch(() => {});
+
+    void listen<SystemBrightnessEvent>(SHELL_EVENTS.SYSTEM_BRIGHTNESS_CHANGED, (event) => {
+      if (!active) return;
+      setControls((prev) => ({
+        ...prev,
+        brightnessSupported: true,
+        brightnessPercent: event.payload.level,
+      }));
+    })
+      .then((u) => {
+        if (active) unlisteners.push(u);
+        else u();
+      })
+      .catch(() => {});
+
+    return () => {
+      active = false;
+      for (const u of unlisteners) u();
+    };
+  }, [paused]);
 
   return { controls, setControls, refresh };
 }
@@ -1140,6 +1183,29 @@ export function QuickControlsPanel({
                 onUpdateTaskbarSettings({
                   ...taskbarSettings,
                   enableCustomHooks: !taskbarSettings.enableCustomHooks,
+                })
+              }
+            />
+          </div>
+
+          {/* Native Windows Toast Suppression Toggle */}
+          <div className="oled-card mb-2 flex items-center justify-between gap-2.5 rounded-xl p-2.5">
+            <div className="min-w-0">
+              <p className="text-[11px] font-medium text-white/95">
+                Suppress Windows Toast Popups
+              </p>
+              <p className="text-[10px] text-[#8E8E93]">
+                Route alerts cleanly to Top Pill
+              </p>
+            </div>
+            <PillSwitch
+              checked={taskbarSettings.suppressNativeToasts}
+              ariaLabel="Suppress Windows Toast Popups"
+              accent="sky"
+              onToggle={() =>
+                onUpdateTaskbarSettings({
+                  ...taskbarSettings,
+                  suppressNativeToasts: !taskbarSettings.suppressNativeToasts,
                 })
               }
             />

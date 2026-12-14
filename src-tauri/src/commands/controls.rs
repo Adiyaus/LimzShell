@@ -2,9 +2,11 @@ use std::collections::HashMap;
 use std::mem::size_of;
 use std::os::windows::process::CommandExt;
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, SyncSender};
 use std::time::Duration;
 
-use tauri::AppHandle;
+use tauri::{AppHandle, Emitter};
 use windows::Devices::Bluetooth::{
     BluetoothConnectionStatus, BluetoothDevice, BluetoothLEDevice, BluetoothMajorClass,
 };
@@ -17,11 +19,14 @@ use windows::Win32::Devices::Display::{
 };
 use windows::Win32::Foundation::{HANDLE, HWND, POINT, S_OK};
 use windows::Win32::Graphics::Gdi::{MonitorFromPoint, MONITOR_DEFAULTTOPRIMARY};
-use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
+use windows::Win32::Media::Audio::Endpoints::{
+    IAudioEndpointVolume, IAudioEndpointVolumeCallback, IAudioEndpointVolumeCallback_Impl,
+};
 use windows::Win32::Media::Audio::{
     eCommunications, eConsole, eMultimedia, eRender, AudioSessionStateActive,
-    AudioSessionStateExpired, ERole, IAudioSessionControl2, IAudioSessionEnumerator,
-    IAudioSessionManager2, IMMDeviceEnumerator, ISimpleAudioVolume, MMDeviceEnumerator,
+    AudioSessionStateExpired, EDataFlow, ERole, IAudioSessionControl2, IAudioSessionEnumerator,
+    IAudioSessionManager2, IMMDeviceEnumerator, IMMNotificationClient, IMMNotificationClient_Impl,
+    ISimpleAudioVolume, MMDeviceEnumerator, AUDIO_VOLUME_NOTIFICATION_DATA, DEVICE_STATE,
     DEVICE_STATE_ACTIVE,
 };
 use windows::Win32::NetworkManagement::WiFi::{
@@ -50,16 +55,23 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, PROPERTYKEY};
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-use windows::core::{w, BSTR, GUID, HRESULT, IUnknown, IUnknown_Vtbl, Interface, PCWSTR, PWSTR, VARIANT};
+use windows::core::{
+    implement, w, BSTR, GUID, HRESULT, IUnknown, IUnknown_Vtbl, Interface, PCWSTR, PWSTR, VARIANT,
+};
 
 use crate::commands::battery::{bt_battery_lookup_by_name, clean_bluetooth_device_name};
 use crate::commands::system::{
     format_clean_app_name, normalize_app_key, resolve_app_icon_for_exe, resolve_process_exe_path,
 };
 use crate::models::{
-    AudioOutputDevice, AudioSessionVolume, BluetoothDeviceInfo, QuickControlsState, WifiNetwork,
+    AudioOutputDevice, AudioSessionVolume, BluetoothDeviceInfo, QuickControlsState,
+    SystemBrightnessEvent, SystemVolumeEvent, WifiNetwork,
 };
 use crate::os::wic::to_wide_null;
+
+pub const SYSTEM_VOLUME_CHANGED_EVENT: &str = "system-volume-changed";
+pub const SYSTEM_BRIGHTNESS_CHANGED_EVENT: &str = "system-brightness-changed";
+static CONTROLS_WATCHERS_STOP: AtomicBool = AtomicBool::new(false);
 
 const RPC_C_AUTHN_WINNT: u32 = 10;
 const RPC_C_AUTHZ_NONE: u32 = 0;
@@ -438,9 +450,10 @@ fn connect_wmi_root_wmi() -> Option<IWbemServices> {
 }
 
 fn variant_to_u8(val: &VARIANT) -> Option<u8> {
-    u32::try_from(val)
+    u16::try_from(val)
         .ok()
-        .map(|v| v.min(100) as u8)
+        .map(|v| clamp_percent(v.min(100) as u8))
+        .or_else(|| u32::try_from(val).ok().map(|v| v.min(100) as u8))
         .or_else(|| i32::try_from(val).ok().map(|v| v.clamp(0, 100) as u8))
 }
 
@@ -607,6 +620,258 @@ fn read_brightness() -> (bool, Option<u8>) {
     } else {
         (false, None)
     }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum AudioWatchSignal {
+    Volume { level: u8, muted: bool },
+    DefaultDeviceChanged,
+}
+
+#[implement(IAudioEndpointVolumeCallback)]
+struct EndpointVolumeCallback {
+    tx: SyncSender<AudioWatchSignal>,
+}
+
+impl IAudioEndpointVolumeCallback_Impl for EndpointVolumeCallback_Impl {
+    fn OnNotify(&self, pnotify: *mut AUDIO_VOLUME_NOTIFICATION_DATA) -> windows::core::Result<()> {
+        if !pnotify.is_null() {
+            crate::os::flyout_cloak::record_hardware_osd_trigger();
+            let data = unsafe { &*pnotify };
+            let level = scalar_to_percent(data.fMasterVolume);
+            let muted = data.bMuted.as_bool();
+            let _ = self.tx.try_send(AudioWatchSignal::Volume { level, muted });
+        }
+        Ok(())
+    }
+}
+
+#[implement(IMMNotificationClient)]
+struct AudioDeviceNotificationClient {
+    tx: SyncSender<AudioWatchSignal>,
+}
+
+impl IMMNotificationClient_Impl for AudioDeviceNotificationClient_Impl {
+    fn OnDeviceStateChanged(
+        &self,
+        _pwstrdeviceid: &PCWSTR,
+        _dwnewstate: DEVICE_STATE,
+    ) -> windows::core::Result<()> {
+        Ok(())
+    }
+
+    fn OnDeviceAdded(&self, _pwstrdeviceid: &PCWSTR) -> windows::core::Result<()> {
+        Ok(())
+    }
+
+    fn OnDeviceRemoved(&self, _pwstrdeviceid: &PCWSTR) -> windows::core::Result<()> {
+        Ok(())
+    }
+
+    fn OnDefaultDeviceChanged(
+        &self,
+        flow: EDataFlow,
+        role: ERole,
+        _pwstrdefaultdeviceid: &PCWSTR,
+    ) -> windows::core::Result<()> {
+        if flow == eRender && (role == eMultimedia || role == eConsole) {
+            let _ = self.tx.try_send(AudioWatchSignal::DefaultDeviceChanged);
+        }
+        Ok(())
+    }
+
+    fn OnPropertyValueChanged(
+        &self,
+        _pwstrdeviceid: &PCWSTR,
+        _key: &PROPERTYKEY,
+    ) -> windows::core::Result<()> {
+        Ok(())
+    }
+}
+
+struct BoundEndpointVolume {
+    endpoint: IAudioEndpointVolume,
+    callback: IAudioEndpointVolumeCallback,
+}
+
+impl Drop for BoundEndpointVolume {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = self.endpoint.UnregisterControlChangeNotify(&self.callback);
+        }
+    }
+}
+
+struct DeviceNotificationGuard {
+    enumerator: IMMDeviceEnumerator,
+    client: IMMNotificationClient,
+}
+
+impl Drop for DeviceNotificationGuard {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = self
+                .enumerator
+                .UnregisterEndpointNotificationCallback(&self.client);
+        }
+    }
+}
+
+fn bind_default_endpoint_volume(
+    enumerator: &IMMDeviceEnumerator,
+    tx: &SyncSender<AudioWatchSignal>,
+) -> Option<(BoundEndpointVolume, (u8, bool))> {
+    unsafe {
+        let device = enumerator
+            .GetDefaultAudioEndpoint(eRender, eMultimedia)
+            .ok()?;
+        let endpoint: IAudioEndpointVolume = device.Activate(CLSCTX_ALL, None).ok()?;
+        let callback: IAudioEndpointVolumeCallback =
+            EndpointVolumeCallback { tx: tx.clone() }.into();
+        endpoint.RegisterControlChangeNotify(&callback).ok()?;
+        let scalar = endpoint.GetMasterVolumeLevelScalar().unwrap_or(0.0);
+        let muted = endpoint.GetMute().map(|b| b.as_bool()).unwrap_or(false);
+        Some((
+            BoundEndpointVolume { endpoint, callback },
+            (scalar_to_percent(scalar), muted),
+        ))
+    }
+}
+
+fn run_audio_volume_watcher(app: AppHandle) {
+    ensure_com_mta();
+    let Ok(enumerator): windows::core::Result<IMMDeviceEnumerator> =
+        (unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) })
+    else {
+        return;
+    };
+
+    let (tx, rx) = mpsc::sync_channel::<AudioWatchSignal>(64);
+    let client: IMMNotificationClient = AudioDeviceNotificationClient { tx: tx.clone() }.into();
+    if unsafe { enumerator.RegisterEndpointNotificationCallback(&client) }.is_err() {
+        return;
+    }
+    let _dev_guard = DeviceNotificationGuard {
+        enumerator: enumerator.clone(),
+        client,
+    };
+
+    let mut bound = bind_default_endpoint_volume(&enumerator, &tx);
+    let mut last_state: Option<(u8, bool)> = bound.as_ref().map(|(_, s)| *s);
+
+    while !CONTROLS_WATCHERS_STOP.load(Ordering::Acquire) {
+        match rx.recv_timeout(Duration::from_millis(1500)) {
+            Ok(AudioWatchSignal::Volume { level, muted }) => {
+                crate::os::flyout_cloak::record_hardware_osd_trigger();
+                last_state = Some((level, muted));
+                let _ = app.emit(
+                    SYSTEM_VOLUME_CHANGED_EVENT,
+                    &SystemVolumeEvent { level, muted },
+                );
+            }
+            Ok(AudioWatchSignal::DefaultDeviceChanged) => {
+                // Coalesce burst role callbacks (eConsole/eMultimedia/eCommunications) and rebind to the new endpoint.
+                std::thread::sleep(Duration::from_millis(60));
+                while matches!(rx.try_recv(), Ok(AudioWatchSignal::DefaultDeviceChanged)) {}
+                drop(bound.take());
+                bound = bind_default_endpoint_volume(&enumerator, &tx);
+                if let Some((_, next_state @ (level, muted))) = &bound {
+                    if last_state != Some(*next_state) {
+                        last_state = Some(*next_state);
+                        let _ = app.emit(
+                            SYSTEM_VOLUME_CHANGED_EVENT,
+                            &SystemVolumeEvent {
+                                level: *level,
+                                muted: *muted,
+                            },
+                        );
+                    }
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+    }
+}
+
+fn run_brightness_watcher(app: AppHandle) {
+    if read_wmi_brightness().is_none() {
+        return;
+    }
+    ensure_com_mta();
+    let Some(services) = connect_wmi_root_wmi() else {
+        return;
+    };
+
+    let enumerator = unsafe {
+        services.ExecNotificationQuery(
+            &BSTR::from("WQL"),
+            &BSTR::from("SELECT * FROM WmiMonitorBrightnessEvent"),
+            WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY,
+            None,
+        )
+    };
+    let Ok(enumerator) = enumerator else {
+        return;
+    };
+    unsafe {
+        let _ = CoSetProxyBlanket(
+            &enumerator,
+            RPC_C_AUTHN_WINNT,
+            RPC_C_AUTHZ_NONE,
+            PCWSTR::null(),
+            RPC_C_AUTHN_LEVEL_CALL,
+            RPC_C_IMP_LEVEL_IMPERSONATE,
+            None,
+            EOAC_NONE,
+        );
+    }
+
+    while !CONTROLS_WATCHERS_STOP.load(Ordering::Acquire) {
+        let mut objects: [Option<IWbemClassObject>; 1] = [None];
+        let mut returned = 0u32;
+        let hr = unsafe { enumerator.Next(3000, &mut objects, &mut returned) };
+        if hr.is_err() {
+            break;
+        }
+        if returned == 0 {
+            continue;
+        }
+        if let Some(obj) = objects[0].as_ref() {
+            let mut val = VARIANT::new();
+            let got = unsafe { obj.Get(w!("Brightness"), 0, &mut val, None, None) };
+            if got.is_ok() {
+                if let Some(level) = variant_to_u8(&val) {
+                    crate::os::flyout_cloak::record_hardware_osd_trigger();
+                    let _ = app.emit(
+                        SYSTEM_BRIGHTNESS_CHANGED_EVENT,
+                        &SystemBrightnessEvent { level },
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Starts zero-polling event-driven WASAPI volume (`IAudioEndpointVolumeCallback`)
+/// and WMI display brightness (`WmiMonitorBrightnessEvent`) watchers.
+pub fn start_controls_watchers(app: &AppHandle) {
+    CONTROLS_WATCHERS_STOP.store(false, Ordering::Release);
+
+    let audio_app = app.clone();
+    let _ = std::thread::Builder::new()
+        .name(String::from("limzshell-audio-events"))
+        .spawn(move || run_audio_volume_watcher(audio_app));
+
+    let brightness_app = app.clone();
+    let _ = std::thread::Builder::new()
+        .name(String::from("limzshell-brightness-events"))
+        .spawn(move || run_brightness_watcher(brightness_app));
+}
+
+/// Signals event-driven volume and brightness threads to stop on shutdown.
+pub fn stop_controls_watchers() {
+    CONTROLS_WATCHERS_STOP.store(true, Ordering::Release);
 }
 
 fn read_network_and_radios() -> (bool, bool, bool, String) {

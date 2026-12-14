@@ -11,12 +11,13 @@ import type {
 } from "@/types/ipc";
 
 export type ShellTheme = "dark" | "light";
-export type TopPillTab = "media" | "pomodoro" | "stash" | "battery";
+export type TopPillTab = "media" | "pomodoro" | "stash" | "battery" | "notifications";
 
 export const DEFAULT_TASKBAR_SETTINGS: TaskbarSettings = {
   hideTaskbar: true,
   maximizedBehavior: "autohide",
   enableCustomHooks: true,
+  suppressNativeToasts: true,
 };
 
 export const DEFAULT_MEDIA_STATE: MediaState = {

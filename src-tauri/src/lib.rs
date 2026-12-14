@@ -76,6 +76,7 @@ pub fn run() {
             commands::media::get_media_state,
             commands::media::media_control,
             os::window_pos::set_top_pill_interactive_rects,
+            os::window_pos::clear_top_pill_alert_peek,
             os::window_pos::set_bottom_dock_interactive_rects,
             os::fullscreen::get_fullscreen_state,
             os::taskbar::get_taskbar_settings,

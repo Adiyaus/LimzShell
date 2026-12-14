@@ -12,23 +12,33 @@ use windows::UI::Notifications::Management::{
     UserNotificationListener, UserNotificationListenerAccessStatus,
 };
 use windows::UI::Notifications::NotificationKinds;
-use windows::Win32::Foundation::{FreeLibrary, HMODULE};
+use windows::Win32::Foundation::{FreeLibrary, HANDLE, HMODULE, WAIT_OBJECT_0};
+use windows::Win32::Storage::FileSystem::{
+    FindCloseChangeNotification, FindFirstChangeNotificationW, FindNextChangeNotification,
+    FILE_NOTIFY_CHANGE_LAST_WRITE, FILE_NOTIFY_CHANGE_SIZE,
+};
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
-use windows::core::{w, PCSTR};
+use windows::Win32::System::Threading::WaitForSingleObject;
+use windows::core::{w, PCSTR, PCWSTR};
 
 use crate::models::{NotificationSource, NotificationsState, ShellNotification};
+use crate::os::wic::to_wide_null;
+use crate::os::window_pos;
 
 pub const NOTIFICATIONS_UPDATED_EVENT: &str = "notifications-updated";
+pub const NOTIFICATION_ARRIVED_EVENT: &str = "notification-arrived";
+const INCOMING_NOTIFICATION_PEEK_MS: u64 = 4600;
 const WINDOWS_TO_UNIX_EPOCH_100NS: i64 = 116_444_736_000_000_000;
 const MAX_NOTIFICATIONS_STORED: usize = 30;
-const WATCHER_POLL_INTERVAL_SECS: u64 = 4;
+const WATCHER_POLL_INTERVAL_MS: u64 = 4000;
 const SQLITE_OPEN_READONLY: c_int = 1;
 const SQLITE_OK: c_int = 0;
 const SQLITE_ROW: c_int = 100;
 
 static TEMP_COPY_SEQ: AtomicU64 = AtomicU64::new(1);
 static INTERNAL_SEQ: AtomicU64 = AtomicU64::new(1);
+static NOTIF_WATCHER_STOP: AtomicBool = AtomicBool::new(false);
 
 fn current_unix_ms() -> u64 {
     SystemTime::now()
@@ -47,6 +57,7 @@ struct NotificationsInner {
     internal: Vec<ShellNotification>,
     windows: Vec<ShellNotification>,
     seen_windows_ids: HashSet<String>,
+    initial_sync_done: bool,
     read_ids: HashSet<String>,
     dismissed_ids: HashSet<String>,
     cleared_before_ms: u64,
@@ -63,11 +74,24 @@ impl Default for NotificationsSharedState {
                 internal: Vec::new(),
                 windows: Vec::new(),
                 seen_windows_ids: HashSet::new(),
+                initial_sync_done: false,
                 read_ids: HashSet::new(),
                 dismissed_ids: HashSet::new(),
                 cleared_before_ms: 0,
                 last_emitted: None,
             }),
+        }
+    }
+}
+
+struct ChangeNotifyGuard(HANDLE);
+
+impl Drop for ChangeNotifyGuard {
+    fn drop(&mut self) {
+        if !self.0.is_invalid() {
+            unsafe {
+                let _ = FindCloseChangeNotification(self.0);
+            }
         }
     }
 }
@@ -607,24 +631,71 @@ fn fetch_windows_notifications() -> Vec<ShellNotification> {
         .unwrap_or_default()
 }
 
+pub fn is_arrived_notification_eligible(
+    item: &ShellNotification,
+    first_seen: bool,
+    initial_sync_done: bool,
+    session_started_ms: u64,
+    cleared_before_ms: u64,
+    dismissed_ids: &HashSet<String>,
+    dnd_enabled: bool,
+) -> bool {
+    !dnd_enabled
+        && initial_sync_done
+        && first_seen
+        && item.timestamp_ms > session_started_ms
+        && item.timestamp_ms > cleared_before_ms
+        && !dismissed_ids.contains(&item.id)
+        && !(item.title.trim().is_empty() && item.body.trim().is_empty())
+}
+
 fn sync_windows_notifications_into_state(
     app: &AppHandle,
     mut windows_items: Vec<ShellNotification>,
-) -> Option<NotificationsState> {
-    let state = app.try_state::<NotificationsSharedState>()?;
+) -> (Option<NotificationsState>, Option<ShellNotification>) {
+    let Some(state) = app.try_state::<NotificationsSharedState>() else {
+        return (None, None);
+    };
     let dnd = state.dnd_enabled.load(Ordering::Acquire);
-    let mut inner = state.inner.lock().ok()?;
+    let Ok(mut inner) = state.inner.lock() else {
+        return (None, None);
+    };
+
+    let was_initial_sync_done = inner.initial_sync_done;
+    let session_started_ms = state.session_started_ms;
+    let cleared_before_ms = inner.cleared_before_ms;
+    let mut arrived: Option<ShellNotification> = None;
 
     for item in &mut windows_items {
         let first_seen = inner.seen_windows_ids.insert(item.id.clone());
-        if first_seen && item.timestamp_ms <= state.session_started_ms {
+        if first_seen && item.timestamp_ms <= session_started_ms {
             inner.read_ids.insert(item.id.clone());
         }
         if inner.read_ids.contains(&item.id) {
             item.is_read = true;
         }
+        if !item.is_read
+            && is_arrived_notification_eligible(
+                item,
+                first_seen,
+                was_initial_sync_done,
+                session_started_ms,
+                cleared_before_ms,
+                &inner.dismissed_ids,
+                dnd,
+            )
+        {
+            let replace = arrived
+                .as_ref()
+                .map(|prev| item.timestamp_ms >= prev.timestamp_ms)
+                .unwrap_or(true);
+            if replace {
+                arrived = Some(item.clone());
+            }
+        }
     }
 
+    inner.initial_sync_done = true;
     inner.windows = windows_items;
     let snapshot = merge_notifications_snapshot(
         &inner.internal,
@@ -636,10 +707,10 @@ fn sync_windows_notifications_into_state(
     );
 
     if inner.last_emitted.as_ref() == Some(&snapshot) {
-        return None;
+        return (None, arrived);
     }
     inner.last_emitted = Some(snapshot.clone());
-    Some(snapshot)
+    (Some(snapshot), arrived)
 }
 
 fn current_snapshot_from_state(state: &NotificationsSharedState) -> Result<NotificationsState, String> {
@@ -662,6 +733,11 @@ fn emit_notifications_snapshot(app: &AppHandle, snapshot: &NotificationsState) {
     let _ = app.emit(NOTIFICATIONS_UPDATED_EVENT, snapshot);
 }
 
+fn emit_incoming_notification_banner(app: &AppHandle, notification: &ShellNotification) {
+    let _ = app.emit_to("top-pill", NOTIFICATION_ARRIVED_EVENT, notification);
+    window_pos::trigger_top_pill_alert_peek(app, INCOMING_NOTIFICATION_PEEK_MS);
+}
+
 fn read_wpn_mtime_stamp(dir: &Path) -> Option<(SystemTime, Option<SystemTime>)> {
     let db = dir.join("wpndatabase.db");
     let db_mod = fs::metadata(&db).and_then(|m| m.modified()).ok()?;
@@ -671,27 +747,74 @@ fn read_wpn_mtime_stamp(dir: &Path) -> Option<(SystemTime, Option<SystemTime>)> 
     Some((db_mod, wal_mod))
 }
 
-/// Polls Windows notification changes lightly via `wpndatabase.db` mtime + WinRT fallback.
+/// Watches `%LOCALAPPDATA%\Microsoft\Windows\Notifications` via `FindFirstChangeNotificationW`
+/// for near-instant (<100ms) incoming toast ingestion, with 4s WinRT fallback.
 pub fn start_notification_watcher(app: &AppHandle) {
+    NOTIF_WATCHER_STOP.store(false, Ordering::Release);
     let app_handle = app.clone();
-    tauri::async_runtime::spawn(async move {
-        let mut last_stamp: Option<(SystemTime, Option<SystemTime>)> = None;
-        let mut initial_done = false;
 
-        loop {
-            let current_stamp = default_wpn_dir().and_then(|dir| read_wpn_mtime_stamp(&dir));
-            if !initial_done || current_stamp != last_stamp {
-                initial_done = true;
-                last_stamp = current_stamp;
-                if let Ok(items) = tokio::task::spawn_blocking(fetch_windows_notifications).await {
-                    if let Some(snapshot) = sync_windows_notifications_into_state(&app_handle, items) {
-                        emit_notifications_snapshot(&app_handle, &snapshot);
+    let _ = std::thread::Builder::new()
+        .name(String::from("limzshell-notifications"))
+        .spawn(move || {
+            let wpn_dir = default_wpn_dir();
+            let change_guard = wpn_dir.as_ref().and_then(|dir| {
+                let wide = to_wide_null(&dir.to_string_lossy());
+                unsafe {
+                    FindFirstChangeNotificationW(
+                        PCWSTR(wide.as_ptr()),
+                        false,
+                        FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_SIZE,
+                    )
+                }
+                .ok()
+                .filter(|h| !h.is_invalid())
+                .map(ChangeNotifyGuard)
+            });
+
+            let mut last_stamp: Option<(SystemTime, Option<SystemTime>)> = None;
+            let mut initial_done = false;
+            let mut force_refresh = true;
+
+            while !NOTIF_WATCHER_STOP.load(Ordering::Acquire) {
+                let current_stamp = wpn_dir.as_ref().and_then(|dir| read_wpn_mtime_stamp(dir));
+                if !initial_done || force_refresh || current_stamp != last_stamp {
+                    initial_done = true;
+                    force_refresh = false;
+                    last_stamp = current_stamp;
+                    let items = fetch_windows_notifications();
+                    let (snapshot, arrived) =
+                        sync_windows_notifications_into_state(&app_handle, items);
+                    if let Some(snap) = snapshot {
+                        emit_notifications_snapshot(&app_handle, &snap);
+                    }
+                    if let Some(notif) = arrived {
+                        crate::os::flyout_cloak::record_toast_arrived_trigger();
+                        emit_incoming_notification_banner(&app_handle, &notif);
                     }
                 }
+
+                if let Some(ref guard) = change_guard {
+                    let wait = unsafe { WaitForSingleObject(guard.0, WATCHER_POLL_INTERVAL_MS as u32) };
+                    if wait == WAIT_OBJECT_0 {
+                        force_refresh = true;
+                        if initial_done {
+                            crate::os::flyout_cloak::record_toast_arrived_trigger();
+                        }
+                        // Brief debounce so SQLite finishes flushing wpndatabase.db / -wal.
+                        std::thread::sleep(Duration::from_millis(80));
+                        unsafe {
+                            let _ = FindNextChangeNotification(guard.0);
+                        }
+                    }
+                } else {
+                    std::thread::sleep(Duration::from_millis(WATCHER_POLL_INTERVAL_MS));
+                }
             }
-            tokio::time::sleep(Duration::from_secs(WATCHER_POLL_INTERVAL_SECS)).await;
-        }
-    });
+        });
+}
+
+pub fn stop_notification_watcher() {
+    NOTIF_WATCHER_STOP.store(true, Ordering::Release);
 }
 
 #[tauri::command]
@@ -699,7 +822,13 @@ pub async fn get_notifications_state(app: AppHandle) -> Result<NotificationsStat
     let windows_items = tokio::task::spawn_blocking(fetch_windows_notifications)
         .await
         .map_err(|e| format!("Notification refresh failed: {e}"))?;
-    let _ = sync_windows_notifications_into_state(&app, windows_items);
+    let (snapshot, arrived) = sync_windows_notifications_into_state(&app, windows_items);
+    if let Some(snap) = snapshot {
+        emit_notifications_snapshot(&app, &snap);
+    }
+    if let Some(notif) = arrived {
+        emit_incoming_notification_banner(&app, &notif);
+    }
     let state = app
         .try_state::<NotificationsSharedState>()
         .ok_or_else(|| String::from("Notifications state not initialized"))?;
@@ -713,6 +842,7 @@ pub async fn push_shell_notification(
     app_name: String,
     title: String,
     body: String,
+    suppress_banner: Option<bool>,
 ) -> Result<NotificationsState, String> {
     let clean_title = title.trim().to_string();
     let clean_body = body.trim().to_string();
@@ -758,7 +888,7 @@ pub async fn push_shell_notification(
         inner.dismissed_ids.remove(&notif_id);
         inner.read_ids.remove(&notif_id);
         inner.internal.retain(|n| n.id != notif_id);
-        inner.internal.insert(0, entry);
+        inner.internal.insert(0, entry.clone());
         inner.internal.truncate(MAX_NOTIFICATIONS_STORED);
 
         let snap = merge_notifications_snapshot(
@@ -774,6 +904,9 @@ pub async fn push_shell_notification(
     };
 
     emit_notifications_snapshot(&app, &snapshot);
+    if !dnd && !suppress_banner.unwrap_or(false) {
+        emit_incoming_notification_banner(&app, &entry);
+    }
     Ok(snapshot)
 }
 
@@ -1027,5 +1160,40 @@ mod tests {
     fn read_wpndatabase_from_dir_handles_missing_directory_gracefully() {
         let missing = env::temp_dir().join("limzshell-nonexistent-wpn-dir-test");
         assert!(read_wpndatabase_from_dir(&missing).is_empty());
+    }
+
+    #[test]
+    fn is_arrived_notification_eligible_filters_startup_history_dnd_and_dismissed() {
+        let notif = ShellNotification {
+            id: "wpn-42".into(),
+            app_name: "Discord".into(),
+            title: "Ping".into(),
+            body: "Hello".into(),
+            timestamp_ms: 5000,
+            source: NotificationSource::Windows,
+            is_read: false,
+        };
+        let empty = HashSet::new();
+        let dismissed = HashSet::from([String::from("wpn-42")]);
+
+        assert!(is_arrived_notification_eligible(
+            &notif, true, true, 4000, 0, &empty, false
+        ));
+        // Must suppress during initial startup hydration and for old pre-session history
+        assert!(!is_arrived_notification_eligible(
+            &notif, true, false, 4000, 0, &empty, false
+        ));
+        assert!(!is_arrived_notification_eligible(
+            &notif, true, true, 5000, 0, &empty, false
+        ));
+        assert!(!is_arrived_notification_eligible(
+            &notif, false, true, 4000, 0, &empty, false
+        ));
+        assert!(!is_arrived_notification_eligible(
+            &notif, true, true, 4000, 0, &empty, true
+        ));
+        assert!(!is_arrived_notification_eligible(
+            &notif, true, true, 4000, 0, &dismissed, false
+        ));
     }
 }

@@ -6,6 +6,7 @@ import {
   computeProgressRatio,
   computeRemainingFromEnd,
   formatDurationSecs,
+  resolveNextPomodoroSession,
 } from "./pomodoro.ts";
 
 test("POMODORO_PRESETS exposes standard 25m / 5m / 15m presets", () => {
@@ -41,4 +42,27 @@ test("computeProgressRatio and computeRemainingFromEnd track countdown accuracy"
   assert.equal(computeRemainingFromEnd(10_500, 10_000), 1);
   assert.equal(computeRemainingFromEnd(10_000, 10_000), 0);
   assert.equal(computeRemainingFromEnd(9_000, 10_000), 0);
+});
+
+test("resolveNextPomodoroSession transitions cleanly between focus and break phases", () => {
+  assert.deepEqual(resolveNextPomodoroSession("focus", 1), {
+    nextPhase: "shortBreak",
+    minutes: 5,
+    actionLabel: "Start Break",
+  });
+  assert.deepEqual(resolveNextPomodoroSession("focus", 4), {
+    nextPhase: "longBreak",
+    minutes: 15,
+    actionLabel: "Start Break",
+  });
+  assert.deepEqual(resolveNextPomodoroSession("shortBreak", 2), {
+    nextPhase: "focus",
+    minutes: 25,
+    actionLabel: "Start Focus",
+  });
+  assert.deepEqual(resolveNextPomodoroSession("longBreak", 4), {
+    nextPhase: "focus",
+    minutes: 25,
+    actionLabel: "Start Focus",
+  });
 });

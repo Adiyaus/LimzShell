@@ -377,6 +377,7 @@ pub fn start_fullscreen_watcher(app: &AppHandle) {
                         event.mode, title, detected.is_zoomed, detected.style, quns_val
                     );
                 }
+                crate::os::flyout_cloak::set_fullscreen_active(event.is_fullscreen);
                 hooks::set_fullscreen_bypass(Some(&app_handle), event.is_fullscreen);
                 let _ = window_pos::set_top_pill_fullscreen_mode(&app_handle, event.mode);
                 let _ = window_pos::set_bottom_dock_fullscreen_mode(&app_handle, event.mode);

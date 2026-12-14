@@ -15,6 +15,7 @@ import {
   formatRelativeClipboardTime,
   getBatteryColorClass,
   getIdleBatteryTone,
+  getIdleNotificationBadgeState,
   MAX_IDLE_PILL_WIDTH,
   PILL_TAB_TITLES,
   PILL_TABS,
@@ -99,16 +100,17 @@ test("createEmergencyRestoreToast builds emergency restore pill toast payload", 
 });
 
 test("carousel helpers wrap tabs cleanly and preserve directional slide polarity", () => {
-  assert.deepEqual([...PILL_TABS], ["media", "pomodoro", "stash", "battery"]);
+  assert.deepEqual([...PILL_TABS], ["media", "pomodoro", "stash", "battery", "notifications"]);
   assert.equal(PILL_TAB_TITLES.pomodoro, "Pomodoro");
-  assert.equal(stepPillTab("media", -1), "battery");
-  assert.equal(stepPillTab("battery", 1), "media");
+  assert.equal(PILL_TAB_TITLES.notifications, "Notifications");
+  assert.equal(stepPillTab("media", -1), "notifications");
+  assert.equal(stepPillTab("notifications", 1), "media");
   assert.equal(stepPillTab("pomodoro", 1), "stash");
 
   assert.equal(computeCarouselDirection("media", "pomodoro"), 1);
   assert.equal(computeCarouselDirection("stash", "media"), -1);
-  assert.equal(computeCarouselDirection("battery", "media"), 1);
-  assert.equal(computeCarouselDirection("media", "battery"), -1);
+  assert.equal(computeCarouselDirection("notifications", "media"), 1);
+  assert.equal(computeCarouselDirection("media", "notifications"), -1);
 });
 
 test("formatExpandedHeaderDate and formatHeaderTime render exact Dynamic Island timestamp", () => {
@@ -150,6 +152,22 @@ test("computeActivePillInteractiveRect expands immediately on open and stays tig
   assert.equal(expanding.x, 20);
   assert.equal(expanding.width, 436);
   assert.equal(expanding.height, 204);
+
+  const alertCard = computeActivePillInteractiveRect({
+    measuredRect: { left: 138, top: 2, width: 200, height: 34 },
+    viewportWidth: 476,
+    isExpanded: false,
+    expandedWidth: 432,
+    expandedMinHeight: 200,
+    isDragHovering: false,
+    dropZoneWidth: 316,
+    dropZoneHeight: 92,
+    minWidth: 344,
+    minHeight: 86,
+  });
+  assert.equal(alertCard.x, 62);
+  assert.equal(alertCard.width, 352);
+  assert.equal(alertCard.height, 94);
 });
 
 test("computeIdlePillWidth computes compact symmetric numeric widths for standard and exclusive pomodoro modes", () => {
@@ -222,4 +240,37 @@ test("shouldUpdateClockSnapshot updates only on minute change unless sub-minute 
   assert.equal(shouldUpdateClockSnapshot(t0, sameMinute, false), false);
   assert.equal(shouldUpdateClockSnapshot(t0, nextMinute, false), true);
   assert.equal(shouldUpdateClockSnapshot(t0, sameMinute, true), true);
+});
+
+test("getIdleNotificationBadgeState keeps unread count and pagination dot visible when pillDndEnabled=true", () => {
+  assert.deepEqual(getIdleNotificationBadgeState(false, 0), {
+    showBadge: false,
+    showUnreadCount: false,
+    badgeText: "",
+    showPaginationDot: false,
+  });
+  assert.deepEqual(getIdleNotificationBadgeState(false, 4), {
+    showBadge: true,
+    showUnreadCount: true,
+    badgeText: "4",
+    showPaginationDot: true,
+  });
+  assert.deepEqual(getIdleNotificationBadgeState(true, 0), {
+    showBadge: true,
+    showUnreadCount: false,
+    badgeText: "",
+    showPaginationDot: false,
+  });
+  assert.deepEqual(getIdleNotificationBadgeState(true, 3), {
+    showBadge: true,
+    showUnreadCount: true,
+    badgeText: "3",
+    showPaginationDot: true,
+  });
+  assert.deepEqual(getIdleNotificationBadgeState(true, 14), {
+    showBadge: true,
+    showUnreadCount: true,
+    badgeText: "9+",
+    showPaginationDot: true,
+  });
 });

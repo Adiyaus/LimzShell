@@ -69,7 +69,36 @@ export function computeRemainingFromEnd(endAtMs: number, nowMs: number): number 
   return Math.ceil(diffMs / 1000);
 }
 
+export function resolveNextPomodoroSession(
+  finishedPhase: Exclude<PomodoroPhase, "idle">,
+  completedSessions: number,
+): {
+  nextPhase: Exclude<PomodoroPhase, "idle">;
+  minutes: number;
+  actionLabel: "Start Break" | "Start Focus";
+} {
+  if (finishedPhase === "focus") {
+    const useLongBreak = completedSessions > 0 && completedSessions % 4 === 0;
+    const nextPhase = useLongBreak ? "longBreak" : "shortBreak";
+    return {
+      nextPhase,
+      minutes: POMODORO_PRESETS[nextPhase].minutes,
+      actionLabel: "Start Break",
+    };
+  }
+  return {
+    nextPhase: "focus",
+    minutes: POMODORO_PRESETS.focus.minutes,
+    actionLabel: "Start Focus",
+  };
+}
+
+const CHIME_MAX_CYCLES = 3;
+const CHIME_CYCLE_INTERVAL_MS = 2900;
+
 let sharedAudioContext: AudioContext | null = null;
+let activeChimeTimers: number[] = [];
+let activeChimeStops: Array<() => void> = [];
 
 function getAudioContext(): AudioContext | null {
   if (typeof window === "undefined") {
@@ -97,6 +126,79 @@ export function warmUpAudioContext(): void {
   }
 }
 
+function playSingleChimeCycle(ctx: AudioContext): void {
+  const now = ctx.currentTime;
+  // Warm 3-note harmonic chord (C5 -> E5 -> G5) with soft attack/decay envelope.
+  const notes = [
+    { freq: 523.25, delay: 0.0, duration: 0.72, peak: 0.08 },
+    { freq: 659.25, delay: 0.14, duration: 0.82, peak: 0.072 },
+    { freq: 783.99, delay: 0.28, duration: 1.1, peak: 0.064 },
+  ];
+
+  for (const note of notes) {
+    const osc = ctx.createOscillator();
+    const harmonic = ctx.createOscillator();
+    const gain = ctx.createGain();
+    const harmonicGain = ctx.createGain();
+
+    osc.type = "sine";
+    osc.frequency.setValueAtTime(note.freq, now + note.delay);
+
+    harmonic.type = "triangle";
+    harmonic.frequency.setValueAtTime(note.freq * 2, now + note.delay);
+
+    gain.gain.setValueAtTime(0.0001, now + note.delay);
+    gain.gain.linearRampToValueAtTime(note.peak, now + note.delay + 0.025);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + note.delay + note.duration);
+
+    harmonicGain.gain.setValueAtTime(0.0001, now + note.delay);
+    harmonicGain.gain.linearRampToValueAtTime(note.peak * 0.22, now + note.delay + 0.02);
+    harmonicGain.gain.exponentialRampToValueAtTime(0.0001, now + note.delay + note.duration * 0.7);
+
+    osc.connect(gain);
+    harmonic.connect(harmonicGain);
+    harmonicGain.connect(gain);
+    gain.connect(ctx.destination);
+
+    osc.start(now + note.delay);
+    harmonic.start(now + note.delay);
+    osc.stop(now + note.delay + note.duration + 0.03);
+    harmonic.stop(now + note.delay + note.duration + 0.03);
+
+    const stopNode = () => {
+      try {
+        const t = ctx.currentTime;
+        gain.gain.cancelScheduledValues(t);
+        gain.gain.setTargetAtTime(0.0001, t, 0.015);
+        osc.stop(t + 0.04);
+        harmonic.stop(t + 0.04);
+      } catch {
+        // Ignore already-stopped nodes
+      }
+    };
+    activeChimeStops.push(stopNode);
+    osc.onended = () => {
+      activeChimeStops = activeChimeStops.filter((fn) => fn !== stopNode);
+    };
+  }
+}
+
+/**
+ * Immediately stops any active Pomodoro harmonic chime cycle and cancels queued repeats.
+ */
+export function stopCompletionChime(): void {
+  if (typeof window !== "undefined") {
+    for (const id of activeChimeTimers) {
+      window.clearTimeout(id);
+    }
+  }
+  activeChimeTimers = [];
+  for (const stopFn of activeChimeStops) {
+    stopFn();
+  }
+  activeChimeStops = [];
+}
+
 /**
  * Plays a gentle 3-note harmonic bell chime purely via Web Audio API.
  */
@@ -105,39 +207,47 @@ export function playCompletionChime(): void {
   if (!ctx) {
     return;
   }
-  const scheduleNotes = () => {
-    const now = ctx.currentTime;
-    const notes = [
-      { freq: 523.25, delay: 0.0, duration: 0.55, peak: 0.08 },
-      { freq: 659.25, delay: 0.14, duration: 0.65, peak: 0.07 },
-      { freq: 783.99, delay: 0.28, duration: 0.9, peak: 0.06 },
-    ];
+  if (ctx.state === "suspended") {
+    void ctx
+      .resume()
+      .then(() => playSingleChimeCycle(ctx))
+      .catch(() => {});
+  } else {
+    playSingleChimeCycle(ctx);
+  }
+}
 
-    for (const note of notes) {
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
+/**
+ * Plays up to 3 gentle harmonic chime cycles (~8.5s total) then stops automatically,
+ * or stops immediately when `stopCompletionChime()` is called.
+ */
+export function startCompletionChimeLoop(): void {
+  stopCompletionChime();
+  const ctx = getAudioContext();
+  if (!ctx || typeof window === "undefined") {
+    return;
+  }
 
-      osc.type = "sine";
-      osc.frequency.setValueAtTime(note.freq, now + note.delay);
-
-      gain.gain.setValueAtTime(0.0001, now + note.delay);
-      gain.gain.linearRampToValueAtTime(note.peak, now + note.delay + 0.02);
-      gain.gain.exponentialRampToValueAtTime(0.0001, now + note.delay + note.duration);
-
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-
-      osc.start(now + note.delay);
-      osc.stop(now + note.delay + note.duration + 0.02);
+  const scheduleAll = () => {
+    for (let cycle = 0; cycle < CHIME_MAX_CYCLES; cycle += 1) {
+      if (cycle === 0) {
+        playSingleChimeCycle(ctx);
+      } else {
+        const timerId = window.setTimeout(() => {
+          activeChimeTimers = activeChimeTimers.filter((id) => id !== timerId);
+          playSingleChimeCycle(ctx);
+        }, cycle * CHIME_CYCLE_INTERVAL_MS);
+        activeChimeTimers.push(timerId);
+      }
     }
   };
 
   if (ctx.state === "suspended") {
     void ctx
       .resume()
-      .then(scheduleNotes)
+      .then(scheduleAll)
       .catch(() => {});
   } else {
-    scheduleNotes();
+    scheduleAll();
   }
 }

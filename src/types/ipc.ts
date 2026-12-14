@@ -6,6 +6,10 @@ export const SHELL_EVENTS = {
   CLIPBOARD_UPDATED: "clipboard-updated",
   RUNNING_APPS_CHANGED: "running-apps-changed",
   NOTIFICATIONS_UPDATED: "notifications-updated",
+  NOTIFICATION_ARRIVED: "notification-arrived",
+  SYSTEM_VOLUME_CHANGED: "system-volume-changed",
+  SYSTEM_BRIGHTNESS_CHANGED: "system-brightness-changed",
+  DOCK_CONTROLS_OPEN_CHANGED: "dock-controls-open-changed",
   TASKBAR_SETTINGS_CHANGED: "taskbar-settings-changed",
   DOCK_VISIBILITY_CHANGED: "dock-visibility-changed",
   TOP_PILL_PEEK_CHANGED: "top-pill-peek-changed",
@@ -231,6 +235,7 @@ export interface TaskbarSettings {
   hideTaskbar: boolean;
   maximizedBehavior: MaximizedDockBehavior;
   enableCustomHooks: boolean;
+  suppressNativeToasts: boolean;
 }
 
 export interface InstalledApp {
@@ -269,6 +274,19 @@ export interface DockVisibilityEvent {
 
 export interface EmergencyRestoreEvent {
   message: string;
+}
+
+export interface SystemVolumeEvent {
+  level: number;
+  muted: boolean;
+}
+
+export interface SystemBrightnessEvent {
+  level: number;
+}
+
+export interface DockControlsOpenEvent {
+  open: boolean;
 }
 
 export type LocationSource = "windows_location" | "ip" | "manual";

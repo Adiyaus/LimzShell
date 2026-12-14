@@ -15,7 +15,6 @@ import {
   type FullscreenEvent,
   type FullscreenMode,
   type InstalledApp,
-  type NotificationsState,
   type PinnedAppConfig,
   type RunningApp,
   type SwitcherOpenEvent,
@@ -56,12 +55,6 @@ interface ContextMenuState {
 interface HoverPreviewState extends CenterPreviewData {}
 
 type CenterOverlayMode = "search" | "switcher" | null;
-
-const DEFAULT_NOTIFICATIONS_STATE: NotificationsState = {
-  items: [],
-  unreadCount: 0,
-  dndEnabled: false,
-};
 
 const CONTEXT_MENU_SPRING: Transition = {
   type: "spring",
@@ -130,9 +123,6 @@ export function BottomDockApp() {
   const [importedIcons, setImportedIcons] = useState<Record<string, string>>({});
   const [syncingPins, setSyncingPins] = useState(false);
   const [weatherConfig, setWeatherConfig] = useState<WeatherConfig>(() => loadWeatherConfig());
-  const [notificationsState, setNotificationsState] = useState<NotificationsState>(
-    DEFAULT_NOTIFICATIONS_STATE,
-  );
 
   const rootRef = useRef<HTMLDivElement | null>(null);
   const rowRef = useRef<HTMLDivElement | null>(null);
@@ -404,6 +394,7 @@ export function BottomDockApp() {
             appName: "Bluetooth",
             title: `${newBt.name} Connected`,
             body: `${newBt.percentage}% battery`,
+            suppressBanner: true,
           }).catch(() => {});
         }
 
@@ -422,6 +413,7 @@ export function BottomDockApp() {
             appName: "Power",
             title: "Low Battery",
             body: `${nextLaptop.percentage}% remaining — connect charger`,
+            suppressBanner: true,
           }).catch(() => {});
         }
       }
@@ -471,12 +463,6 @@ export function BottomDockApp() {
       })
       .catch(() => {});
 
-    void invoke<NotificationsState>("get_notifications_state")
-      .then((state) => {
-        if (active) setNotificationsState(state);
-      })
-      .catch(() => {});
-
     void invoke<PinnedAppConfig[]>("get_windows_taskbar_pins")
       .then((winPins) => {
         if (!active || winPins.length === 0) return;
@@ -505,10 +491,6 @@ export function BottomDockApp() {
 
     register<RunningApp[]>(SHELL_EVENTS.RUNNING_APPS_CHANGED, setRunningApps);
     register<BatteryDevice[]>(SHELL_EVENTS.BATTERY_UPDATED, processBatterySnapshot);
-    register<NotificationsState>(
-      SHELL_EVENTS.NOTIFICATIONS_UPDATED,
-      setNotificationsState,
-    );
     register<EmergencyRestoreEvent>(
       SHELL_EVENTS.EMERGENCY_RESTORE_TRIGGERED,
       (payload) => {
@@ -517,6 +499,7 @@ export function BottomDockApp() {
           appName: "LimzShell",
           title: payload.message || "Windows Taskbar Restored",
           body: "Triggered via Ctrl+Alt+Shift+R failsafe",
+          suppressBanner: true,
         }).catch(() => {});
       },
     );
@@ -840,15 +823,6 @@ export function BottomDockApp() {
     );
   }, [centerMode, closeHoverPreviewImmediately]);
 
-  // Mark notifications read whenever Notification Center is open and unread > 0
-  useEffect(() => {
-    if (rightMode === "notifications" && notificationsState.unreadCount > 0) {
-      void invoke<NotificationsState>("mark_notifications_read")
-        .then(setNotificationsState)
-        .catch(() => {});
-    }
-  }, [rightMode, notificationsState.unreadCount]);
-
   // Keep an open hover preview synced with live running window list updates
   useEffect(() => {
     const current = hoverPreviewRef.current;
@@ -870,6 +844,13 @@ export function BottomDockApp() {
     });
   }, [pinnedApps, runningApps, closeHoverPreviewImmediately]);
 
+  const isControlsPanelOpen =
+    isDockVisible &&
+    (rightMode === "controls" ||
+      rightMode === "wifi" ||
+      rightMode === "bluetooth" ||
+      rightMode === "sound");
+
   // Multi-rect dynamic click-through reporter across the 3 morphing islands (zero HWND resize)
   const syncDockInteractiveRects = useCallback(() => {
     if (!isDockVisible) {
@@ -878,6 +859,7 @@ export function BottomDockApp() {
         void invoke("set_bottom_dock_interactive_rects", {
           interactiveRects: [],
           hasActiveOverlay: false,
+          isControlsOpen: false,
         }).catch(() => {});
       }
       return;
@@ -915,7 +897,7 @@ export function BottomDockApp() {
       rightMode !== null ||
       centerMode !== "idle" ||
       contextMenu !== null;
-    const signature = `${hasActiveOverlay ? 1 : 0}|${interactiveRects
+    const signature = `${hasActiveOverlay ? 1 : 0}|${isControlsPanelOpen ? 1 : 0}|${interactiveRects
       .map((r) => `${r.x}:${r.y}:${r.width}:${r.height}`)
       .join(",")}`;
     if (lastSentHitRectsRef.current === signature) {
@@ -926,8 +908,9 @@ export function BottomDockApp() {
     void invoke("set_bottom_dock_interactive_rects", {
       interactiveRects,
       hasActiveOverlay,
+      isControlsOpen: isControlsPanelOpen,
     }).catch(() => {});
-  }, [centerMode, contextMenu, isDockVisible, leftMode, rightMode]);
+  }, [centerMode, contextMenu, isControlsPanelOpen, isDockVisible, leftMode, rightMode]);
 
   const scheduleHitRectSync = useCallback(() => {
     if (hitSyncRafRef.current !== null) return;
@@ -976,7 +959,6 @@ export function BottomDockApp() {
     pinnedApps.length,
     weatherConfig.enabled,
     weatherReading?.temperatureC,
-    notificationsState.items.length,
   ]);
 
   const handleToggleLeftMode = (target: Exclude<LeftIslandMode, null>) => {
@@ -1001,6 +983,7 @@ export function BottomDockApp() {
       hideTaskbar: next.hideTaskbar,
       maximizedBehavior: next.maximizedBehavior,
       enableCustomHooks: next.enableCustomHooks,
+      suppressNativeToasts: next.suppressNativeToasts,
     })
       .then((confirmed) => setTaskbarSettings(confirmed))
       .catch(() => {});
@@ -1317,11 +1300,6 @@ export function BottomDockApp() {
     setContextMenu(null);
   };
 
-  const handleOpenWindowsNotificationPanel = () => {
-    closeAllIslands();
-    void invoke("trigger_quick_settings", { kind: "notifications" }).catch(() => {});
-  };
-
   const handleSelectSwitcherIndex = useCallback(
     (idx: number, hwnd: number) => {
       switcherSelectedIdxRef.current = idx;
@@ -1604,13 +1582,10 @@ export function BottomDockApp() {
                 mode={rightMode}
                 controls={controls}
                 laptopBattery={laptopBattery}
-                notificationsState={notificationsState}
                 taskbarSettings={taskbarSettings}
                 onSelectMode={handleSelectRightMode}
                 onUpdateControls={setControls}
                 onRefreshControls={refreshControls}
-                onUpdateNotifications={setNotificationsState}
-                onOpenWindowsNotificationPanel={handleOpenWindowsNotificationPanel}
                 onUpdateTaskbarSettings={handleUpdateTaskbarSettings}
                 onQuitLimzShell={handleQuitLimzShell}
                 onBoundsChange={scheduleHitRectSync}

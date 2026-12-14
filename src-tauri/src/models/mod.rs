@@ -295,6 +295,10 @@ fn default_enable_custom_hooks() -> bool {
     true
 }
 
+fn default_suppress_native_toasts() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TaskbarSettings {
@@ -302,6 +306,8 @@ pub struct TaskbarSettings {
     pub maximized_behavior: MaximizedDockBehavior,
     #[serde(default = "default_enable_custom_hooks")]
     pub enable_custom_hooks: bool,
+    #[serde(default = "default_suppress_native_toasts")]
+    pub suppress_native_toasts: bool,
 }
 
 impl Default for TaskbarSettings {
@@ -310,6 +316,7 @@ impl Default for TaskbarSettings {
             hide_taskbar: true,
             maximized_behavior: MaximizedDockBehavior::AutoHide,
             enable_custom_hooks: true,
+            suppress_native_toasts: true,
         }
     }
 }
@@ -365,6 +372,25 @@ pub struct DockVisibilityEvent {
 #[serde(rename_all = "camelCase")]
 pub struct EmergencyRestoreEvent {
     pub message: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SystemVolumeEvent {
+    pub level: u8,
+    pub muted: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SystemBrightnessEvent {
+    pub level: u8,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DockControlsOpenEvent {
+    pub open: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -508,21 +534,25 @@ mod tests {
         assert_eq!(tb["hideTaskbar"], true);
         assert_eq!(tb["maximizedBehavior"], "autohide");
         assert_eq!(tb["enableCustomHooks"], true);
+        assert_eq!(tb["suppressNativeToasts"], true);
 
         let tb_workarea = serde_json::to_value(TaskbarSettings {
             hide_taskbar: false,
             maximized_behavior: MaximizedDockBehavior::WorkArea,
             enable_custom_hooks: false,
+            suppress_native_toasts: false,
         })
         .unwrap();
         assert_eq!(tb_workarea["hideTaskbar"], false);
         assert_eq!(tb_workarea["maximizedBehavior"], "workarea");
         assert_eq!(tb_workarea["enableCustomHooks"], false);
+        assert_eq!(tb_workarea["suppressNativeToasts"], false);
 
-        // Legacy Phase 3 config JSON without `enableCustomHooks` must default it to `true`.
+        // Legacy config JSON without `enableCustomHooks` / `suppressNativeToasts` must default both to `true`.
         let legacy: TaskbarSettings =
             serde_json::from_str(r#"{"hideTaskbar":true,"maximizedBehavior":"float"}"#).unwrap();
         assert!(legacy.enable_custom_hooks);
+        assert!(legacy.suppress_native_toasts);
 
         let app_item = serde_json::to_value(InstalledApp {
             id: "app-1".into(),
@@ -633,5 +663,19 @@ mod tests {
         .unwrap();
         assert_eq!(loc["city"], "Bandung");
         assert_eq!(loc["source"], "windows_location");
+
+        let vol = serde_json::to_value(SystemVolumeEvent {
+            level: 62,
+            muted: false,
+        })
+        .unwrap();
+        assert_eq!(vol["level"], 62);
+        assert_eq!(vol["muted"], false);
+
+        let bri = serde_json::to_value(SystemBrightnessEvent { level: 85 }).unwrap();
+        assert_eq!(bri["level"], 85);
+
+        let ctrl_open = serde_json::to_value(DockControlsOpenEvent { open: true }).unwrap();
+        assert_eq!(ctrl_open["open"], true);
     }
 }

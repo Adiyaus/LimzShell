@@ -36,8 +36,11 @@ use windows::core::{w, PCWSTR};
 use crate::models::{
     DockVisibilityEvent, EmergencyRestoreEvent, MaximizedDockBehavior, TaskbarSettings,
 };
-use crate::os::fullscreen::{self, is_ignored_shell_class, RectBounds};
-use crate::os::{hooks, window_pos};
+use crate::os::{
+    flyout_cloak,
+    fullscreen::{self, is_ignored_shell_class, RectBounds},
+    hooks, window_pos,
+};
 
 pub const TASKBAR_SETTINGS_CHANGED_EVENT: &str = "taskbar-settings-changed";
 pub const DOCK_VISIBILITY_CHANGED_EVENT: &str = "dock-visibility-changed";
@@ -106,6 +109,7 @@ pub fn resolve_effective_taskbar_settings(
         hide_taskbar: persisted.hide_taskbar && !session_emergency_restored,
         maximized_behavior: persisted.maximized_behavior,
         enable_custom_hooks: persisted.enable_custom_hooks,
+        suppress_native_toasts: persisted.suppress_native_toasts && !session_emergency_restored,
     }
 }
 
@@ -115,6 +119,7 @@ pub fn apply_ui_taskbar_settings_update(
     requested_hide_taskbar: bool,
     requested_maximized_behavior: MaximizedDockBehavior,
     requested_enable_custom_hooks: Option<bool>,
+    requested_suppress_native_toasts: Option<bool>,
 ) -> (TaskbarSettings, bool, TaskbarSettings) {
     // Only an explicit UI toggle resets the in-memory emergency override or changes persisted hide_taskbar.
     let next_emergency_restored = if requested_hide_taskbar {
@@ -132,6 +137,8 @@ pub fn apply_ui_taskbar_settings_update(
         },
         maximized_behavior: requested_maximized_behavior,
         enable_custom_hooks: requested_enable_custom_hooks.unwrap_or(persisted.enable_custom_hooks),
+        suppress_native_toasts: requested_suppress_native_toasts
+            .unwrap_or(persisted.suppress_native_toasts),
     };
     let effective = resolve_effective_taskbar_settings(&next_persisted, next_emergency_restored);
     (next_persisted, next_emergency_restored, effective)
@@ -465,11 +472,12 @@ pub fn restore_windows_taskbar() -> Result<(), String> {
     Ok(())
 }
 
-/// Installs a panic hook that preserves the existing hook and restores the Windows taskbar first.
+/// Installs a panic hook that preserves the existing hook and restores the Windows taskbar and cloaked flyouts first.
 pub fn install_panic_restore_hook() {
     PANIC_HOOK_ONCE.call_once(|| {
         let prev_hook = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
+            flyout_cloak::restore_all_cloaked_windows();
             let _ = restore_windows_taskbar();
             prev_hook(info);
         }));
@@ -576,6 +584,13 @@ fn apply_settings_to_os(app: &AppHandle, settings: &TaskbarSettings) {
         let _ = restore_windows_taskbar();
     }
 
+    let emergency_restored = app
+        .try_state::<TaskbarSharedState>()
+        .map(|s| s.session_emergency_restored.load(Ordering::Acquire))
+        .unwrap_or(false);
+    flyout_cloak::set_emergency_restored(emergency_restored);
+    flyout_cloak::set_toast_suppression_enabled(settings.suppress_native_toasts);
+
     sync_work_area_for_settings(app, settings);
     window_pos::set_bottom_dock_taskbar_hidden_flag(app, settings.hide_taskbar);
     hooks::set_hooks_enabled(Some(app), settings.enable_custom_hooks);
@@ -599,10 +614,14 @@ pub fn trigger_emergency_restore(app: &AppHandle) -> TaskbarSettings {
     } else {
         TaskbarSettings {
             hide_taskbar: false,
+            suppress_native_toasts: false,
             ..Default::default()
         }
     };
 
+    flyout_cloak::set_emergency_restored(true);
+    flyout_cloak::set_toast_suppression_enabled(false);
+    flyout_cloak::restore_all_cloaked_windows();
     let _ = restore_windows_taskbar();
     window_pos::set_bottom_dock_taskbar_hidden_flag(app, false);
     set_dock_auto_hidden(app, false, None);
@@ -908,8 +927,11 @@ pub fn init_taskbar_subsystem(app: &AppHandle, launched_via_autostart: bool) {
     }
 }
 
-/// Gracefully restores the Windows taskbar, tears down Win32 hooks/hotkey, and cleans up watchdog.
+/// Gracefully restores the Windows taskbar, cloaked flyouts, Win32 hooks/hotkey, and watchdog.
 pub fn shutdown_and_restore(_app: Option<&AppHandle>) {
+    flyout_cloak::stop_flyout_cloak_watcher();
+    crate::commands::controls::stop_controls_watchers();
+    crate::commands::notifications::stop_notification_watcher();
     let _ = restore_windows_taskbar();
     let _ = hooks::uninstall_keyboard_hook();
 
@@ -944,6 +966,7 @@ pub fn set_taskbar_settings(
     hide_taskbar: bool,
     maximized_behavior: MaximizedDockBehavior,
     enable_custom_hooks: Option<bool>,
+    suppress_native_toasts: Option<bool>,
 ) -> Result<TaskbarSettings, String> {
     let effective = if let Some(state) = app.try_state::<TaskbarSharedState>() {
         let current_persisted = state
@@ -959,6 +982,7 @@ pub fn set_taskbar_settings(
             hide_taskbar,
             maximized_behavior,
             enable_custom_hooks,
+            suppress_native_toasts,
         );
 
         state
@@ -975,6 +999,7 @@ pub fn set_taskbar_settings(
             hide_taskbar,
             maximized_behavior,
             enable_custom_hooks: enable_custom_hooks.unwrap_or(true),
+            suppress_native_toasts: suppress_native_toasts.unwrap_or(true),
         }
     };
 
@@ -1226,12 +1251,15 @@ mod tests {
             hide_taskbar: true,
             maximized_behavior: MaximizedDockBehavior::AutoHide,
             enable_custom_hooks: true,
+            suppress_native_toasts: true,
         };
 
-        // Emergency restore turns effective hide off without mutating persisted preference.
+        // Emergency restore turns effective hide and toast suppression off without mutating persisted preference.
         let effective_after_restore = resolve_effective_taskbar_settings(&persisted, true);
         assert!(!effective_after_restore.hide_taskbar);
+        assert!(!effective_after_restore.suppress_native_toasts);
         assert!(persisted.hide_taskbar);
+        assert!(persisted.suppress_native_toasts);
 
         // Changing maximized mode while restored does not overwrite persisted hide_taskbar=true.
         let (persisted_after_mode, restored_still_on, effective_after_mode) =
@@ -1241,6 +1269,7 @@ mod tests {
                 false,
                 MaximizedDockBehavior::WorkArea,
                 Some(false),
+                None,
             );
         assert!(persisted_after_mode.hide_taskbar);
         assert_eq!(
@@ -1248,6 +1277,7 @@ mod tests {
             MaximizedDockBehavior::WorkArea
         );
         assert!(!persisted_after_mode.enable_custom_hooks);
+        assert!(persisted_after_mode.suppress_native_toasts);
         assert!(restored_still_on);
         assert!(!effective_after_mode.hide_taskbar);
 
@@ -1259,11 +1289,14 @@ mod tests {
                 true,
                 MaximizedDockBehavior::WorkArea,
                 None,
+                Some(false),
             );
         assert!(persisted_rehidden.hide_taskbar);
         assert!(!persisted_rehidden.enable_custom_hooks);
+        assert!(!persisted_rehidden.suppress_native_toasts);
         assert!(!restored_cleared);
         assert!(effective_rehidden.hide_taskbar);
+        assert!(!effective_rehidden.suppress_native_toasts);
 
         // Explicit toggle OFF persists false to disk.
         let (persisted_off, restored_off, effective_off) = apply_ui_taskbar_settings_update(
@@ -1272,9 +1305,11 @@ mod tests {
             false,
             MaximizedDockBehavior::Float,
             Some(true),
+            Some(true),
         );
         assert!(!persisted_off.hide_taskbar);
         assert!(persisted_off.enable_custom_hooks);
+        assert!(persisted_off.suppress_native_toasts);
         assert!(!restored_off);
         assert!(!effective_off.hide_taskbar);
     }

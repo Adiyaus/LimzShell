@@ -1,7 +1,8 @@
 use tauri::{AppHandle, Manager, WindowEvent};
 
-use crate::commands::{battery, media, notifications, search, stash, system};
+use crate::commands::{battery, controls, media, notifications, search, stash, system};
 
+pub mod flyout_cloak;
 pub mod fullscreen;
 pub mod hooks;
 pub mod taskbar;
@@ -13,6 +14,7 @@ pub fn init_os_subsystems(app: &AppHandle, launched_via_autostart: bool) {
     system::auto_heal_autostart_on_launch();
     window_pos::enforce_window_frameless_sync(app, "top-pill");
     window_pos::enforce_window_frameless_sync(app, "bottom-dock");
+    window_pos::register_top_pill_power_notifications(app);
     let _ = window_pos::position_top_pill(app);
     let _ = window_pos::position_bottom_dock(app);
 
@@ -50,9 +52,11 @@ pub fn init_os_subsystems(app: &AppHandle, launched_via_autostart: bool) {
 
     media::start_media_watcher(app);
     battery::start_battery_watcher(app);
+    controls::start_controls_watchers(app);
     notifications::start_notification_watcher(app);
     stash::start_clipboard_watcher(app);
     fullscreen::start_fullscreen_watcher(app);
+    flyout_cloak::start_flyout_cloak_watcher();
     system::start_running_apps_watcher(app);
     window_pos::start_top_pill_hit_tester(app);
     window_pos::start_bottom_dock_hit_tester(app);

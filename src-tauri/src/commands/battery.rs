@@ -1,7 +1,8 @@
 use std::collections::{HashMap, HashSet};
 use std::mem::size_of;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
+use std::sync::mpsc::{self, SyncSender};
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use tauri::{AppHandle, Emitter, Manager};
@@ -30,6 +31,7 @@ use crate::models::{BatteryDevice, BatterySourceKind};
 
 pub const BATTERY_UPDATED_EVENT: &str = "battery-updated";
 const BATTERY_POLL_INTERVAL_SECS: u64 = 15;
+static POWER_EVENT_TX: OnceLock<SyncSender<()>> = OnceLock::new();
 
 /// Win32 PnP DEVPKEY_Bluetooth_Battery: `{104EA319-6EE2-4701-BD47-8DDBF425BBE5}`, pid 2.
 const DEVPKEY_BLUETOOTH_BATTERY: DEVPROPKEY = DEVPROPKEY {
@@ -599,9 +601,61 @@ pub(crate) fn bt_battery_lookup_by_name(app: &AppHandle) -> HashMap<String, u8> 
         .collect()
 }
 
-/// Starts a lightweight 15-second battery monitor emitting `battery-updated` only on changes.
-/// Pauses WinRT/SetupAPI queries while all overlays are hidden and not peeking.
+pub fn replace_laptop_battery(
+    devices: &mut Vec<BatteryDevice>,
+    next_laptop: Option<BatteryDevice>,
+) -> bool {
+    let current = devices
+        .iter()
+        .find(|d| d.source == BatterySourceKind::Laptop)
+        .cloned();
+    if current == next_laptop {
+        return false;
+    }
+    devices.retain(|d| d.source != BatterySourceKind::Laptop);
+    if let Some(laptop) = next_laptop {
+        devices.insert(0, laptop);
+    }
+    true
+}
+
+/// Non-blocking wakeup invoked from Win32 `WM_POWERBROADCAST` subclass handler.
+pub fn notify_power_status_changed() {
+    if let Some(tx) = POWER_EVENT_TX.get() {
+        let _ = tx.try_send(());
+    }
+}
+
+/// Starts a lightweight 15-second battery monitor emitting `battery-updated` only on changes,
+/// plus an instant `WM_POWERBROADCAST` listener thread for <50ms AC plug/unplug updates.
 pub fn start_battery_watcher(app: &AppHandle) {
+    let (tx, rx) = mpsc::sync_channel::<()>(8);
+    let _ = POWER_EVENT_TX.set(tx);
+
+    let power_app = app.clone();
+    let _ = std::thread::Builder::new()
+        .name(String::from("limzshell-power-events"))
+        .spawn(move || {
+            while rx.recv().is_ok() {
+                while rx.try_recv().is_ok() {}
+                let laptop = query_laptop_battery();
+                let mut updated_snapshot: Option<Vec<BatteryDevice>> = None;
+
+                if let Some(state) = power_app.try_state::<BatterySharedState>() {
+                    if let Ok(mut guard) = state.devices.lock() {
+                        if replace_laptop_battery(&mut guard, laptop) {
+                            updated_snapshot = Some(guard.clone());
+                        }
+                    }
+                    state.ready.store(true, Ordering::Release);
+                }
+
+                if let Some(snapshot) = updated_snapshot {
+                    let _ = power_app.emit(BATTERY_UPDATED_EVENT, &snapshot);
+                }
+            }
+        });
+
     let app_handle = app.clone();
     let _ = std::thread::Builder::new()
         .name(String::from("limzshell-battery"))
@@ -773,5 +827,28 @@ mod tests {
         assert!(is_pnp_bt_device_connected(Some(true), None));
         assert!(is_pnp_bt_device_connected(None, Some(true)));
         assert!(is_pnp_bt_device_connected(Some(true), Some(true)));
+    }
+
+    #[test]
+    fn replace_laptop_battery_updates_charging_status_without_disturbing_peripherals() {
+        let bt = BatteryDevice {
+            id: "ble-1".into(),
+            name: "Sony XM5".into(),
+            percentage: 80,
+            is_charging: false,
+            source: BatterySourceKind::BluetoothLe,
+            estimated_minutes_remaining: None,
+            connected: true,
+        };
+        let initial_laptop = battery_from_power_status(0, 0, 64, 7200).unwrap();
+        let mut devices = vec![initial_laptop.clone(), bt.clone()];
+
+        assert!(!replace_laptop_battery(&mut devices, Some(initial_laptop)));
+
+        let plugged_in = battery_from_power_status(1, 8, 64, u32::MAX).unwrap();
+        assert!(replace_laptop_battery(&mut devices, Some(plugged_in.clone())));
+        assert_eq!(devices.len(), 2);
+        assert_eq!(devices[0], plugged_in);
+        assert_eq!(devices[1], bt);
     }
 }

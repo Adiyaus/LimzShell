@@ -1,13 +1,16 @@
 use std::mem::size_of;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, AtomicU8, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute, DWMNCRP_DISABLED, DWMWCP_DONOTROUND, DWMWA_BORDER_COLOR,
     DWMWA_COLOR_NONE, DWMWA_NCRENDERING_POLICY, DWMWA_WINDOW_CORNER_PREFERENCE,
+};
+use windows::Win32::System::Power::{
+    RegisterPowerSettingNotification, UnregisterPowerSettingNotification, HPOWERNOTIFY,
 };
 use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, SetFocus, VK_LBUTTON, VK_RBUTTON};
@@ -15,17 +18,24 @@ use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindow
 use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, BringWindowToTop, GetCursorPos, GetForegroundWindow,
     GetWindowLongPtrW, GetWindowThreadProcessId, SetForegroundWindow, SetWindowLongPtrW,
-    SetWindowPos, ShowWindow, ASFW_ANY, GWL_EXSTYLE, GWL_STYLE, HWND_TOPMOST, STYLESTRUCT,
+    SetWindowPos, ShowWindow, ASFW_ANY, DEVICE_NOTIFY_WINDOW_HANDLE, GWL_EXSTYLE, GWL_STYLE,
+    HWND_TOPMOST, PBT_APMPOWERSTATUSCHANGE, PBT_POWERSETTINGCHANGE, STYLESTRUCT,
     SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
     SW_HIDE, SW_SHOW, SW_SHOWNOACTIVATE, WM_MENUCHAR, WM_NCACTIVATE, WM_NCCALCSIZE,
-    WM_NCDESTROY, WM_NCPAINT, WM_STYLECHANGING, WS_BORDER, WS_CAPTION, WS_DLGFRAME,
-    WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
-    WS_EX_WINDOWEDGE, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_POPUP, WS_SYSMENU,
-    WS_THICKFRAME, WS_VISIBLE,
+    WM_NCDESTROY, WM_NCPAINT, WM_POWERBROADCAST, WM_STYLECHANGING, WS_BORDER, WS_CAPTION,
+    WS_DLGFRAME, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_EX_TRANSPARENT, WS_EX_WINDOWEDGE, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_OVERLAPPED,
+    WS_POPUP, WS_SYSMENU, WS_THICKFRAME, WS_VISIBLE,
 };
 
-use crate::models::{DockRect, EdgePeekEvent, FullscreenMode};
+use windows::core::GUID;
+
+use crate::models::{DockControlsOpenEvent, DockRect, EdgePeekEvent, FullscreenMode};
 use crate::os::fullscreen::RectBounds;
+
+const GUID_ACDC_POWER_SOURCE: GUID = GUID::from_u128(0x5d3e9a59_e9d5_4b00_a6bd_ff34ff516548);
+const GUID_BATTERY_PERCENTAGE_REMAINING: GUID =
+    GUID::from_u128(0xa7ad8041_b45a_4cae_87a3_eecbb468a9e1);
 
 pub const TOP_PILL_CANVAS_WIDTH: f64 = 476.0;
 pub const TOP_PILL_CANVAS_HEIGHT: f64 = 276.0;
@@ -54,12 +64,16 @@ const DOCK_HOVER_HYSTERESIS_PX: f64 = 6.0;
 
 pub const TOP_PILL_PEEK_CHANGED_EVENT: &str = "top-pill-peek-changed";
 pub const BOTTOM_DOCK_PEEK_CHANGED_EVENT: &str = "bottom-dock-peek-changed";
+pub const DOCK_CONTROLS_OPEN_CHANGED_EVENT: &str = "dock-controls-open-changed";
 const EDGE_PEEK_DWELL_MS: u64 = 280;
 const EDGE_PEEK_HIDE_GRACE_MS: u64 = 400;
 const TOP_PILL_PEEK_EDGE_PX: i32 = 2;
 const TOP_PILL_PEEK_BAND_HALF_LOGICAL: f64 = 200.0;
 const BOTTOM_DOCK_PEEK_EDGE_PX: i32 = 2;
 const BOTTOM_DOCK_PEEK_BAND_HALF_LOGICAL: f64 = 400.0;
+
+static TOP_PILL_HWND: AtomicIsize = AtomicIsize::new(0);
+static POWER_NOTIFY_HANDLES: OnceLock<Mutex<Vec<isize>>> = OnceLock::new();
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
@@ -112,12 +126,36 @@ impl EdgePeekTracker {
         dwell_ms: u64,
         grace_ms: u64,
     ) -> Option<bool> {
+        self.step_with_alert(now, can_peek, in_trigger_zone, keep_open, false, dwell_ms, grace_ms)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn step_with_alert(
+        &mut self,
+        now: Instant,
+        can_peek: bool,
+        in_trigger_zone: bool,
+        keep_open: bool,
+        alert_peeking: bool,
+        dwell_ms: u64,
+        grace_ms: u64,
+    ) -> Option<bool> {
         if !can_peek {
             self.dwell_started = None;
             self.leave_started = None;
             if self.peeking {
                 self.peeking = false;
                 return Some(false);
+            }
+            return None;
+        }
+
+        if alert_peeking {
+            self.dwell_started = None;
+            self.leave_started = None;
+            if !self.peeking {
+                self.peeking = true;
+                return Some(true);
             }
             return None;
         }
@@ -278,6 +316,7 @@ impl OverlayWindowCore {
 pub struct TopPillLayoutState {
     core: OverlayWindowCore,
     interactive_rects: Mutex<Vec<DockRect>>,
+    alert_peek_until: Mutex<Option<Instant>>,
     is_dragging_out: AtomicBool,
     is_expanded: AtomicBool,
 }
@@ -287,6 +326,7 @@ impl Default for TopPillLayoutState {
         Self {
             core: OverlayWindowCore::new(),
             interactive_rects: Mutex::new(Vec::new()),
+            alert_peek_until: Mutex::new(None),
             is_dragging_out: AtomicBool::new(false),
             is_expanded: AtomicBool::new(false),
         }
@@ -297,6 +337,7 @@ pub struct BottomDockLayoutState {
     core: OverlayWindowCore,
     interactive_rects: Mutex<Vec<DockRect>>,
     has_active_overlay: AtomicBool,
+    controls_open: AtomicBool,
     hide_taskbar_active: AtomicBool,
 }
 
@@ -306,6 +347,7 @@ impl Default for BottomDockLayoutState {
             core: OverlayWindowCore::new(),
             interactive_rects: Mutex::new(Vec::new()),
             has_active_overlay: AtomicBool::new(false),
+            controls_open: AtomicBool::new(false),
             hide_taskbar_active: AtomicBool::new(false),
         }
     }
@@ -470,7 +512,53 @@ pub fn enforce_frameless_ex_style_bits(ex_style: isize) -> isize {
     next as isize
 }
 
-/// Intercepts Windows non-client messages and style mutations so OS titlebars can never redraw.
+fn power_notify_handles() -> &'static Mutex<Vec<isize>> {
+    POWER_NOTIFY_HANDLES.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+fn unregister_power_notifications() {
+    if let Ok(mut guard) = power_notify_handles().lock() {
+        for raw in guard.drain(..) {
+            if raw != 0 {
+                unsafe {
+                    let _ = UnregisterPowerSettingNotification(HPOWERNOTIFY(raw));
+                }
+            }
+        }
+    }
+}
+
+/// Registers `WM_POWERBROADCAST` power setting notifications on `top-pill`'s HWND for instant AC plug/unplug events.
+pub fn register_top_pill_power_notifications(app: &AppHandle) {
+    let Some(window) = app.get_webview_window("top-pill") else {
+        return;
+    };
+    let Ok(raw_hwnd) = window.hwnd() else {
+        return;
+    };
+    let hwnd_val = raw_hwnd.0 as isize;
+    TOP_PILL_HWND.store(hwnd_val, Ordering::Release);
+
+    if let Ok(mut guard) = power_notify_handles().lock() {
+        if !guard.is_empty() {
+            return;
+        }
+        let handle = HANDLE(raw_hwnd.0);
+        unsafe {
+            for guid in [GUID_ACDC_POWER_SOURCE, GUID_BATTERY_PERCENTAGE_REMAINING] {
+                if let Ok(notify) =
+                    RegisterPowerSettingNotification(handle, &guid, DEVICE_NOTIFY_WINDOW_HANDLE)
+                {
+                    if !notify.is_invalid() {
+                        guard.push(notify.0 as isize);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Intercepts Windows non-client messages, style mutations, and instant `WM_POWERBROADCAST` events.
 unsafe extern "system" fn frameless_subclass_proc(
     hwnd: HWND,
     umsg: u32,
@@ -490,6 +578,15 @@ unsafe extern "system" fn frameless_subclass_proc(
         WM_NCACTIVATE => LRESULT(1),
         // Suppress Alt+<key> mnemonic system menu / beep in focused frameless bottom-dock switcher.
         WM_MENUCHAR => LRESULT((1 << 16) as isize),
+        WM_POWERBROADCAST => {
+            let wp = wparam.0 as u32;
+            if hwnd.0 as isize == TOP_PILL_HWND.load(Ordering::Acquire)
+                && (wp == PBT_APMPOWERSTATUSCHANGE || wp == PBT_POWERSETTINGCHANGE)
+            {
+                crate::commands::battery::notify_power_status_changed();
+            }
+            DefSubclassProc(hwnd, umsg, wparam, lparam)
+        }
         WM_STYLECHANGING => {
             if wparam.0 as i32 == GWL_STYLE.0 && lparam.0 != 0 {
                 let style_struct = &mut *(lparam.0 as *mut STYLESTRUCT);
@@ -503,6 +600,9 @@ unsafe extern "system" fn frameless_subclass_proc(
             DefSubclassProc(hwnd, umsg, wparam, lparam)
         }
         WM_NCDESTROY => {
+            if hwnd.0 as isize == TOP_PILL_HWND.swap(0, Ordering::AcqRel) {
+                unregister_power_notifications();
+            }
             let _ = RemoveWindowSubclass(hwnd, Some(frameless_subclass_proc), uid_subclass);
             DefSubclassProc(hwnd, umsg, wparam, lparam)
         }
@@ -1132,6 +1232,32 @@ pub fn compute_top_pill_should_ignore(
     true
 }
 
+/// Briefly peeks `top-pill` during `BorderlessOrVideo` fullscreen for incoming notifications.
+/// Strictly suppressed (100% hidden) during `ExclusiveGame` (`QUNS_RUNNING_D3D_FULL_SCREEN`).
+pub fn trigger_top_pill_alert_peek(app: &AppHandle, duration_ms: u64) {
+    let Some(state) = app.try_state::<TopPillLayoutState>() else {
+        return;
+    };
+    if state.core.fullscreen_mode() != FullscreenMode::BorderlessOrVideo {
+        return;
+    }
+    let deadline = Instant::now() + Duration::from_millis(duration_ms.max(500));
+    if let Ok(mut guard) = state.alert_peek_until.lock() {
+        *guard = Some(deadline);
+    }
+    sync_top_pill_peek_state(app, true);
+}
+
+/// Clears any active incoming-notification peek timeout immediately (e.g. when user dismisses banner).
+#[tauri::command]
+pub fn clear_top_pill_alert_peek(app: AppHandle) {
+    if let Some(state) = app.try_state::<TopPillLayoutState>() {
+        if let Ok(mut guard) = state.alert_peek_until.lock() {
+            *guard = None;
+        }
+    }
+}
+
 /// Updates `top-pill` fullscreen visibility mode (`None`, `BorderlessOrVideo`, `ExclusiveGame`).
 pub fn set_top_pill_fullscreen_mode(app: &AppHandle, mode: FullscreenMode) -> Result<(), String> {
     let mut emit_peek_clear = false;
@@ -1141,6 +1267,9 @@ pub fn set_top_pill_fullscreen_mode(app: &AppHandle, mode: FullscreenMode) -> Re
             .fullscreen_mode
             .store(fullscreen_mode_to_u8(mode), Ordering::Release);
         if mode != FullscreenMode::BorderlessOrVideo {
+            if let Ok(mut guard) = state.alert_peek_until.lock() {
+                *guard = None;
+            }
             emit_peek_clear = state.core.edge_peeking.swap(false, Ordering::AcqRel);
         }
     }
@@ -1191,6 +1320,7 @@ pub fn set_bottom_dock_interactive_rects(
     app: AppHandle,
     interactive_rects: Vec<DockRect>,
     has_active_overlay: Option<bool>,
+    is_controls_open: Option<bool>,
 ) -> Result<(), String> {
     let sanitized: Vec<DockRect> = interactive_rects
         .into_iter()
@@ -1204,6 +1334,7 @@ pub fn set_bottom_dock_interactive_rects(
         })
         .collect();
 
+    let mut controls_changed: Option<bool> = None;
     if let Some(state) = app.try_state::<BottomDockLayoutState>() {
         if let Ok(mut rects_guard) = state.interactive_rects.lock() {
             *rects_guard = sanitized;
@@ -1213,6 +1344,19 @@ pub fn set_bottom_dock_interactive_rects(
                 .has_active_overlay
                 .store(overlay_open, Ordering::Release);
         }
+        if let Some(open) = is_controls_open {
+            if state.controls_open.swap(open, Ordering::AcqRel) != open {
+                controls_changed = Some(open);
+            }
+        }
+    }
+
+    if let Some(open) = controls_changed {
+        let _ = app.emit_to(
+            "top-pill",
+            DOCK_CONTROLS_OPEN_CHANGED_EVENT,
+            &DockControlsOpenEvent { open },
+        );
     }
 
     Ok(())
@@ -1520,6 +1664,22 @@ pub fn start_top_pill_hit_tester(app: &AppHandle) {
                         .unwrap_or_default();
 
                     if can_peek {
+                        let now = Instant::now();
+                        let alert_peeking = state
+                            .alert_peek_until
+                            .lock()
+                            .ok()
+                            .and_then(|mut g| {
+                                match *g {
+                                    Some(until) if now < until => Some(true),
+                                    Some(_) => {
+                                        *g = None;
+                                        None
+                                    }
+                                    None => None,
+                                }
+                            })
+                            .unwrap_or(false);
                         let in_zone = has_cursor
                             && mon_rect
                                 .map(|m| is_cursor_in_top_pill_peek_zone(pt.x, pt.y, m, scale))
@@ -1534,11 +1694,12 @@ pub fn start_top_pill_hit_tester(app: &AppHandle) {
                                 .unwrap_or(false);
                         let is_expanded = state.is_expanded.load(Ordering::Acquire);
                         let keep_open = cursor_in_pill || is_expanded;
-                        if let Some(next_peek) = peek_tracker.step(
-                            Instant::now(),
+                        if let Some(next_peek) = peek_tracker.step_with_alert(
+                            now,
                             true,
                             in_zone,
                             keep_open,
+                            alert_peeking,
                             EDGE_PEEK_DWELL_MS,
                             EDGE_PEEK_HIDE_GRACE_MS,
                         ) {
@@ -2184,6 +2345,23 @@ mod tests {
         );
         assert_eq!(
             tracker.step(t2 + Duration::from_millis(290), false, true, true, 280, 400),
+            Some(false)
+        );
+        assert!(!tracker.peeking);
+
+        // Alert peek opens immediately (0ms dwell) during BorderlessOrVideo and collapses after grace when alert ends.
+        let t3 = t2 + Duration::from_millis(500);
+        assert_eq!(
+            tracker.step_with_alert(t3, true, false, false, true, 280, 400),
+            Some(true)
+        );
+        assert!(tracker.peeking);
+        assert_eq!(
+            tracker.step_with_alert(t3 + Duration::from_millis(200), true, false, false, false, 280, 400),
+            None
+        );
+        assert_eq!(
+            tracker.step_with_alert(t3 + Duration::from_millis(620), true, false, false, false, 280, 400),
             Some(false)
         );
         assert!(!tracker.peeking);

@@ -160,6 +160,7 @@ pub enum HookAction {
     AltTabCommit,
     AltTabCancel,
     InjectAltMask,
+    HardwareOsdSweep,
     #[cfg(debug_assertions)]
     BypassTelemetry {
         key: &'static str,
@@ -488,6 +489,13 @@ unsafe extern "system" fn low_level_keyboard_proc(
 
     let hooks_enabled = HOOKS_ENABLED.load(Ordering::SeqCst);
     let is_fullscreen = FULLSCREEN_ACTIVE.load(Ordering::SeqCst);
+    if !is_fullscreen
+        && is_down
+        && matches!(kbd.vkCode, 0xAD | 0xAE | 0xAF)
+    {
+        crate::os::flyout_cloak::record_hardware_osd_trigger_lock_free();
+        emit_hook_action(HookAction::HardwareOsdSweep);
+    }
     if !hooks_enabled || is_fullscreen {
         #[cfg(debug_assertions)]
         if is_down {
@@ -873,6 +881,10 @@ fn handle_hook_action(app: &AppHandle, action: HookAction) -> bool {
         }
         HookAction::InjectAltMask => {
             inject_benign_alt_mask_key();
+            true
+        }
+        HookAction::HardwareOsdSweep => {
+            crate::os::flyout_cloak::record_hardware_osd_trigger();
             true
         }
         #[cfg(debug_assertions)]

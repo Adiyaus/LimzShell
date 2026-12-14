@@ -1,12 +1,14 @@
 import type { BatteryDevice, DockRect, FullscreenMode, PomodoroPhase } from "../../types/ipc.ts";
+import type { PillToastPayload } from "./topPillStateMachine.ts";
+export type { PillToastPayload } from "./topPillStateMachine.ts";
 
 export const DEFAULT_IDLE_PILL_WIDTH = 200;
 export const STANDARD_IDLE_MIN_WIDTH = 188;
 export const EXCLUSIVE_POMODORO_MIN_WIDTH = 136;
-export const MAX_IDLE_PILL_WIDTH = 416;
+export const MAX_IDLE_PILL_WIDTH = 424;
 export const IDLE_PILL_HORIZONTAL_CHROME = 30; // px-3.5 (28px) + 1px border each side (2px)
 
-export const PILL_TABS = ["media", "pomodoro", "stash", "battery"] as const;
+export const PILL_TABS = ["media", "pomodoro", "stash", "battery", "notifications"] as const;
 export type PillTabId = (typeof PILL_TABS)[number];
 
 export const PILL_TAB_TITLES: Record<PillTabId, string> = {
@@ -14,6 +16,7 @@ export const PILL_TAB_TITLES: Record<PillTabId, string> = {
   pomodoro: "Pomodoro",
   stash: "Stash",
   battery: "Battery",
+  notifications: "Notifications",
 };
 
 const WEEKDAY_SHORT = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"] as const;
@@ -121,6 +124,8 @@ export interface PillRectInput {
   isDragHovering: boolean;
   dropZoneWidth: number;
   dropZoneHeight: number;
+  minWidth?: number;
+  minHeight?: number;
   padX?: number;
   padTop?: number;
   padBottom?: number;
@@ -135,7 +140,7 @@ export function computeActivePillInteractiveRect(input: PillRectInput): DockRect
   let width = measured?.width ?? 0;
   let height = measured?.height ?? 0;
   let left = measured?.left ?? (input.viewportWidth - width) / 2;
-  let top = measured?.top ?? 2;
+  const top = measured?.top ?? 2;
 
   if (input.isDragHovering) {
     width = Math.max(width, input.dropZoneWidth);
@@ -145,6 +150,10 @@ export function computeActivePillInteractiveRect(input: PillRectInput): DockRect
     width = Math.max(width, input.expandedWidth);
     height = Math.max(height, input.expandedMinHeight);
     left = Math.min(left, (input.viewportWidth - width) / 2);
+  } else if ((input.minWidth ?? 0) > 0 || (input.minHeight ?? 0) > 0) {
+    width = Math.max(width, input.minWidth ?? 0);
+    height = Math.max(height, input.minHeight ?? 0);
+    left = Math.min(left, (input.viewportWidth - width) / 2);
   }
 
   return {
@@ -153,14 +162,6 @@ export function computeActivePillInteractiveRect(input: PillRectInput): DockRect
     width: Math.ceil(width + padX * 2),
     height: Math.ceil(height + padTop + padBottom),
   };
-}
-
-export interface PillToastPayload {
-  kind: "bt-connected" | "low-battery" | "emergency-restore" | "pomodoro";
-  title: string;
-  subtitle: string;
-  percentage?: number;
-  badgeText?: string;
 }
 
 export function createEmergencyRestoreToast(message?: string): PillToastPayload {
@@ -198,6 +199,27 @@ export function formatEtaMinutes(minutes: number | null): string | null {
     return `${mins}m left`;
   }
   return `${hours}h ${mins}m left`;
+}
+
+export interface IdleNotificationBadgeState {
+  showBadge: boolean;
+  showUnreadCount: boolean;
+  badgeText: string;
+  showPaginationDot: boolean;
+}
+
+export function getIdleNotificationBadgeState(
+  pillDndEnabled: boolean,
+  unreadCount: number,
+): IdleNotificationBadgeState {
+  const safeUnread =
+    Number.isFinite(unreadCount) && unreadCount > 0 ? Math.floor(unreadCount) : 0;
+  return {
+    showBadge: pillDndEnabled || safeUnread > 0,
+    showUnreadCount: safeUnread > 0,
+    badgeText: safeUnread > 9 ? "9+" : safeUnread > 0 ? String(safeUnread) : "",
+    showPaginationDot: safeUnread > 0,
+  };
 }
 
 export type IdleBatteryTone = "charging" | "low" | "normal";

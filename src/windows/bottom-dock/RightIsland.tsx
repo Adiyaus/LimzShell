@@ -3,8 +3,6 @@ import { motion } from "framer-motion";
 import {
   Battery,
   BatteryCharging,
-  Bell,
-  BellOff,
   Bluetooth,
   BluetoothOff,
   Settings,
@@ -15,7 +13,6 @@ import {
 } from "lucide-react";
 import type {
   BatteryDevice,
-  NotificationsState,
   QuickControlsState,
   TaskbarSettings,
 } from "@/types/ipc";
@@ -24,7 +21,6 @@ import {
   ISLAND_MORPH_SPRING,
   MorphingIslandShell,
 } from "./MorphingIslandShell";
-import { NotificationCenterPanel } from "./NotificationCenterPopover";
 import { QuickControlsPanel, type ControlsSubView } from "./QuickControlsPill";
 
 export type RightIslandMode =
@@ -32,7 +28,6 @@ export type RightIslandMode =
   | "wifi"
   | "bluetooth"
   | "sound"
-  | "notifications"
   | "shell"
   | null;
 
@@ -41,13 +36,10 @@ interface RightIslandProps {
   mode: RightIslandMode;
   controls: QuickControlsState;
   laptopBattery: BatteryDevice | null;
-  notificationsState: NotificationsState;
   taskbarSettings: TaskbarSettings;
   onSelectMode: (next: RightIslandMode) => void;
   onUpdateControls: (updater: (prev: QuickControlsState) => QuickControlsState) => void;
   onRefreshControls: () => void;
-  onUpdateNotifications: (next: NotificationsState) => void;
-  onOpenWindowsNotificationPanel: () => void;
   onUpdateTaskbarSettings: (next: TaskbarSettings) => void;
   onQuitLimzShell: () => void;
   onBoundsChange: () => void;
@@ -71,24 +63,20 @@ export function RightIsland({
   mode,
   controls,
   laptopBattery,
-  notificationsState,
   taskbarSettings,
   onSelectMode,
   onUpdateControls,
   onRefreshControls,
-  onUpdateNotifications,
-  onOpenWindowsNotificationPanel,
   onUpdateTaskbarSettings,
   onQuitLimzShell,
   onBoundsChange,
   onSettled,
 }: RightIslandProps) {
-  const unread = notificationsState.unreadCount;
   const isControlsGroupActive =
     mode === "controls" || mode === "wifi" || mode === "bluetooth" || mode === "sound";
 
   const expandedWidth =
-    mode === "sound" || mode === "notifications"
+    mode === "sound"
       ? 340
       : mode === "shell"
         ? 332
@@ -96,12 +84,10 @@ export function RightIsland({
 
   const fallbackExpandedHeight =
     mode === "shell"
-      ? 446
+      ? 496
       : mode === "sound"
         ? 356
-        : mode === "notifications"
-          ? 268
-          : 292;
+        : 292;
 
   const handleToggleControlsTrigger = () => {
     if (mode === "controls") {
@@ -109,10 +95,6 @@ export function RightIsland({
     } else {
       onSelectMode("controls");
     }
-  };
-
-  const handleToggleNotificationsTrigger = () => {
-    onSelectMode(mode === "notifications" ? null : "notifications");
   };
 
   const handleToggleShellTrigger = () => {
@@ -129,13 +111,7 @@ export function RightIsland({
       onBoundsChange={onBoundsChange}
       onSettled={onSettled}
       expandedContent={
-        mode === "notifications" ? (
-          <NotificationCenterPanel
-            state={notificationsState}
-            onUpdateState={onUpdateNotifications}
-            onOpenWindowsPanel={onOpenWindowsNotificationPanel}
-          />
-        ) : mode !== null ? (
+        mode !== null ? (
           <QuickControlsPanel
             controls={controls}
             taskbarSettings={taskbarSettings}
@@ -225,48 +201,6 @@ export function RightIsland({
           </motion.button>
 
           <span aria-hidden="true" className="h-4 w-px shrink-0 bg-white/10" />
-
-          {/* Notification Center Trigger */}
-          <motion.button
-            type="button"
-            onClick={handleToggleNotificationsTrigger}
-            whileHover={{ scale: 1.05 }}
-            whileTap={{ scale: 0.93 }}
-            transition={ISLAND_MICRO_SPRING}
-            title={
-              notificationsState.dndEnabled
-                ? "Notifications (Do Not Disturb On)"
-                : "Notification Center"
-            }
-            aria-label="Toggle Notification Center"
-            className={`relative flex h-9 w-9 cursor-pointer items-center justify-center rounded-full transition-colors outline-none ${
-              mode === "notifications"
-                ? "text-white"
-                : notificationsState.dndEnabled
-                  ? "text-indigo-300 hover:bg-white/[0.05]"
-                  : "text-white/80 hover:bg-white/[0.05] hover:text-white"
-            }`}
-          >
-            {mode === "notifications" && (
-              <motion.span
-                layoutId="right-island-active-pill"
-                transition={ISLAND_MORPH_SPRING}
-                className="absolute inset-0 rounded-full border border-sky-400/35 bg-white/[0.08]"
-              />
-            )}
-            <span className="relative z-10 flex items-center justify-center">
-              {notificationsState.dndEnabled ? (
-                <BellOff className="h-3.5 w-3.5" />
-              ) : (
-                <Bell className="h-3.5 w-3.5" />
-              )}
-            </span>
-            {unread > 0 && !notificationsState.dndEnabled && (
-              <span className="pointer-events-none absolute top-0.5 right-0.5 z-20 flex h-3.5 min-w-[14px] items-center justify-center rounded-full bg-rose-500 px-1 text-[8.5px] font-bold text-white shadow-[0_0_8px_rgba(244,63,94,0.75)] tabular-nums">
-                {unread > 9 ? "9+" : unread}
-              </span>
-            )}
-          </motion.button>
 
           {/* Shell & Taskbar Settings Trigger */}
           <motion.button

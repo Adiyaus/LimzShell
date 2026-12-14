@@ -1,35 +1,37 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useId, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { motion } from "framer-motion";
+import { AnimatePresence, motion, type Transition } from "framer-motion";
 import {
-  ArrowLeft,
-  BellRing,
-  Bluetooth,
-  BluetoothOff,
-  Check,
-  ChevronRight,
-  ExternalLink,
-  Headphones,
-  Laptop,
-  Lock,
-  Mouse,
-  PanelBottom,
-  Power,
-  RefreshCw,
-  RotateCcw,
-  Settings,
-  SlidersHorizontal,
-  Smartphone,
-  Sparkles,
-  Speaker,
-  Sun,
-  Volume2,
-  VolumeX,
-  Wifi,
-  WifiOff,
-} from "lucide-react";
-import { isDefaultShellCustomization } from "@/stores/shellCustomization";
+  IconArrowLeft,
+  IconBellRing,
+  IconBluetooth,
+  IconBluetoothOff,
+  IconCheck,
+  IconChevronRight,
+  IconExternalLink,
+  IconHeadphones,
+  IconLaptop,
+  IconLock,
+  IconMoon,
+  IconMouse,
+  IconPower,
+  IconRefresh,
+  IconReset,
+  IconSettings,
+  IconSliders,
+  IconSmartphone,
+  IconSpeaker,
+  IconSun,
+  IconVolumeHigh,
+  IconVolumeMute,
+  IconWifi,
+  IconWifiOff,
+} from "@/components/icons/ShellIcons";
+import {
+  isDefaultShellCustomization,
+  resolveShellSpringPresets,
+} from "@/stores/shellCustomization";
 import {
   SHELL_EVENTS,
   type AudioOutputDevice,
@@ -49,11 +51,7 @@ import {
   type TaskbarSettings,
   type WifiNetwork,
 } from "@/types/ipc";
-import {
-  ISLAND_MICRO_SPRING,
-  OledSlider,
-  PillSwitch,
-} from "./MorphingIslandShell";
+import { OledSlider, PillSwitch } from "./MorphingIslandShell";
 import { MAXIMIZED_BEHAVIOR_OPTIONS, describeMaximizedBehavior } from "./dockHelpers";
 
 export type ControlsSubView = "main" | "wifi" | "bluetooth" | "sound" | "shell";
@@ -78,9 +76,9 @@ const PEEK_DELAY_OPTIONS: ReadonlyArray<{
   value: CursorPeekDelayMs;
   label: string;
 }> = [
-  { value: 150, label: "Fast 150ms" },
-  { value: 280, label: "Default 280ms" },
-  { value: 450, label: "Relaxed 450ms" },
+  { value: 150, label: "150ms" },
+  { value: 280, label: "280ms" },
+  { value: 450, label: "450ms" },
 ];
 
 const BANNER_DURATION_OPTIONS: ReadonlyArray<{
@@ -116,39 +114,53 @@ function SegmentedPills<T extends string | number>({
   onChange,
   disabled = false,
   ariaLabel,
+  indicatorTransition,
 }: {
   options: ReadonlyArray<{ value: T; label: string }>;
   value: T;
   onChange: (next: T) => void;
   disabled?: boolean;
   ariaLabel: string;
+  indicatorTransition: Transition;
 }) {
+  const groupId = useId();
   return (
     <div
       role="radiogroup"
       aria-label={ariaLabel}
-      className={`grid grid-cols-3 gap-1 rounded-lg border border-white/[0.08] bg-[#0a0a0d] p-0.5 transition-opacity ${
+      className={`recessed-well grid grid-cols-3 gap-0.5 rounded-[12px] p-0.5 transition-opacity ${
         disabled ? "pointer-events-none opacity-40" : ""
       }`}
     >
       {options.map((opt) => {
         const selected = value === opt.value;
         return (
-          <button
+          <motion.button
             key={String(opt.value)}
             type="button"
             role="radio"
+            whileTap={{ scale: 0.95 }}
             aria-checked={selected}
             disabled={disabled}
             onClick={() => onChange(opt.value)}
-            className={`cursor-pointer truncate rounded-md px-1.5 py-1 text-[10px] font-medium transition-colors ${
+            className={`ui-transition relative truncate rounded-[10px] px-2 py-1.5 text-[12.5px] font-medium ${
               selected
-                ? "border border-white/16 bg-[#1d1d24] text-white"
-                : "border border-transparent text-[#8E8E93] hover:text-white/90"
+                ? "text-[#F8FAFC]"
+                : "text-[#949BA8] hover:text-[#CBD5E1]"
             }`}
           >
-            {opt.label}
-          </button>
+            {selected && (
+              <motion.span
+                layoutId={`segmented-active-${groupId}`}
+                transition={indicatorTransition}
+                aria-hidden="true"
+                className="surface-selected pointer-events-none absolute inset-0 rounded-[10px]"
+              >
+                <span className="active-indicator-h absolute inset-x-3 bottom-0" />
+              </motion.span>
+            )}
+            <span className="relative z-10">{opt.label}</span>
+          </motion.button>
         );
       })}
     </div>
@@ -225,18 +237,18 @@ export function useQuickControlsState(isOpen: boolean, paused = false) {
 }
 
 function BtDeviceKindGlyph({ kind, isConnected }: { kind: string; isConnected: boolean }) {
-  const color = isConnected ? "text-indigo-300" : "text-white/45";
+  const color = isConnected ? "text-[#F8FAFC]" : "text-[#949BA8]";
   switch (kind) {
     case "audio":
-      return <Headphones className={`h-3.5 w-3.5 ${color}`} />;
+      return <IconHeadphones active={isConnected} className={`h-[18px] w-[18px] shrink-0 ${color}`} />;
     case "peripheral":
-      return <Mouse className={`h-3.5 w-3.5 ${color}`} />;
+      return <IconMouse active={isConnected} className={`h-[18px] w-[18px] shrink-0 ${color}`} />;
     case "phone":
-      return <Smartphone className={`h-3.5 w-3.5 ${color}`} />;
+      return <IconSmartphone active={isConnected} className={`h-[18px] w-[18px] shrink-0 ${color}`} />;
     case "computer":
-      return <Laptop className={`h-3.5 w-3.5 ${color}`} />;
+      return <IconLaptop active={isConnected} className={`h-[18px] w-[18px] shrink-0 ${color}`} />;
     default:
-      return <Bluetooth className={`h-3.5 w-3.5 ${color}`} />;
+      return <IconBluetooth active={isConnected} className={`h-[18px] w-[18px] shrink-0 ${color}`} />;
   }
 }
 
@@ -259,12 +271,14 @@ function formatBtKindLabel(kind: string): string {
 
 export function QuickControlsPanel({
   controls,
+  dndEnabled,
   taskbarSettings,
   customization,
   subView,
   onChangeSubView,
   onUpdateControls,
   onRefreshControls,
+  onToggleDnd,
   onUpdateTaskbarSettings,
   onUpdateCustomization,
   onResetCustomization,
@@ -272,12 +286,14 @@ export function QuickControlsPanel({
   onQuitLimzShell,
 }: {
   controls: QuickControlsState;
+  dndEnabled: boolean;
   taskbarSettings: TaskbarSettings;
   customization: ShellCustomizationConfig;
   subView: ControlsSubView;
   onChangeSubView: (view: ControlsSubView) => void;
   onUpdateControls: (updater: (prev: QuickControlsState) => QuickControlsState) => void;
   onRefreshControls?: () => void;
+  onToggleDnd: () => void;
   onUpdateTaskbarSettings: (next: TaskbarSettings) => void;
   onUpdateCustomization: (patch: Partial<ShellCustomizationConfig>) => void;
   onResetCustomization: () => void;
@@ -303,6 +319,8 @@ export function QuickControlsPanel({
   const [autostartEnabled, setAutostartEnabled] = useState(false);
   const [loadingAutostart, setLoadingAutostart] = useState(false);
   const [autostartNotice, setAutostartNotice] = useState<string | null>(null);
+
+  const springs = resolveShellSpringPresets(customization.animationStyle);
 
   const loadWifiList = useCallback((triggerScan: boolean) => {
     setLoadingWifi(true);
@@ -558,59 +576,60 @@ export function QuickControlsPanel({
   };
 
   return (
-    <div className="p-3.5 text-xs">
+    <div className="p-3.5 text-[13px]">
       {subView === "main" && (
         <div>
           <div className="mb-2.5 flex items-center justify-between">
-            <div className="flex items-center gap-1.5 font-semibold text-white/95">
-              <SlidersHorizontal className="h-3.5 w-3.5 text-emerald-300" />
-              <span>Control Center</span>
-            </div>
+            <span className="text-[14px] font-semibold tracking-[-0.015em] text-[#F8FAFC]">
+              Control Center
+            </span>
             <motion.button
               type="button"
+              whileTap={{ scale: 0.95 }}
               onClick={() => onChangeSubView("shell")}
-              whileHover={{ scale: 1.05 }}
-              whileTap={{ scale: 0.94 }}
-              transition={ISLAND_MICRO_SPRING}
               title="Shell & Taskbar Settings"
               aria-label="Shell & Taskbar Settings"
-              className="oled-interactive flex h-6 w-6 cursor-pointer items-center justify-center rounded-lg text-white/75 transition-colors hover:text-white"
+              className="ui-transition flex h-7 w-7 items-center justify-center rounded-[8px] text-[#949BA8] hover:bg-white/[0.06] hover:text-[#F8FAFC]"
             >
-              <Settings className="h-3.5 w-3.5" />
+              <IconSettings className="h-[18px] w-[18px]" />
             </motion.button>
           </div>
 
-          {/* Top Section: Wi-Fi & Bluetooth Capsule Grid */}
-          <div className="mb-2.5 grid grid-cols-2 gap-2">
+          {/* Zone 1: Flat Quick-Toggle Row (Wi-Fi, Bluetooth, DND) */}
+          <div className="grid grid-cols-3 gap-1.5 border-t border-white/[0.065] py-2.5">
+            {/* Wi-Fi */}
             <div
-              className={`flex items-stretch overflow-hidden rounded-2xl border transition-colors ${
-                controls.wifiEnabled
-                  ? "border-sky-400/35 bg-[#121722] text-white"
-                  : "border-white/[0.08] bg-[#111115] text-white/75"
+              className={`group ui-transition relative flex items-center rounded-[10px] ${
+                controls.wifiEnabled ? "surface-selected" : "hover:bg-white/[0.055]"
               }`}
             >
-              <button
+              {controls.wifiEnabled && (
+                <span
+                  aria-hidden="true"
+                  className="active-indicator-h absolute inset-x-3 bottom-0"
+                />
+              )}
+              <motion.button
                 type="button"
+                whileTap={{ scale: 0.95 }}
                 onClick={handleToggleWifi}
                 title="Toggle Wi-Fi Radio"
-                className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 px-2.5 py-2.5 text-left transition-colors hover:bg-white/[0.04]"
+                className="flex min-w-0 flex-1 items-center gap-2 py-2 pr-1 pl-2 text-left"
               >
-                <span
-                  className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full ${
-                    controls.wifiEnabled
-                      ? "bg-sky-500/25 text-sky-300"
-                      : "bg-white/[0.06] text-[#8E8E93]"
-                  }`}
-                >
-                  {controls.wifiEnabled ? (
-                    <Wifi className="h-3.5 w-3.5" />
-                  ) : (
-                    <WifiOff className="h-3.5 w-3.5" />
-                  )}
-                </span>
+                {controls.wifiEnabled ? (
+                  <IconWifi active className="h-[19px] w-[19px] shrink-0 text-[#F8FAFC]" />
+                ) : (
+                  <IconWifiOff className="h-[19px] w-[19px] shrink-0 text-[#949BA8]" />
+                )}
                 <div className="min-w-0">
-                  <p className="text-[11px] font-semibold leading-tight">Wi-Fi</p>
-                  <p className="mt-0.5 truncate text-[9.5px] text-[#8E8E93]">
+                  <p
+                    className={`truncate text-[13.5px] leading-tight font-medium ${
+                      controls.wifiEnabled ? "text-[#F8FAFC]" : "text-[#949BA8]"
+                    }`}
+                  >
+                    Wi-Fi
+                  </p>
+                  <p className="truncate text-[11.5px] text-[#949BA8]">
                     {controls.wifiConnected
                       ? controls.networkLabel
                       : controls.wifiEnabled
@@ -618,137 +637,187 @@ export function QuickControlsPanel({
                         : "Off"}
                   </p>
                 </div>
-              </button>
-              <button
+              </motion.button>
+              <motion.button
                 type="button"
+                whileTap={{ scale: 0.95 }}
                 onClick={() => onChangeSubView("wifi")}
                 title="Show Wi-Fi networks"
                 aria-label="Show Wi-Fi networks"
-                className="flex cursor-pointer items-center border-l border-white/10 px-1.5 text-[#8E8E93] transition-colors hover:bg-white/[0.08] hover:text-white"
+                className="ui-transition flex h-7 w-5 shrink-0 items-center justify-center rounded-[6px] text-[#949BA8] opacity-75 hover:bg-white/[0.06] hover:text-[#F8FAFC] hover:opacity-100"
               >
-                <ChevronRight className="h-3.5 w-3.5" />
-              </button>
+                <IconChevronRight className="h-3.5 w-3.5" />
+              </motion.button>
             </div>
 
+            {/* Bluetooth */}
             <div
-              className={`flex items-stretch overflow-hidden rounded-2xl border transition-colors ${
-                controls.bluetoothEnabled
-                  ? "border-indigo-400/35 bg-[#141524] text-white"
-                  : "border-white/[0.08] bg-[#111115] text-white/75"
+              className={`group ui-transition relative flex items-center rounded-[10px] ${
+                controls.bluetoothEnabled ? "surface-selected" : "hover:bg-white/[0.055]"
               }`}
             >
-              <button
+              {controls.bluetoothEnabled && (
+                <span
+                  aria-hidden="true"
+                  className="active-indicator-h absolute inset-x-3 bottom-0"
+                />
+              )}
+              <motion.button
                 type="button"
+                whileTap={{ scale: 0.95 }}
                 onClick={handleToggleBluetooth}
                 title="Toggle Bluetooth Radio"
-                className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 px-2.5 py-2.5 text-left transition-colors hover:bg-white/[0.04]"
+                className="flex min-w-0 flex-1 items-center gap-2 py-2 pr-1 pl-2 text-left"
               >
-                <span
-                  className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full ${
-                    controls.bluetoothEnabled
-                      ? "bg-indigo-500/25 text-indigo-300"
-                      : "bg-white/[0.06] text-[#8E8E93]"
-                  }`}
-                >
-                  {controls.bluetoothEnabled ? (
-                    <Bluetooth className="h-3.5 w-3.5" />
-                  ) : (
-                    <BluetoothOff className="h-3.5 w-3.5" />
-                  )}
-                </span>
+                {controls.bluetoothEnabled ? (
+                  <IconBluetooth active className="h-[19px] w-[19px] shrink-0 text-[#F8FAFC]" />
+                ) : (
+                  <IconBluetoothOff className="h-[19px] w-[19px] shrink-0 text-[#949BA8]" />
+                )}
                 <div className="min-w-0">
-                  <p className="text-[11px] font-semibold leading-tight">Bluetooth</p>
-                  <p className="mt-0.5 truncate text-[9.5px] text-[#8E8E93]">
+                  <p
+                    className={`truncate text-[13.5px] leading-tight font-medium ${
+                      controls.bluetoothEnabled ? "text-[#F8FAFC]" : "text-[#949BA8]"
+                    }`}
+                  >
+                    BT
+                  </p>
+                  <p className="truncate text-[11.5px] text-[#949BA8]">
                     {controls.bluetoothEnabled ? "On" : "Off"}
                   </p>
                 </div>
-              </button>
-              <button
+              </motion.button>
+              <motion.button
                 type="button"
+                whileTap={{ scale: 0.95 }}
                 onClick={() => onChangeSubView("bluetooth")}
                 title="Show paired Bluetooth devices"
                 aria-label="Show paired Bluetooth devices"
-                className="flex cursor-pointer items-center border-l border-white/10 px-1.5 text-[#8E8E93] transition-colors hover:bg-white/[0.08] hover:text-white"
+                className="ui-transition flex h-7 w-5 shrink-0 items-center justify-center rounded-[6px] text-[#949BA8] opacity-75 hover:bg-white/[0.06] hover:text-[#F8FAFC] hover:opacity-100"
               >
-                <ChevronRight className="h-3.5 w-3.5" />
-              </button>
+                <IconChevronRight className="h-3.5 w-3.5" />
+              </motion.button>
             </div>
+
+            {/* Do Not Disturb */}
+            <motion.button
+              type="button"
+              whileTap={{ scale: 0.95 }}
+              onClick={onToggleDnd}
+              aria-pressed={dndEnabled}
+              title={dndEnabled ? "Disable Do Not Disturb" : "Enable Do Not Disturb"}
+              className={`ui-transition relative flex items-center gap-2 rounded-[10px] px-2.5 py-2 text-left ${
+                dndEnabled ? "surface-selected" : "hover:bg-white/[0.055]"
+              }`}
+            >
+              {dndEnabled && (
+                <span
+                  aria-hidden="true"
+                  className="active-indicator-h absolute inset-x-3 bottom-0"
+                />
+              )}
+              <IconMoon
+                active={dndEnabled}
+                className={`h-[19px] w-[19px] shrink-0 ${
+                  dndEnabled ? "text-[#F8FAFC]" : "text-[#949BA8]"
+                }`}
+              />
+              <div className="min-w-0">
+                <p
+                  className={`truncate text-[13.5px] leading-tight font-medium ${
+                    dndEnabled ? "text-[#F8FAFC]" : "text-[#949BA8]"
+                  }`}
+                >
+                  DND
+                </p>
+                <p className="truncate text-[11.5px] text-[#949BA8]">
+                  {dndEnabled ? "Silent" : "Off"}
+                </p>
+              </div>
+            </motion.button>
           </div>
 
-          {/* Bottom Section: Display Brightness & Sound Volume Cards */}
-          <div className="oled-card mb-2 rounded-2xl p-2.5">
-            <div className="mb-1.5 flex items-center justify-between">
-              <div className="flex items-center gap-1.5 text-[11px] font-medium text-white/90">
-                <Sun className="h-3.5 w-3.5 text-amber-300" />
+          {/* Zone 2: Recessed Pill Sliders (Display Brightness & Sound Volume) */}
+          <div className="space-y-3 border-t border-white/[0.065] pt-3">
+            {/* Display Brightness Row */}
+            <div className="flex items-center gap-2.5">
+              <div className="flex w-[84px] shrink-0 items-center gap-2 text-[13.5px] font-medium text-[#CBD5E1]">
+                <IconSun
+                  active={controls.brightnessSupported}
+                  glowColor="rgba(251, 191, 36, 0.4)"
+                  className={`h-[18px] w-[18px] shrink-0 ${
+                    controls.brightnessSupported ? "text-[#F8FAFC]" : "text-[#949BA8]"
+                  }`}
+                />
                 <span>Display</span>
               </div>
-              <span className="text-[11px] font-semibold text-white/90 tabular-nums">
+
+              <div className="min-w-0 flex-1">
+                {controls.brightnessSupported && controls.brightnessPercent !== null ? (
+                  <OledSlider
+                    value={controls.brightnessPercent}
+                    onChange={handleBrightnessChange}
+                    ariaLabel="Display Brightness"
+                    accentClass="bg-[#F8FAFC]"
+                  />
+                ) : (
+                  <div className="recessed-well h-[8px] w-full rounded-full opacity-45" />
+                )}
+              </div>
+
+              <span className="w-[56px] shrink-0 text-right text-[13.5px] font-semibold text-[#F8FAFC] tabular-nums">
                 {controls.brightnessSupported && controls.brightnessPercent !== null
                   ? `${controls.brightnessPercent}%`
                   : "N/A"}
               </span>
             </div>
-            {controls.brightnessSupported && controls.brightnessPercent !== null ? (
-              <OledSlider
-                value={controls.brightnessPercent}
-                onChange={handleBrightnessChange}
-                ariaLabel="Display Brightness"
-                accentClass="bg-gradient-to-r from-amber-300 to-amber-200"
-                glowShadow="0 0 14px rgba(252,211,77,0.45)"
-              />
-            ) : (
-              <p className="py-1 text-[10px] text-[#8E8E93]">
-                Hardware brightness not exposed by this display
-              </p>
-            )}
-          </div>
 
-          <div className="oled-card rounded-2xl p-2.5">
-            <div className="mb-1.5 flex items-center justify-between gap-2">
-              <button
+            {/* Sound Volume Row */}
+            <div className="flex items-center gap-2.5">
+              <motion.button
                 type="button"
+                whileTap={{ scale: 0.95 }}
                 onClick={handleToggleMute}
                 title={controls.isMuted ? "Unmute Sound" : "Mute Sound"}
-                className="flex cursor-pointer items-center gap-1.5 text-[11px] font-medium text-white/90 hover:text-white"
+                className="ui-transition flex w-[84px] shrink-0 items-center gap-2 text-left text-[13.5px] font-medium text-[#CBD5E1] hover:text-[#F8FAFC]"
               >
                 {controls.isMuted ? (
-                  <VolumeX className="h-3.5 w-3.5 text-rose-300" />
+                  <IconVolumeMute active className="h-[18px] w-[18px] shrink-0 text-[#F87171]" />
                 ) : (
-                  <Volume2 className="h-3.5 w-3.5 text-emerald-300" />
+                  <IconVolumeHigh active className="h-[18px] w-[18px] shrink-0 text-[#8B9DFF]" />
                 )}
                 <span>Sound</span>
-              </button>
+              </motion.button>
 
-              <div className="flex items-center gap-1.5">
-                <span className="text-[11px] font-semibold text-white/90 tabular-nums">
-                  {controls.isMuted ? "Muted" : `${controls.volumePercent}%`}
+              <div className="min-w-0 flex-1">
+                <OledSlider
+                  value={controls.isMuted ? 0 : controls.volumePercent}
+                  onChange={handleVolumeChange}
+                  ariaLabel="Master Volume"
+                  accentClass={controls.isMuted ? "bg-[#646B78]" : "bg-[#8B9DFF]"}
+                />
+              </div>
+
+              <div className="flex w-[56px] shrink-0 items-center justify-end gap-0.5">
+                <span className="text-[13.5px] font-semibold text-[#F8FAFC] tabular-nums">
+                  {controls.isMuted ? "Mute" : `${controls.volumePercent}%`}
                 </span>
                 <motion.button
                   type="button"
+                  whileTap={{ scale: 0.95 }}
                   onClick={() => onChangeSubView("sound")}
-                  whileHover={{ scale: 1.05 }}
-                  whileTap={{ scale: 0.94 }}
-                  transition={ISLAND_MICRO_SPRING}
                   title="Sound Output & App Volume Mixer"
                   aria-label="Open Sound Output and App Mixer"
-                  className="oled-interactive flex h-6 cursor-pointer items-center gap-0.5 rounded-lg px-1.5 text-[10px] text-white/80 transition-colors hover:text-white"
+                  className="ui-transition flex h-6 w-4.5 shrink-0 items-center justify-center rounded-[6px] text-[#949BA8] hover:bg-white/[0.06] hover:text-[#F8FAFC]"
                 >
-                  <Headphones className="h-3 w-3 text-emerald-300" />
-                  <ChevronRight className="h-3 w-3" />
+                  <IconChevronRight className="h-3.5 w-3.5" />
                 </motion.button>
               </div>
             </div>
-            <OledSlider
-              value={controls.isMuted ? 0 : controls.volumePercent}
-              onChange={handleVolumeChange}
-              ariaLabel="Master Volume"
-              accentClass="bg-gradient-to-r from-emerald-400 to-teal-300"
-              glowShadow="0 0 14px rgba(52,211,153,0.45)"
-            />
           </div>
 
           {(wifiNotice || btNotice) && (
-            <p className="mt-2 rounded-lg border border-amber-400/25 bg-[#19140c] px-2 py-1 text-[10px] text-amber-200">
+            <p className="mt-2.5 border-t border-white/[0.065] pt-2 text-[12px] text-[#FBBF24]">
               {wifiNotice ?? btNotice}
             </p>
           )}
@@ -761,141 +830,151 @@ export function QuickControlsPanel({
             <div className="flex items-center gap-1.5">
               <motion.button
                 type="button"
+                whileTap={{ scale: 0.95 }}
                 onClick={() => onChangeSubView("main")}
-                whileHover={{ scale: 1.05 }}
-                whileTap={{ scale: 0.94 }}
-                transition={ISLAND_MICRO_SPRING}
                 aria-label="Back to Control Center"
-                className="oled-interactive flex h-6 w-6 cursor-pointer items-center justify-center rounded-lg text-white/75 hover:text-white"
+                title="Back"
+                className="ui-transition flex h-7 w-7 items-center justify-center rounded-[8px] text-[#949BA8] hover:bg-white/[0.06] hover:text-[#F8FAFC]"
               >
-                <ArrowLeft className="h-3.5 w-3.5" />
+                <IconArrowLeft className="h-4 w-4" />
               </motion.button>
-              <span className="font-semibold text-white/95">Sound Mixer</span>
+              <span className="text-[14px] font-semibold tracking-[-0.015em] text-[#F8FAFC]">
+                Sound Mixer
+              </span>
             </div>
 
-            <div className="flex items-center gap-1.5">
-              <span className="text-[10.5px] font-medium text-[#8E8E93] tabular-nums">
+            <div className="flex items-center gap-2">
+              <span className="text-[12.5px] font-medium text-[#949BA8] tabular-nums">
                 {controls.isMuted ? "Muted" : `${controls.volumePercent}%`}
               </span>
               <motion.button
                 type="button"
+                whileTap={{ scale: 0.95 }}
                 onClick={() => {
                   onRefreshControls?.();
                   loadSoundPanel();
                 }}
                 disabled={loadingSound}
-                whileHover={{ scale: 1.05 }}
-                whileTap={{ scale: 0.94 }}
-                transition={ISLAND_MICRO_SPRING}
                 title="Refresh audio devices & apps"
                 aria-label="Refresh audio devices and apps"
-                className="oled-interactive flex h-6 w-6 cursor-pointer items-center justify-center rounded-lg text-white/75 hover:text-white disabled:opacity-40"
+                className="ui-transition flex h-7 w-7 items-center justify-center rounded-[8px] text-[#949BA8] hover:bg-white/[0.06] hover:text-[#F8FAFC] disabled:opacity-40"
               >
-                <RefreshCw className={`h-3 w-3 ${loadingSound ? "animate-spin" : ""}`} />
+                <IconRefresh className={`h-4 w-4 ${loadingSound ? "animate-spin" : ""}`} />
               </motion.button>
             </div>
           </div>
 
-          {/* Output Devices */}
-          <div className="mb-2.5">
-            <p className="mb-1 px-0.5 text-[10px] font-semibold uppercase tracking-wider text-[#8E8E93]">
-              Output Device
-            </p>
+          {/* Flat Output Devices List */}
+          <div className="border-t border-white/[0.065] pt-2.5 pb-2">
+            <p className="section-label mb-1.5">Output device</p>
             {audioDevices.length === 0 ? (
-              <p className="oled-card rounded-xl px-2.5 py-2 text-[10.5px] text-[#8E8E93]">
+              <p className="py-2 text-[12.5px] text-[#949BA8]">
                 {loadingSound ? "Loading output devices..." : "No active output devices"}
               </p>
             ) : (
-              <div className="pill-scroll max-h-[104px] space-y-1 overflow-y-auto pr-0.5">
+              <div className="pill-scroll max-h-[108px] divide-y divide-white/[0.05] overflow-y-auto pr-0.5">
                 {audioDevices.map((dev) => (
-                  <button
+                  <motion.button
                     key={dev.id}
                     type="button"
+                    whileTap={{ scale: 0.97 }}
                     onClick={() => handleSelectAudioDevice(dev.id)}
-                    className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl border px-2.5 py-1.5 text-left transition-colors ${
+                    className={`ui-transition relative flex w-full items-center justify-between gap-2 rounded-[10px] py-2 pr-2 pl-3.5 text-left ${
                       dev.isDefault
-                        ? "border-emerald-400/40 bg-[#101c17] text-white"
-                        : "border-white/[0.08] bg-[#111115] text-white/80 hover:border-white/20 hover:bg-[#17171d] hover:text-white"
+                        ? "surface-selected text-[#F8FAFC]"
+                        : "text-[#CBD5E1] hover:bg-white/[0.055] hover:text-[#F8FAFC]"
                     }`}
                   >
+                    {dev.isDefault && (
+                      <motion.span
+                        layoutId="sound-output-active-bar"
+                        transition={springs.indicatorTransition}
+                        aria-hidden="true"
+                        className="active-indicator-v absolute top-2 bottom-2 left-1"
+                      />
+                    )}
                     <div className="flex min-w-0 flex-1 items-center gap-2">
                       {dev.name.toLowerCase().includes("head") ||
                       dev.name.toLowerCase().includes("buds") ||
                       dev.name.toLowerCase().includes("pods") ? (
-                        <Headphones
-                          className={`h-3.5 w-3.5 shrink-0 ${
-                            dev.isDefault ? "text-emerald-300" : "text-[#8E8E93]"
+                        <IconHeadphones
+                          active={dev.isDefault}
+                          className={`h-[18px] w-[18px] shrink-0 ${
+                            dev.isDefault ? "text-[#F8FAFC]" : "text-[#949BA8]"
                           }`}
                         />
                       ) : (
-                        <Speaker
-                          className={`h-3.5 w-3.5 shrink-0 ${
-                            dev.isDefault ? "text-emerald-300" : "text-[#8E8E93]"
+                        <IconSpeaker
+                          active={dev.isDefault}
+                          className={`h-[18px] w-[18px] shrink-0 ${
+                            dev.isDefault ? "text-[#F8FAFC]" : "text-[#949BA8]"
                           }`}
                         />
                       )}
-                      <span className="truncate text-[11px] font-medium">{dev.name}</span>
+                      <span className="truncate text-[13.5px] font-medium">{dev.name}</span>
                     </div>
                     {dev.isDefault && (
-                      <Check className="h-3.5 w-3.5 shrink-0 text-emerald-300" />
+                      <IconCheck className="h-4 w-4 shrink-0 text-[#8B9DFF]" />
                     )}
-                  </button>
+                  </motion.button>
                 ))}
               </div>
             )}
           </div>
 
-          {/* Per-App Volume Mixer */}
-          <div className="border-t border-white/[0.06] pt-2">
-            <p className="mb-1.5 px-0.5 text-[10px] font-semibold uppercase tracking-wider text-[#8E8E93]">
-              App Volume
-            </p>
+          {/* Flat Per-App Volume Mixer */}
+          <div className="border-t border-white/[0.065] pt-2.5">
+            <p className="section-label mb-1.5">App volume</p>
             {audioSessions.length === 0 ? (
-              <p className="oled-card rounded-xl px-2.5 py-3 text-center text-[10.5px] text-[#8E8E93]">
+              <p className="py-3 text-center text-[12.5px] text-[#949BA8]">
                 {loadingSound ? "Reading audio sessions..." : "No active app audio streams"}
               </p>
             ) : (
-              <div className="pill-scroll max-h-[146px] space-y-1.5 overflow-y-auto pr-0.5">
+              <div className="pill-scroll max-h-[146px] divide-y divide-white/[0.05] overflow-y-auto pr-0.5">
                 {audioSessions.map((sess) => (
-                  <div
-                    key={sess.sessionId}
-                    className="oled-card rounded-xl px-2.5 py-1.5"
-                  >
-                    <div className="mb-1 flex items-center justify-between gap-2">
-                      <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                  <div key={sess.sessionId} className="group py-2">
+                    <div className="mb-1.5 flex items-center justify-between gap-2">
+                      <div className="flex min-w-0 flex-1 items-center gap-2">
                         {sess.iconBase64 ? (
                           <img
                             src={sess.iconBase64}
                             alt=""
+                            width={16}
+                            height={16}
                             draggable={false}
-                            className="h-3.5 w-3.5 shrink-0 object-contain"
+                            className="h-4 w-4 shrink-0 object-contain"
                           />
                         ) : (
-                          <Speaker className="h-3.5 w-3.5 shrink-0 text-[#8E8E93]" />
+                          <IconSpeaker className="h-4 w-4 shrink-0 text-[#949BA8]" />
                         )}
-                        <span className="truncate text-[11px] font-medium text-white/92">
+                        <span className="truncate text-[13.5px] font-medium text-[#F8FAFC]">
                           {sess.name}
                         </span>
                       </div>
 
                       <div className="flex shrink-0 items-center gap-1.5">
-                        <span className="text-[10px] text-[#8E8E93] tabular-nums">
+                        <span className="text-[12.5px] font-medium text-[#CBD5E1] tabular-nums">
                           {sess.isMuted ? "Muted" : `${sess.volumePercent}%`}
                         </span>
-                        <button
+                        <motion.button
                           type="button"
+                          whileTap={{ scale: 0.95 }}
                           onClick={() =>
                             handleSessionMuteToggle(sess.sessionId, sess.isMuted)
                           }
                           aria-label={`Mute ${sess.name}`}
-                          className="flex h-5 w-5 cursor-pointer items-center justify-center rounded-md bg-white/[0.06] text-white/80 transition-colors hover:bg-white/12 hover:text-white"
+                          className={`ui-transition flex h-6 w-6 items-center justify-center rounded-[8px] hover:bg-white/[0.08] ${
+                            sess.isMuted
+                              ? "text-[#F87171] opacity-100"
+                              : "text-[#949BA8] opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 hover:text-[#F8FAFC] focus-visible:opacity-100"
+                          }`}
                         >
                           {sess.isMuted ? (
-                            <VolumeX className="h-3 w-3 text-rose-300" />
+                            <IconVolumeMute className="h-3.5 w-3.5" />
                           ) : (
-                            <Volume2 className="h-3 w-3 text-emerald-300" />
+                            <IconVolumeHigh className="h-3.5 w-3.5" />
                           )}
-                        </button>
+                        </motion.button>
                       </div>
                     </div>
 
@@ -906,12 +985,7 @@ export function QuickControlsPanel({
                         handleSessionVolumeChange(sess.sessionId, next)
                       }
                       ariaLabel={`${sess.name} Volume`}
-                      accentClass={
-                        sess.isMuted
-                          ? "bg-white/25"
-                          : "bg-gradient-to-r from-sky-400 to-emerald-400"
-                      }
-                      glowShadow="0 0 10px rgba(56,189,248,0.4)"
+                      accentClass={sess.isMuted ? "bg-[#646B78]" : "bg-[#8B9DFF]"}
                     />
                   </div>
                 ))}
@@ -920,22 +994,20 @@ export function QuickControlsPanel({
           </div>
 
           {soundNotice && (
-            <p className="mt-1.5 rounded-lg border border-amber-400/25 bg-[#19140c] px-2 py-1 text-[10px] text-amber-200">
-              {soundNotice}
-            </p>
+            <p className="mt-1.5 text-[12px] text-[#FBBF24]">{soundNotice}</p>
           )}
 
-          <div className="mt-2 flex items-center justify-between border-t border-white/[0.06] pt-2">
-            <span className="text-[10px] text-[#8E8E93] tabular-nums">
+          <div className="mt-2.5 flex items-center justify-between border-t border-white/[0.065] pt-2.5">
+            <span className="text-[12px] text-[#949BA8] tabular-nums">
               {audioSessions.length} active {audioSessions.length === 1 ? "app" : "apps"}
             </span>
             <button
               type="button"
               onClick={() => openSettings("ms-settings:sound")}
-              className="flex cursor-pointer items-center gap-1 text-[10px] text-[#8E8E93] transition-colors hover:text-white"
+              className="ui-transition flex items-center gap-1 text-[12px] text-[#949BA8] hover:text-[#F8FAFC]"
             >
               <span>Windows Sound Settings</span>
-              <ExternalLink className="h-2.5 w-2.5" />
+              <IconExternalLink className="h-3.5 w-3.5" />
             </button>
           </div>
         </div>
@@ -943,65 +1015,64 @@ export function QuickControlsPanel({
 
       {subView === "wifi" && (
         <div>
-          <div className="mb-2 flex items-center justify-between gap-2">
+          <div className="mb-2.5 flex items-center justify-between gap-2">
             <div className="flex items-center gap-1.5">
               <motion.button
                 type="button"
+                whileTap={{ scale: 0.95 }}
                 onClick={() => onChangeSubView("main")}
-                whileHover={{ scale: 1.05 }}
-                whileTap={{ scale: 0.94 }}
-                transition={ISLAND_MICRO_SPRING}
                 aria-label="Back to Control Center"
-                className="oled-interactive flex h-6 w-6 cursor-pointer items-center justify-center rounded-lg text-white/75 hover:text-white"
+                title="Back"
+                className="ui-transition flex h-7 w-7 items-center justify-center rounded-[8px] text-[#949BA8] hover:bg-white/[0.06] hover:text-[#F8FAFC]"
               >
-                <ArrowLeft className="h-3.5 w-3.5" />
+                <IconArrowLeft className="h-4 w-4" />
               </motion.button>
-              <span className="font-semibold text-white/95">Wi-Fi</span>
+              <span className="text-[14px] font-semibold tracking-[-0.015em] text-[#F8FAFC]">
+                Wi-Fi
+              </span>
             </div>
 
-            <div className="flex items-center gap-1.5">
+            <div className="flex items-center gap-2">
               <motion.button
                 type="button"
+                whileTap={{ scale: 0.95 }}
                 onClick={() => loadWifiList(true)}
                 disabled={loadingWifi || !controls.wifiEnabled}
-                whileHover={{ scale: 1.05 }}
-                whileTap={{ scale: 0.94 }}
-                transition={ISLAND_MICRO_SPRING}
                 title="Refresh Wi-Fi list"
                 aria-label="Refresh Wi-Fi list"
-                className="oled-interactive flex h-6 w-6 cursor-pointer items-center justify-center rounded-lg text-white/75 hover:text-white disabled:cursor-not-allowed disabled:opacity-40"
+                className="ui-transition flex h-7 w-7 items-center justify-center rounded-[8px] text-[#949BA8] hover:bg-white/[0.06] hover:text-[#F8FAFC] disabled:opacity-40"
               >
-                <RefreshCw className={`h-3 w-3 ${loadingWifi ? "animate-spin" : ""}`} />
+                <IconRefresh className={`h-4 w-4 ${loadingWifi ? "animate-spin" : ""}`} />
               </motion.button>
               <PillSwitch
                 checked={controls.wifiEnabled}
                 onToggle={handleToggleWifi}
                 ariaLabel="Toggle Wi-Fi"
-                accent="sky"
               />
             </div>
           </div>
 
           {!controls.wifiEnabled ? (
-            <div className="oled-card rounded-xl px-3 py-5 text-center">
-              <WifiOff className="mx-auto mb-1.5 h-5 w-5 text-[#8E8E93]" />
-              <p className="text-[11px] font-medium text-white/80">Wi-Fi is turned off</p>
-              <button
+            <div className="border-t border-white/[0.065] py-5 text-center">
+              <IconWifiOff className="mx-auto mb-2 h-6 w-6 text-[#949BA8]" />
+              <p className="text-[13.5px] font-medium text-[#F8FAFC]">Wi-Fi is off</p>
+              <motion.button
                 type="button"
+                whileTap={{ scale: 0.95 }}
                 onClick={handleToggleWifi}
-                className="mt-2 cursor-pointer rounded-lg border border-sky-400/35 bg-sky-500/20 px-2.5 py-1 text-[10px] font-medium text-sky-200 transition-colors hover:bg-sky-500/30"
+                className="oled-interactive mt-3 rounded-[10px] px-3.5 py-1.5 text-[12.5px] font-medium text-[#F8FAFC]"
               >
                 Turn On Wi-Fi
-              </button>
+              </motion.button>
             </div>
           ) : (
-            <div className="pill-scroll flex max-h-[188px] flex-col gap-1 overflow-y-auto pr-0.5">
+            <div className="pill-scroll flex max-h-[196px] flex-col divide-y divide-white/[0.05] overflow-y-auto border-t border-white/[0.065] pr-0.5">
               {loadingWifi && wifiNetworks.length === 0 ? (
-                <p className="py-5 text-center text-[11px] text-[#8E8E93]">
+                <p className="py-5 text-center text-[13px] text-[#949BA8]">
                   Scanning nearby networks...
                 </p>
               ) : wifiNetworks.length === 0 ? (
-                <p className="py-5 text-center text-[11px] text-[#8E8E93]">
+                <p className="py-5 text-center text-[13px] text-[#949BA8]">
                   No Wi-Fi networks detected
                 </p>
               ) : (
@@ -1010,12 +1081,20 @@ export function QuickControlsPanel({
                   return (
                     <div
                       key={net.ssid}
-                      className={`flex items-center justify-between gap-2 rounded-xl border px-2.5 py-2 transition-colors ${
+                      className={`group ui-transition relative flex items-center justify-between gap-2 rounded-[10px] py-2 pr-2 pl-3.5 ${
                         net.isConnected
-                          ? "border-sky-400/40 bg-[#121824]"
-                          : "border-white/[0.08] bg-[#111115] hover:border-white/20 hover:bg-[#17171d]"
+                          ? "surface-selected"
+                          : "hover:bg-white/[0.055]"
                       }`}
                     >
+                      {net.isConnected && (
+                        <motion.span
+                          layoutId="wifi-active-row-bar"
+                          transition={springs.indicatorTransition}
+                          aria-hidden="true"
+                          className="active-indicator-v absolute top-2 bottom-2 left-1"
+                        />
+                      )}
                       <button
                         type="button"
                         disabled={isBusy}
@@ -1024,51 +1103,58 @@ export function QuickControlsPanel({
                             ? handleDisconnectWifi()
                             : handleConnectWifi(net)
                         }
-                        className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-left"
+                        className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
                       >
-                        <Wifi
-                          className={`h-3.5 w-3.5 shrink-0 ${
+                        <IconWifi
+                          active={net.isConnected}
+                          className={`h-[18px] w-[18px] shrink-0 ${
                             net.isConnected
-                              ? "text-sky-300"
+                              ? "text-[#F8FAFC]"
                               : net.signalQuality >= 60
-                                ? "text-white/85"
-                                : "text-[#8E8E93]"
+                                ? "text-[#CBD5E1]"
+                                : "text-[#949BA8]"
                           }`}
                         />
                         <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-1">
-                            <span className="truncate text-[11px] font-medium text-white/95">
+                          <div className="flex items-center gap-1.5">
+                            <span
+                              className={`truncate text-[13.5px] font-medium ${
+                                net.isConnected ? "text-[#F8FAFC]" : "text-[#CBD5E1]"
+                              }`}
+                            >
                               {net.ssid}
                             </span>
                             {net.isSecured && (
-                              <Lock className="h-2.5 w-2.5 shrink-0 text-[#8E8E93]" />
+                              <IconLock className="h-3 w-3 shrink-0 text-[#949BA8]" />
                             )}
                           </div>
-                          <p className="text-[10px] text-[#8E8E93] tabular-nums">
-                            {net.securityLabel} • {net.signalQuality}%
-                            {net.hasProfile && !net.isConnected ? " • Saved" : ""}
+                          <p className="text-[12px] text-[#949BA8] tabular-nums">
+                            {net.securityLabel} · {net.signalQuality}%
+                            {net.hasProfile && !net.isConnected ? " · Saved" : ""}
                           </p>
                         </div>
                       </button>
 
                       {net.isConnected ? (
-                        <button
+                        <motion.button
                           type="button"
+                          whileTap={{ scale: 0.95 }}
                           onClick={handleDisconnectWifi}
                           title="Disconnect Wi-Fi"
-                          className="shrink-0 cursor-pointer rounded-md border border-emerald-400/35 bg-emerald-500/18 px-1.5 py-0.5 text-[10px] font-medium text-emerald-200 transition-colors hover:border-rose-400/40 hover:bg-rose-500/20 hover:text-rose-200"
+                          className="ui-transition shrink-0 rounded-[8px] px-2.5 py-1 text-[12px] font-medium text-[#34D399] hover:bg-[#F87171]/12 hover:text-[#F87171]"
                         >
                           Connected
-                        </button>
+                        </motion.button>
                       ) : (
-                        <button
+                        <motion.button
                           type="button"
+                          whileTap={{ scale: 0.95 }}
                           disabled={isBusy}
                           onClick={() => handleConnectWifi(net)}
-                          className="oled-interactive shrink-0 cursor-pointer rounded-md px-2 py-0.5 text-[10px] font-medium text-white/85 hover:text-white disabled:opacity-45"
+                          className="oled-interactive shrink-0 rounded-[8px] px-2.5 py-1 text-[12px] font-medium text-[#F8FAFC] opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 disabled:opacity-45"
                         >
                           {isBusy ? "..." : "Connect"}
-                        </button>
+                        </motion.button>
                       )}
                     </div>
                   );
@@ -1078,22 +1164,20 @@ export function QuickControlsPanel({
           )}
 
           {wifiNotice && (
-            <p className="mt-1.5 rounded-lg border border-amber-400/25 bg-[#19140c] px-2 py-1 text-[10px] text-amber-200">
-              {wifiNotice}
-            </p>
+            <p className="mt-1.5 text-[12px] text-[#FBBF24]">{wifiNotice}</p>
           )}
 
-          <div className="mt-2 flex items-center justify-between border-t border-white/[0.06] pt-2">
-            <span className="text-[10px] text-[#8E8E93] tabular-nums">
+          <div className="mt-2.5 flex items-center justify-between border-t border-white/[0.065] pt-2.5">
+            <span className="text-[12px] text-[#949BA8] tabular-nums">
               {wifiNetworks.length > 0 ? `${wifiNetworks.length} networks` : "WLAN"}
             </span>
             <button
               type="button"
               onClick={() => openSettings("ms-settings:network-wifi")}
-              className="flex cursor-pointer items-center gap-1 text-[10px] text-[#8E8E93] transition-colors hover:text-white"
+              className="ui-transition flex items-center gap-1 text-[12px] text-[#949BA8] hover:text-[#F8FAFC]"
             >
               <span>More Settings</span>
-              <ExternalLink className="h-2.5 w-2.5" />
+              <IconExternalLink className="h-3.5 w-3.5" />
             </button>
           </div>
         </div>
@@ -1101,105 +1185,112 @@ export function QuickControlsPanel({
 
       {subView === "bluetooth" && (
         <div>
-          <div className="mb-2 flex items-center justify-between gap-2">
+          <div className="mb-2.5 flex items-center justify-between gap-2">
             <div className="flex items-center gap-1.5">
               <motion.button
                 type="button"
+                whileTap={{ scale: 0.95 }}
                 onClick={() => onChangeSubView("main")}
-                whileHover={{ scale: 1.05 }}
-                whileTap={{ scale: 0.94 }}
-                transition={ISLAND_MICRO_SPRING}
                 aria-label="Back to Control Center"
-                className="oled-interactive flex h-6 w-6 cursor-pointer items-center justify-center rounded-lg text-white/75 hover:text-white"
+                title="Back"
+                className="ui-transition flex h-7 w-7 items-center justify-center rounded-[8px] text-[#949BA8] hover:bg-white/[0.06] hover:text-[#F8FAFC]"
               >
-                <ArrowLeft className="h-3.5 w-3.5" />
+                <IconArrowLeft className="h-4 w-4" />
               </motion.button>
-              <span className="font-semibold text-white/95">Bluetooth</span>
+              <span className="text-[14px] font-semibold tracking-[-0.015em] text-[#F8FAFC]">
+                Bluetooth
+              </span>
             </div>
 
-            <div className="flex items-center gap-1.5">
+            <div className="flex items-center gap-2">
               <motion.button
                 type="button"
+                whileTap={{ scale: 0.95 }}
                 onClick={loadBluetoothList}
                 disabled={loadingBt || !controls.bluetoothEnabled}
-                whileHover={{ scale: 1.05 }}
-                whileTap={{ scale: 0.94 }}
-                transition={ISLAND_MICRO_SPRING}
                 title="Refresh Bluetooth devices"
                 aria-label="Refresh Bluetooth devices"
-                className="oled-interactive flex h-6 w-6 cursor-pointer items-center justify-center rounded-lg text-white/75 hover:text-white disabled:cursor-not-allowed disabled:opacity-40"
+                className="ui-transition flex h-7 w-7 items-center justify-center rounded-[8px] text-[#949BA8] hover:bg-white/[0.06] hover:text-[#F8FAFC] disabled:opacity-40"
               >
-                <RefreshCw className={`h-3 w-3 ${loadingBt ? "animate-spin" : ""}`} />
+                <IconRefresh className={`h-4 w-4 ${loadingBt ? "animate-spin" : ""}`} />
               </motion.button>
               <PillSwitch
                 checked={controls.bluetoothEnabled}
                 onToggle={handleToggleBluetooth}
                 ariaLabel="Toggle Bluetooth"
-                accent="indigo"
               />
             </div>
           </div>
 
           {!controls.bluetoothEnabled ? (
-            <div className="oled-card rounded-xl px-3 py-5 text-center">
-              <BluetoothOff className="mx-auto mb-1.5 h-5 w-5 text-[#8E8E93]" />
-              <p className="text-[11px] font-medium text-white/80">
-                Bluetooth is turned off
+            <div className="border-t border-white/[0.065] py-5 text-center">
+              <IconBluetoothOff className="mx-auto mb-2 h-6 w-6 text-[#949BA8]" />
+              <p className="text-[13.5px] font-medium text-[#F8FAFC]">
+                Bluetooth is off
               </p>
-              <button
+              <motion.button
                 type="button"
+                whileTap={{ scale: 0.95 }}
                 onClick={handleToggleBluetooth}
-                className="mt-2 cursor-pointer rounded-lg border border-indigo-400/35 bg-indigo-500/20 px-2.5 py-1 text-[10px] font-medium text-indigo-200 transition-colors hover:bg-indigo-500/30"
+                className="oled-interactive mt-3 rounded-[10px] px-3.5 py-1.5 text-[12.5px] font-medium text-[#F8FAFC]"
               >
                 Turn On Bluetooth
-              </button>
+              </motion.button>
             </div>
           ) : (
-            <div className="pill-scroll flex max-h-[188px] flex-col gap-1 overflow-y-auto pr-0.5">
+            <div className="pill-scroll flex max-h-[196px] flex-col divide-y divide-white/[0.05] overflow-y-auto border-t border-white/[0.065] pr-0.5">
               {loadingBt && btDevices.length === 0 ? (
-                <p className="py-5 text-center text-[11px] text-[#8E8E93]">
+                <p className="py-5 text-center text-[13px] text-[#949BA8]">
                   Loading paired devices...
                 </p>
               ) : btDevices.length === 0 ? (
-                <p className="py-5 text-center text-[11px] text-[#8E8E93]">
+                <p className="py-5 text-center text-[13px] text-[#949BA8]">
                   No paired Bluetooth devices
                 </p>
               ) : (
                 btDevices.map((dev) => (
                   <div
                     key={dev.id}
-                    className={`flex items-center justify-between gap-2 rounded-xl border px-2.5 py-2 ${
-                      dev.isConnected
-                        ? "border-indigo-400/35 bg-[#141522]"
-                        : "border-white/[0.08] bg-[#111115]"
+                    className={`relative flex items-center justify-between gap-2 rounded-[10px] py-2 pr-2 pl-3.5 ${
+                      dev.isConnected ? "surface-selected" : ""
                     }`}
                   >
-                    <div className="flex min-w-0 flex-1 items-center gap-2">
-                      <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-white/10 bg-[#18181f]">
-                        <BtDeviceKindGlyph
-                          kind={dev.deviceKind}
-                          isConnected={dev.isConnected}
-                        />
-                      </div>
+                    {dev.isConnected && (
+                      <span
+                        aria-hidden="true"
+                        className="active-indicator-v absolute top-2 bottom-2 left-1"
+                      />
+                    )}
+                    <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                      <BtDeviceKindGlyph
+                        kind={dev.deviceKind}
+                        isConnected={dev.isConnected}
+                      />
                       <div className="min-w-0">
-                        <p className="truncate text-[11px] font-medium text-white/92">
+                        <p
+                          className={`truncate text-[13.5px] font-medium ${
+                            dev.isConnected ? "text-[#F8FAFC]" : "text-[#CBD5E1]"
+                          }`}
+                        >
                           {dev.name}
                         </p>
-                        <p className="text-[10px] text-[#8E8E93] tabular-nums">
+                        <p className="text-[12px] text-[#949BA8] tabular-nums">
                           {formatBtKindLabel(dev.deviceKind)}
-                          {dev.batteryPercent !== null ? ` • ${dev.batteryPercent}%` : ""}
+                          {dev.batteryPercent !== null ? ` · ${dev.batteryPercent}%` : ""}
                         </p>
                       </div>
                     </div>
 
-                    <span
-                      className={`shrink-0 rounded-full border px-1.5 py-0.5 text-[9px] font-medium ${
-                        dev.isConnected
-                          ? "border-emerald-400/35 bg-emerald-500/18 text-emerald-200"
-                          : "border-white/10 bg-[#18181f] text-[#8E8E93]"
-                      }`}
-                    >
-                      {dev.isConnected ? "Connected" : "Paired"}
+                    <span className="flex shrink-0 items-center gap-1.5 text-[12px] font-medium">
+                      {dev.isConnected && (
+                        <span
+                          aria-hidden="true"
+                          className="h-1.5 w-1.5 rounded-full bg-[#34D399]"
+                        />
+                      )}
+                      <span className={dev.isConnected ? "text-[#F8FAFC]" : "text-[#949BA8]"}>
+                        {dev.isConnected ? "Connected" : "Paired"}
+                      </span>
                     </span>
                   </div>
                 ))
@@ -1208,22 +1299,20 @@ export function QuickControlsPanel({
           )}
 
           {btNotice && (
-            <p className="mt-1.5 rounded-lg border border-amber-400/25 bg-[#19140c] px-2 py-1 text-[10px] text-amber-200">
-              {btNotice}
-            </p>
+            <p className="mt-1.5 text-[12px] text-[#FBBF24]">{btNotice}</p>
           )}
 
-          <div className="mt-2 flex items-center justify-between border-t border-white/[0.06] pt-2">
-            <span className="text-[10px] text-[#8E8E93] tabular-nums">
+          <div className="mt-2.5 flex items-center justify-between border-t border-white/[0.065] pt-2.5">
+            <span className="text-[12px] text-[#949BA8] tabular-nums">
               {btDevices.filter((d) => d.isConnected).length} connected
             </span>
             <button
               type="button"
               onClick={() => openSettings("ms-settings:bluetooth")}
-              className="flex cursor-pointer items-center gap-1 text-[10px] text-[#8E8E93] transition-colors hover:text-white"
+              className="ui-transition flex items-center gap-1 text-[12px] text-[#949BA8] hover:text-[#F8FAFC]"
             >
               <span>More Settings</span>
-              <ExternalLink className="h-2.5 w-2.5" />
+              <IconExternalLink className="h-3.5 w-3.5" />
             </button>
           </div>
         </div>
@@ -1231,538 +1320,475 @@ export function QuickControlsPanel({
 
       {subView === "shell" && (
         <div>
-          <div className="mb-2 flex items-center justify-between gap-2">
+          <div className="mb-2.5 flex items-center justify-between gap-2">
             <div className="flex items-center gap-1.5">
               <motion.button
                 type="button"
+                whileTap={{ scale: 0.95 }}
                 onClick={() => onChangeSubView("main")}
-                whileHover={{ scale: 1.05 }}
-                whileTap={{ scale: 0.94 }}
-                transition={ISLAND_MICRO_SPRING}
                 aria-label="Back to Control Center"
-                className="oled-interactive flex h-6 w-6 cursor-pointer items-center justify-center rounded-lg text-white/75 hover:text-white"
+                title="Back"
+                className="ui-transition flex h-7 w-7 items-center justify-center rounded-[8px] text-[#949BA8] hover:bg-white/[0.06] hover:text-[#F8FAFC]"
               >
-                <ArrowLeft className="h-3.5 w-3.5" />
+                <IconArrowLeft className="h-4 w-4" />
               </motion.button>
-              <div className="flex items-center gap-1.5 font-semibold text-white/95">
-                <PanelBottom className="h-3.5 w-3.5 text-emerald-300" />
-                <span>Shell Settings</span>
-              </div>
+              <span className="text-[14px] font-semibold tracking-[-0.015em] text-[#F8FAFC]">
+                Shell Settings
+              </span>
             </div>
-            <span
-              className={`rounded-full border px-2 py-0.5 text-[9px] font-medium ${
-                taskbarSettings.hideTaskbar
-                  ? "border-emerald-400/35 bg-emerald-500/18 text-emerald-200"
-                  : "border-white/12 bg-[#16161b] text-[#8E8E93]"
-              }`}
-            >
-              {taskbarSettings.hideTaskbar ? "Active" : "Restored"}
+            <span className="text-[12px] font-medium text-[#949BA8]">
+              {taskbarSettings.hideTaskbar ? "Taskbar Hidden" : "Taskbar Visible"}
             </span>
           </div>
 
-          {/* Settings Sub-Tab Navigation: General | Customization */}
+          {/* Minimalist Underline Tab Navigation */}
           <div
             role="tablist"
             aria-label="Settings Categories"
-            className="mb-2.5 grid grid-cols-2 gap-1 rounded-xl border border-white/[0.08] bg-[#0b0b0f] p-0.5"
+            className="mb-2.5 grid grid-cols-2 border-b border-white/[0.065]"
           >
             {(
               [
-                { id: "general", label: "General", Icon: Settings },
-                { id: "customization", label: "Customization", Icon: Sparkles },
+                { id: "general", label: "General", Icon: IconSettings },
+                { id: "customization", label: "Customization", Icon: IconSliders },
               ] as const
             ).map(({ id, label, Icon }) => {
               const active = shellTab === id;
               return (
-                <button
+                <motion.button
                   key={id}
                   type="button"
                   role="tab"
+                  whileTap={{ scale: 0.95 }}
                   aria-selected={active}
                   onClick={() => setShellTab(id)}
-                  className={`relative flex cursor-pointer items-center justify-center gap-1.5 rounded-[9px] px-2.5 py-1.5 text-[11px] font-semibold transition-colors ${
-                    active ? "text-white" : "text-[#8E8E93] hover:text-white/85"
+                  className={`ui-transition relative flex items-center justify-center gap-1.5 py-2 text-[13.5px] font-medium ${
+                    active ? "text-[#F8FAFC]" : "text-[#949BA8] hover:text-[#CBD5E1]"
                   }`}
                 >
+                  <Icon active={active} className="h-4 w-4" />
+                  <span>{label}</span>
                   {active && (
                     <motion.span
                       layoutId="shell-settings-subtab-pill"
-                      transition={{ type: "spring", stiffness: 460, damping: 32 }}
-                      className="absolute inset-0 rounded-[9px] border border-white/14 bg-[#1a1a22]"
+                      transition={springs.indicatorTransition}
+                      className="active-indicator-h absolute inset-x-6 bottom-0"
                     />
                   )}
-                  <Icon
-                    className={`relative z-10 h-3 w-3 ${
-                      active ? "text-emerald-300" : "text-[#8E8E93]"
-                    }`}
-                  />
-                  <span className="relative z-10">{label}</span>
-                </button>
+                </motion.button>
               );
             })}
           </div>
 
-          {shellTab === "general" ? (
-            <div className="pill-scroll max-h-[358px] space-y-2 overflow-y-auto pr-0.5">
-              {/* Hide Windows Taskbar Toggle */}
-              <div className="oled-card flex items-center justify-between gap-2.5 rounded-xl p-2.5">
-                <div className="min-w-0">
-                  <p className="text-[11px] font-medium text-white/95">
-                    Hide Windows Taskbar
-                  </p>
-                  <p className="text-[10px] text-[#8E8E93]">
-                    Native multi-monitor taskbar replacement
-                  </p>
-                </div>
-                <PillSwitch
-                  checked={taskbarSettings.hideTaskbar}
-                  ariaLabel="Hide Windows Taskbar"
-                  accent="emerald"
-                  onToggle={() =>
-                    onUpdateTaskbarSettings({
-                      ...taskbarSettings,
-                      hideTaskbar: !taskbarSettings.hideTaskbar,
-                    })
-                  }
-                />
-              </div>
-
-              {/* Maximized Behavior Selector */}
-              <div className="oled-card rounded-xl p-2.5">
-                <p className="mb-1.5 text-[11px] font-medium text-white/95">
-                  Maximized Taskbar Mode
-                </p>
-                <div className="grid grid-cols-3 gap-1 rounded-lg border border-white/[0.08] bg-[#0a0a0d] p-0.5">
-                  {MAXIMIZED_BEHAVIOR_OPTIONS.map((opt) => {
-                    const selected = taskbarSettings.maximizedBehavior === opt.value;
-                    return (
-                      <button
-                        key={opt.value}
-                        type="button"
-                        onClick={() =>
-                          onUpdateTaskbarSettings({
-                            ...taskbarSettings,
-                            maximizedBehavior: opt.value as MaximizedDockBehavior,
-                          })
-                        }
-                        className={`cursor-pointer rounded-md px-1.5 py-1 text-[10px] font-medium transition-colors ${
-                          selected
-                            ? "border border-white/15 bg-[#1d1d24] text-white"
-                            : "border border-transparent text-[#8E8E93] hover:text-white/90"
-                        }`}
-                      >
-                        {opt.label}
-                      </button>
-                    );
-                  })}
-                </div>
-                <p className="mt-1.5 text-[10px] leading-snug text-[#8E8E93]">
-                  {describeMaximizedBehavior(taskbarSettings.maximizedBehavior)}
-                </p>
-              </div>
-
-              {/* Custom Keyboard Hook Toggle (Win Search & Alt+Tab) */}
-              <div className="oled-card flex items-center justify-between gap-2.5 rounded-xl p-2.5">
-                <div className="min-w-0">
-                  <p className="text-[11px] font-medium text-white/95">
-                    Custom Win Search &amp; Alt+Tab
-                  </p>
-                  <p className="text-[10px] text-[#8E8E93]">
-                    Global Win &amp; Alt+Tab overlay hooks
-                  </p>
-                </div>
-                <PillSwitch
-                  checked={taskbarSettings.enableCustomHooks}
-                  ariaLabel="Custom Win Search and Alt+Tab"
-                  accent="sky"
-                  onToggle={() =>
-                    onUpdateTaskbarSettings({
-                      ...taskbarSettings,
-                      enableCustomHooks: !taskbarSettings.enableCustomHooks,
-                    })
-                  }
-                />
-              </div>
-
-              {/* Launch at Windows Startup Toggle */}
-              <div className="oled-card flex items-center justify-between gap-2.5 rounded-xl p-2.5">
-                <div className="min-w-0">
-                  <p className="text-[11px] font-medium text-white/95">
-                    Launch at Windows Startup
-                  </p>
-                  <p className="text-[10px] text-[#8E8E93]">
-                    Auto-start LimzShell on sign-in
-                  </p>
-                </div>
-                <PillSwitch
-                  checked={autostartEnabled}
-                  ariaLabel="Launch at Windows Startup"
-                  accent="emerald"
-                  onToggle={handleToggleAutostart}
-                />
-              </div>
-
-              {autostartNotice && (
-                <p className="rounded-lg border border-amber-400/25 bg-[#19140c] px-2 py-1 text-[10px] text-amber-200">
-                  {autostartNotice}
-                </p>
-              )}
-
-              {/* Emergency Shortcut Info */}
-              <div className="flex items-center justify-between rounded-xl border border-white/[0.08] bg-[#0d0d11] px-2.5 py-1.5 text-[10px] text-[#8E8E93]">
-                <span>Emergency Restore</span>
-                <kbd className="rounded border border-white/14 bg-[#18181f] px-1.5 py-0.5 font-mono text-[9px] text-white/85">
-                  Ctrl + Alt + Shift + R
-                </kbd>
-              </div>
-
-              {/* Restore & Quit Button */}
-              <motion.button
-                type="button"
-                onClick={onQuitLimzShell}
-                whileHover={{ scale: 1.015 }}
-                whileTap={{ scale: 0.985 }}
-                transition={ISLAND_MICRO_SPRING}
-                className="flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-rose-400/30 bg-[#1a0f13] px-2.5 py-2 text-[11px] font-medium text-rose-200 transition-colors hover:border-rose-400/50 hover:bg-rose-500/20"
+          <AnimatePresence mode="wait" initial={false}>
+            {shellTab === "general" ? (
+              <motion.div
+                key="shell-tab-general"
+                initial={{ opacity: 0, scale: 0.97, y: 3 }}
+                animate={{ opacity: 1, scale: 1, y: 0 }}
+                exit={{ opacity: 0, scale: 0.98, y: 2 }}
+                transition={springs.contentTransition}
+                className="pill-scroll max-h-[346px] divide-y divide-white/[0.065] overflow-y-auto pr-0.5"
               >
-                <Power className="h-3.5 w-3.5 text-rose-300" />
-                <span>Restore Taskbar &amp; Quit LimzShell</span>
-              </motion.button>
-            </div>
-          ) : (
-            <div className="pill-scroll max-h-[358px] space-y-2.5 overflow-y-auto pr-1">
-              {/* Section 1: Appearance & Sizing */}
-              <div className="oled-card space-y-2 rounded-xl p-2.5">
-                <p className="text-[9.5px] font-semibold uppercase tracking-wider text-emerald-300/90">
-                  Appearance &amp; Sizing
-                </p>
-
-                <div>
-                  <div className="mb-1 flex items-center justify-between">
-                    <span className="text-[11px] font-medium text-white/92">
-                      Top Pill Size
-                    </span>
-                    <span className="text-[9.5px] text-[#8E8E93] capitalize">
-                      {customization.topPillSize}
-                    </span>
-                  </div>
-                  <SegmentedPills
-                    ariaLabel="Top Pill Size"
-                    options={SIZE_PRESET_OPTIONS}
-                    value={customization.topPillSize}
-                    onChange={(topPillSize) => onUpdateCustomization({ topPillSize })}
-                  />
-                </div>
-
-                <div>
-                  <div className="mb-1 flex items-center justify-between">
-                    <span className="text-[11px] font-medium text-white/92">
-                      Bottom Dock Size
-                    </span>
-                    <span className="text-[9.5px] text-[#8E8E93] capitalize">
-                      {customization.bottomDockSize}
-                    </span>
-                  </div>
-                  <SegmentedPills
-                    ariaLabel="Bottom Dock Size"
-                    options={SIZE_PRESET_OPTIONS}
-                    value={customization.bottomDockSize}
-                    onChange={(bottomDockSize) =>
-                      onUpdateCustomization({ bottomDockSize })
-                    }
-                  />
-                </div>
-
-                <div className="flex items-center justify-between gap-2 border-t border-white/[0.06] pt-2">
+                <div className="flex items-center justify-between gap-2.5 py-2.5">
                   <div className="min-w-0">
-                    <p className="text-[11px] font-medium text-white/92">
-                      Show Battery in Idle Pill
+                    <p className="text-[13.5px] font-medium text-[#F8FAFC]">
+                      Hide Windows Taskbar
                     </p>
-                    <p className="text-[9.5px] text-[#8E8E93]">
-                      Display laptop battery next to clock
+                    <p className="text-[12px] text-[#949BA8]">
+                      Multi-monitor replacement
                     </p>
                   </div>
                   <PillSwitch
-                    checked={customization.showIdleBattery}
-                    ariaLabel="Show Battery in Idle Pill"
-                    accent="emerald"
+                    checked={taskbarSettings.hideTaskbar}
+                    ariaLabel="Hide Windows Taskbar"
                     onToggle={() =>
-                      onUpdateCustomization({
-                        showIdleBattery: !customization.showIdleBattery,
+                      onUpdateTaskbarSettings({
+                        ...taskbarSettings,
+                        hideTaskbar: !taskbarSettings.hideTaskbar,
                       })
                     }
                   />
                 </div>
-              </div>
 
-              {/* Section 2: Fullscreen & Edge Behavior */}
-              <div className="oled-card space-y-2 rounded-xl p-2.5">
-                <p className="text-[9.5px] font-semibold uppercase tracking-wider text-sky-300/90">
-                  Fullscreen &amp; Edge Behavior
-                </p>
+                <div className="flex items-center justify-between gap-2.5 py-2.5">
+                  <div className="min-w-0">
+                    <p className="text-[13.5px] font-medium text-[#F8FAFC]">
+                      Custom Win Search &amp; Alt+Tab
+                    </p>
+                    <p className="text-[12px] text-[#949BA8]">
+                      Keyboard hook overlays
+                    </p>
+                  </div>
+                  <PillSwitch
+                    checked={taskbarSettings.enableCustomHooks}
+                    ariaLabel="Custom Win Search and Alt+Tab"
+                    onToggle={() =>
+                      onUpdateTaskbarSettings({
+                        ...taskbarSettings,
+                        enableCustomHooks: !taskbarSettings.enableCustomHooks,
+                      })
+                    }
+                  />
+                </div>
 
-                <div>
-                  <p className="mb-1 text-[11px] font-medium text-white/92">
-                    Edge Indicator Line
+                <div className="flex items-center justify-between gap-2.5 py-2.5">
+                  <div className="min-w-0">
+                    <p className="text-[13.5px] font-medium text-[#F8FAFC]">
+                      Launch at Windows Startup
+                    </p>
+                    <p className="text-[12px] text-[#949BA8]">
+                      Auto-start on sign-in
+                    </p>
+                  </div>
+                  <PillSwitch
+                    checked={autostartEnabled}
+                    ariaLabel="Launch at Windows Startup"
+                    onToggle={handleToggleAutostart}
+                  />
+                </div>
+
+                <div className="py-2.5">
+                  <p className="mb-2 text-[13.5px] font-medium text-[#F8FAFC]">
+                    Maximized Taskbar Mode
                   </p>
                   <SegmentedPills
-                    ariaLabel="Edge Indicator Mode"
-                    options={EDGE_INDICATOR_OPTIONS}
-                    value={customization.edgeIndicatorMode}
-                    onChange={(edgeIndicatorMode) =>
-                      onUpdateCustomization({ edgeIndicatorMode })
-                    }
-                  />
-                </div>
-
-                <div className="flex items-center justify-between gap-2 border-t border-white/[0.06] pt-2">
-                  <div className="min-w-0">
-                    <p className="text-[11px] font-medium text-white/92">
-                      Auto-Hide Pill in Fullscreen
-                    </p>
-                    <p className="text-[9.5px] text-[#8E8E93]">
-                      Slide Top Pill out on fullscreen video
-                    </p>
-                  </div>
-                  <PillSwitch
-                    checked={customization.autoHidePillInFullscreen}
-                    ariaLabel="Auto-Hide Top Pill in Fullscreen"
-                    accent="sky"
-                    onToggle={() =>
-                      onUpdateCustomization({
-                        autoHidePillInFullscreen:
-                          !customization.autoHidePillInFullscreen,
+                    ariaLabel="Maximized Taskbar Mode"
+                    indicatorTransition={springs.indicatorTransition}
+                    options={MAXIMIZED_BEHAVIOR_OPTIONS.map((opt) => ({
+                      value: opt.value as MaximizedDockBehavior,
+                      label: opt.label,
+                    }))}
+                    value={taskbarSettings.maximizedBehavior}
+                    onChange={(maximizedBehavior) =>
+                      onUpdateTaskbarSettings({
+                        ...taskbarSettings,
+                        maximizedBehavior,
                       })
                     }
                   />
-                </div>
-
-                <div className="flex items-center justify-between gap-2 border-t border-white/[0.06] pt-2">
-                  <div className="min-w-0">
-                    <p className="text-[11px] font-medium text-white/92">
-                      Cursor Edge Peek
-                    </p>
-                    <p className="text-[9.5px] text-[#8E8E93]">
-                      Reveal hidden bars at screen edge
-                    </p>
-                  </div>
-                  <PillSwitch
-                    checked={customization.cursorEdgePeekEnabled}
-                    ariaLabel="Cursor Edge Peek"
-                    accent="sky"
-                    onToggle={() =>
-                      onUpdateCustomization({
-                        cursorEdgePeekEnabled: !customization.cursorEdgePeekEnabled,
-                      })
-                    }
-                  />
-                </div>
-
-                <div>
-                  <p className="mb-1 text-[10.5px] font-medium text-white/85">
-                    Edge Peek Delay
+                  <p className="mt-2 text-[12px] leading-snug text-[#949BA8]">
+                    {describeMaximizedBehavior(taskbarSettings.maximizedBehavior)}
                   </p>
-                  <SegmentedPills
-                    ariaLabel="Edge Peek Delay"
-                    options={PEEK_DELAY_OPTIONS}
-                    value={customization.cursorPeekDelayMs}
-                    disabled={!customization.cursorEdgePeekEnabled}
-                    onChange={(cursorPeekDelayMs) =>
-                      onUpdateCustomization({ cursorPeekDelayMs })
-                    }
-                  />
-                </div>
-              </div>
-
-              {/* Section 3: Top Pill Alerts & HUD */}
-              <div className="oled-card space-y-2 rounded-xl p-2.5">
-                <p className="text-[9.5px] font-semibold uppercase tracking-wider text-indigo-300/90">
-                  Top Pill Alerts &amp; HUD
-                </p>
-
-                <div className="flex items-center justify-between gap-2">
-                  <div className="min-w-0">
-                    <p className="text-[11px] font-medium text-white/92">
-                      Expand Incoming Notifications
-                    </p>
-                    <p className="text-[9.5px] text-[#8E8E93]">
-                      Morph Top Pill on new toast alerts
-                    </p>
-                  </div>
-                  <PillSwitch
-                    checked={customization.notificationExpandEnabled}
-                    ariaLabel="Expand Incoming Notifications"
-                    accent="indigo"
-                    onToggle={() =>
-                      onUpdateCustomization({
-                        notificationExpandEnabled:
-                          !customization.notificationExpandEnabled,
-                      })
-                    }
-                  />
                 </div>
 
-                <div>
-                  <p className="mb-1 text-[10.5px] font-medium text-white/85">
-                    Notification Banner Duration
+                {autostartNotice && (
+                  <p className="py-2 text-[12px] text-[#FBBF24]">
+                    {autostartNotice}
                   </p>
-                  <SegmentedPills
-                    ariaLabel="Notification Banner Duration"
-                    options={BANNER_DURATION_OPTIONS}
-                    value={customization.notificationBannerDurationMs}
-                    disabled={!customization.notificationExpandEnabled}
-                    onChange={(notificationBannerDurationMs) =>
-                      onUpdateCustomization({ notificationBannerDurationMs })
-                    }
-                  />
-                </div>
-
-                <div className="flex items-center justify-between gap-2 border-t border-white/[0.06] pt-2">
-                  <div className="min-w-0">
-                    <p className="text-[11px] font-medium text-white/92">
-                      Suppress Windows Toast Popups
-                    </p>
-                    <p className="text-[9.5px] text-[#8E8E93]">
-                      Cloak duplicate bottom-right OS toasts
-                    </p>
-                  </div>
-                  <PillSwitch
-                    checked={customization.suppressNativeToasts}
-                    ariaLabel="Suppress Windows Toast Popups"
-                    accent="sky"
-                    onToggle={() =>
-                      onUpdateCustomization({
-                        suppressNativeToasts: !customization.suppressNativeToasts,
-                      })
-                    }
-                  />
-                </div>
-
-                <div className="flex items-center justify-between gap-2 border-t border-white/[0.06] pt-2">
-                  <div className="min-w-0">
-                    <p className="text-[11px] font-medium text-white/92">
-                      Volume &amp; Brightness HUD
-                    </p>
-                    <p className="text-[9.5px] text-[#8E8E93]">
-                      Show hardware media key HUD in Pill
-                    </p>
-                  </div>
-                  <PillSwitch
-                    checked={customization.hardwareHudEnabled}
-                    ariaLabel="Volume and Brightness HUD"
-                    accent="emerald"
-                    onToggle={() =>
-                      onUpdateCustomization({
-                        hardwareHudEnabled: !customization.hardwareHudEnabled,
-                      })
-                    }
-                  />
-                </div>
-              </div>
-
-              {/* Section 4: Pomodoro Chime & Motion Feel */}
-              <div className="oled-card space-y-2 rounded-xl p-2.5">
-                <p className="text-[9.5px] font-semibold uppercase tracking-wider text-amber-300/90">
-                  Pomodoro Chime &amp; Motion
-                </p>
-
-                <div className="flex items-center justify-between gap-2">
-                  <div className="min-w-0">
-                    <p className="text-[11px] font-medium text-white/92">
-                      Pomodoro Completion Chime
-                    </p>
-                    <p className="text-[9.5px] text-[#8E8E93]">
-                      Play harmonic bell when timer ends
-                    </p>
-                  </div>
-                  <PillSwitch
-                    checked={customization.pomodoroChimeEnabled}
-                    ariaLabel="Pomodoro Completion Chime"
-                    accent="emerald"
-                    onToggle={() =>
-                      onUpdateCustomization({
-                        pomodoroChimeEnabled: !customization.pomodoroChimeEnabled,
-                      })
-                    }
-                  />
-                </div>
-
-                <div>
-                  <div className="mb-1 flex items-center justify-between gap-2">
-                    <span className="text-[10.5px] font-medium text-white/85">
-                      Chime Volume
-                    </span>
-                    <motion.button
-                      type="button"
-                      onClick={onTestPomodoroChime}
-                      whileHover={{ scale: 1.03 }}
-                      whileTap={{ scale: 0.95 }}
-                      transition={ISLAND_MICRO_SPRING}
-                      className="oled-interactive flex cursor-pointer items-center gap-1 rounded-full px-2 py-0.5 text-[9.5px] font-semibold text-emerald-200 hover:border-emerald-400/40 hover:text-white"
-                    >
-                      <BellRing className="h-2.5 w-2.5 text-emerald-300" />
-                      <span>Test Chime</span>
-                    </motion.button>
-                  </div>
-                  <SegmentedPills
-                    ariaLabel="Pomodoro Chime Volume"
-                    options={CHIME_VOLUME_OPTIONS}
-                    value={customization.pomodoroChimeVolume}
-                    disabled={!customization.pomodoroChimeEnabled}
-                    onChange={(pomodoroChimeVolume) =>
-                      onUpdateCustomization({ pomodoroChimeVolume })
-                    }
-                  />
-                </div>
-
-                <div className="border-t border-white/[0.06] pt-2">
-                  <p className="mb-1 text-[11px] font-medium text-white/92">
-                    Motion Feel
-                  </p>
-                  <SegmentedPills
-                    ariaLabel="Motion Feel"
-                    options={ANIMATION_STYLE_OPTIONS}
-                    value={customization.animationStyle}
-                    onChange={(animationStyle) =>
-                      onUpdateCustomization({ animationStyle })
-                    }
-                  />
-                </div>
-              </div>
-
-              {/* Reset Customization to Defaults */}
-              <motion.button
-                type="button"
-                onClick={() => {
-                  onResetCustomization();
-                  setResetConfirmed(true);
-                  window.setTimeout(() => setResetConfirmed(false), 1500);
-                }}
-                whileHover={{ scale: 1.01 }}
-                whileTap={{ scale: 0.985 }}
-                transition={ISLAND_MICRO_SPRING}
-                className={`flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl border px-2.5 py-2 text-[10.5px] font-medium transition-colors ${
-                  resetConfirmed
-                    ? "border-emerald-400/40 bg-emerald-500/18 text-emerald-200"
-                    : isDefaultShellCustomization(customization)
-                      ? "border-white/[0.08] bg-[#101014] text-[#8E8E93] hover:border-white/16 hover:text-white/85"
-                      : "border-white/14 bg-[#15151b] text-white/90 hover:border-white/25 hover:bg-[#1c1c24] hover:text-white"
-                }`}
-              >
-                {resetConfirmed ? (
-                  <>
-                    <Check className="h-3.5 w-3.5 text-emerald-300" />
-                    <span>Customization Reset to Defaults</span>
-                  </>
-                ) : (
-                  <>
-                    <RotateCcw className="h-3.5 w-3.5 text-sky-300" />
-                    <span>Reset Customization to Defaults</span>
-                  </>
                 )}
-              </motion.button>
-            </div>
-          )}
+
+                <div className="space-y-2.5 pt-2.5">
+                  <div className="flex items-center justify-between text-[12px] text-[#949BA8]">
+                    <span>Emergency Restore</span>
+                    <kbd className="recessed-well rounded-[6px] px-2 py-0.5 font-mono text-[11px] text-[#CBD5E1]">
+                      Ctrl + Alt + Shift + R
+                    </kbd>
+                  </div>
+
+                  <motion.button
+                    type="button"
+                    whileTap={{ scale: 0.96 }}
+                    onClick={onQuitLimzShell}
+                    className="oled-interactive flex w-full items-center justify-center gap-2 rounded-[10px] px-3 py-2 text-[13px] font-medium text-[#F87171] hover:bg-[#F87171]/12"
+                  >
+                    <IconPower className="h-4 w-4" />
+                    <span>Restore Taskbar &amp; Quit LimzShell</span>
+                  </motion.button>
+                </div>
+              </motion.div>
+            ) : (
+              <motion.div
+                key="shell-tab-customization"
+                initial={{ opacity: 0, scale: 0.97, y: 3 }}
+                animate={{ opacity: 1, scale: 1, y: 0 }}
+                exit={{ opacity: 0, scale: 0.98, y: 2 }}
+                transition={springs.contentTransition}
+                className="pill-scroll max-h-[346px] divide-y divide-white/[0.065] overflow-y-auto pr-1"
+              >
+                <div className="space-y-2.5 pb-3">
+                  <p className="section-label">Appearance &amp; sizing</p>
+
+                  <div>
+                    <div className="mb-1.5 flex items-center justify-between">
+                      <span className="text-[13.5px] font-medium text-[#CBD5E1]">
+                        Top Pill Size
+                      </span>
+                      <span className="text-[12px] text-[#949BA8] capitalize">
+                        {customization.topPillSize}
+                      </span>
+                    </div>
+                    <SegmentedPills
+                      ariaLabel="Top Pill Size"
+                      indicatorTransition={springs.indicatorTransition}
+                      options={SIZE_PRESET_OPTIONS}
+                      value={customization.topPillSize}
+                      onChange={(topPillSize) => onUpdateCustomization({ topPillSize })}
+                    />
+                  </div>
+
+                  <div>
+                    <div className="mb-1.5 flex items-center justify-between">
+                      <span className="text-[13.5px] font-medium text-[#CBD5E1]">
+                        Bottom Dock Size
+                      </span>
+                      <span className="text-[12px] text-[#949BA8] capitalize">
+                        {customization.bottomDockSize}
+                      </span>
+                    </div>
+                    <SegmentedPills
+                      ariaLabel="Bottom Dock Size"
+                      indicatorTransition={springs.indicatorTransition}
+                      options={SIZE_PRESET_OPTIONS}
+                      value={customization.bottomDockSize}
+                      onChange={(bottomDockSize) =>
+                        onUpdateCustomization({ bottomDockSize })
+                      }
+                    />
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2 pt-0.5">
+                    <span className="text-[13.5px] font-medium text-[#CBD5E1]">
+                      Show Battery in Idle Pill
+                    </span>
+                    <PillSwitch
+                      checked={customization.showIdleBattery}
+                      ariaLabel="Show Battery in Idle Pill"
+                      onToggle={() =>
+                        onUpdateCustomization({
+                          showIdleBattery: !customization.showIdleBattery,
+                        })
+                      }
+                    />
+                  </div>
+                </div>
+
+                <div className="space-y-2.5 py-3">
+                  <p className="section-label">Fullscreen &amp; edge behavior</p>
+
+                  <div>
+                    <p className="mb-1.5 text-[13.5px] font-medium text-[#CBD5E1]">
+                      Edge Indicator Line
+                    </p>
+                    <SegmentedPills
+                      ariaLabel="Edge Indicator Mode"
+                      indicatorTransition={springs.indicatorTransition}
+                      options={EDGE_INDICATOR_OPTIONS}
+                      value={customization.edgeIndicatorMode}
+                      onChange={(edgeIndicatorMode) =>
+                        onUpdateCustomization({ edgeIndicatorMode })
+                      }
+                    />
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[13.5px] font-medium text-[#CBD5E1]">
+                      Auto-Hide Pill in Fullscreen
+                    </span>
+                    <PillSwitch
+                      checked={customization.autoHidePillInFullscreen}
+                      ariaLabel="Auto-Hide Top Pill in Fullscreen"
+                      onToggle={() =>
+                        onUpdateCustomization({
+                          autoHidePillInFullscreen:
+                            !customization.autoHidePillInFullscreen,
+                        })
+                      }
+                    />
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[13.5px] font-medium text-[#CBD5E1]">
+                      Cursor Edge Peek
+                    </span>
+                    <PillSwitch
+                      checked={customization.cursorEdgePeekEnabled}
+                      ariaLabel="Cursor Edge Peek"
+                      onToggle={() =>
+                        onUpdateCustomization({
+                          cursorEdgePeekEnabled: !customization.cursorEdgePeekEnabled,
+                        })
+                      }
+                    />
+                  </div>
+
+                  <div>
+                    <p className="mb-1.5 text-[12.5px] font-medium text-[#949BA8]">
+                      Edge Peek Delay
+                    </p>
+                    <SegmentedPills
+                      ariaLabel="Edge Peek Delay"
+                      indicatorTransition={springs.indicatorTransition}
+                      options={PEEK_DELAY_OPTIONS}
+                      value={customization.cursorPeekDelayMs}
+                      disabled={!customization.cursorEdgePeekEnabled}
+                      onChange={(cursorPeekDelayMs) =>
+                        onUpdateCustomization({ cursorPeekDelayMs })
+                      }
+                    />
+                  </div>
+                </div>
+
+                <div className="space-y-2.5 py-3">
+                  <p className="section-label">Top Pill alerts &amp; HUD</p>
+
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[13.5px] font-medium text-[#CBD5E1]">
+                      Expand Incoming Notifications
+                    </span>
+                    <PillSwitch
+                      checked={customization.notificationExpandEnabled}
+                      ariaLabel="Expand Incoming Notifications"
+                      onToggle={() =>
+                        onUpdateCustomization({
+                          notificationExpandEnabled:
+                            !customization.notificationExpandEnabled,
+                        })
+                      }
+                    />
+                  </div>
+
+                  <div>
+                    <p className="mb-1.5 text-[12.5px] font-medium text-[#949BA8]">
+                      Banner Duration
+                    </p>
+                    <SegmentedPills
+                      ariaLabel="Notification Banner Duration"
+                      indicatorTransition={springs.indicatorTransition}
+                      options={BANNER_DURATION_OPTIONS}
+                      value={customization.notificationBannerDurationMs}
+                      disabled={!customization.notificationExpandEnabled}
+                      onChange={(notificationBannerDurationMs) =>
+                        onUpdateCustomization({ notificationBannerDurationMs })
+                      }
+                    />
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[13.5px] font-medium text-[#CBD5E1]">
+                      Suppress Windows Toast Popups
+                    </span>
+                    <PillSwitch
+                      checked={customization.suppressNativeToasts}
+                      ariaLabel="Suppress Windows Toast Popups"
+                      onToggle={() =>
+                        onUpdateCustomization({
+                          suppressNativeToasts: !customization.suppressNativeToasts,
+                        })
+                      }
+                    />
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[13.5px] font-medium text-[#CBD5E1]">
+                      Volume &amp; Brightness HUD
+                    </span>
+                    <PillSwitch
+                      checked={customization.hardwareHudEnabled}
+                      ariaLabel="Volume and Brightness HUD"
+                      onToggle={() =>
+                        onUpdateCustomization({
+                          hardwareHudEnabled: !customization.hardwareHudEnabled,
+                        })
+                      }
+                    />
+                  </div>
+                </div>
+
+                <div className="space-y-2.5 py-3">
+                  <p className="section-label">Pomodoro chime &amp; motion</p>
+
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[13.5px] font-medium text-[#CBD5E1]">
+                      Pomodoro Completion Chime
+                    </span>
+                    <PillSwitch
+                      checked={customization.pomodoroChimeEnabled}
+                      ariaLabel="Pomodoro Completion Chime"
+                      onToggle={() =>
+                        onUpdateCustomization({
+                          pomodoroChimeEnabled: !customization.pomodoroChimeEnabled,
+                        })
+                      }
+                    />
+                  </div>
+
+                  <div>
+                    <div className="mb-1.5 flex items-center justify-between gap-2">
+                      <span className="text-[12.5px] font-medium text-[#949BA8]">
+                        Chime Volume
+                      </span>
+                      <motion.button
+                        type="button"
+                        whileTap={{ scale: 0.95 }}
+                        onClick={onTestPomodoroChime}
+                        className="ui-transition flex items-center gap-1 rounded-[8px] px-2 py-0.5 text-[12px] font-medium text-[#CBD5E1] hover:bg-white/[0.06] hover:text-[#F8FAFC]"
+                      >
+                        <IconBellRing active className="h-3.5 w-3.5 text-[#34D399]" />
+                        <span>Test Chime</span>
+                      </motion.button>
+                    </div>
+                    <SegmentedPills
+                      ariaLabel="Pomodoro Chime Volume"
+                      indicatorTransition={springs.indicatorTransition}
+                      options={CHIME_VOLUME_OPTIONS}
+                      value={customization.pomodoroChimeVolume}
+                      disabled={!customization.pomodoroChimeEnabled}
+                      onChange={(pomodoroChimeVolume) =>
+                        onUpdateCustomization({ pomodoroChimeVolume })
+                      }
+                    />
+                  </div>
+
+                  <div>
+                    <p className="mb-1.5 text-[13.5px] font-medium text-[#CBD5E1]">
+                      Motion Feel
+                    </p>
+                    <SegmentedPills
+                      ariaLabel="Motion Feel"
+                      indicatorTransition={springs.indicatorTransition}
+                      options={ANIMATION_STYLE_OPTIONS}
+                      value={customization.animationStyle}
+                      onChange={(animationStyle) =>
+                        onUpdateCustomization({ animationStyle })
+                      }
+                    />
+                  </div>
+                </div>
+
+                <div className="pt-3">
+                  <motion.button
+                    type="button"
+                    whileTap={{ scale: 0.96 }}
+                    onClick={() => {
+                      onResetCustomization();
+                      setResetConfirmed(true);
+                      window.setTimeout(() => setResetConfirmed(false), 1500);
+                    }}
+                    className={`ui-transition flex w-full items-center justify-center gap-2 rounded-[10px] px-3 py-2 text-[13px] font-medium ${
+                      resetConfirmed
+                        ? "bg-[#34D399]/15 text-[#34D399]"
+                        : isDefaultShellCustomization(customization)
+                          ? "text-[#949BA8] hover:bg-white/[0.06] hover:text-[#F8FAFC]"
+                          : "oled-interactive text-[#F8FAFC]"
+                    }`}
+                  >
+                    {resetConfirmed ? (
+                      <>
+                        <IconCheck className="h-4 w-4 text-[#34D399]" />
+                        <span>Customization Reset to Defaults</span>
+                      </>
+                    ) : (
+                      <>
+                        <IconReset className="h-4 w-4" />
+                        <span>Reset Customization to Defaults</span>
+                      </>
+                    )}
+                  </motion.button>
+                </div>
+              </motion.div>
+            )}
+          </AnimatePresence>
         </div>
       )}
     </div>

@@ -12,10 +12,10 @@ import {
 } from "./topPillStateMachine.ts";
 export type { PillToastPayload } from "./topPillStateMachine.ts";
 
-export const DEFAULT_IDLE_PILL_WIDTH = 200;
-export const STANDARD_IDLE_MIN_WIDTH = 188;
-export const EXCLUSIVE_POMODORO_MIN_WIDTH = 136;
-export const MAX_IDLE_PILL_WIDTH = 424;
+export const DEFAULT_IDLE_PILL_WIDTH = 224;
+export const STANDARD_IDLE_MIN_WIDTH = 214;
+export const EXCLUSIVE_POMODORO_MIN_WIDTH = 148;
+export const MAX_IDLE_PILL_WIDTH = 452;
 export const IDLE_PILL_HORIZONTAL_CHROME = 30; // px-3.5 (28px) + 1px border each side (2px)
 
 export const PILL_TABS = ["media", "pomodoro", "stash", "battery", "notifications"] as const;

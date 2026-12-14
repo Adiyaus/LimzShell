@@ -137,10 +137,10 @@ export function CenterIsland({
     : 1;
   const previewShelfWidth =
     mode === "preview" && previewData
-      ? computePreviewCardWidth(windowCount) + 26
+      ? computePreviewCardWidth(windowCount) + 28
       : 0;
 
-  const searchExpandedWidth = Math.min(584, Math.max(460, maxCenterWidth));
+  const searchExpandedWidth = Math.min(620, Math.max(480, maxCenterWidth));
   const switcherExpandedWidth = computeSwitcherDeckWidth(
     switcherData.windows.length,
     maxCenterWidth,
@@ -158,12 +158,12 @@ export function CenterIsland({
   const fallbackExpandedHeight =
     mode === "preview"
       ? windowCount > 1
-        ? 194
-        : 216
+        ? 204
+        : 226
       : mode === "search"
-        ? 320
+        ? 356
         : mode === "switcher"
-          ? 204
+          ? 218
           : 0;
 
   const sizeMetrics = getBottomDockSizeMetrics(sizePreset);
@@ -171,10 +171,10 @@ export function CenterIsland({
 
   const morphTransition =
     mode === "switcher"
-      ? springs.switcherMorph
+      ? springs.switcherTransition
       : mode === "search"
-        ? springs.searchMorph
-        : springs.islandMorph;
+        ? springs.searchTransition
+        : springs.islandTransition;
 
   const isExpanded =
     (mode === "preview" && previewData !== null) ||
@@ -188,17 +188,19 @@ export function CenterIsland({
         {mode === "idle" && tooltip && (
           <motion.div
             key={tooltip.label}
-            initial={{ opacity: 0, y: 4, scale: 0.94 }}
+            initial={{ opacity: 0, y: 4, scale: 0.95 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: 2, scale: 0.95 }}
-            transition={springs.microButton}
+            exit={{ opacity: 0, y: 2, scale: 0.96 }}
+            transition={
+              springs.isReduced ? springs.contentTransition : springs.microButton
+            }
             style={{
-              bottom: sizeMetrics.islandIdleHeight + 6,
+              bottom: sizeMetrics.islandIdleHeight + 8,
               left: tooltip.localX,
               transform: "translateX(-50%)",
               willChange: "transform, opacity",
             }}
-            className="pointer-events-none absolute z-30 max-w-[210px] truncate whitespace-nowrap rounded-lg border border-white/12 bg-[#0a0a0e] px-2.5 py-1 text-[10px] font-medium text-white shadow-[0_8px_22px_rgba(0,0,0,0.88)]"
+            className="glass-surface glass-border pointer-events-none absolute z-30 max-w-[232px] truncate whitespace-nowrap rounded-[10px] px-3 py-1.5 text-[13px] font-medium tracking-[-0.01em] text-[#F8FAFC]"
           >
             {tooltip.label}
           </motion.div>
@@ -213,7 +215,7 @@ export function CenterIsland({
         fallbackExpandedHeight={fallbackExpandedHeight}
         sizePreset={sizePreset}
         morphTransition={morphTransition}
-        contentRevealTransition={springs.contentReveal}
+        contentRevealTransition={springs.contentTransition}
         onMouseLeave={() => {
           setTooltip(null);
           if (mode === "preview") {

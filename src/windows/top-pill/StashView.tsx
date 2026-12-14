@@ -1,26 +1,26 @@
 import { useEffect, useRef, useState } from "react";
 import { motion } from "framer-motion";
 import {
-  Check,
-  ClipboardList,
-  Copy,
-  ExternalLink,
-  File,
-  FileArchive,
-  FileImage,
-  FileText,
-  Film,
-  Folder,
-  FolderArchive,
-  GripVertical,
-  Link2,
-  Music,
-  Pin,
-  PinOff,
-  Trash2,
-  UploadCloud,
-  X,
-} from "lucide-react";
+  IconCheck,
+  IconClipboard,
+  IconCopy,
+  IconExternalLink,
+  IconFile,
+  IconFileArchive,
+  IconFileImage,
+  IconFileText,
+  IconFilm,
+  IconFolder,
+  IconFolderArchive,
+  IconGrip,
+  IconLink,
+  IconMusicNote,
+  IconPin,
+  IconPinOff,
+  IconTrash,
+  IconUploadCloud,
+  IconX,
+} from "@/components/icons/ShellIcons";
 import type { ClipboardItem, StashItem } from "@/types/ipc";
 import { formatBytes, formatRelativeClipboardTime } from "./topPillHelpers";
 
@@ -43,44 +43,39 @@ interface StashViewProps {
   onClearClipboardHistory: () => void;
 }
 
-const MICRO_SPRING = {
-  type: "spring",
-  stiffness: 520,
-  damping: 26,
-  mass: 0.6,
-} as const;
-
 function StashFileIcon({ item }: { item: StashItem }) {
   if (item.thumbnailBase64) {
     return (
       <img
         src={item.thumbnailBase64}
         alt={item.name}
+        width={26}
+        height={26}
         draggable={false}
-        className="h-full w-full object-cover"
+        className="h-6.5 w-6.5 rounded-[7px] object-cover"
       />
     );
   }
   if (item.isDir) {
-    return <Folder className="h-4 w-4 text-amber-300" />;
+    return <IconFolder className="h-[19px] w-[19px] text-[#FBBF24]" />;
   }
   const mime = item.mimeHint ?? "";
   if (mime.startsWith("image/")) {
-    return <FileImage className="h-4 w-4 text-sky-300" />;
+    return <IconFileImage className="h-[19px] w-[19px] text-[#949BA8]" />;
   }
   if (mime.startsWith("audio/")) {
-    return <Music className="h-4 w-4 text-emerald-300" />;
+    return <IconMusicNote className="h-[19px] w-[19px] text-[#949BA8]" />;
   }
   if (mime.startsWith("video/")) {
-    return <Film className="h-4 w-4 text-purple-300" />;
+    return <IconFilm className="h-[19px] w-[19px] text-[#949BA8]" />;
   }
   if (mime === "application/zip") {
-    return <FileArchive className="h-4 w-4 text-orange-300" />;
+    return <IconFileArchive className="h-[19px] w-[19px] text-[#949BA8]" />;
   }
   if (mime.startsWith("text/") || mime === "application/pdf" || mime === "application/json") {
-    return <FileText className="h-4 w-4 text-sky-200" />;
+    return <IconFileText className="h-[19px] w-[19px] text-[#949BA8]" />;
   }
-  return <File className="h-4 w-4 text-white/65" />;
+  return <IconFile className="h-[19px] w-[19px] text-[#949BA8]" />;
 }
 
 function ClipboardItemThumb({ item }: { item: ClipboardItem }) {
@@ -89,18 +84,20 @@ function ClipboardItemThumb({ item }: { item: ClipboardItem }) {
       <img
         src={item.thumbnailBase64}
         alt={item.previewText}
+        width={26}
+        height={26}
         draggable={false}
-        className="h-full w-full object-cover"
+        className="h-6.5 w-6.5 rounded-[7px] object-cover"
       />
     );
   }
   if (item.kind === "image") {
-    return <FileImage className="h-4 w-4 text-sky-300" />;
+    return <IconFileImage className="h-[19px] w-[19px] text-[#949BA8]" />;
   }
   if (item.kind === "files") {
-    return <Folder className="h-4 w-4 text-amber-300" />;
+    return <IconFolder className="h-[19px] w-[19px] text-[#FBBF24]" />;
   }
-  return <FileText className="h-3.5 w-3.5 text-white/70" />;
+  return <IconFileText className="h-[19px] w-[19px] text-[#949BA8]" />;
 }
 
 export function StashView({
@@ -186,23 +183,22 @@ export function StashView({
   const hasUnpinnedClipboard = clipboardItems.some((item) => !item.pinned);
 
   return (
-    <div className="flex flex-col gap-2">
-      {/* Segmented Switch + Contextual Clear Action */}
-      <div className="flex items-center justify-between gap-2">
-        <div className="inline-flex items-center rounded-full border border-white/[0.08] bg-[#111115] p-0.5">
+    <div className="flex flex-col gap-1.5">
+      <div className="flex items-center justify-between gap-2 border-b border-white/[0.065] pb-1.5">
+        <div role="tablist" aria-label="Stash views" className="inline-flex items-center gap-3.5">
           {(
             [
               {
                 id: "files",
                 label: "Files",
                 count: items.length,
-                Icon: FolderArchive,
+                Icon: IconFolderArchive,
               },
               {
                 id: "clipboard",
                 label: "Clipboard",
                 count: clipboardItems.length,
-                Icon: ClipboardList,
+                Icon: IconClipboard,
               },
             ] as const
           ).map(({ id, label, count, Icon }) => {
@@ -211,24 +207,26 @@ export function StashView({
               <button
                 key={id}
                 type="button"
+                role="tab"
+                aria-selected={active}
                 onClick={() => onSubTabChange(id)}
-                className={`relative flex cursor-pointer items-center gap-1 rounded-full px-2.5 py-1 text-[10.5px] font-medium transition-colors ${
-                  active ? "text-white" : "text-[#8E8E93] hover:text-white/85"
+                className={`ui-transition relative flex h-7 items-center gap-1.5 px-1 text-[13px] font-medium ${
+                  active ? "text-[#F8FAFC]" : "text-[#949BA8] hover:text-[#CBD5E1]"
                 }`}
               >
+                <Icon active={active} className="h-[16px] w-[16px]" />
+                <span>{label}</span>
+                {count > 0 && (
+                  <span className="text-[11.5px] text-[#949BA8] tabular-nums">
+                    {count}
+                  </span>
+                )}
                 {active && (
                   <motion.span
                     layoutId="stash-subtab-pill"
-                    transition={{ type: "spring", stiffness: 420, damping: 30 }}
-                    className="absolute inset-0 rounded-full border border-white/10 bg-[#1e1e25]"
+                    transition={{ type: "spring", stiffness: 420, damping: 32 }}
+                    className="active-indicator-h absolute inset-x-0 -bottom-[7px]"
                   />
-                )}
-                <Icon className="relative z-10 h-3 w-3" />
-                <span className="relative z-10">{label}</span>
-                {count > 0 && (
-                  <span className="relative z-10 rounded-full bg-white/10 px-1.5 text-[9px] text-white/80 tabular-nums">
-                    {count}
-                  </span>
                 )}
               </button>
             );
@@ -238,13 +236,12 @@ export function StashView({
         {activeSubTab === "files" && items.length > 0 && (
           <motion.button
             type="button"
+            whileTap={{ scale: 0.95 }}
             onClick={onClearAll}
-            whileHover={{ scale: 1.04 }}
-            whileTap={{ scale: 0.94 }}
-            transition={MICRO_SPRING}
-            className="oled-interactive flex cursor-pointer items-center gap-1 rounded-full px-2 py-1 text-[10px] font-medium text-white/75 hover:border-rose-400/35 hover:bg-rose-500/15 hover:text-rose-200"
+            title="Clear all stashed files"
+            className="ui-transition flex h-7 items-center gap-1.5 rounded-[8px] px-2.5 text-[12.5px] font-medium text-[#949BA8] hover:bg-white/[0.06] hover:text-[#F87171]"
           >
-            <Trash2 className="h-2.5 w-2.5" />
+            <IconTrash className="h-3.5 w-3.5" />
             <span>Clear</span>
           </motion.button>
         )}
@@ -252,15 +249,13 @@ export function StashView({
         {activeSubTab === "clipboard" && clipboardItems.length > 0 && (
           <motion.button
             type="button"
+            whileTap={{ scale: 0.95 }}
             onClick={onClearClipboardHistory}
             disabled={!hasUnpinnedClipboard}
-            whileHover={hasUnpinnedClipboard ? { scale: 1.04 } : undefined}
-            whileTap={hasUnpinnedClipboard ? { scale: 0.94 } : undefined}
-            transition={MICRO_SPRING}
             title="Clear unpinned clipboard history"
-            className="oled-interactive flex cursor-pointer items-center gap-1 rounded-full px-2 py-1 text-[10px] font-medium text-white/75 hover:border-rose-400/35 hover:bg-rose-500/15 hover:text-rose-200 disabled:cursor-not-allowed disabled:opacity-35"
+            className="ui-transition flex h-7 items-center gap-1.5 rounded-[8px] px-2.5 text-[12.5px] font-medium text-[#949BA8] hover:bg-white/[0.06] hover:text-[#F87171] disabled:opacity-35"
           >
-            <Trash2 className="h-2.5 w-2.5" />
+            <IconTrash className="h-3.5 w-3.5" />
             <span>Clear</span>
           </motion.button>
         )}
@@ -268,17 +263,17 @@ export function StashView({
 
       {activeSubTab === "files" ? (
         items.length === 0 ? (
-          <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-white/[0.08] bg-[#111115] px-4 py-4 text-center">
-            <UploadCloud className="mb-1 h-4 w-4 text-sky-300/80" />
-            <p className="text-[11px] font-medium text-white/85">Drop files onto the Pill</p>
-            <p className="mt-0.5 text-[10px] text-[#8E8E93]">
-              Stage files safely, then drag out to any app
+          <div className="flex flex-col items-center justify-center py-4 text-center">
+            <IconUploadCloud className="mb-2 h-5 w-5 text-[#949BA8]" />
+            <p className="text-[14px] font-medium text-[#F8FAFC]">Drop files onto Top Pill</p>
+            <p className="mt-0.5 text-[13px] text-[#949BA8]">
+              Drag out staged items to any app
             </p>
           </div>
         ) : (
           <div
             data-pill-scrollable="true"
-            className="pill-scroll flex max-h-[100px] flex-col gap-1.5 overflow-y-auto pr-0.5"
+            className="pill-scroll flex max-h-[122px] flex-col divide-y divide-white/[0.05] overflow-y-auto pr-0.5"
           >
             {items.map((item) => {
               const copiedFile = copiedKey === `${item.id}:file`;
@@ -297,75 +292,88 @@ export function StashView({
                     };
                   }}
                   title="Drag out to another app"
-                  className="group oled-card flex cursor-grab items-center gap-2 rounded-xl px-2 py-1.5 transition-colors hover:border-white/20 hover:bg-[#17171d] active:cursor-grabbing"
+                  className="group ui-transition row-hover-selected relative flex cursor-grab items-center gap-2 rounded-[10px] py-1.5 pr-1.5 pl-3 active:cursor-grabbing"
                 >
-                  <GripVertical className="h-3.5 w-3.5 shrink-0 text-white/25 group-hover:text-white/55" />
+                  <span
+                    aria-hidden="true"
+                    className="active-indicator-v pointer-events-none absolute top-1.5 bottom-1.5 left-0.5 opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100"
+                  />
 
-                  <div className="flex h-7 w-7 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-white/10 bg-[#16161b]">
+                  <IconGrip className="h-4 w-4 shrink-0 text-[#646B78] group-hover:text-[#CBD5E1]" />
+
+                  <div className="flex h-6.5 w-6.5 shrink-0 items-center justify-center">
                     <StashFileIcon item={item} />
                   </div>
 
                   <div className="min-w-0 flex-1">
-                    <p className="truncate text-[11px] font-medium text-white/92">
+                    <p className="truncate text-[14px] font-medium tracking-[-0.015em] text-[#F8FAFC]">
                       {item.name}
                     </p>
-                    <p className="truncate text-[9.5px] text-[#8E8E93] tabular-nums">
+                    <p className="truncate text-[12px] text-[#949BA8] tabular-nums">
                       {item.isDir ? "Folder" : formatBytes(item.sizeBytes)}
-                      {item.extension && !item.isDir ? ` • .${item.extension}` : ""}
+                      {item.extension && !item.isDir ? ` · .${item.extension}` : ""}
                     </p>
                   </div>
 
                   <div
-                    className="flex shrink-0 items-center gap-1"
+                    className={`flex shrink-0 items-center gap-1 transition-opacity duration-150 ${
+                      copiedFile || copiedPath
+                        ? "opacity-100"
+                        : "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"
+                    }`}
                     onPointerDown={(e) => e.stopPropagation()}
                   >
-                    <button
+                    <motion.button
                       type="button"
+                      whileTap={{ scale: 0.95 }}
                       onClick={() => onOpenItem(item.path)}
                       title="Open in OS"
                       aria-label={`Open ${item.name}`}
-                      className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-lg border border-white/10 bg-[#1A1A1E] text-white/70 hover:border-white/20 hover:text-white"
+                      className="ui-transition flex h-7 w-7 items-center justify-center rounded-[8px] text-[#949BA8] hover:bg-white/[0.08] hover:text-[#F8FAFC]"
                     >
-                      <ExternalLink className="h-3 w-3" />
-                    </button>
+                      <IconExternalLink className="h-3.5 w-3.5" />
+                    </motion.button>
 
-                    <button
+                    <motion.button
                       type="button"
+                      whileTap={{ scale: 0.95 }}
                       onClick={() => void handleCopyFile(item, "file")}
                       title="Copy File"
                       aria-label={`Copy file ${item.name}`}
-                      className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-lg border border-white/10 bg-[#1A1A1E] text-white/70 hover:border-white/20 hover:text-white"
+                      className="ui-transition flex h-7 w-7 items-center justify-center rounded-[8px] text-[#949BA8] hover:bg-white/[0.08] hover:text-[#F8FAFC]"
                     >
                       {copiedFile ? (
-                        <Check className="h-3 w-3 text-emerald-300" />
+                        <IconCheck className="h-3.5 w-3.5 text-[#34D399]" />
                       ) : (
-                        <Copy className="h-3 w-3" />
+                        <IconCopy className="h-3.5 w-3.5" />
                       )}
-                    </button>
+                    </motion.button>
 
-                    <button
+                    <motion.button
                       type="button"
+                      whileTap={{ scale: 0.95 }}
                       onClick={() => void handleCopyFile(item, "path")}
                       title="Copy Path"
                       aria-label={`Copy path ${item.name}`}
-                      className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-lg border border-white/10 bg-[#1A1A1E] text-white/70 hover:border-white/20 hover:text-white"
+                      className="ui-transition flex h-7 w-7 items-center justify-center rounded-[8px] text-[#949BA8] hover:bg-white/[0.08] hover:text-[#F8FAFC]"
                     >
                       {copiedPath ? (
-                        <Check className="h-3 w-3 text-emerald-300" />
+                        <IconCheck className="h-3.5 w-3.5 text-[#34D399]" />
                       ) : (
-                        <Link2 className="h-3 w-3" />
+                        <IconLink className="h-3.5 w-3.5" />
                       )}
-                    </button>
+                    </motion.button>
 
-                    <button
+                    <motion.button
                       type="button"
+                      whileTap={{ scale: 0.95 }}
                       onClick={() => onRemoveItem(item.id)}
                       title="Remove from Stash"
                       aria-label={`Remove ${item.name}`}
-                      className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-lg border border-white/10 bg-[#1A1A1E] text-white/55 hover:border-rose-400/35 hover:bg-rose-500/20 hover:text-rose-200"
+                      className="ui-transition flex h-7 w-7 items-center justify-center rounded-[8px] text-[#949BA8] hover:bg-white/[0.08] hover:text-[#F87171]"
                     >
-                      <X className="h-3 w-3" />
-                    </button>
+                      <IconX className="h-3.5 w-3.5" />
+                    </motion.button>
                   </div>
                 </div>
               );
@@ -373,17 +381,17 @@ export function StashView({
           </div>
         )
       ) : clipboardItems.length === 0 ? (
-        <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-white/[0.08] bg-[#111115] px-4 py-4 text-center">
-          <ClipboardList className="mb-1 h-4 w-4 text-[#8E8E93]" />
-          <p className="text-[11px] font-medium text-white/85">Clipboard History Empty</p>
-          <p className="mt-0.5 text-[10px] text-[#8E8E93]">
-            Copy text, screenshots, or files anywhere to save here
+        <div className="flex flex-col items-center justify-center py-4 text-center">
+          <IconClipboard className="mb-2 h-5 w-5 text-[#949BA8]" />
+          <p className="text-[14px] font-medium text-[#F8FAFC]">Clipboard history empty</p>
+          <p className="mt-0.5 text-[13px] text-[#949BA8]">
+            Copied text, images, and files appear here
           </p>
         </div>
       ) : (
         <div
           data-pill-scrollable="true"
-          className="pill-scroll flex max-h-[100px] flex-col gap-1.5 overflow-y-auto pr-0.5"
+          className="pill-scroll flex max-h-[122px] flex-col divide-y divide-white/[0.05] overflow-y-auto pr-0.5"
         >
           {clipboardItems.map((item) => {
             const isCopied = copiedClipId === item.id;
@@ -399,64 +407,71 @@ export function StashView({
                     void handleCopyClip(item.id);
                   }
                 }}
-                title="Click to copy back to clipboard"
-                className="group oled-card flex cursor-pointer items-center gap-2 rounded-xl px-2 py-1.5 text-left transition-colors hover:border-white/20 hover:bg-[#17171d]"
+                title="Click to copy to clipboard"
+                className="group ui-transition row-hover-selected relative flex cursor-pointer items-center gap-2.5 rounded-[10px] py-1.5 pr-1.5 pl-3 text-left"
               >
-                <div className="flex h-7 w-7 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-white/10 bg-[#16161b]">
+                <span
+                  aria-hidden="true"
+                  className="active-indicator-v pointer-events-none absolute top-1.5 bottom-1.5 left-0.5 opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-visible:opacity-100"
+                />
+
+                <div className="flex h-6.5 w-6.5 shrink-0 items-center justify-center">
                   <ClipboardItemThumb item={item} />
                 </div>
 
                 <div className="min-w-0 flex-1">
-                  <p className="line-clamp-2 text-[11px] leading-snug font-medium text-white/90">
+                  <p className="line-clamp-2 text-[13px] leading-snug font-medium text-[#CBD5E1] group-hover:text-[#F8FAFC]">
                     {item.previewText}
                   </p>
                 </div>
 
                 <div className="flex shrink-0 items-center gap-1">
                   {isCopied ? (
-                    <span className="flex items-center gap-0.5 rounded-full border border-emerald-400/35 bg-emerald-500/20 px-1.5 py-0.5 text-[9.5px] font-semibold text-emerald-300">
-                      <Check className="h-2.5 w-2.5" />
-                      Copied!
+                    <span className="flex items-center gap-1 text-[12px] font-semibold text-[#34D399]">
+                      <IconCheck className="h-3.5 w-3.5" />
+                      Copied
                     </span>
                   ) : (
-                    <span className="pr-0.5 text-[9.5px] text-white/40 tabular-nums">
+                    <span className="pr-0.5 text-[11.5px] text-[#949BA8] tabular-nums">
                       {formatRelativeClipboardTime(item.timestamp, nowMs)}
                     </span>
                   )}
 
-                  <button
+                  <motion.button
                     type="button"
+                    whileTap={{ scale: 0.95 }}
                     onClick={(e) => {
                       e.stopPropagation();
                       onTogglePinClipboardItem(item.id);
                     }}
                     title={item.pinned ? "Unpin item" : "Pin item"}
                     aria-label={item.pinned ? "Unpin clipboard item" : "Pin clipboard item"}
-                    className={`flex h-6 w-6 cursor-pointer items-center justify-center rounded-lg border transition-colors ${
+                    className={`ui-transition flex h-7 w-7 items-center justify-center rounded-[8px] hover:bg-white/[0.08] ${
                       item.pinned
-                        ? "border-amber-400/35 bg-amber-500/15 text-amber-300"
-                        : "border-white/10 bg-[#1A1A1E] text-white/55 hover:border-white/20 hover:text-white"
+                        ? "text-[#FBBF24] opacity-100"
+                        : "text-[#949BA8] opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 hover:text-[#F8FAFC] focus-visible:opacity-100"
                     }`}
                   >
                     {item.pinned ? (
-                      <PinOff className="h-3 w-3" />
+                      <IconPinOff className="h-3.5 w-3.5" />
                     ) : (
-                      <Pin className="h-3 w-3" />
+                      <IconPin className="h-3.5 w-3.5" />
                     )}
-                  </button>
+                  </motion.button>
 
-                  <button
+                  <motion.button
                     type="button"
+                    whileTap={{ scale: 0.95 }}
                     onClick={(e) => {
                       e.stopPropagation();
                       onDeleteClipboardItem(item.id);
                     }}
                     title="Delete item"
                     aria-label="Delete clipboard item"
-                    className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-lg border border-white/10 bg-[#1A1A1E] text-white/55 hover:border-rose-400/35 hover:bg-rose-500/20 hover:text-rose-200"
+                    className="ui-transition flex h-7 w-7 items-center justify-center rounded-[8px] text-[#949BA8] opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 hover:bg-white/[0.08] hover:text-[#F87171] focus-visible:opacity-100"
                   >
-                    <X className="h-3 w-3" />
-                  </button>
+                    <IconX className="h-3.5 w-3.5" />
+                  </motion.button>
                 </div>
               </div>
             );

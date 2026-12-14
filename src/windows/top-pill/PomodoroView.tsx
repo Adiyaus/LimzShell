@@ -1,5 +1,14 @@
 import { motion } from "framer-motion";
-import { Coffee, Minus, Pause, Play, Plus, RotateCcw, Target, Timer } from "lucide-react";
+import {
+  IconCoffee,
+  IconMinus,
+  IconPause,
+  IconPlay,
+  IconPlus,
+  IconReset,
+  IconTarget,
+  IconTimer,
+} from "@/components/icons/ShellIcons";
 import type { PomodoroPhase, PomodoroState } from "@/types/ipc";
 import {
   POMODORO_PRESETS,
@@ -13,13 +22,6 @@ interface PomodoroViewProps {
   onToggleRun: () => void;
   onReset: () => void;
 }
-
-const MICRO_SPRING = {
-  type: "spring",
-  stiffness: 520,
-  damping: 26,
-  mass: 0.6,
-} as const;
 
 const PHASE_SUBTITLES: Record<PomodoroPhase, string> = {
   idle: "Focus time",
@@ -35,10 +37,7 @@ export function PomodoroView({
   onReset,
 }: PomodoroViewProps) {
   const isBreak = pomodoro.phase === "shortBreak" || pomodoro.phase === "longBreak";
-  const ringColor = isBreak ? "#22C55E" : "#FF4D5A";
-  const ringGlow = isBreak
-    ? "drop-shadow(0 0 12px rgba(34,197,94,0.42))"
-    : "drop-shadow(0 0 12px rgba(255,77,90,0.45))";
+  const ringColor = isBreak ? "#FBBF24" : "#34D399";
 
   const elapsedRatio = computeProgressRatio(pomodoro.remainingSecs, pomodoro.totalSecs);
   const remainingRatio =
@@ -68,62 +67,68 @@ export function PomodoroView({
   };
 
   return (
-    <div className="flex items-center justify-between gap-3 px-0.5 py-0.5">
-      {/* Left: Large Circular Progress Ring */}
-      <div className="relative flex h-[84px] w-[84px] shrink-0 items-center justify-center">
+    <div className="flex items-center justify-between gap-3 pt-0.5">
+      <div className="relative flex h-[82px] w-[82px] shrink-0 items-center justify-center">
         <svg
-          width={84}
-          height={84}
-          viewBox="0 0 84 84"
-          className="-rotate-90 overflow-visible"
+          width={82}
+          height={82}
+          viewBox="0 0 82 82"
+          className="-rotate-90"
           aria-hidden="true"
         >
           <circle
-            cx="42"
-            cy="42"
+            cx="41"
+            cy="41"
             r={radius}
             fill="none"
             stroke="rgba(255,255,255,0.08)"
-            strokeWidth="5.5"
+            strokeWidth="4.5"
           />
           <circle
-            cx="42"
-            cy="42"
+            cx="41"
+            cy="41"
             r={radius}
             fill="none"
             stroke={ringColor}
-            strokeWidth="5.5"
+            strokeWidth="4.5"
             strokeLinecap="round"
             strokeDasharray={circumference}
             strokeDashoffset={strokeDashoffset}
             style={{
-              filter: ringGlow,
-              transition: "stroke-dashoffset 0.35s cubic-bezier(0.22, 1, 0.36, 1), stroke 0.25s ease",
+              transition:
+                "stroke-dashoffset 280ms cubic-bezier(0.22, 1, 0.36, 1), stroke 180ms ease",
             }}
           />
         </svg>
         <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-          <Timer className="h-6 w-6 text-white" strokeWidth={2.1} />
+          <IconTimer
+            active={pomodoro.isRunning}
+            glowColor={isBreak ? "rgba(251, 191, 36, 0.45)" : "rgba(52, 211, 153, 0.45)"}
+            className={`h-5 w-5 ${
+              pomodoro.isRunning
+                ? isBreak
+                  ? "text-[#FBBF24]"
+                  : "text-[#34D399]"
+                : "text-[#949BA8]"
+            }`}
+          />
         </div>
       </div>
 
-      {/* Right: Center-aligned Countdown (+ right-offset Reset), Status & 3 Action Capsules */}
       <div className="flex min-w-0 flex-1 flex-col items-center justify-center gap-1.5 text-center">
         <div className="relative inline-flex items-center justify-center">
-          <span className="text-[33px] leading-none font-bold tracking-tight text-white tabular-nums">
+          <span className="text-[32px] leading-none font-semibold tracking-[-0.025em] text-[#F8FAFC] tabular-nums">
             {formatDurationSecs(pomodoro.remainingSecs)}
           </span>
           <motion.button
             type="button"
+            whileTap={{ scale: 0.95 }}
             onClick={onReset}
-            whileHover={{ scale: 1.04 }}
-            whileTap={{ scale: 0.94 }}
-            transition={MICRO_SPRING}
             aria-label="Reset timer"
             title="Reset timer"
-            className="oled-interactive absolute inset-y-0 left-full my-auto ml-2.5 flex h-7 w-7 cursor-pointer items-center justify-center rounded-full text-white/80 transition-colors hover:text-white"
+            className="ui-transition absolute inset-y-0 left-full my-auto ml-2 flex h-7 w-7 items-center justify-center rounded-[10px] text-[#949BA8] hover:bg-white/[0.06] hover:text-[#F8FAFC]"
           >
-            <RotateCcw className="h-3.5 w-3.5" />
+            <IconReset className="h-[16px] w-[16px]" />
           </motion.button>
         </div>
 
@@ -131,88 +136,109 @@ export function PomodoroView({
           <button
             type="button"
             onClick={handleCyclePhase}
-            title="Click to cycle Focus / Short break / Long break"
-            className="cursor-pointer text-center text-[11.5px] font-medium text-[#8E8E93] transition-colors hover:text-white/90"
+            title="Cycle Focus, Short break, and Long break"
+            className="ui-transition text-[13px] font-medium text-[#949BA8] hover:text-[#F8FAFC]"
           >
             {PHASE_SUBTITLES[pomodoro.phase]}
           </button>
 
-          <div className="flex items-center gap-1 rounded-full border border-white/[0.08] bg-[#111115] px-1 py-0.5">
+          <span className="h-3.5 w-px bg-white/[0.09]" aria-hidden="true" />
+
+          <div className="flex items-center gap-1">
             <motion.button
               type="button"
+              whileTap={{ scale: 0.95 }}
               onClick={() => handleAdjustMinutes(-1)}
-              whileHover={{ scale: 1.04 }}
-              whileTap={{ scale: 0.94 }}
-              transition={MICRO_SPRING}
               aria-label="Decrease minutes"
-              className="flex h-4 w-4 cursor-pointer items-center justify-center rounded-full text-white/55 hover:bg-white/10 hover:text-white"
+              title="Decrease minutes"
+              className="ui-transition flex h-6 w-6 items-center justify-center rounded-[8px] text-[#949BA8] hover:bg-white/[0.06] hover:text-[#F8FAFC]"
             >
-              <Minus className="h-2.5 w-2.5" />
+              <IconMinus className="h-3.5 w-3.5" />
             </motion.button>
-            <span className="min-w-[24px] text-center text-[10px] font-medium text-white/65 tabular-nums">
+            <span className="min-w-[30px] text-center text-[12.5px] font-medium text-[#CBD5E1] tabular-nums">
               {activeMinutes}m
             </span>
             <motion.button
               type="button"
+              whileTap={{ scale: 0.95 }}
               onClick={() => handleAdjustMinutes(1)}
-              whileHover={{ scale: 1.04 }}
-              whileTap={{ scale: 0.94 }}
-              transition={MICRO_SPRING}
               aria-label="Increase minutes"
-              className="flex h-4 w-4 cursor-pointer items-center justify-center rounded-full text-white/55 hover:bg-white/10 hover:text-white"
+              title="Increase minutes"
+              className="ui-transition flex h-6 w-6 items-center justify-center rounded-[8px] text-[#949BA8] hover:bg-white/[0.06] hover:text-[#F8FAFC]"
             >
-              <Plus className="h-2.5 w-2.5" />
+              <IconPlus className="h-3.5 w-3.5" />
             </motion.button>
           </div>
         </div>
 
-        <div className="mt-1 grid w-full max-w-[244px] grid-cols-[1fr_auto_1fr] items-center gap-1.5">
+        <div className="mt-0.5 grid w-full max-w-[292px] grid-cols-[1fr_auto_1fr] items-center gap-1.5">
           <motion.button
             type="button"
+            whileTap={{ scale: 0.95 }}
             onClick={() => onSelectPreset("shortBreak", POMODORO_PRESETS.shortBreak.minutes)}
-            whileHover={{ scale: 1.04 }}
-            whileTap={{ scale: 0.94 }}
-            transition={MICRO_SPRING}
-            className={`flex h-8 w-full cursor-pointer items-center justify-center gap-1 rounded-full border px-2 text-[10.5px] font-medium whitespace-nowrap transition-colors ${
+            className={`ui-transition relative flex h-8.5 w-full items-center justify-center gap-1.5 rounded-[10px] px-2 text-[12.5px] font-medium whitespace-nowrap ${
               isBreak
-                ? "border-[#22C55E]/40 bg-[#122619] text-emerald-300"
-                : "border-white/10 bg-[#16161b] text-white/80 hover:border-white/20 hover:bg-[#1e1e25] hover:text-white"
+                ? "text-[#F8FAFC]"
+                : "text-[#949BA8] hover:bg-white/[0.06] hover:text-[#F8FAFC]"
             }`}
           >
-            <Coffee className="h-3 w-3 shrink-0" />
-            <span>Short Break</span>
+            {isBreak && (
+              <motion.span
+                layoutId="pomodoro-preset-active"
+                transition={{ type: "spring", stiffness: 420, damping: 32 }}
+                className="surface-selected pointer-events-none absolute inset-0 rounded-[10px]"
+              />
+            )}
+            <IconCoffee
+              active={isBreak}
+              glowColor="rgba(251, 191, 36, 0.45)"
+              className={`relative z-10 h-4 w-4 shrink-0 ${isBreak ? "text-[#FBBF24]" : ""}`}
+            />
+            <span className="relative z-10">Short Break</span>
           </motion.button>
 
           <motion.button
             type="button"
+            whileTap={{ scale: 0.95 }}
             onClick={onToggleRun}
-            whileHover={{ scale: 1.04 }}
-            whileTap={{ scale: 0.94 }}
-            transition={MICRO_SPRING}
             aria-label={pomodoro.isRunning ? "Pause timer" : "Start timer"}
-            className="flex h-8 min-w-[46px] cursor-pointer items-center justify-center rounded-full bg-[#FF4D5A] px-3.5 text-white shadow-[0_4px_14px_rgba(255,77,90,0.36)] transition-shadow hover:shadow-[0_4px_18px_rgba(255,77,90,0.58)]"
+            title={pomodoro.isRunning ? "Pause timer" : "Start timer"}
+            className={`ui-transition flex h-8.5 min-w-[54px] items-center justify-center rounded-[12px] px-3.5 font-semibold text-[#040507] hover:brightness-105 ${
+              isBreak ? "bg-[#FBBF24]" : "bg-[#34D399]"
+            }`}
           >
             {pomodoro.isRunning ? (
-              <Pause className="h-3.5 w-3.5 fill-current" />
+              <IconPause className="h-[17px] w-[17px]" />
             ) : (
-              <Play className="ml-0.5 h-3.5 w-3.5 fill-current" />
+              <IconPlay className="ml-0.5 h-[17px] w-[17px]" />
             )}
           </motion.button>
 
           <motion.button
             type="button"
+            whileTap={{ scale: 0.95 }}
             onClick={() => onSelectPreset("focus", POMODORO_PRESETS.focus.minutes)}
-            whileHover={{ scale: 1.04 }}
-            whileTap={{ scale: 0.94 }}
-            transition={MICRO_SPRING}
-            className={`flex h-8 w-full cursor-pointer items-center justify-center gap-1 rounded-full border px-2 text-[10.5px] font-medium whitespace-nowrap transition-colors ${
+            className={`ui-transition relative flex h-8.5 w-full items-center justify-center gap-1.5 rounded-[10px] px-2 text-[12.5px] font-medium whitespace-nowrap ${
               pomodoro.phase === "focus"
-                ? "border-[#FF4D5A]/45 bg-[#291317] text-rose-200"
-                : "border-white/10 bg-[#16161b] text-white/80 hover:border-white/20 hover:bg-[#1e1e25] hover:text-white"
+                ? "text-[#F8FAFC]"
+                : "text-[#949BA8] hover:bg-white/[0.06] hover:text-[#F8FAFC]"
             }`}
           >
-            <Target className="h-3 w-3 shrink-0" />
-            <span>Focus Time</span>
+            {pomodoro.phase === "focus" && (
+              <motion.span
+                layoutId="pomodoro-preset-active"
+                transition={{ type: "spring", stiffness: 420, damping: 32 }}
+                className="surface-selected pointer-events-none absolute inset-0 rounded-[10px]"
+              />
+            )}
+            <IconTarget
+              active={pomodoro.phase === "focus"}
+              glowColor="rgba(52, 211, 153, 0.45)"
+              className={`relative z-10 h-4 w-4 shrink-0 ${
+                pomodoro.phase === "focus" ? "text-[#34D399]" : ""
+              }`}
+            />
+            <span className="relative z-10">Focus Time</span>
           </motion.button>
         </div>
       </div>

@@ -3,16 +3,16 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { AnimatePresence, motion } from "framer-motion";
 import {
-  ArrowLeft,
-  ArrowRight,
-  Pin,
-  PinOff,
-  PlusSquare,
-  Power,
-  RefreshCw,
-  Settings,
-  XCircle,
-} from "lucide-react";
+  IconArrowLeft,
+  IconArrowRight,
+  IconPin,
+  IconPinOff,
+  IconPlusSquare,
+  IconPower,
+  IconRefresh,
+  IconSettings,
+  IconXCircle,
+} from "@/components/icons/ShellIcons";
 import { GlassSurface } from "@/components/glass/GlassSurface";
 import {
   normalizeShellCustomizationConfig,
@@ -30,6 +30,7 @@ import {
   type FullscreenEvent,
   type FullscreenMode,
   type InstalledApp,
+  type NotificationsState,
   type PinnedAppConfig,
   type RunningApp,
   type ShellCustomizationConfig,
@@ -134,6 +135,7 @@ export function BottomDockApp() {
   const [importedIcons, setImportedIcons] = useState<Record<string, string>>({});
   const [syncingPins, setSyncingPins] = useState(false);
   const [weatherConfig, setWeatherConfig] = useState<WeatherConfig>(() => loadWeatherConfig());
+  const [dndEnabled, setDndEnabled] = useState(false);
 
   const rootRef = useRef<HTMLDivElement | null>(null);
   const rowRef = useRef<HTMLDivElement | null>(null);
@@ -427,7 +429,7 @@ export function BottomDockApp() {
             id: `low-bat-${nextLaptop.percentage}-${Math.floor(Date.now() / 60000)}`,
             appName: "Power",
             title: "Low Battery",
-            body: `${nextLaptop.percentage}% remaining — connect charger`,
+            body: `${nextLaptop.percentage}% remaining · connect charger`,
             suppressBanner: true,
           }).catch(() => {});
         }
@@ -484,6 +486,12 @@ export function BottomDockApp() {
       })
       .catch(() => {});
 
+    void invoke<NotificationsState>("get_notifications_state")
+      .then((state) => {
+        if (active) setDndEnabled(state.dndEnabled);
+      })
+      .catch(() => {});
+
     void invoke<PinnedAppConfig[]>("get_windows_taskbar_pins")
       .then((winPins) => {
         if (!active || winPins.length === 0) return;
@@ -512,6 +520,9 @@ export function BottomDockApp() {
 
     register<RunningApp[]>(SHELL_EVENTS.RUNNING_APPS_CHANGED, setRunningApps);
     register<BatteryDevice[]>(SHELL_EVENTS.BATTERY_UPDATED, processBatterySnapshot);
+    register<NotificationsState>(SHELL_EVENTS.NOTIFICATIONS_UPDATED, (payload) => {
+      setDndEnabled(payload.dndEnabled);
+    });
     register<EmergencyRestoreEvent>(
       SHELL_EVENTS.EMERGENCY_RESTORE_TRIGGERED,
       (payload) => {
@@ -1055,6 +1066,14 @@ export function BottomDockApp() {
     void invoke("quit_limzshell").catch(() => {});
   };
 
+  const handleToggleDnd = useCallback(() => {
+    const next = !dndEnabled;
+    setDndEnabled(next);
+    void invoke<NotificationsState>("set_dnd_enabled", { enabled: next })
+      .then((fresh) => setDndEnabled(fresh.dndEnabled))
+      .catch(() => {});
+  }, [dndEnabled]);
+
   const handleWeatherConfigChange = (next: WeatherConfig) => {
     setWeatherConfig(next);
     saveWeatherConfig(next);
@@ -1333,7 +1352,7 @@ export function BottomDockApp() {
   };
 
   const handleTogglePin = (item: DockDisplayItem) => {
-    const cleanName = item.name.split(" — ")[0] || item.appKey;
+    const cleanName = item.name.split(" · ")[0] || item.appKey;
     if (item.iconBase64) {
       setImportedIcons((prev) => ({
         ...prev,
@@ -1476,7 +1495,7 @@ export function BottomDockApp() {
     <div
       ref={rootRef}
       onClick={closeAllIslands}
-      className={`relative flex h-full w-full flex-col items-center justify-end bg-transparent px-4 pb-2 ${
+      className={`relative flex h-full w-full flex-col items-center justify-end bg-transparent px-4 pb-1.5 ${
         !isDockVisible ? "pointer-events-none" : ""
       }`}
     >
@@ -1487,13 +1506,19 @@ export function BottomDockApp() {
             initial={{ opacity: 0, scaleX: 0.72, y: 4 }}
             animate={{ opacity: 1, scaleX: 1, y: 0 }}
             exit={{ opacity: 0, scaleX: 0.72, y: 4 }}
-            transition={springPresets.edgeIndicator}
+            transition={
+              springPresets.isReduced
+                ? springPresets.contentTransition
+                : springPresets.edgeIndicator
+            }
             aria-hidden="true"
             className="pointer-events-none absolute bottom-0 left-1/2 h-[4px] w-[116px] -translate-x-1/2 rounded-full"
             style={{
-              background: "rgba(5, 5, 7, 0.58)",
-              border: "1px solid rgba(255, 255, 255, 0.24)",
-              boxShadow: "0 1px 6px rgba(0, 0, 0, 0.45)",
+              background:
+                "linear-gradient(180deg, rgba(13, 14, 18, 0.94), rgba(4, 5, 7, 0.94))",
+              border: "1px solid rgba(255, 255, 255, 0.14)",
+              boxShadow:
+                "inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 2px 8px rgba(0, 0, 0, 0.6)",
             }}
           />
         )}
@@ -1503,7 +1528,11 @@ export function BottomDockApp() {
             initial={{ opacity: 0, y: 34, scale: 0.96 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: 34, scale: 0.96 }}
-            transition={springPresets.dockEntry}
+            transition={
+              springPresets.isReduced
+                ? springPresets.contentTransition
+                : springPresets.dockEntry
+            }
             className="relative flex flex-col items-center"
           >
             {/* Right-Click Context Menu above Dock */}
@@ -1511,10 +1540,14 @@ export function BottomDockApp() {
               {contextMenu && (
                 <motion.div
                   ref={contextMenuRef}
-                  initial={{ opacity: 0, y: 10, scale: 0.93 }}
+                  initial={{ opacity: 0, y: 8, scale: 0.95 }}
                   animate={{ opacity: 1, y: 0, scale: 1 }}
-                  exit={{ opacity: 0, y: 8, scale: 0.95 }}
-                  transition={springPresets.contextMenu}
+                  exit={{ opacity: 0, y: 6, scale: 0.96 }}
+                  transition={
+                    springPresets.isReduced
+                      ? springPresets.contentTransition
+                      : springPresets.contextMenu
+                  }
                   onAnimationComplete={syncDockInteractiveRects}
                   style={{
                     bottom: dockSizeMetrics.islandIdleHeight + 8,
@@ -1525,10 +1558,10 @@ export function BottomDockApp() {
                   onClick={(e) => e.stopPropagation()}
                   className="absolute z-40"
                 >
-                  <GlassSurface className="w-48 rounded-2xl p-1.5 text-[11px]">
-                    <div className="mb-1 truncate border-b border-white/[0.08] px-2 py-1 text-[10px] font-semibold text-[#8E8E93]">
+                  <GlassSurface className="w-52 rounded-[14px] p-1.5 text-[13px]">
+                    <div className="mb-1 truncate border-b border-white/[0.065] px-2.5 py-1.5 text-[12px] font-medium text-[#949BA8]">
                       {contextMenu.item
-                        ? contextMenu.item.name.split(" — ")[0]
+                        ? contextMenu.item.name.split(" · ")[0]
                         : "Center Dock"}
                     </div>
 
@@ -1546,16 +1579,16 @@ export function BottomDockApp() {
                           <button
                             type="button"
                             onClick={() => handleTogglePin(activeItem)}
-                            className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-left text-white/90 transition-colors hover:bg-[#1a1a21]"
+                            className="ui-transition flex w-full items-center gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-[#CBD5E1] hover:bg-white/[0.06] hover:text-[#F8FAFC]"
                           >
                             {activeItem.isPinned ? (
                               <>
-                                <PinOff className="h-3.5 w-3.5 text-amber-300" />
+                                <IconPinOff className="h-4 w-4 text-[#949BA8]" />
                                 <span>Unpin from Dock</span>
                               </>
                             ) : (
                               <>
-                                <Pin className="h-3.5 w-3.5 text-sky-300" />
+                                <IconPin className="h-4 w-4 text-[#949BA8]" />
                                 <span>Pin to Dock</span>
                               </>
                             )}
@@ -1569,9 +1602,9 @@ export function BottomDockApp() {
                                 onClick={() =>
                                   handleMovePinnedApp(activeItem.appKey, "left")
                                 }
-                                className="flex flex-1 cursor-pointer items-center justify-center gap-1 rounded-lg px-1.5 py-1 text-[10px] font-medium text-white/90 transition-colors hover:bg-[#1a1a21] disabled:cursor-not-allowed disabled:opacity-35 disabled:hover:bg-transparent"
+                                className="ui-transition flex flex-1 items-center justify-center gap-1 rounded-[8px] px-2 py-1 text-[12px] font-medium text-[#CBD5E1] hover:bg-white/[0.06] hover:text-[#F8FAFC] disabled:opacity-35 disabled:hover:bg-transparent"
                               >
-                                <ArrowLeft className="h-3 w-3 text-sky-300" />
+                                <IconArrowLeft className="h-3.5 w-3.5 text-[#949BA8]" />
                                 <span>Move Left</span>
                               </button>
                               <button
@@ -1580,10 +1613,10 @@ export function BottomDockApp() {
                                 onClick={() =>
                                   handleMovePinnedApp(activeItem.appKey, "right")
                                 }
-                                className="flex flex-1 cursor-pointer items-center justify-center gap-1 rounded-lg px-1.5 py-1 text-[10px] font-medium text-white/90 transition-colors hover:bg-[#1a1a21] disabled:cursor-not-allowed disabled:opacity-35 disabled:hover:bg-transparent"
+                                className="ui-transition flex flex-1 items-center justify-center gap-1 rounded-[8px] px-2 py-1 text-[12px] font-medium text-[#CBD5E1] hover:bg-white/[0.06] hover:text-[#F8FAFC] disabled:opacity-35 disabled:hover:bg-transparent"
                               >
                                 <span>Move Right</span>
-                                <ArrowRight className="h-3 w-3 text-sky-300" />
+                                <IconArrowRight className="h-3.5 w-3.5 text-[#949BA8]" />
                               </button>
                             </div>
                           )}
@@ -1591,9 +1624,9 @@ export function BottomDockApp() {
                           <button
                             type="button"
                             onClick={() => handleOpenNewInstance(activeItem)}
-                            className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-left text-white/90 transition-colors hover:bg-[#1a1a21]"
+                            className="ui-transition flex w-full items-center gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-[#CBD5E1] hover:bg-white/[0.06] hover:text-[#F8FAFC]"
                           >
-                            <PlusSquare className="h-3.5 w-3.5 text-emerald-300" />
+                            <IconPlusSquare className="h-4 w-4 text-[#949BA8]" />
                             <span>Open New Instance</span>
                           </button>
 
@@ -1601,14 +1634,14 @@ export function BottomDockApp() {
                             <button
                               type="button"
                               onClick={() => handleCloseWindow(activeItem)}
-                              className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-left text-rose-200 transition-colors hover:bg-rose-500/20"
+                              className="ui-transition flex w-full items-center gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-[#F87171] hover:bg-[#F87171]/12"
                             >
-                              <XCircle className="h-3.5 w-3.5 text-rose-300" />
+                              <IconXCircle className="h-4 w-4" />
                               <span>Close Window</span>
                             </button>
                           )}
 
-                          <div className="my-1 h-px bg-white/[0.08]" />
+                          <div className="my-1 h-px bg-white/[0.065]" />
                         </>
                       );
                     })()}
@@ -1617,31 +1650,31 @@ export function BottomDockApp() {
                       type="button"
                       disabled={syncingPins}
                       onClick={handleSyncWindowsPins}
-                      className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-left text-white/90 transition-colors hover:bg-[#1a1a21] disabled:opacity-50"
+                      className="ui-transition flex w-full items-center gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-[#CBD5E1] hover:bg-white/[0.06] hover:text-[#F8FAFC] disabled:opacity-50"
                     >
-                      <RefreshCw
-                        className={`h-3.5 w-3.5 text-sky-300 ${syncingPins ? "animate-spin" : ""}`}
+                      <IconRefresh
+                        className={`h-4 w-4 text-[#949BA8] ${syncingPins ? "animate-spin" : ""}`}
                       />
                       <span>Sync Windows Pins</span>
                     </button>
 
-                    <div className="my-1 h-px bg-white/[0.08]" />
+                    <div className="my-1 h-px bg-white/[0.065]" />
 
                     <button
                       type="button"
                       onClick={() => handleSelectRightMode("shell")}
-                      className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-left text-white/90 transition-colors hover:bg-[#1a1a21]"
+                      className="ui-transition flex w-full items-center gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-[#CBD5E1] hover:bg-white/[0.06] hover:text-[#F8FAFC]"
                     >
-                      <Settings className="h-3.5 w-3.5 text-emerald-300" />
+                      <IconSettings className="h-4 w-4 text-[#949BA8]" />
                       <span>Shell &amp; Taskbar</span>
                     </button>
 
                     <button
                       type="button"
                       onClick={handleQuitLimzShell}
-                      className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-left text-rose-200 transition-colors hover:bg-rose-500/20"
+                      className="ui-transition flex w-full items-center gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-[#F87171] hover:bg-[#F87171]/12"
                     >
-                      <Power className="h-3.5 w-3.5 text-rose-300" />
+                      <IconPower className="h-4 w-4" />
                       <span>Restore &amp; Quit</span>
                     </button>
                   </GlassSurface>
@@ -1727,12 +1760,14 @@ export function BottomDockApp() {
                 islandRef={rightIslandRef}
                 mode={rightMode}
                 controls={controls}
+                dndEnabled={dndEnabled}
                 laptopBattery={laptopBattery}
                 taskbarSettings={taskbarSettings}
                 customization={customization}
                 onSelectMode={handleSelectRightMode}
                 onUpdateControls={setControls}
                 onRefreshControls={refreshControls}
+                onToggleDnd={handleToggleDnd}
                 onUpdateTaskbarSettings={handleUpdateTaskbarSettings}
                 onUpdateCustomization={handleUpdateCustomization}
                 onResetCustomization={handleResetCustomization}

@@ -114,7 +114,7 @@ test("carousel helpers wrap tabs cleanly and preserve directional slide polarity
   assert.equal(computeCarouselDirection("media", "notifications"), -1);
 });
 
-test("formatExpandedHeaderDate and formatHeaderTime render exact Dynamic Island timestamp", () => {
+test("formatExpandedHeaderDate and formatHeaderTime render exact Top Pill timestamp", () => {
   const sample = new Date(2026, 11, 12, 19, 33, 5); // Sat 12 Dec 2026 19:33
   assert.equal(formatExpandedHeaderDate(sample), "Sat 12 Dec 2026");
   assert.equal(formatHeaderTime(sample), "19:33");
@@ -172,14 +172,14 @@ test("computeActivePillInteractiveRect expands immediately on open and stays tig
 });
 
 test("computeIdlePillWidth computes compact symmetric numeric widths for standard and exclusive pomodoro modes", () => {
-  assert.equal(computeIdlePillWidth(0, false), 188);
-  assert.equal(computeIdlePillWidth(Number.NaN, true), 136);
-  assert.equal(computeIdlePillWidth(84, true), 136);
-  assert.equal(computeIdlePillWidth(120, true), 150);
-  assert.equal(computeIdlePillWidth(150, false), 188);
+  assert.equal(computeIdlePillWidth(0, false), 214);
+  assert.equal(computeIdlePillWidth(Number.NaN, true), 148);
+  assert.equal(computeIdlePillWidth(84, true), 148);
+  assert.equal(computeIdlePillWidth(140, true), 170);
+  assert.equal(computeIdlePillWidth(150, false), 214);
   assert.equal(computeIdlePillWidth(220, false), 250);
-  assert.equal(computeIdlePillWidth(408, false), MAX_IDLE_PILL_WIDTH);
-  assert.equal(computeIdlePillWidth(460, false), MAX_IDLE_PILL_WIDTH);
+  assert.equal(computeIdlePillWidth(430, false), MAX_IDLE_PILL_WIDTH);
+  assert.equal(computeIdlePillWidth(480, false), MAX_IDLE_PILL_WIDTH);
   assert.ok(MAX_IDLE_PILL_WIDTH < 476);
 });
 
@@ -285,13 +285,13 @@ test("shouldRenderIdleBattery respects showIdleBattery customization toggle and 
 });
 
 test("computeIdlePillWidth scales compact, default, and large presets within 476px canvas", () => {
-  assert.equal(computeIdlePillWidth(140, false, "compact"), 172);
-  assert.equal(computeIdlePillWidth(140, false, "default"), 188);
-  assert.equal(computeIdlePillWidth(140, false, "large"), 208);
+  assert.equal(computeIdlePillWidth(130, false, "compact"), 190);
+  assert.equal(computeIdlePillWidth(140, false, "default"), 214);
+  assert.equal(computeIdlePillWidth(140, false, "large"), 236);
 
-  assert.equal(computeIdlePillWidth(70, true, "compact"), 124);
-  assert.equal(computeIdlePillWidth(70, true, "default"), 136);
-  assert.equal(computeIdlePillWidth(70, true, "large"), 148);
+  assert.equal(computeIdlePillWidth(70, true, "compact"), 134);
+  assert.equal(computeIdlePillWidth(70, true, "default"), 148);
+  assert.equal(computeIdlePillWidth(70, true, "large"), 162);
 
   assert.ok(computeIdlePillWidth(500, false, "compact") < 476);
   assert.ok(computeIdlePillWidth(500, false, "default") < 476);

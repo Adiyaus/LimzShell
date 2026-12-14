@@ -10,25 +10,24 @@ import {
 import { invoke } from "@tauri-apps/api/core";
 import { motion } from "framer-motion";
 import {
-  AppWindow,
-  ArrowLeft,
-  Calculator,
-  Check,
-  Copy,
-  CornerDownLeft,
-  LayoutGrid,
-  Lock,
-  Moon,
-  Pin,
-  PinOff,
-  Play,
-  Power,
-  RefreshCw,
-  RotateCcw,
-  Search,
-  Timer,
-  X,
-} from "lucide-react";
+  IconAppWindow,
+  IconArrowLeft,
+  IconCalculator,
+  IconCheck,
+  IconCopy,
+  IconLayoutGrid,
+  IconLock,
+  IconMoon,
+  IconPin,
+  IconPinOff,
+  IconPlay,
+  IconPower,
+  IconRefresh,
+  IconReset,
+  IconSearch,
+  IconTimer,
+  IconX,
+} from "@/components/icons/ShellIcons";
 import type {
   InstalledApp,
   PinnedAppConfig,
@@ -38,15 +37,14 @@ import { ISLAND_MICRO_SPRING } from "./MorphingIslandShell";
 import { isInstalledAppPinned } from "./dockHelpers";
 import {
   buildSearchResults,
-  compactLaunchPath,
   groupAppsAlphabetically,
   type SearchResultItem,
 } from "./searchHelpers";
 
 const HIGHLIGHT_SPRING = {
   type: "spring" as const,
-  stiffness: 460,
-  damping: 34,
+  stiffness: 420,
+  damping: 32,
   mass: 0.72,
 };
 
@@ -65,35 +63,39 @@ interface CenterSearchPanelProps {
 
 function CommandGlyph({
   commandText,
-  accent,
+  confirmArmed,
+  active,
 }: {
   commandText: string;
-  accent: "rose" | "sky" | "amber" | "emerald";
+  confirmArmed: boolean;
+  active: boolean;
 }) {
-  const colorClass =
-    accent === "rose"
-      ? "border-rose-400/25 bg-[#241117] text-rose-300"
-      : accent === "amber"
-        ? "border-amber-400/25 bg-[#22190c] text-amber-300"
-        : accent === "emerald"
-          ? "border-emerald-400/25 bg-[#0d2117] text-emerald-300"
-          : "border-sky-400/25 bg-[#0e1a26] text-sky-300";
-
   const head = commandText.split(" ")[0];
+  const iconTone = confirmArmed
+    ? "text-[#F87171]"
+    : head === "pomo"
+      ? "text-[#34D399]"
+      : active
+        ? "text-[#F8FAFC]"
+        : "text-[#949BA8]";
+  const glowColor = confirmArmed
+    ? "rgba(248, 113, 113, 0.45)"
+    : head === "pomo"
+      ? "rgba(52, 211, 153, 0.45)"
+      : undefined;
+
   return (
-    <span
-      className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border ${colorClass}`}
-    >
+    <span className="flex h-[22px] w-[22px] shrink-0 items-center justify-center">
       {head === "pomo" ? (
-        <Timer className="h-4 w-4" />
+        <IconTimer active={active} glowColor={glowColor} className={`h-[20px] w-[20px] ${iconTone}`} />
       ) : head === "lock" ? (
-        <Lock className="h-4 w-4" />
+        <IconLock active={active} className={`h-[20px] w-[20px] ${iconTone}`} />
       ) : head === "sleep" ? (
-        <Moon className="h-4 w-4" />
+        <IconMoon active={active} className={`h-[20px] w-[20px] ${iconTone}`} />
       ) : head === "restart" ? (
-        <RotateCcw className="h-4 w-4" />
+        <IconReset active={active} className={`h-[20px] w-[20px] ${iconTone}`} />
       ) : (
-        <Power className="h-4 w-4" />
+        <IconPower active={active || confirmArmed} glowColor={glowColor} className={`h-[20px] w-[20px] ${iconTone}`} />
       )}
     </span>
   );
@@ -124,7 +126,7 @@ export function CenterSearchPanel({
 
   const panelRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
-  const itemRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const itemRefs = useRef<Array<HTMLDivElement | null>>([]);
   const closeFeedbackTimerRef = useRef<number | null>(null);
 
   const focusInputSafely = useCallback(() => {
@@ -206,8 +208,8 @@ export function CenterSearchPanel({
       e.stopPropagation();
       const rect = panelRef.current?.getBoundingClientRect();
       if (!rect) return;
-      const left = Math.max(8, Math.min(rect.width - 172, e.clientX - rect.left));
-      const top = Math.max(8, Math.min(rect.height - 88, e.clientY - rect.top));
+      const left = Math.max(8, Math.min(rect.width - 186, e.clientX - rect.left));
+      const top = Math.max(8, Math.min(rect.height - 96, e.clientY - rect.top));
       setRowMenu({ app, left, top });
     },
     [],
@@ -306,76 +308,126 @@ export function CenterSearchPanel({
       onClick={() => setRowMenu(null)}
       className="relative flex w-full flex-col"
     >
-      {/* Compact Header with "Lihat Semua" / "Kembali" action pill */}
-      <div className="flex items-center justify-between gap-2 border-b border-white/[0.06] px-3 py-2">
-        <div className="flex items-center gap-2 text-[11px] font-semibold text-white/90">
-          {viewMode === "all" ? (
-            <>
-              <LayoutGrid className="h-3.5 w-3.5 text-sky-300" />
-              <span>Semua Aplikasi (A–Z)</span>
-            </>
-          ) : (
-            <>
-              <Search className="h-3.5 w-3.5 text-sky-300" />
-              <span>Search Launcher</span>
-            </>
+      {/* Top-Anchored Recessed Pill Command Input */}
+      <div className="flex items-center gap-2 border-b border-white/[0.065] px-3.5 pt-3.5 pb-3">
+        <div className="recessed-well flex min-h-[42px] min-w-0 flex-1 items-center gap-2.5 rounded-full px-4 py-2">
+          <IconSearch
+            active={query.length > 0}
+            className={`h-[18px] w-[18px] shrink-0 ${
+              query.length > 0 ? "text-[#8B9DFF]" : "text-[#949BA8]"
+            }`}
+          />
+          <input
+            ref={inputRef}
+            type="text"
+            value={query}
+            onChange={(e) => {
+              const nextVal = e.target.value;
+              setQuery(nextVal);
+              setRowMenu(null);
+              if (viewMode === "all" && nextVal.trim().length > 0) {
+                setViewMode("search");
+              }
+            }}
+            onKeyDown={handleKeyDown}
+            autoFocus
+            spellCheck={false}
+            autoComplete="off"
+            placeholder="Search apps, math (18% of 240), or 'pomo 25'..."
+            aria-label="Search apps and commands"
+            className="min-w-0 flex-1 bg-transparent text-[14.5px] font-medium text-[#F8FAFC] outline-none placeholder:text-[#949BA8] focus-visible:outline-none"
+          />
+
+          {query.length > 0 && (
+            <motion.button
+              type="button"
+              whileTap={{ scale: 0.95 }}
+              onClick={() => {
+                setQuery("");
+                focusInputSafely();
+              }}
+              title="Clear query"
+              aria-label="Clear search query"
+              className="ui-transition flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[#949BA8] hover:bg-white/[0.08] hover:text-[#F8FAFC]"
+            >
+              <IconX className="h-3.5 w-3.5" />
+            </motion.button>
           )}
-          <span className="rounded-full border border-white/10 bg-[#141418] px-1.5 py-0.2 text-[10px] font-medium text-[#8E8E93] tabular-nums">
-            {apps.length}
-          </span>
         </div>
 
-        <button
+        <motion.button
           type="button"
+          whileTap={{ scale: 0.95 }}
           onClick={(e) => {
             e.stopPropagation();
             handleToggleAllView();
           }}
-          className={`flex cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-[10px] font-medium transition-colors ${
+          className={`ui-transition relative flex h-9 shrink-0 items-center gap-1.5 rounded-full px-3 text-[13px] font-medium ${
             viewMode === "all"
-              ? "border-sky-400/45 bg-sky-500/18 text-sky-200 hover:bg-sky-500/25"
-              : "oled-interactive text-white/85 hover:text-white"
+              ? "surface-selected text-[#F8FAFC]"
+              : "text-[#949BA8] hover:bg-white/[0.06] hover:text-[#F8FAFC]"
           }`}
         >
           {viewMode === "all" ? (
             <>
-              <ArrowLeft className="h-3 w-3" />
+              <IconArrowLeft className="h-4 w-4" />
               <span>Kembali</span>
             </>
           ) : (
             <>
-              <LayoutGrid className="h-3 w-3 text-sky-300" />
+              <IconLayoutGrid className="h-4 w-4" />
               <span>Lihat Semua</span>
+              {apps.length > 0 && (
+                <span className="text-[12px] text-[#949BA8] tabular-nums">
+                  {apps.length}
+                </span>
+              )}
             </>
           )}
-        </button>
+        </motion.button>
+
+        <motion.button
+          type="button"
+          whileTap={{ scale: 0.95 }}
+          onClick={() => {
+            onRefreshApps();
+            focusInputSafely();
+          }}
+          title="Refresh installed apps index"
+          aria-label="Refresh installed apps"
+          className="ui-transition flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-[#949BA8] hover:bg-white/[0.06] hover:text-[#F8FAFC]"
+        >
+          <IconRefresh
+            className={`h-4 w-4 ${refreshingApps ? "animate-spin" : ""}`}
+          />
+        </motion.button>
       </div>
 
-      {/* Dynamic Results / A-Z Bay (top/middle of expanded Center Island) */}
+      {/* Single-Column Quiet Results / A-Z List */}
       {viewMode === "all" ? (
         <div
           onScroll={() => setRowMenu(null)}
           onWheel={(e) => e.stopPropagation()}
-          className="pill-scroll h-[296px] overflow-y-auto px-2.5 pt-2 pb-2"
+          className="pill-scroll h-[304px] overflow-y-auto px-2.5 py-2"
         >
           {loadingApps && alphabetGroups.length === 0 ? (
-            <div className="flex h-full items-center justify-center text-xs text-[#8E8E93]">
+            <div className="flex h-full items-center justify-center text-[13px] text-[#949BA8]">
               Indexing Start Menu &amp; Windows Apps...
             </div>
           ) : alphabetGroups.length === 0 ? (
-            <div className="flex h-full items-center justify-center text-xs text-[#8E8E93]">
-              No applications indexed yet
+            <div className="flex h-full items-center justify-center text-[13px] text-[#949BA8]">
+              No applications indexed
             </div>
           ) : (
-            <div className="flex flex-col gap-2.5">
+            <div className="flex flex-col gap-1.5">
               {alphabetGroups.map((group) => (
-                <div key={group.letter} className="flex flex-col gap-1">
-                  <div className="sticky top-0 z-10 flex items-center gap-2 bg-[#050507]/95 px-2 py-1 backdrop-blur-sm">
-                    <span className="text-[10px] font-bold tracking-wider text-sky-300">
+                <div key={group.letter} className="flex flex-col">
+                  <div className="flex items-center gap-2.5 px-3 pt-2 pb-1">
+                    <span className="text-[12.5px] font-semibold tracking-[0.02em] text-[#949BA8]">
                       {group.letter}
                     </span>
-                    <span className="h-px flex-1 bg-white/[0.06]" />
-                    <span className="text-[9px] text-[#8E8E93] tabular-nums">
+                    <span className="h-px flex-1 bg-white/[0.065]" aria-hidden="true" />
+                    <span className="text-[11.5px] text-[#949BA8] tabular-nums">
                       {group.apps.length}
                     </span>
                   </div>
@@ -395,58 +447,64 @@ export function CenterSearchPanel({
                             launchInstalledApp(app);
                           }
                         }}
-                        className="group flex w-full cursor-pointer items-center justify-between gap-2.5 rounded-xl px-2.5 py-1.5 text-left transition-colors hover:bg-white/[0.07]"
+                        className="group ui-transition row-hover-selected relative flex w-full cursor-pointer items-center justify-between gap-2.5 rounded-[10px] py-2 pr-2.5 pl-3.5 text-left"
                       >
-                        <div className="flex min-w-0 items-center gap-2.5">
-                          <div className="flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-white/10 bg-[#111115]">
-                            {app.iconBase64 ? (
-                              <img
-                                src={app.iconBase64}
-                                alt=""
-                                draggable={false}
-                                className="h-5 w-5 object-contain"
-                              />
-                            ) : (
-                              <AppWindow className="h-4 w-4 text-white/60" />
-                            )}
-                          </div>
-                          <div className="min-w-0">
-                            <p className="truncate text-xs font-medium text-white/95">
-                              {app.name}
-                            </p>
-                            <p className="truncate text-[10px] text-[#8E8E93]">
-                              {compactLaunchPath(app.launchPath)}
-                            </p>
-                          </div>
+                        <span
+                          aria-hidden="true"
+                          className="active-indicator-v pointer-events-none absolute top-2 bottom-2 left-1 opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-visible:opacity-100"
+                        />
+
+                        <div className="flex min-w-0 items-center gap-3">
+                          {app.iconBase64 ? (
+                            <img
+                              src={app.iconBase64}
+                              alt=""
+                              width={22}
+                              height={22}
+                              draggable={false}
+                              className="h-[22px] w-[22px] shrink-0 object-contain"
+                            />
+                          ) : (
+                            <IconAppWindow className="h-[22px] w-[22px] shrink-0 text-[#949BA8] group-hover:text-[#F8FAFC]" />
+                          )}
+                          <span className="truncate text-[14px] font-medium tracking-[-0.015em] text-[#F8FAFC]">
+                            {app.name}
+                          </span>
                         </div>
 
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setRowMenu(null);
-                            onTogglePinApp(app);
-                          }}
-                          title={isPinned ? "Unpin from Dock" : "Pin to Dock"}
-                          aria-label={isPinned ? `Unpin ${app.name}` : `Pin ${app.name} to Dock`}
-                          className={`flex shrink-0 cursor-pointer items-center gap-1 rounded-lg border px-2 py-1 text-[10px] font-medium transition-all ${
-                            isPinned
-                              ? "border-sky-400/40 bg-sky-500/18 text-sky-200 hover:bg-sky-500/28"
-                              : "border-white/10 bg-[#141419] text-white/65 opacity-0 group-hover:opacity-100 hover:border-white/20 hover:text-white"
-                          }`}
-                        >
-                          {isPinned ? (
-                            <>
-                              <PinOff className="h-3 w-3" />
-                              <span>Pinned</span>
-                            </>
-                          ) : (
-                            <>
-                              <Pin className="h-3 w-3 text-sky-300" />
-                              <span>Pin</span>
-                            </>
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          {isPinned && (
+                            <IconPin className="h-3.5 w-3.5 text-[#949BA8] transition-opacity duration-150 group-hover:opacity-0" />
                           )}
-                        </button>
+                          <motion.button
+                            type="button"
+                            whileTap={{ scale: 0.95 }}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setRowMenu(null);
+                              onTogglePinApp(app);
+                            }}
+                            title={isPinned ? "Unpin from Dock" : "Pin to Dock"}
+                            aria-label={isPinned ? `Unpin ${app.name}` : `Pin ${app.name} to Dock`}
+                            className={`ui-transition flex shrink-0 items-center gap-1 rounded-[8px] px-2.5 py-1 text-[12px] font-medium opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 ${
+                              isPinned
+                                ? "bg-white/[0.08] text-[#F8FAFC] hover:text-[#F87171]"
+                                : "bg-white/[0.06] text-[#CBD5E1] hover:bg-white/[0.12] hover:text-[#F8FAFC]"
+                            }`}
+                          >
+                            {isPinned ? (
+                              <>
+                                <IconPinOff className="h-3.5 w-3.5" />
+                                <span>Unpin</span>
+                              </>
+                            ) : (
+                              <>
+                                <IconPin className="h-3.5 w-3.5" />
+                                <span>Pin</span>
+                              </>
+                            )}
+                          </motion.button>
+                        </div>
                       </div>
                     );
                   })}
@@ -459,212 +517,263 @@ export function CenterSearchPanel({
         <div
           onScroll={() => setRowMenu(null)}
           onWheel={(e) => e.stopPropagation()}
-          className="pill-scroll min-h-[208px] max-h-[272px] overflow-y-auto px-2.5 pt-2.5 pb-2"
+          className="pill-scroll min-h-[220px] max-h-[296px] overflow-y-auto px-2.5 py-2"
         >
           {loadingApps && results.length === 0 ? (
-            <div className="flex h-[188px] items-center justify-center text-xs text-[#8E8E93]">
+            <div className="flex h-[200px] items-center justify-center text-[13px] text-[#949BA8]">
               Indexing Start Menu &amp; Windows Apps...
             </div>
           ) : results.length === 0 ? (
-            <div className="flex h-[188px] flex-col items-center justify-center px-3 text-center">
-              <p className="text-xs font-medium text-white/80">
+            <div className="flex h-[200px] flex-col items-center justify-center px-3 text-center">
+              <p className="text-[14px] font-medium text-[#F8FAFC]">
                 No matching apps or commands
               </p>
-              <p className="mt-1 text-[11px] text-[#8E8E93]">
-                Try math like <span className="text-white/70">18% of 240</span> or commands like{" "}
-                <span className="text-white/70">pomo 25</span>,{" "}
-                <span className="text-white/70">lock</span>,{" "}
-                <span className="text-white/70">sleep</span>
+              <p className="mt-1 text-[13px] text-[#949BA8]">
+                Try <span className="text-[#CBD5E1]">18% of 240</span>,{" "}
+                <span className="text-[#CBD5E1]">pomo 25</span>,{" "}
+                <span className="text-[#CBD5E1]">lock</span>, or{" "}
+                <span className="text-[#CBD5E1]">sleep</span>
               </p>
             </div>
           ) : (
-            <div className="flex flex-col gap-1">
+            <div className="flex flex-col">
               {results.map((item, idx) => {
                 const isSelected = idx === selectedIndex;
 
                 if (item.kind === "calculator") {
                   return (
-                    <motion.button
+                    <motion.div
                       key={item.id}
                       ref={(el) => {
                         itemRefs.current[idx] = el;
                       }}
-                      type="button"
+                      role="button"
+                      tabIndex={0}
                       initial={{ opacity: 0, y: -4 }}
                       animate={{ opacity: 1, y: 0 }}
                       transition={ISLAND_MICRO_SPRING}
                       onMouseEnter={() => setSelectedIndex(idx)}
                       onClick={() => executeItem(item)}
-                      className="relative flex w-full cursor-pointer items-center justify-between gap-3 rounded-xl border border-emerald-400/35 bg-[#0b1611] px-3.5 py-2.5 text-left"
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          executeItem(item);
+                        }
+                      }}
+                      className="group relative flex w-full cursor-pointer items-center justify-between gap-3 rounded-[10px] py-2.5 pr-2.5 pl-3.5 text-left"
                     >
                       {isSelected && (
                         <motion.span
                           layoutId="center-search-active-highlight"
                           transition={HIGHLIGHT_SPRING}
-                          className="pointer-events-none absolute inset-0 rounded-xl border border-emerald-400/55 bg-emerald-500/[0.08]"
-                        />
+                          className="surface-selected pointer-events-none absolute inset-0 rounded-[10px]"
+                        >
+                          <span className="active-indicator-v absolute top-2 bottom-2 left-1" />
+                        </motion.span>
                       )}
                       <div className="relative z-10 flex min-w-0 items-center gap-3">
-                        <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-emerald-400/30 bg-[#0d2117] text-emerald-300">
-                          <Calculator className="h-4.5 w-4.5" />
-                        </span>
-                        <div className="min-w-0">
-                          <p className="truncate text-lg font-semibold tracking-tight text-white tabular-nums">
+                        <IconCalculator
+                          active
+                          glowColor="rgba(52, 211, 153, 0.45)"
+                          className="h-[22px] w-[22px] shrink-0 text-[#34D399]"
+                        />
+                        <div className="flex min-w-0 items-baseline gap-2.5">
+                          <span className="truncate text-[18px] leading-tight font-semibold tracking-[-0.02em] text-[#F8FAFC] tabular-nums">
                             {item.title}
-                          </p>
-                          <p className="truncate text-[10px] text-white/55">
+                          </span>
+                          <span className="truncate text-[13px] text-[#949BA8]">
                             {item.subtitle}
-                          </p>
+                          </span>
                         </div>
                       </div>
 
                       <span
-                        className={`relative z-10 flex shrink-0 items-center gap-1 rounded-lg border px-2 py-1 text-[10px] font-medium ${
+                        className={`relative z-10 flex shrink-0 items-center gap-1 rounded-[8px] px-2.5 py-1 text-[12px] font-medium transition-opacity duration-150 ${
                           feedback
-                            ? "border-emerald-400/50 bg-emerald-500/20 text-emerald-200"
-                            : "border-white/12 bg-[#161a18] text-white/80"
+                            ? "bg-[#34D399] text-[#040507] opacity-100"
+                            : "bg-white/[0.06] text-[#F8FAFC] opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"
                         }`}
                       >
                         {feedback ? (
                           <>
-                            <Check className="h-3 w-3" />
+                            <IconCheck className="h-3.5 w-3.5" />
                             <span>Copied</span>
                           </>
                         ) : (
                           <>
-                            <Copy className="h-3 w-3" />
+                            <IconCopy className="h-3.5 w-3.5" />
                             <span>Copy</span>
                           </>
                         )}
                       </span>
-                    </motion.button>
+                    </motion.div>
                   );
                 }
 
                 if (item.kind === "command") {
                   const isConfirmArmed = confirmCommandId === item.id;
                   return (
-                    <button
+                    <div
                       key={item.id}
                       ref={(el) => {
                         itemRefs.current[idx] = el;
                       }}
-                      type="button"
+                      role="button"
+                      tabIndex={0}
                       onMouseEnter={() => setSelectedIndex(idx)}
                       onClick={() => executeItem(item)}
-                      className={`relative flex w-full cursor-pointer items-center justify-between gap-3 rounded-xl px-2.5 py-2 text-left transition-colors ${
-                        isConfirmArmed ? "border border-rose-400/60 bg-[#221015]" : ""
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          executeItem(item);
+                        }
+                      }}
+                      className={`ui-transition relative flex w-full cursor-pointer items-center justify-between gap-3 rounded-[10px] py-2 pr-2.5 pl-3.5 text-left ${
+                        isConfirmArmed ? "bg-[#F87171]/12" : ""
                       }`}
                     >
                       {isSelected && !isConfirmArmed && (
                         <motion.span
                           layoutId="center-search-active-highlight"
                           transition={HIGHLIGHT_SPRING}
-                          className="pointer-events-none absolute inset-0 rounded-xl border border-white/16 bg-white/[0.07]"
+                          className="surface-selected pointer-events-none absolute inset-0 rounded-[10px]"
+                        >
+                          <span className="active-indicator-v absolute top-2 bottom-2 left-1" />
+                        </motion.span>
+                      )}
+                      {isConfirmArmed && (
+                        <span
+                          aria-hidden="true"
+                          className="absolute top-2 bottom-2 left-1 w-[3px] rounded-full bg-[#F87171]"
                         />
                       )}
-                      <div className="relative z-10 flex min-w-0 items-center gap-2.5">
-                        <CommandGlyph commandText={item.commandText} accent={item.accent} />
+                      <div className="relative z-10 flex min-w-0 items-center gap-3">
+                        <CommandGlyph
+                          commandText={item.commandText}
+                          confirmArmed={isConfirmArmed}
+                          active={isSelected}
+                        />
                         <div className="min-w-0">
-                          <p className="truncate text-xs font-medium text-white/95">
+                          <p
+                            className={`truncate text-[14px] font-medium tracking-[-0.015em] ${
+                              isSelected || isConfirmArmed
+                                ? "text-[#F8FAFC]"
+                                : "text-[#CBD5E1]"
+                            }`}
+                          >
                             {isConfirmArmed ? `Confirm: ${item.title}?` : item.title}
                           </p>
-                          <p className="truncate text-[10px] text-[#8E8E93]">
+                          <p className="truncate text-[12.5px] text-[#949BA8]">
                             {isConfirmArmed
-                              ? "Press Enter again or click to execute • Esc to cancel"
+                              ? "Press Enter again or click to execute · Esc to cancel"
                               : item.subtitle}
                           </p>
                         </div>
                       </div>
 
-                      <span
-                        className={`relative z-10 shrink-0 rounded-md border px-1.5 py-0.5 text-[10px] font-medium ${
-                          isConfirmArmed
-                            ? "border-rose-400/50 bg-rose-500/25 text-rose-200"
-                            : "border-white/10 bg-[#141418] text-white/65"
-                        }`}
-                      >
-                        {isConfirmArmed ? "Confirm" : "Command"}
-                      </span>
-                    </button>
+                      {isConfirmArmed ? (
+                        <span className="relative z-10 shrink-0 rounded-[8px] bg-[#F87171] px-2.5 py-0.5 text-[12px] font-semibold text-[#040507]">
+                          Confirm
+                        </span>
+                      ) : (
+                        <span className="relative z-10 shrink-0 text-[12px] text-[#949BA8]">
+                          Command
+                        </span>
+                      )}
+                    </div>
                   );
                 }
 
                 const isPinned = isInstalledAppPinned(pinnedApps, item.app);
                 return (
-                  <button
+                  <div
                     key={item.id}
                     ref={(el) => {
                       itemRefs.current[idx] = el;
                     }}
-                    type="button"
+                    role="button"
+                    tabIndex={0}
                     onMouseEnter={() => setSelectedIndex(idx)}
                     onClick={() => executeItem(item)}
                     onContextMenu={(e) => openAppRowContextMenu(item.app, e)}
-                    className="group relative flex w-full cursor-pointer items-center justify-between gap-3 rounded-xl px-2.5 py-1.5 text-left"
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        executeItem(item);
+                      }
+                    }}
+                    className="group relative flex w-full cursor-pointer items-center justify-between gap-3 rounded-[10px] py-2 pr-2.5 pl-3.5 text-left"
                   >
                     {isSelected && (
                       <motion.span
                         layoutId="center-search-active-highlight"
                         transition={HIGHLIGHT_SPRING}
-                        className="pointer-events-none absolute inset-0 rounded-xl border border-white/16 bg-white/[0.07]"
-                      />
+                        className="surface-selected pointer-events-none absolute inset-0 rounded-[10px]"
+                      >
+                        <span className="active-indicator-v absolute top-2 bottom-2 left-1" />
+                      </motion.span>
                     )}
-                    <div className="relative z-10 flex min-w-0 items-center gap-2.5">
-                      <div className="flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-white/10 bg-[#111115]">
-                        {item.app.iconBase64 ? (
-                          <img
-                            src={item.app.iconBase64}
-                            alt=""
-                            draggable={false}
-                            className="h-5 w-5 object-contain"
-                          />
-                        ) : (
-                          <AppWindow className="h-4 w-4 text-white/60" />
-                        )}
-                      </div>
-                      <div className="min-w-0">
-                        <p className="truncate text-xs font-medium text-white/95">
-                          {item.title}
-                        </p>
-                        <p className="truncate text-[10px] text-[#8E8E93]">
-                          {item.subtitle}
-                        </p>
-                      </div>
+                    <div className="relative z-10 flex min-w-0 items-center gap-3">
+                      {item.app.iconBase64 ? (
+                        <img
+                          src={item.app.iconBase64}
+                          alt=""
+                          width={22}
+                          height={22}
+                          draggable={false}
+                          className="h-[22px] w-[22px] shrink-0 object-contain"
+                        />
+                      ) : (
+                        <IconAppWindow
+                          active={isSelected}
+                          className={`h-[22px] w-[22px] shrink-0 ${
+                            isSelected ? "text-[#F8FAFC]" : "text-[#949BA8]"
+                          }`}
+                        />
+                      )}
+                      <span
+                        className={`truncate text-[14px] font-medium tracking-[-0.015em] ${
+                          isSelected ? "text-[#F8FAFC]" : "text-[#CBD5E1] group-hover:text-[#F8FAFC]"
+                        }`}
+                      >
+                        {item.title}
+                      </span>
                     </div>
 
                     <div className="relative z-10 flex shrink-0 items-center gap-1.5">
-                      {(isSelected || isPinned) && (
-                        <span
-                          role="button"
-                          tabIndex={-1}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setRowMenu(null);
-                            onTogglePinApp(item.app);
-                          }}
-                          title={isPinned ? "Unpin from Dock" : "Pin to Dock"}
-                          className={`flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
-                            isPinned
-                              ? "border-sky-400/40 bg-sky-500/18 text-sky-200 hover:bg-sky-500/28"
-                              : "border-white/10 bg-[#141418] text-white/65 hover:border-white/20 hover:text-white"
-                          }`}
-                        >
-                          {isPinned ? (
-                            <PinOff className="h-2.5 w-2.5" />
-                          ) : (
-                            <Pin className="h-2.5 w-2.5 text-sky-300" />
-                          )}
-                        </span>
+                      {isPinned && (
+                        <IconPin className="h-3.5 w-3.5 text-[#949BA8] transition-opacity duration-150 group-hover:opacity-0" />
                       )}
-                      {isSelected && (
-                        <span className="flex shrink-0 items-center gap-1 rounded-md border border-white/12 bg-[#1a1a21] px-1.5 py-0.5 text-[10px] text-white/80">
-                          <CornerDownLeft className="h-2.5 w-2.5" />
-                          <span>Open</span>
-                        </span>
-                      )}
+                      <motion.button
+                        type="button"
+                        whileTap={{ scale: 0.95 }}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setRowMenu(null);
+                          onTogglePinApp(item.app);
+                        }}
+                        title={isPinned ? "Unpin from Dock" : "Pin to Dock"}
+                        aria-label={isPinned ? `Unpin ${item.title}` : `Pin ${item.title} to Dock`}
+                        className={`ui-transition flex items-center gap-1 rounded-[8px] px-2.5 py-1 text-[12px] font-medium opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 ${
+                          isPinned
+                            ? "bg-white/[0.08] text-[#F8FAFC] hover:text-[#F87171]"
+                            : "bg-white/[0.06] text-[#CBD5E1] hover:bg-white/[0.12] hover:text-[#F8FAFC]"
+                        }`}
+                      >
+                        {isPinned ? (
+                          <>
+                            <IconPinOff className="h-3.5 w-3.5" />
+                            <span>Unpin</span>
+                          </>
+                        ) : (
+                          <>
+                            <IconPin className="h-3.5 w-3.5" />
+                            <span>Pin</span>
+                          </>
+                        )}
+                      </motion.button>
                     </div>
-                  </button>
+                  </div>
                 );
               })}
             </div>
@@ -672,19 +781,19 @@ export function CenterSearchPanel({
         </div>
       )}
 
-      {/* Inline Right-Click Menu for App Rows (Pin to Dock / Open) */}
+      {/* Inline Right-Click Menu for App Rows */}
       {rowMenu && (
         <div
           onClick={(e) => e.stopPropagation()}
           style={{ left: rowMenu.left, top: rowMenu.top }}
-          className="oled-card glass-border absolute z-30 w-40 rounded-xl p-1 text-[11px] shadow-[0_12px_28px_rgba(0,0,0,0.88)]"
+          className="glass-surface glass-border absolute z-30 w-44 rounded-[12px] p-1.5 text-[13px]"
         >
           <button
             type="button"
             onClick={() => launchInstalledApp(rowMenu.app)}
-            className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-left text-white/90 transition-colors hover:bg-[#1e1e26]"
+            className="ui-transition flex w-full items-center gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-[#CBD5E1] hover:bg-white/[0.06] hover:text-[#F8FAFC]"
           >
-            <Play className="h-3.5 w-3.5 text-emerald-300" />
+            <IconPlay className="h-4 w-4 text-[#34D399]" />
             <span>Open</span>
           </button>
           <button
@@ -693,85 +802,22 @@ export function CenterSearchPanel({
               onTogglePinApp(rowMenu.app);
               setRowMenu(null);
             }}
-            className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-left text-white/90 transition-colors hover:bg-[#1e1e26]"
+            className="ui-transition flex w-full items-center gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-[#CBD5E1] hover:bg-white/[0.06] hover:text-[#F8FAFC]"
           >
             {isInstalledAppPinned(pinnedApps, rowMenu.app) ? (
               <>
-                <PinOff className="h-3.5 w-3.5 text-amber-300" />
+                <IconPinOff className="h-4 w-4 text-[#949BA8]" />
                 <span>Unpin from Dock</span>
               </>
             ) : (
               <>
-                <Pin className="h-3.5 w-3.5 text-sky-300" />
+                <IconPin className="h-4 w-4 text-[#949BA8]" />
                 <span>Pin to Dock</span>
               </>
             )}
           </button>
         </div>
       )}
-
-      {/* Bottom-Anchored Search Input Bar (sits seamlessly above Center Dock icons) */}
-      <div className="flex items-center gap-2.5 border-t border-white/[0.06] bg-[#08080b]/85 px-3 py-2.5">
-        <Search className="h-4 w-4 shrink-0 text-sky-300/80" />
-        <input
-          ref={inputRef}
-          type="text"
-          value={query}
-          onChange={(e) => {
-            const nextVal = e.target.value;
-            setQuery(nextVal);
-            setRowMenu(null);
-            if (viewMode === "all" && nextVal.trim().length > 0) {
-              setViewMode("search");
-            }
-          }}
-          onKeyDown={handleKeyDown}
-          autoFocus
-          spellCheck={false}
-          autoComplete="off"
-          placeholder="Search apps, math (18% of 240), or 'pomo 25'..."
-          aria-label="Search apps and commands"
-          className="min-w-0 flex-1 bg-transparent text-[13px] font-medium text-white/95 outline-none placeholder:text-white/38"
-        />
-
-        {query.length > 0 && (
-          <button
-            type="button"
-            onClick={() => {
-              setQuery("");
-              focusInputSafely();
-            }}
-            title="Clear query"
-            aria-label="Clear search query"
-            className="flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-white/55 transition-colors hover:bg-white/10 hover:text-white"
-          >
-            <X className="h-3.5 w-3.5" />
-          </button>
-        )}
-
-        <button
-          type="button"
-          onClick={() => {
-            onRefreshApps();
-            focusInputSafely();
-          }}
-          title="Refresh installed apps index"
-          aria-label="Refresh installed apps"
-          className="oled-interactive flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-white/60 hover:text-white"
-        >
-          <RefreshCw className={`h-3 w-3 ${refreshingApps ? "animate-spin" : ""}`} />
-        </button>
-
-        <div className="hidden items-center gap-1.5 text-[10px] text-[#8E8E93] sm:flex">
-          <span className="rounded border border-white/10 bg-[#121217] px-1.5 py-0.5 text-white/70">
-            ↵ Open
-          </span>
-          <span className="rounded border border-white/10 bg-[#121217] px-1.5 py-0.5 text-white/70">
-            Esc Close
-          </span>
-          <span className="pl-0.5 tabular-nums">{apps.length}</span>
-        </div>
-      </div>
     </div>
   );
 }

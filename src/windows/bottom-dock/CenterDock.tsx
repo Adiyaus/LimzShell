@@ -15,7 +15,7 @@ import {
   useTransform,
   type MotionValue,
 } from "framer-motion";
-import { AppWindow } from "lucide-react";
+import { IconAppWindow } from "@/components/icons/ShellIcons";
 import {
   resolveShellSpringPresets,
   type ShellSpringPresetBundle,
@@ -70,20 +70,34 @@ interface CenterDockProps {
   onReorderPinnedApps: (fromIndex: number, toIndex: number) => void;
 }
 
-function WindowsLauncherGlyph({ iconSizePx }: { iconSizePx: number }) {
-  const glyphSize = Math.max(14, iconSizePx - 4);
+function WindowsLauncherGlyph({
+  iconSizePx,
+  active,
+}: {
+  iconSizePx: number;
+  active: boolean;
+}) {
+  const glyphSize = Math.max(16, iconSizePx - 8);
   return (
     <svg
-      viewBox="0 0 16 16"
+      viewBox="0 0 18 18"
       fill="currentColor"
       aria-hidden="true"
-      style={{ width: glyphSize, height: glyphSize }}
-      className="text-sky-200 transition-colors group-hover:text-white"
+      style={{
+        width: glyphSize,
+        height: glyphSize,
+        ...(active ? { filter: "drop-shadow(0 0 6px rgba(139, 157, 255, 0.45))" } : {}),
+      }}
+      className={`transition-colors ${
+        active
+          ? "text-[#F8FAFC]"
+          : "text-[#949BA8] group-hover:text-[#F8FAFC]"
+      }`}
     >
-      <rect x="1.5" y="1.5" width="5.75" height="5.75" rx="1.2" />
-      <rect x="8.75" y="1.5" width="5.75" height="5.75" rx="1.2" />
-      <rect x="1.5" y="8.75" width="5.75" height="5.75" rx="1.2" />
-      <rect x="8.75" y="8.75" width="5.75" height="5.75" rx="1.2" />
+      <rect x="1.5" y="1.5" width="6.7" height="6.7" rx="1.6" fillOpacity={active ? 0.95 : 0.82} />
+      <rect x="9.8" y="1.5" width="6.7" height="6.7" rx="1.6" fillOpacity={active ? 0.78 : 0.56} />
+      <rect x="1.5" y="9.8" width="6.7" height="6.7" rx="1.6" fillOpacity={active ? 0.78 : 0.56} />
+      <rect x="9.8" y="9.8" width="6.7" height="6.7" rx="1.6" fillOpacity={active ? 0.95 : 0.82} />
     </svg>
   );
 }
@@ -162,7 +176,7 @@ function DockMotionButton({
           onHoverEnter?.(rect.left + rect.width / 2);
         }}
         onMouseLeave={onHoverLeave}
-        whileTap={{ scale: 0.9 }}
+        whileTap={{ scale: 0.92 }}
         style={{
           width: buttonSizePx,
           height: buttonSizePx,
@@ -243,26 +257,28 @@ function DockAppButton({
         onTooltipChange(null);
         onHoverEnd(item);
       }}
-      className={`relative flex items-center justify-center rounded-xl border transition-colors ${
+      className={`ui-transition relative flex items-center justify-center rounded-[14px] ${
         isDragging
-          ? "cursor-grabbing border-sky-400/65 bg-[#1e222e] shadow-[0_8px_20px_rgba(0,0,0,0.75)]"
+          ? "cursor-grabbing bg-white/[0.10] ring-1 ring-[#8B9DFF]/45"
           : item.isFocused
-            ? "cursor-pointer border-white/30 bg-[#1d1d24] shadow-[0_0_12px_rgba(255,255,255,0.12)]"
+            ? "surface-selected cursor-pointer"
             : item.isRunning
               ? isPreviewActive
-                ? "cursor-pointer border-white/25 bg-[#1b1b22]"
-                : "cursor-pointer border-white/12 bg-[#141419] hover:border-white/24 hover:bg-[#1b1b22]"
-              : "cursor-pointer border-transparent bg-[#111115] hover:border-white/16 hover:bg-[#191920]"
+                ? "cursor-pointer bg-white/[0.08]"
+                : "cursor-pointer bg-transparent hover:bg-white/[0.06]"
+              : "cursor-pointer bg-transparent hover:bg-white/[0.06]"
       }`}
       indicator={
         <span
           style={{ willChange: "transform, opacity" }}
-          className={`mt-0.5 h-[3px] w-3 origin-center rounded-full transition-[transform,opacity] duration-200 ${
+          className={`mt-0.5 origin-center rounded-full transition-all duration-150 ${
             item.isFocused
-              ? "scale-x-100 bg-sky-300 opacity-100 shadow-[0_0_6px_rgba(125,211,252,0.85)]"
+              ? "h-[3px] w-3 bg-[#8B9DFF] opacity-100 shadow-[0_0_10px_rgba(139,157,255,0.65)]"
               : item.isRunning
-                ? "scale-x-[0.38] bg-white/70 opacity-100"
-                : "scale-x-0 bg-transparent opacity-0"
+                ? item.isMinimized
+                  ? "h-[3.5px] w-[3.5px] bg-[#949BA8] opacity-85"
+                  : "h-[4px] w-[4px] bg-[#CBD5E1] opacity-95"
+                : "h-[3px] w-2 scale-x-0 bg-transparent opacity-0"
           }`}
         />
       }
@@ -271,16 +287,19 @@ function DockAppButton({
         <img
           src={iconSrc}
           alt={item.name}
+          width={iconSizePx}
+          height={iconSizePx}
           draggable={false}
           style={{ width: iconSizePx, height: iconSizePx }}
           className={`object-contain transition-opacity ${
-            item.isMinimized ? "opacity-60" : "opacity-100"
+            item.isMinimized ? "opacity-55" : "opacity-100"
           }`}
         />
       ) : (
-        <AppWindow
-          style={{ width: iconSizePx - 2, height: iconSizePx - 2 }}
-          className="text-white/80"
+        <IconAppWindow
+          active={item.isFocused}
+          style={{ width: iconSizePx - 4, height: iconSizePx - 4 }}
+          className={item.isFocused ? "text-[#F8FAFC]" : "text-[#949BA8]"}
         />
       )}
     </DockMotionButton>
@@ -518,29 +537,29 @@ export function CenterDock({
           onIconAction();
         }}
         onHoverLeave={() => onTooltipChange(null)}
-        className={`group relative flex cursor-pointer items-center justify-center rounded-xl border transition-colors ${
+        className={`group ui-transition relative flex cursor-pointer items-center justify-center rounded-[14px] ${
           isSearchOpen
-            ? "border-sky-400/55 bg-sky-500/20 shadow-[0_0_14px_rgba(56,189,248,0.28)]"
-            : "border-white/10 bg-[#121319] hover:border-sky-400/35 hover:bg-[#191c25]"
+            ? "surface-selected"
+            : "bg-transparent hover:bg-white/[0.06]"
         }`}
         indicator={
           <span
             style={{ willChange: "transform, opacity" }}
-            className={`mt-0.5 h-[3px] w-3 origin-center rounded-full transition-[transform,opacity] duration-200 ${
+            className={`mt-0.5 h-[3px] w-3 origin-center rounded-full transition-[transform,opacity] duration-150 ${
               isSearchOpen
-                ? "scale-x-100 bg-sky-300 opacity-100 shadow-[0_0_6px_rgba(125,211,252,0.85)]"
+                ? "scale-x-100 bg-[#8B9DFF] opacity-100 shadow-[0_0_10px_rgba(139,157,255,0.65)]"
                 : "scale-x-0 bg-transparent opacity-0"
             }`}
           />
         }
       >
-        <WindowsLauncherGlyph iconSizePx={sizeMetrics.dockIconSizePx} />
+        <WindowsLauncherGlyph iconSizePx={sizeMetrics.dockIconSizePx} active={isSearchOpen} />
       </DockMotionButton>
 
       {(pinnedItems.length > 0 || runningUnpinnedItems.length > 0) && (
         <span
           aria-hidden="true"
-          className="mb-1 h-5 w-px shrink-0 bg-white/[0.10]"
+          className="mb-1 h-4 w-px shrink-0 bg-white/[0.09]"
         />
       )}
 
@@ -582,7 +601,7 @@ export function CenterDock({
                   width: sizeMetrics.dockButtonSizePx,
                   height: sizeMetrics.dockButtonSizePx,
                 }}
-                className="pointer-events-none absolute top-0 left-0 rounded-xl border border-dashed border-sky-400/50 bg-sky-400/[0.08]"
+                className="recessed-well pointer-events-none absolute top-0 left-0 rounded-[14px] border border-dashed border-[#8B9DFF]/45"
               />
             )}
             <motion.div
@@ -630,7 +649,7 @@ export function CenterDock({
       })}
 
       {pinnedItems.length > 0 && runningUnpinnedItems.length > 0 && (
-        <span className="mb-1 h-5 w-px shrink-0 bg-white/[0.10]" />
+        <span className="mb-1 h-4 w-px shrink-0 bg-white/[0.09]" aria-hidden="true" />
       )}
 
       {runningUnpinnedItems.map((item) => (
@@ -653,7 +672,7 @@ export function CenterDock({
       ))}
 
       {pinnedItems.length === 0 && runningUnpinnedItems.length === 0 && (
-        <span className="px-2 text-[11px] text-[#8E8E93]">No open apps</span>
+        <span className="px-2.5 text-[13px] text-[#949BA8]">No open apps</span>
       )}
     </div>
   );

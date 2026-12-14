@@ -675,13 +675,31 @@ test("getBottomDockSizeMetrics and resolveShellSpringPresets keep compact, defau
     );
   }
 
-  // All 3 motion styles must remain strictly numeric spring definitions
+  // All 3 motion styles must remain strictly numeric spring definitions with calibrated v1.2.2 runtime transitions
   for (const style of ["snappy", "smooth", "reduced"] as const) {
     const bundle = resolveShellSpringPresets(style);
     assert.equal(bundle.topPillMorph.type, "spring");
     assert.equal(bundle.islandMorph.type, "spring");
     assert.ok(bundle.topPillMorph.stiffness > 0 && bundle.topPillMorph.damping > 0);
   }
+  const smoothBundle = resolveShellSpringPresets("smooth");
+  assert.deepEqual(smoothBundle.topPillMorph, {
+    type: "spring",
+    stiffness: 360,
+    damping: 30,
+    mass: 0.85,
+  });
+  const snappyBundle = resolveShellSpringPresets("snappy");
+  assert.deepEqual(snappyBundle.topPillMorph, {
+    type: "spring",
+    stiffness: 480,
+    damping: 34,
+    mass: 0.75,
+  });
+  const reducedBundle = resolveShellSpringPresets("reduced");
+  assert.equal(reducedBundle.isReduced, true);
+  assert.equal(reducedBundle.morphTransition.type, "tween");
+  assert.equal(reducedBundle.morphTransition.duration, 0.12);
 });
 
 test("computeBottomDockVisibility respects edgeIndicatorMode off, maximize-only, and always", () => {

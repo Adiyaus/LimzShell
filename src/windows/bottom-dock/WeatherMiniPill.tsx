@@ -2,21 +2,21 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from "react"
 import { invoke } from "@tauri-apps/api/core";
 import { motion } from "framer-motion";
 import {
-  Check,
-  Cloud,
-  CloudLightning,
-  CloudRain,
-  CloudSnow,
-  Droplets,
-  MapPin,
-  Moon,
-  Pencil,
-  RefreshCw,
-  Sun,
-  X,
-} from "lucide-react";
+  IconCheck,
+  IconDroplets,
+  IconMapPin,
+  IconPencil,
+  IconRefresh,
+  IconSun,
+  IconWeatherCloud,
+  IconWeatherMoon,
+  IconWeatherRain,
+  IconWeatherSnow,
+  IconWeatherStorm,
+  IconX,
+} from "@/components/icons/ShellIcons";
 import type { AccurateLocation } from "@/types/ipc";
-import { ISLAND_MICRO_SPRING, PillSwitch } from "./MorphingIslandShell";
+import { PillSwitch } from "./MorphingIslandShell";
 import {
   extractUpcomingHourlyWeather,
   hasStoredWeatherConfig,
@@ -203,20 +203,60 @@ export function useOpenMeteoWeather(
   };
 }
 
-export function WeatherGlyph({ kind, className }: { kind: WeatherIconKind; className?: string }) {
+export function WeatherGlyph({
+  kind,
+  className,
+  active = false,
+}: {
+  kind: WeatherIconKind;
+  className?: string;
+  active?: boolean;
+}) {
   switch (kind) {
     case "sun":
-      return <Sun className={`text-amber-300 ${className ?? ""}`} />;
+      return (
+        <IconSun
+          active={active}
+          glowColor="rgba(251, 191, 36, 0.48)"
+          className={`text-[#FBBF24] ${className ?? ""}`}
+        />
+      );
     case "moon":
-      return <Moon className={`text-indigo-200 ${className ?? ""}`} />;
+      return (
+        <IconWeatherMoon
+          active={active}
+          className={`text-[#CBD5E1] ${className ?? ""}`}
+        />
+      );
     case "rain":
-      return <CloudRain className={`text-sky-300 ${className ?? ""}`} />;
+      return (
+        <IconWeatherRain
+          active={active}
+          className={`text-[#CBD5E1] ${className ?? ""}`}
+        />
+      );
     case "snow":
-      return <CloudSnow className={`text-cyan-200 ${className ?? ""}`} />;
+      return (
+        <IconWeatherSnow
+          active={active}
+          className={`text-[#CBD5E1] ${className ?? ""}`}
+        />
+      );
     case "storm":
-      return <CloudLightning className={`text-amber-200 ${className ?? ""}`} />;
+      return (
+        <IconWeatherStorm
+          active={active}
+          glowColor="rgba(251, 191, 36, 0.48)"
+          className={`text-[#FBBF24] ${className ?? ""}`}
+        />
+      );
     default:
-      return <Cloud className={`text-white/80 ${className ?? ""}`} />;
+      return (
+        <IconWeatherCloud
+          active={active}
+          className={`text-[#949BA8] ${className ?? ""}`}
+        />
+      );
   }
 }
 
@@ -304,14 +344,14 @@ export function WeatherPanel({
           : "Auto";
 
   return (
-    <div className="p-3.5 text-xs">
+    <div className="p-3.5 text-[13px]">
       <div className="mb-2.5 flex items-center justify-between gap-2">
         {editingCity ? (
           <form
             onSubmit={(e) => {
               void handleSubmitCity(e);
             }}
-            className="flex min-w-0 flex-1 items-center gap-1"
+            className="flex min-w-0 flex-1 items-center gap-1.5"
           >
             <input
               ref={cityInputRef}
@@ -330,138 +370,139 @@ export function WeatherPanel({
               }}
               placeholder="City name..."
               aria-label="Manual city name"
-              className="h-6 min-w-0 flex-1 rounded-lg border border-white/15 bg-[#111115] px-2 text-[11px] font-medium text-white outline-none placeholder:text-[#8E8E93] focus:border-amber-300/60"
+              className="recessed-well h-7.5 min-w-0 flex-1 rounded-full px-3 text-[13px] font-medium text-[#F8FAFC] outline-none placeholder:text-[#949BA8] focus-visible:ring-1 focus-visible:ring-[#8B9DFF]/70"
             />
-            <button
+            <motion.button
               type="submit"
+              whileTap={{ scale: 0.95 }}
               disabled={searchingCity || cityInput.trim().length === 0}
               title="Pin city"
               aria-label="Pin city"
-              className="oled-interactive flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-lg text-emerald-300 hover:text-emerald-200 disabled:opacity-40"
+              className="ui-transition flex h-7 w-7 shrink-0 items-center justify-center rounded-[8px] text-[#34D399] hover:bg-white/[0.06] disabled:opacity-40"
             >
-              <Check className="h-3 w-3" />
-            </button>
-            <button
+              <IconCheck className="h-4 w-4" />
+            </motion.button>
+            <motion.button
               type="button"
+              whileTap={{ scale: 0.95 }}
               onClick={handleUseAutoLocation}
               title="Revert to automatic location detection"
-              className="oled-interactive h-6 shrink-0 cursor-pointer rounded-lg px-1.5 text-[10px] font-medium text-sky-300 hover:text-sky-200"
+              className="ui-transition h-7 shrink-0 rounded-[8px] px-2 text-[12px] font-medium text-[#949BA8] hover:bg-white/[0.06] hover:text-[#F8FAFC]"
             >
               Auto
-            </button>
-            <button
+            </motion.button>
+            <motion.button
               type="button"
+              whileTap={{ scale: 0.95 }}
               onClick={cancelCityEdit}
               title="Cancel"
               aria-label="Cancel city edit"
-              className="oled-interactive flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-lg text-[#8E8E93] hover:text-white"
+              className="ui-transition flex h-7 w-7 shrink-0 items-center justify-center rounded-[8px] text-[#949BA8] hover:bg-white/[0.06] hover:text-[#F8FAFC]"
             >
-              <X className="h-3 w-3" />
-            </button>
+              <IconX className="h-4 w-4" />
+            </motion.button>
           </form>
         ) : (
           <button
             type="button"
             onClick={startCityEdit}
-            title={`${config.city} (${sourceHint}) — click to pin city manually`}
-            className="group flex min-w-0 cursor-pointer items-center gap-1.5 rounded-lg px-1 py-0.5 text-left font-semibold text-white/95 transition-colors hover:bg-white/[0.06]"
+            title={`${config.city} (${sourceHint}) · click to change city`}
+            className="group ui-transition flex min-w-0 items-center gap-1.5 rounded-[8px] px-1.5 py-0.5 text-left text-[14px] font-semibold tracking-[-0.015em] text-[#F8FAFC] hover:bg-white/[0.06]"
           >
-            <MapPin className="h-3.5 w-3.5 shrink-0 text-amber-300" />
+            <IconMapPin
+              active={config.source === "manual"}
+              glowColor="rgba(251, 191, 36, 0.45)"
+              className={`h-[18px] w-[18px] shrink-0 ${
+                config.source === "manual" ? "text-[#FBBF24]" : "text-[#949BA8]"
+              }`}
+            />
             <span className="truncate">{config.city}</span>
-            <span className="shrink-0 rounded-full border border-white/[0.08] bg-white/[0.04] px-1.5 py-0.2 text-[9px] font-medium text-[#8E8E93]">
-              {sourceHint}
-            </span>
-            <Pencil className="h-2.5 w-2.5 shrink-0 text-[#8E8E93] transition-colors group-hover:text-white/85" />
+            <IconPencil className="h-3.5 w-3.5 shrink-0 text-[#949BA8] opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-visible:opacity-100" />
           </button>
         )}
 
         {!editingCity && (
-          <div className="flex shrink-0 items-center gap-1.5">
+          <div className="flex shrink-0 items-center gap-2">
             <motion.button
               type="button"
+              whileTap={{ scale: 0.95 }}
               onClick={onRefresh}
               disabled={refreshing}
-              whileHover={{ scale: 1.05 }}
-              whileTap={{ scale: 0.94 }}
-              transition={ISLAND_MICRO_SPRING}
               title="Detect location & refresh weather"
               aria-label="Detect location and refresh weather"
-              className="oled-interactive flex h-6 w-6 cursor-pointer items-center justify-center rounded-lg text-white/80 hover:text-white disabled:opacity-45"
+              className="ui-transition flex h-7 w-7 items-center justify-center rounded-[8px] text-[#949BA8] hover:bg-white/[0.06] hover:text-[#F8FAFC] disabled:opacity-45"
             >
-              <RefreshCw className={`h-3 w-3 ${refreshing ? "animate-spin" : ""}`} />
+              <IconRefresh className={`h-4 w-4 ${refreshing ? "animate-spin" : ""}`} />
             </motion.button>
             <PillSwitch
               checked={config.enabled}
               onToggle={() => onChangeConfig({ ...config, enabled: !config.enabled })}
               ariaLabel="Toggle weather widget"
-              accent="emerald"
             />
           </div>
         )}
       </div>
 
       {editingCity && cityError && (
-        <p className="mb-2 text-[10px] text-rose-300">{cityError}</p>
+        <p className="mb-2 text-[12px] text-[#F87171]">{cityError}</p>
       )}
 
       {config.enabled ? (
-        <>
-          <div className="oled-card mb-2.5 flex items-center justify-between rounded-2xl px-3 py-2.5">
+        <div className="border-t border-white/[0.065]">
+          <div className="flex items-center justify-between py-3">
             <div>
-              <p className="text-[22px] font-semibold leading-tight tracking-tight text-white tabular-nums">
-                {reading ? `${reading.temperatureC}°C` : "--°C"}
+              <p className="text-[26px] leading-none font-semibold tracking-[-0.03em] text-[#F8FAFC] tabular-nums">
+                {reading ? `${reading.temperatureC}°` : "--°"}
               </p>
-              <p className="mt-0.5 text-[11px] text-[#8E8E93]">
-                {reading ? reading.label : "Connecting Open-Meteo..."}
+              <p className="mt-1.5 text-[13px] text-[#949BA8]">
+                {reading ? reading.label : "Fetching forecast..."}
               </p>
             </div>
             {reading ? (
-              <WeatherGlyph kind={reading.iconKind} className="h-8 w-8" />
+              <WeatherGlyph kind={reading.iconKind} active className="h-8 w-8" />
             ) : (
-              <Cloud className="h-8 w-8 text-white/40" />
+              <IconWeatherCloud className="h-8 w-8 text-[#949BA8]" />
             )}
           </div>
 
-          <div className="pt-0.5">
-            <p className="mb-1.5 px-0.5 text-[10px] font-semibold uppercase tracking-wider text-[#8E8E93]">
-              Hourly Forecast
-            </p>
+          <div className="border-t border-white/[0.065] pt-2.5">
+            <p className="section-label mb-1.5">Hourly</p>
             {reading && reading.hourly.length > 0 ? (
-              <div className="grid grid-cols-6 gap-1.5">
+              <div className="grid grid-cols-6 gap-1">
                 {reading.hourly.map((slot) => (
                   <div
                     key={slot.timeIso}
-                    className="oled-card flex flex-col items-center rounded-xl px-1 py-1.5 text-center"
+                    className="ui-transition flex flex-col items-center rounded-[10px] py-1.5 text-center hover:bg-white/[0.055]"
                   >
-                    <span className="text-[9.5px] text-[#8E8E93] tabular-nums">
+                    <span className="text-[11px] text-[#949BA8] tabular-nums">
                       {slot.hourLabel}
                     </span>
-                    <WeatherGlyph kind={slot.iconKind} className="my-1.5 h-4 w-4" />
-                    <span className="text-[11px] font-semibold text-white/95 tabular-nums">
+                    <WeatherGlyph kind={slot.iconKind} className="my-1.5 h-[18px] w-[18px]" />
+                    <span className="text-[13px] font-semibold text-[#F8FAFC] tabular-nums">
                       {slot.temperatureC}°
                     </span>
-                    <span className="mt-0.5 flex h-3 items-center justify-center gap-0.5 text-[9px] text-sky-300 tabular-nums">
+                    <span className="mt-0.5 flex h-3.5 items-center justify-center gap-0.5 text-[10.5px] text-[#8B9DFF] tabular-nums">
                       {slot.precipitationProbability > 0 ? (
                         <>
-                          <Droplets className="h-2.5 w-2.5 text-sky-400" />
+                          <IconDroplets className="h-2.5 w-2.5" />
                           <span>{slot.precipitationProbability}%</span>
                         </>
                       ) : (
-                        <span className="text-white/25">—</span>
+                        <span className="text-[#646B78]">·</span>
                       )}
                     </span>
                   </div>
                 ))}
               </div>
             ) : (
-              <p className="oled-card rounded-xl py-3 text-center text-[10.5px] text-[#8E8E93]">
+              <p className="py-3 text-center text-[13px] text-[#949BA8]">
                 Loading hourly forecast...
               </p>
             )}
           </div>
-        </>
+        </div>
       ) : (
-        <p className="oled-card rounded-xl px-3 py-5 text-center text-[11px] text-[#8E8E93]">
+        <p className="border-t border-white/[0.065] py-5 text-center text-[13px] text-[#949BA8]">
           Weather widget disabled
         </p>
       )}

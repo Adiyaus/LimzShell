@@ -1,13 +1,20 @@
 import { useEffect, useRef } from "react";
 import { AnimatePresence, motion } from "framer-motion";
-import { AppWindow, Layers, Pin, PinOff, Search, X } from "lucide-react";
+import {
+  IconAppWindow,
+  IconLayers,
+  IconPin,
+  IconPinOff,
+  IconSearch,
+  IconX,
+} from "@/components/icons/ShellIcons";
 import type { RunningApp, WindowPreview } from "@/types/ipc";
 import { ISLAND_MICRO_SPRING } from "./MorphingIslandShell";
 import { cleanProcessLabel } from "./switcherHelpers";
 
 const CARD_HIGHLIGHT_SPRING = {
   type: "spring" as const,
-  stiffness: 440,
+  stiffness: 420,
   damping: 32,
   mass: 0.75,
 };
@@ -49,13 +56,12 @@ export function CenterSwitcherPanel({
   }, [selectedIndex, windows.length]);
 
   return (
-    <div className="flex w-full flex-col px-3 pt-2.5 pb-2">
-      {/* Compact Header & Inline Type-to-Filter Pill */}
-      <div className="mb-2 flex items-center justify-between gap-2.5 px-0.5">
-        <div className="flex shrink-0 items-center gap-2 text-[11px] font-semibold text-white/92">
-          <Layers className="h-3.5 w-3.5 text-sky-300" />
+    <div className="flex w-full flex-col px-3.5 pt-3 pb-2.5">
+      <div className="mb-2.5 flex items-center justify-between gap-2.5 border-b border-white/[0.065] pb-2">
+        <div className="flex shrink-0 items-center gap-2 text-[13.5px] font-semibold tracking-[-0.015em] text-[#F8FAFC]">
+          <IconLayers active className="h-[18px] w-[18px] text-[#8B9DFF]" />
           <span>Window Switcher</span>
-          <span className="rounded-full border border-white/10 bg-[#141418] px-1.5 py-0.2 text-[10px] font-medium text-[#8E8E93] tabular-nums">
+          <span className="text-[12px] font-normal text-[#949BA8] tabular-nums">
             {windows.length}
           </span>
         </div>
@@ -63,68 +69,73 @@ export function CenterSwitcherPanel({
         <AnimatePresence initial={false}>
           {(filterQuery.length > 0 || stickyMode) && (
             <motion.div
-              initial={{ opacity: 0, scale: 0.94, y: -2 }}
+              initial={{ opacity: 0, scale: 0.96, y: -2 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}
-              exit={{ opacity: 0, scale: 0.94, y: -2 }}
+              exit={{ opacity: 0, scale: 0.96, y: -2 }}
               transition={ISLAND_MICRO_SPRING}
-              className="flex min-w-0 items-center gap-1.5 rounded-full border border-sky-400/45 bg-[#121620] px-2.5 py-0.5 text-[11px] text-white shadow-[0_0_12px_rgba(56,189,248,0.16)]"
+              className="recessed-well flex min-w-0 items-center gap-1.5 rounded-full px-3 py-1 text-[12.5px] text-[#F8FAFC]"
             >
-              <Search className="h-3 w-3 shrink-0 text-sky-300" />
+              <IconSearch className="h-3.5 w-3.5 shrink-0 text-[#949BA8]" />
               <span className="max-w-[170px] truncate font-medium">
                 {filterQuery || (
-                  <span className="text-white/45">Type to filter...</span>
+                  <span className="text-[#949BA8]">Type to filter...</span>
                 )}
               </span>
               {filterQuery.length > 0 && (
-                <button
+                <motion.button
                   type="button"
+                  whileTap={{ scale: 0.95 }}
                   aria-label="Clear switcher filter"
                   onClick={onClearFilter}
-                  className="ml-0.5 cursor-pointer rounded-full p-0.5 text-white/55 transition-colors hover:bg-white/10 hover:text-white"
+                  className="ui-transition ml-0.5 rounded-full p-0.5 text-[#949BA8] hover:bg-white/[0.08] hover:text-[#F8FAFC]"
                 >
-                  <X className="h-2.5 w-2.5" />
-                </button>
+                  <IconX className="h-3 w-3" />
+                </motion.button>
               )}
             </motion.div>
           )}
         </AnimatePresence>
 
-        <div className="flex shrink-0 items-center gap-1.5">
-          <button
+        <div className="flex shrink-0 items-center gap-2">
+          <motion.button
             type="button"
+            whileTap={{ scale: 0.95 }}
             onClick={onToggleSticky}
             title={
               stickyMode
-                ? "Sticky filter active (press Enter or click card to switch)"
+                ? "Sticky filter active (press Enter or click item to switch)"
                 : "Pin switcher open to type without holding Alt"
             }
-            className={`flex cursor-pointer items-center gap-1 rounded-lg border px-2 py-0.5 text-[10px] font-medium transition-colors ${
+            className={`ui-transition flex h-7 items-center gap-1.5 rounded-[8px] px-2.5 text-[12px] font-medium ${
               stickyMode
-                ? "border-sky-400/45 bg-sky-500/20 text-sky-200"
-                : "border-white/10 bg-[#131318] text-[#8E8E93] hover:text-white"
+                ? "surface-selected text-[#F8FAFC]"
+                : "text-[#949BA8] hover:bg-white/[0.06] hover:text-[#F8FAFC]"
             }`}
           >
-            {stickyMode ? <PinOff className="h-3 w-3" /> : <Pin className="h-3 w-3" />}
-            <span>{stickyMode ? "Sticky" : "Type to filter"}</span>
-          </button>
-          <span className="hidden rounded border border-white/10 bg-[#121217] px-1.5 py-0.5 text-[10px] text-[#8E8E93] sm:inline">
+            {stickyMode ? (
+              <IconPinOff active className="h-3.5 w-3.5 text-[#8B9DFF]" />
+            ) : (
+              <IconPin className="h-3.5 w-3.5" />
+            )}
+            <span>{stickyMode ? "Sticky" : "Filter"}</span>
+          </motion.button>
+          <kbd className="recessed-well hidden rounded-[6px] px-2 py-0.5 font-mono text-[11.5px] text-[#949BA8] sm:inline">
             Esc
-          </span>
+          </kbd>
         </div>
       </div>
 
-      {/* Horizontal Switcher Cards Row */}
       {windows.length === 0 ? (
-        <div className="oled-card flex h-[142px] flex-col items-center justify-center rounded-xl text-center">
-          <p className="text-xs font-medium text-white/80">
-            No windows match "{filterQuery}"
+        <div className="flex h-[146px] flex-col items-center justify-center text-center">
+          <p className="text-[14px] font-medium text-[#F8FAFC]">
+            No windows match &ldquo;{filterQuery}&rdquo;
           </p>
-          <p className="mt-1 text-[10px] text-[#8E8E93]">
-            Press Backspace to clear filter or Esc to close
+          <p className="mt-1 text-[12.5px] text-[#949BA8]">
+            Backspace to clear filter or Esc to close
           </p>
         </div>
       ) : (
-        <div className="pill-scroll flex items-stretch gap-2.5 overflow-x-auto px-0.5 py-1">
+        <div className="pill-scroll flex items-stretch gap-2 overflow-x-auto py-0.5">
           {windows.map((win, idx) => {
             const isSelected = idx === selectedIndex;
             const preview = previewsByHwnd[win.hwnd];
@@ -149,115 +160,107 @@ export function CenterSwitcherPanel({
                     onCommitWindow(win.hwnd);
                   }
                 }}
-                className="group relative flex w-[196px] shrink-0 cursor-pointer flex-col overflow-hidden rounded-xl border border-white/10 bg-[#111115] transition-colors hover:border-white/22 hover:bg-[#16161c]"
+                className="group ui-transition relative flex w-[196px] shrink-0 cursor-pointer flex-col overflow-hidden rounded-[12px] p-1.5 hover:bg-white/[0.055]"
               >
                 {isSelected && (
                   <motion.div
                     layoutId="center-switcher-active-card"
                     transition={CARD_HIGHLIGHT_SPRING}
-                    className="pointer-events-none absolute inset-0 z-10 rounded-xl border border-sky-400/80 ring-1 ring-sky-400/50 shadow-[0_0_20px_rgba(56,189,248,0.2)]"
-                  />
+                    className="surface-selected pointer-events-none absolute inset-0 z-10 rounded-[12px]"
+                  >
+                    <span className="active-indicator-h absolute inset-x-4 bottom-0" />
+                  </motion.div>
                 )}
 
-                {/* Card Header */}
-                <div className="relative z-20 flex items-center justify-between gap-1.5 px-2.5 pt-2 pb-1.5">
+                <div className="relative z-20 mb-1.5 flex items-center justify-between gap-1.5 px-1">
                   <div className="flex min-w-0 flex-1 items-center gap-1.5">
                     {win.iconBase64 ? (
                       <img
                         src={win.iconBase64}
                         alt=""
+                        width={16}
+                        height={16}
                         draggable={false}
-                        className="h-3.5 w-3.5 shrink-0 object-contain"
+                        className="h-4 w-4 shrink-0 object-contain"
                       />
                     ) : (
-                      <AppWindow className="h-3.5 w-3.5 shrink-0 text-white/65" />
+                      <IconAppWindow className="h-4 w-4 shrink-0 text-[#949BA8]" />
                     )}
-                    <span className="truncate text-[11px] font-medium text-white/92">
+                    <span
+                      className={`truncate text-[13px] font-medium ${
+                        isSelected ? "text-[#F8FAFC]" : "text-[#CBD5E1]"
+                      }`}
+                    >
                       {title}
                     </span>
                   </div>
 
-                  <button
+                  <motion.button
                     type="button"
+                    whileTap={{ scale: 0.95 }}
                     aria-label={`Close ${title}`}
+                    title="Close window"
                     onClick={(e) => {
                       e.stopPropagation();
                       onCloseWindowItem(win.hwnd);
                     }}
-                    className="flex h-4.5 w-4.5 shrink-0 cursor-pointer items-center justify-center rounded-md text-white/45 opacity-0 transition-[opacity,background-color,color] group-hover:opacity-100 focus:opacity-100 hover:bg-rose-500/25 hover:text-rose-200"
+                    className="ui-transition flex h-5.5 w-5.5 shrink-0 items-center justify-center rounded-[6px] text-[#949BA8] opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 hover:bg-white/[0.08] hover:text-[#F87171] focus-visible:opacity-100"
                   >
-                    <X className="h-3 w-3" />
-                  </button>
+                    <IconX className="h-3.5 w-3.5" />
+                  </motion.button>
                 </div>
 
-                {/* Live / Cached Preview Body */}
-                <div className="px-2 pb-1.5">
-                  <div className="relative flex h-[92px] w-full items-center justify-center overflow-hidden rounded-lg border border-white/[0.08] bg-[#050507]">
-                    {thumbnail ? (
-                      <img
-                        src={thumbnail}
-                        alt={title}
-                        draggable={false}
-                        className="h-full w-full object-contain"
-                      />
-                    ) : loadingPreviews ? (
-                      <div className="flex flex-col items-center gap-1.5">
-                        {win.iconBase64 ? (
-                          <img
-                            src={win.iconBase64}
-                            alt=""
-                            draggable={false}
-                            className="h-6 w-6 animate-pulse object-contain opacity-75"
-                          />
-                        ) : (
-                          <AppWindow className="h-6 w-6 animate-pulse text-white/45" />
-                        )}
-                        <div className="h-1.5 w-12 animate-pulse rounded-full bg-white/10" />
-                      </div>
-                    ) : isMinimized ? (
-                      <div className="flex flex-col items-center gap-1">
-                        {win.iconBase64 ? (
-                          <img
-                            src={win.iconBase64}
-                            alt=""
-                            draggable={false}
-                            className="h-6 w-6 object-contain opacity-80"
-                          />
-                        ) : (
-                          <AppWindow className="h-6 w-6 text-white/55" />
-                        )}
-                        <span className="rounded-full border border-white/12 bg-[#16161b] px-2 py-0.5 text-[9px] font-medium text-white/75">
-                          Minimized
-                        </span>
-                      </div>
-                    ) : (
-                      <div className="flex flex-col items-center gap-1">
-                        {win.iconBase64 ? (
-                          <img
-                            src={win.iconBase64}
-                            alt=""
-                            draggable={false}
-                            className="h-6 w-6 object-contain opacity-65"
-                          />
-                        ) : (
-                          <AppWindow className="h-6 w-6 text-white/50" />
-                        )}
-                        <span className="text-[9px] text-[#8E8E93]">
-                          {cleanProcessLabel(win.processName)}
-                        </span>
-                      </div>
-                    )}
-                  </div>
+                <div className="recessed-well relative z-20 flex h-[96px] w-full items-center justify-center overflow-hidden rounded-[6px]">
+                  {thumbnail ? (
+                    <img
+                      src={thumbnail}
+                      alt={title}
+                      draggable={false}
+                      className="h-full w-full object-contain"
+                    />
+                  ) : loadingPreviews ? (
+                    <div className="flex flex-col items-center gap-1.5">
+                      {win.iconBase64 ? (
+                        <img
+                          src={win.iconBase64}
+                          alt=""
+                          width={26}
+                          height={26}
+                          draggable={false}
+                          className="h-6.5 w-6.5 object-contain opacity-65"
+                        />
+                      ) : (
+                        <IconAppWindow className="h-6.5 w-6.5 text-[#646B78]" />
+                      )}
+                      <span className="text-[11.5px] text-[#949BA8]">Capturing...</span>
+                    </div>
+                  ) : (
+                    <div className="flex flex-col items-center gap-1">
+                      {win.iconBase64 ? (
+                        <img
+                          src={win.iconBase64}
+                          alt=""
+                          width={26}
+                          height={26}
+                          draggable={false}
+                          className={`h-6.5 w-6.5 object-contain ${
+                            isMinimized ? "opacity-75" : "opacity-60"
+                          }`}
+                        />
+                      ) : (
+                        <IconAppWindow className="h-6.5 w-6.5 text-[#646B78]" />
+                      )}
+                      <span className="text-[11.5px] text-[#949BA8]">
+                        {isMinimized ? "Minimized" : cleanProcessLabel(win.processName)}
+                      </span>
+                    </div>
+                  )}
                 </div>
 
-                {/* Subtle Footer */}
-                <div className="flex items-center justify-between px-2.5 pb-1.5 text-[10px] text-[#8E8E93]">
+                <div className="relative z-20 mt-1.5 flex items-center justify-between px-1 pb-0.5 text-[11.5px] text-[#949BA8]">
                   <span className="truncate">{cleanProcessLabel(win.processName)}</span>
                   {win.isFocused && (
-                    <span className="flex items-center gap-1 text-emerald-300">
-                      <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
-                      Active
-                    </span>
+                    <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#8B9DFF]" aria-label="Focused window" />
                   )}
                 </div>
               </div>

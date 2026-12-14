@@ -12,28 +12,27 @@ import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { AnimatePresence, motion } from "framer-motion";
 import {
-  BatteryWarning,
-  Bell,
-  BellOff,
-  Bluetooth,
-  CheckCircle2,
-  ChevronLeft,
-  ChevronRight,
-  Coffee,
-  Disc3,
-  FolderArchive,
-  Play,
-  RotateCcw,
-  Sun,
-  Timer,
-  UploadCloud,
-  Volume,
-  Volume1,
-  Volume2,
-  VolumeX,
-  X,
-  Zap,
-} from "lucide-react";
+  IconBatteryWarning,
+  IconBell,
+  IconBellOff,
+  IconBluetooth,
+  IconCheckCircle,
+  IconChevronUp,
+  IconCoffee,
+  IconFolderArchive,
+  IconMediaDisc,
+  IconPlay,
+  IconReset,
+  IconSun,
+  IconTimer,
+  IconUploadCloud,
+  IconVolumeHigh,
+  IconVolumeLow,
+  IconVolumeMid,
+  IconVolumeMute,
+  IconX,
+  IconZap,
+} from "@/components/icons/ShellIcons";
 import { resolveShellSpringPresets } from "@/stores/shellCustomization";
 import { useShellStore } from "@/stores/useShellStore";
 import {
@@ -115,7 +114,7 @@ const DEFAULT_NOTIFICATIONS_STATE: NotificationsState = {
 
 const CAROUSEL_VARIANTS = {
   enter: (direction: number) => ({
-    x: direction >= 0 ? 32 : -32,
+    x: direction >= 0 ? 28 : -28,
     opacity: 0,
     scale: 0.96,
   }),
@@ -125,9 +124,9 @@ const CAROUSEL_VARIANTS = {
     scale: 1,
   },
   exit: (direction: number) => ({
-    x: direction >= 0 ? -32 : 32,
+    x: direction >= 0 ? -28 : 28,
     opacity: 0,
-    scale: 0.96,
+    scale: 0.97,
   }),
 };
 
@@ -142,12 +141,12 @@ function formatIdleDate(date: Date): string {
 function AudioVisualizerBars({ active }: { active: boolean }) {
   const heights = [0.45, 0.95, 0.65, 0.85];
   return (
-    <span className="flex h-3.5 items-end gap-[2.5px]" aria-hidden="true">
+    <span className="flex h-4 items-end gap-[2.5px]" aria-hidden="true">
       {heights.map((base, idx) =>
         active ? (
           <motion.span
             key={idx}
-            className="h-3.5 w-[2.5px] origin-bottom rounded-full bg-[#22C55E]"
+            className="h-4 w-[2.5px] origin-bottom rounded-full bg-[#8B9DFF]"
             style={{ willChange: "transform" }}
             animate={{ scaleY: [0.3, base, 0.42, 1, 0.3] }}
             transition={{
@@ -160,7 +159,7 @@ function AudioVisualizerBars({ active }: { active: boolean }) {
         ) : (
           <span
             key={idx}
-            className="h-3.5 w-[2.5px] origin-bottom rounded-full bg-white/25"
+            className="h-4 w-[2.5px] origin-bottom rounded-full bg-[#646B78]"
             style={{ transform: `scaleY(${0.3 + idx * 0.08})` }}
           />
         ),
@@ -180,71 +179,73 @@ function IdleBatteryGlyph({
 }) {
   const clamped = Math.min(100, Math.max(0, Math.round(percentage)));
   const tone = getIdleBatteryTone(clamped, isCharging);
-  const fillWidth = Math.max(1.2, (clamped / 100) * 10.5);
+  const fillWidth = Math.max(1.4, (clamped / 100) * 11.4);
   const fillColor =
     tone === "charging"
       ? "#34D399"
       : tone === "low"
-        ? "#FB7185"
-        : "rgba(244, 244, 245, 0.88)";
+        ? "#F87171"
+        : "#F8FAFC";
   const textColor =
     tone === "charging"
-      ? "text-emerald-300"
+      ? "text-[#34D399]"
       : tone === "low"
-        ? "text-rose-300"
-        : "text-zinc-200/90";
+        ? "text-[#F87171]"
+        : "text-[#F8FAFC]";
   const svgSizeClass =
     sizePreset === "compact"
-      ? "h-[9px] w-[14px]"
+      ? "h-[11px] w-[17px]"
       : sizePreset === "large"
-        ? "h-[11px] w-[17px]"
-        : "h-[10px] w-[16px]";
+        ? "h-[13px] w-[21px]"
+        : "h-[12px] w-[19px]";
   const labelSizeClass =
     sizePreset === "compact"
-      ? "text-[10px]"
+      ? "text-[11.5px]"
       : sizePreset === "large"
-        ? "text-[11.5px]"
-        : "text-[11px]";
+        ? "text-[14px]"
+        : "text-[13px]";
 
   return (
     <span
-      className={`inline-flex items-center gap-1 ${textColor}`}
+      className={`inline-flex items-center gap-1.5 ${textColor}`}
       title={`Battery ${clamped}%${isCharging ? " (Charging)" : ""}`}
     >
       <svg
         className={`${svgSizeClass} shrink-0`}
-        viewBox="0 0 18 11"
+        viewBox="0 0 19 12"
         fill="none"
         aria-hidden="true"
       >
         <rect
-          x="0.75"
-          y="1.25"
-          width="14"
-          height="8.5"
-          rx="2.1"
+          x="0.8"
+          y="1.2"
+          width="15"
+          height="9.6"
+          rx="2.4"
+          fill="currentColor"
+          fillOpacity="0.12"
           stroke="currentColor"
-          strokeOpacity="0.55"
-          strokeWidth="1.2"
+          strokeOpacity="0.54"
+          strokeWidth="1.25"
         />
         <rect
-          x="2.5"
-          y="3"
+          x="2.6"
+          y="3.1"
           width={fillWidth}
-          height="5"
-          rx="1"
+          height="5.8"
+          rx="1.1"
           fill={fillColor}
         />
         <path
-          d="M15.6 3.7C16.35 3.7 16.85 4.2 16.85 5.5C16.85 6.8 16.35 7.3 15.6 7.3V3.7Z"
+          d="M16.7 4C17.5 4 18 4.55 18 6C18 7.45 17.5 8 16.7 8V4Z"
           fill="currentColor"
-          fillOpacity="0.55"
+          fillOpacity="0.54"
         />
       </svg>
       {isCharging && (
-        <Zap className="-ml-0.5 h-2.5 w-2.5 shrink-0 fill-emerald-300 text-emerald-300" aria-hidden="true" />
+        <IconZap active glowColor="rgba(52, 211, 153, 0.5)" className="-ml-0.5 h-3 w-3 shrink-0 text-[#34D399]" />
       )}
-      <span className={`${labelSizeClass} leading-none font-semibold tabular-nums`}>
+      <span className={`${labelSizeClass} leading-none font-semibold tracking-[-0.015em] tabular-nums`}>
         {clamped}%
       </span>
     </span>
@@ -259,34 +260,34 @@ function MiniBatteryRing({
   isCharging: boolean;
 }) {
   const clamped = Math.min(100, Math.max(0, percentage));
-  const radius = 6.5;
+  const radius = 7.2;
   const circumference = 2 * Math.PI * radius;
   const offset = circumference * (1 - clamped / 100);
   const strokeColor = isCharging
-    ? "#22C55E"
+    ? "#34D399"
     : clamped <= 20
-      ? "#FF4D5A"
+      ? "#F87171"
       : clamped <= 45
-        ? "#F59E0B"
-        : "#22C55E";
+        ? "#FBBF24"
+        : "#34D399";
 
   return (
     <span
-      className="relative flex h-4 w-4 shrink-0 items-center justify-center"
+      className="relative flex h-[18px] w-[18px] shrink-0 items-center justify-center"
       title={`Battery ${clamped}%${isCharging ? " (Charging)" : ""}`}
     >
-      <svg className="h-4 w-4 -rotate-90" viewBox="0 0 18 18" aria-hidden="true">
+      <svg className="h-[18px] w-[18px] -rotate-90" viewBox="0 0 20 20" aria-hidden="true">
         <circle
-          cx="9"
-          cy="9"
+          cx="10"
+          cy="10"
           r={radius}
           fill="none"
-          stroke="rgba(255,255,255,0.14)"
+          stroke="rgba(255,255,255,0.12)"
           strokeWidth="2"
         />
         <circle
-          cx="9"
-          cy="9"
+          cx="10"
+          cy="10"
           r={radius}
           fill="none"
           stroke={strokeColor}
@@ -295,19 +296,15 @@ function MiniBatteryRing({
           strokeDasharray={circumference}
           strokeDashoffset={offset}
           style={{
-            filter: `drop-shadow(0 0 5px ${strokeColor}88)`,
-            transition: "stroke-dashoffset 0.35s ease",
+            transition: "stroke-dashoffset 280ms cubic-bezier(0.22, 1, 0.36, 1)",
           }}
         />
       </svg>
       {isCharging ? (
-        <Zap
-          className="absolute h-2 w-2 fill-[#22C55E] text-[#22C55E]"
-          aria-hidden="true"
-        />
+        <IconZap className="absolute h-2.5 w-2.5 text-[#34D399]" />
       ) : (
         <span
-          className="absolute h-1 w-1 rounded-full"
+          className="absolute h-1.5 w-1.5 rounded-full"
           style={{ backgroundColor: strokeColor }}
           aria-hidden="true"
         />
@@ -319,32 +316,30 @@ function MiniBatteryRing({
 function MiniProgressRing({
   ratio,
   phase,
-  glowing = false,
 }: {
   ratio: number;
   phase: PomodoroPhase;
-  glowing?: boolean;
 }) {
-  const radius = 5.5;
+  const radius = 6.5;
   const circumference = 2 * Math.PI * radius;
   const offset = circumference * (1 - Math.min(1, Math.max(0, ratio)));
   const isBreak = phase === "shortBreak" || phase === "longBreak";
-  const accentColor = isBreak ? "#22C55E" : "#FF4D5A";
+  const accentColor = isBreak ? "#FBBF24" : "#34D399";
 
   return (
-    <span className="relative flex h-3.5 w-3.5 shrink-0 items-center justify-center">
-      <svg className="h-3.5 w-3.5 -rotate-90" viewBox="0 0 16 16" aria-hidden="true">
+    <span className="relative flex h-[17px] w-[17px] shrink-0 items-center justify-center">
+      <svg className="h-[17px] w-[17px] -rotate-90" viewBox="0 0 18 18" aria-hidden="true">
         <circle
-          cx="8"
-          cy="8"
+          cx="9"
+          cy="9"
           r={radius}
           fill="none"
-          stroke="rgba(255,255,255,0.16)"
+          stroke="rgba(255,255,255,0.12)"
           strokeWidth="2"
         />
         <circle
-          cx="8"
-          cy="8"
+          cx="9"
+          cy="9"
           r={radius}
           fill="none"
           stroke={accentColor}
@@ -352,23 +347,8 @@ function MiniProgressRing({
           strokeLinecap="round"
           strokeDasharray={circumference}
           strokeDashoffset={offset}
-          style={
-            glowing
-              ? { filter: `drop-shadow(0 0 5px ${accentColor}aa)` }
-              : undefined
-          }
         />
       </svg>
-      {glowing && (
-        <span
-          className="absolute h-1.5 w-1.5 rounded-full"
-          style={{
-            backgroundColor: accentColor,
-            boxShadow: `0 0 6px ${accentColor}`,
-          }}
-          aria-hidden="true"
-        />
-      )}
     </span>
   );
 }
@@ -383,18 +363,18 @@ function HardwareHudIcon({
   muted: boolean;
 }) {
   if (kind === "brightness") {
-    return <Sun className="h-4 w-4 shrink-0 text-amber-300" />;
+    return <IconSun active glowColor="rgba(251, 191, 36, 0.45)" className="h-5 w-5 shrink-0 text-[#FBBF24]" />;
   }
   if (muted || level === 0) {
-    return <VolumeX className="h-4 w-4 shrink-0 text-rose-300" />;
+    return <IconVolumeMute active glowColor="rgba(248, 113, 113, 0.48)" className="h-5 w-5 shrink-0 text-[#F87171]" />;
   }
   if (level <= 33) {
-    return <Volume className="h-4 w-4 shrink-0 text-emerald-300" />;
+    return <IconVolumeLow active className="h-5 w-5 shrink-0 text-[#F8FAFC]" />;
   }
   if (level <= 66) {
-    return <Volume1 className="h-4 w-4 shrink-0 text-emerald-300" />;
+    return <IconVolumeMid active className="h-5 w-5 shrink-0 text-[#F8FAFC]" />;
   }
-  return <Volume2 className="h-4 w-4 shrink-0 text-emerald-300" />;
+  return <IconVolumeHigh active className="h-5 w-5 shrink-0 text-[#F8FAFC]" />;
 }
 
 export function TopPillApp() {
@@ -407,9 +387,9 @@ export function TopPillApp() {
   const [slideDirection, setSlideDirection] = useState<-1 | 1>(1);
   const [stashSubTab, setStashSubTab] = useState<StashSubTab>("files");
   const [idleWidth, setIdleWidth] = useState<number>(DEFAULT_IDLE_PILL_WIDTH);
-  const [measuredExpandedHeight, setMeasuredExpandedHeight] = useState<number>(212);
-  const [measuredNotifHeight, setMeasuredNotifHeight] = useState<number>(92);
-  const [measuredToastHeight, setMeasuredToastHeight] = useState<number>(86);
+  const [measuredExpandedHeight, setMeasuredExpandedHeight] = useState<number>(236);
+  const [measuredNotifHeight, setMeasuredNotifHeight] = useState<number>(106);
+  const [measuredToastHeight, setMeasuredToastHeight] = useState<number>(100);
   const [notificationsState, setNotificationsState] = useState<NotificationsState>(
     DEFAULT_NOTIFICATIONS_STATE,
   );
@@ -453,7 +433,6 @@ export function TopPillApp() {
   });
 
   const laptopBat = batteryDevices.find((d) => d.source === "laptop");
-  const isLowBattery = Boolean(laptopBat && !laptopBat.isCharging && laptopBat.percentage <= 20);
   const batteryPct = laptopBat?.percentage ?? 100;
   const batteryCharging = laptopBat?.isCharging ?? false;
 
@@ -1442,12 +1421,16 @@ export function TopPillApp() {
   const isExclusivePomodoro = pomodoro.isRunning;
   const idleOuterPadClass =
     customization.topPillSize === "compact"
-      ? "px-2.5 py-1"
+      ? "px-3 py-[4px]"
       : customization.topPillSize === "large"
-        ? "px-4 py-1.5"
-        : "px-3.5 py-1.5";
+        ? "px-4 py-[6px]"
+        : "px-3.5 py-[5px]";
   const idleInnerRowHeightClass =
-    customization.topPillSize === "large" ? "h-[26px]" : "h-[22px]";
+    customization.topPillSize === "compact"
+      ? "h-[24px]"
+      : customization.topPillSize === "large"
+        ? "h-[32px]"
+        : "h-[28px]";
   const idleGapClass =
     customization.topPillSize === "compact"
       ? "gap-2"
@@ -1456,28 +1439,28 @@ export function TopPillApp() {
         : "gap-2.5";
   const idleTimeClass =
     customization.topPillSize === "compact"
-      ? "text-[11px]"
+      ? "text-[13px]"
       : customization.topPillSize === "large"
-        ? "text-[13px]"
-        : "text-xs";
+        ? "text-[16px]"
+        : "text-[14.5px]";
   const idleDateClass =
     customization.topPillSize === "compact"
-      ? "text-[10px]"
+      ? "text-[11.5px]"
       : customization.topPillSize === "large"
-        ? "text-[11.5px]"
-        : "text-[11px]";
+        ? "text-[14px]"
+        : "text-[13px]";
   const expandedHeaderPadClass =
     customization.topPillSize === "compact"
-      ? "px-3.5 pt-2.5 pb-1.5"
+      ? "px-3 pt-2.5 pb-1.5"
       : customization.topPillSize === "large"
-        ? "px-4.5 pt-3 pb-2"
-        : "px-4 pt-3 pb-2";
-  const expandedCarouselPadClass =
+        ? "px-4 pt-3 pb-1.5"
+        : "px-3.5 pt-3 pb-1.5";
+  const expandedBodyPadClass =
     customization.topPillSize === "compact"
-      ? "px-2.5 py-0.5"
+      ? "px-3 pb-2.5"
       : customization.topPillSize === "large"
-        ? "px-3.5 py-1"
-        : "px-3 py-1";
+        ? "px-4 pb-3"
+        : "px-3.5 pb-3";
   const pomodoroRatio = computeProgressRatio(
     pomodoro.remainingSecs,
     pomodoro.totalSecs,
@@ -1485,6 +1468,9 @@ export function TopPillApp() {
   const unreadCount = notificationsState.unreadCount;
   const pillDndEnabled = notificationsState.dndEnabled;
   const idleNotifBadge = getIdleNotificationBadgeState(pillDndEnabled, unreadCount);
+  const hasIdleMiddleZone =
+    showIdleMedia || showIdlePomodoro || stashItems.length > 0 || idleNotifBadge.showBadge;
+  const hasIdleBatteryZone = showIdleBatteryGlyph && Boolean(laptopBat);
 
   const pomoAlert = machineState.pomodoroAlert;
   const incomingNotif = machineState.incomingNotification;
@@ -1511,9 +1497,11 @@ export function TopPillApp() {
             aria-hidden="true"
             className="pointer-events-none absolute top-0 left-1/2 h-[4px] w-[72px] -translate-x-1/2 rounded-full"
             style={{
-              background: "rgba(5, 5, 7, 0.58)",
-              border: "1px solid rgba(255, 255, 255, 0.24)",
-              boxShadow: "0 1px 6px rgba(0, 0, 0, 0.45)",
+              background:
+                "linear-gradient(180deg, rgba(13, 14, 18, 0.94), rgba(4, 5, 7, 0.94))",
+              border: "1px solid rgba(255, 255, 255, 0.14)",
+              boxShadow:
+                "inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 2px 8px rgba(0, 0, 0, 0.6)",
             }}
           />
         )}
@@ -1538,7 +1526,7 @@ export function TopPillApp() {
               borderRadius: morphMetrics.borderRadius,
             }}
             exit={{ opacity: 0, y: -24, scale: 0.94 }}
-            transition={springPresets.topPillMorph}
+            transition={springPresets.morphTransition}
             onMouseEnter={handleMouseEnter}
             onMouseLeave={handleMouseLeave}
             onWheel={handleExpandedWheel}
@@ -1547,31 +1535,27 @@ export function TopPillApp() {
               transformOrigin: "top center",
               willChange: "transform, width, height",
             }}
-            className={`relative pointer-events-auto overflow-hidden text-white/95 ${
-              resolvedMode === "dragDrop"
-                ? "border border-emerald-400/55 bg-[#05120c] px-3 py-2 shadow-[0_10px_28px_rgba(16,185,129,0.24)]"
-                : resolvedMode === "pomodoroAlert"
-                  ? pomoAlertIsBreakFinished
-                    ? "glass-surface border border-emerald-400/40 shadow-[0_0_26px_rgba(34,197,94,0.22)]"
-                    : "glass-surface border border-rose-400/40 shadow-[0_0_26px_rgba(255,77,90,0.24)]"
-                  : "glass-surface glass-border"
+            className={`glass-surface glass-border relative pointer-events-auto overflow-hidden text-[#F8FAFC] ${
+              resolvedMode === "dragDrop" ? "p-2.5" : ""
             }`}
           >
             {resolvedMode === "dragDrop" ? (
               <motion.div
-                initial={{ opacity: 0.65, scale: 0.96 }}
-                animate={{ opacity: 1, scale: 1 }}
-                transition={springPresets.topPillMorph}
+                initial={{ opacity: 0, scale: 0.96, y: 4 }}
+                animate={{ opacity: 1, scale: 1, y: 0 }}
+                transition={springPresets.contentTransition}
                 style={{ willChange: "transform, opacity" }}
-                className="flex h-full items-center justify-center gap-2.5 rounded-2xl border border-dashed border-emerald-300/45 bg-[#0a1d14] px-4 py-3 text-emerald-100"
+                className="recessed-well flex h-full items-center justify-center gap-3 rounded-[14px] border border-dashed border-[#8B9DFF]/55 px-4 py-2.5"
               >
-                <UploadCloud className="h-5 w-5 animate-bounce text-emerald-300" />
+                <IconUploadCloud active className="h-5 w-5 shrink-0 text-[#8B9DFF]" />
                 <div className="text-left">
-                  <p className="text-xs font-semibold">Drop to File Stash</p>
-                  <p className="text-[10px] text-emerald-200/80">
+                  <p className="text-[14px] font-semibold tracking-[-0.015em] text-[#F8FAFC]">
+                    Drop to File Stash
+                  </p>
+                  <p className="text-[12.5px] text-[#CBD5E1] tabular-nums">
                     {dragHoverCount > 1
                       ? `${dragHoverCount} items ready to stage`
-                      : "Keep original file in place"}
+                      : "Originals remain in source folder"}
                   </p>
                 </div>
               </motion.div>
@@ -1581,186 +1565,189 @@ export function TopPillApp() {
                   <motion.div
                     key="manual-expanded-shell"
                     ref={expandedContentRef}
-                    initial={{ opacity: 0, scale: 0.97 }}
-                    animate={{ opacity: 1, scale: 1 }}
-                    exit={{ opacity: 0, scale: 0.97 }}
-                    transition={springPresets.topPillMorph}
+                    initial={{ opacity: 0, scale: 0.96, y: 4 }}
+                    animate={{ opacity: 1, scale: 1, y: 0 }}
+                    exit={{ opacity: 0, scale: 0.97, y: 2 }}
+                    transition={springPresets.contentTransition}
                     style={{ willChange: "transform, opacity", transformOrigin: "top center" }}
                     className="flex flex-col"
                   >
-                    {/* Unified Persistent Header */}
+                    {/* Hardware HUD Header: Telemetry + Collapse */}
                     <div className={`flex items-center justify-between gap-2 ${expandedHeaderPadClass}`}>
-                      <button
-                        type="button"
-                        onClick={() => dispatch({ type: "CLOSE_MANUAL" })}
-                        className="cursor-pointer text-left text-[13px] font-bold tracking-tight text-white transition-opacity hover:opacity-80"
-                        title="Collapse Pill"
-                      >
-                        {PILL_TAB_TITLES[activePillTab]}
-                      </button>
-
                       <div className="flex items-center gap-2">
-                        <button
+                        <motion.button
                           type="button"
+                          whileTap={{ scale: 0.95 }}
                           onClick={() => selectTab("battery")}
-                          className="flex cursor-pointer items-center transition-transform hover:scale-105"
+                          className="ui-transition flex items-center"
                           aria-label="Open Battery view"
+                          title="Battery"
                         >
                           <MiniBatteryRing
                             percentage={batteryPct}
                             isCharging={batteryCharging}
                           />
-                        </button>
-                        <div className="flex items-center gap-1.5">
-                          <span className="text-[11px] font-medium text-[#8E8E93]">
-                            {formatExpandedHeaderDate(now)}
-                          </span>
-                          <span className="text-[12px] font-bold text-white tabular-nums">
+                        </motion.button>
+                        <div className="flex items-center gap-2">
+                          <span className="text-[14px] font-semibold tracking-[-0.015em] text-[#F8FAFC] tabular-nums">
                             {formatHeaderTime(now)}
+                          </span>
+                          <span className="text-[12.5px] font-normal text-[#949BA8] tabular-nums">
+                            {formatExpandedHeaderDate(now)}
                           </span>
                         </div>
                       </div>
 
-                      <button
-                        type="button"
-                        onClick={() => selectTab("media")}
-                        className="flex cursor-pointer items-center justify-end pl-2"
-                        aria-label="Open Media view"
-                        title={media.hasSession ? media.title || "Media" : "Media"}
-                      >
-                        <AudioVisualizerBars active={showIdleMedia && isPillVisible} />
-                      </button>
-                    </div>
-
-                    {/* Carousel Body: < [Active View] > */}
-                    <div className={`flex items-center gap-1.5 ${expandedCarouselPadClass}`}>
-                      <motion.button
-                        type="button"
-                        onClick={() => stepCarousel(-1)}
-                        whileHover={{ scale: 1.04 }}
-                        whileTap={{ scale: 0.94 }}
-                        transition={springPresets.microButton}
-                        aria-label="Previous pill page"
-                        className="oled-interactive flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-full text-white/70 transition-colors hover:text-white"
-                      >
-                        <ChevronLeft className="h-3.5 w-3.5" />
-                      </motion.button>
-
-                      <div className="relative min-w-0 flex-1 overflow-hidden px-0.5">
-                        <AnimatePresence mode="popLayout" initial={false} custom={slideDirection}>
-                          <motion.div
-                            key={activePillTab}
-                            custom={slideDirection}
-                            variants={CAROUSEL_VARIANTS}
-                            initial="enter"
-                            animate="center"
-                            exit="exit"
-                            transition={springPresets.topPillMorph}
-                            style={{ willChange: "transform, opacity" }}
-                            className="w-full"
-                          >
-                            {activePillTab === "media" && (
-                              <MediaView
-                                media={media}
-                                onPlayPause={() => sendMediaAction("media_play_pause")}
-                                onNext={() => sendMediaAction("media_next")}
-                                onPrevious={() => sendMediaAction("media_previous")}
-                              />
-                            )}
-                            {activePillTab === "pomodoro" && (
-                              <PomodoroView
-                                pomodoro={pomodoro}
-                                onSelectPreset={handleSelectPreset}
-                                onToggleRun={handleTogglePomodoro}
-                                onReset={handleResetPomodoro}
-                              />
-                            )}
-                            {activePillTab === "stash" && (
-                              <StashView
-                                activeSubTab={stashSubTab}
-                                onSubTabChange={setStashSubTab}
-                                items={stashItems}
-                                clipboardItems={clipboardItems}
-                                nowMs={now.getTime()}
-                                onOpenItem={handleOpenStashItem}
-                                onCopyItem={handleCopyStashItem}
-                                onRemoveItem={handleRemoveStashItem}
-                                onClearAll={handleClearStash}
-                                onStartDragOut={handleStartDragOut}
-                                onCopyClipboardItem={handleCopyClipboardItem}
-                                onTogglePinClipboardItem={handleTogglePinClipboardItem}
-                                onDeleteClipboardItem={handleDeleteClipboardItem}
-                                onClearClipboardHistory={handleClearClipboardHistory}
-                              />
-                            )}
-                            {activePillTab === "battery" && (
-                              <BatteryView
-                                devices={batteryDevices}
-                                onRefresh={handleRefreshBatteries}
-                              />
-                            )}
-                            {activePillTab === "notifications" && (
-                              <NotificationsView
-                                state={notificationsState}
-                                nowMs={now.getTime()}
-                                onToggleDnd={handleToggleDnd}
-                                onDismiss={handleDismissNotification}
-                                onClearAll={handleClearAllNotifications}
-                              />
-                            )}
-                          </motion.div>
-                        </AnimatePresence>
+                      <div className="flex items-center gap-2.5">
+                        <motion.button
+                          type="button"
+                          whileTap={{ scale: 0.95 }}
+                          onClick={() => selectTab("media")}
+                          className="ui-transition flex items-center justify-end py-0.5"
+                          aria-label="Open Media view"
+                          title={media.hasSession ? media.title || "Media" : "Media"}
+                        >
+                          <AudioVisualizerBars active={showIdleMedia && isPillVisible} />
+                        </motion.button>
+                        <motion.button
+                          type="button"
+                          whileTap={{ scale: 0.95 }}
+                          onClick={() => dispatch({ type: "CLOSE_MANUAL" })}
+                          aria-label="Collapse Top Pill"
+                          title="Collapse"
+                          className="ui-transition flex h-6 w-6 items-center justify-center rounded-[8px] text-[#949BA8] hover:bg-white/[0.06] hover:text-[#F8FAFC]"
+                        >
+                          <IconChevronUp className="h-4 w-4" />
+                        </motion.button>
                       </div>
-
-                      <motion.button
-                        type="button"
-                        onClick={() => stepCarousel(1)}
-                        whileHover={{ scale: 1.04 }}
-                        whileTap={{ scale: 0.94 }}
-                        transition={springPresets.microButton}
-                        aria-label="Next pill page"
-                        className="oled-interactive flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-full text-white/70 transition-colors hover:text-white"
-                      >
-                        <ChevronRight className="h-3.5 w-3.5" />
-                      </motion.button>
                     </div>
 
-                    {/* Pagination Indicator Dots */}
-                    <div className="flex items-center justify-center gap-1.5 pt-1.5 pb-2.5">
-                      {PILL_TABS.map((tab) => {
-                        const isActive = activePillTab === tab;
-                        const hasUnreadDot =
-                          tab === "notifications" &&
-                          idleNotifBadge.showPaginationDot &&
-                          !isActive;
-                        return (
-                          <button
-                            key={tab}
-                            type="button"
-                            onClick={() => selectTab(tab)}
-                            aria-label={`Switch to ${PILL_TAB_TITLES[tab]}`}
-                            className="relative flex h-3 cursor-pointer items-center justify-center px-0.5"
-                          >
-                            <motion.span
-                              animate={{ width: isActive ? 20 : 6 }}
-                              transition={springPresets.topPillMorph}
-                              className={`relative block h-1.5 overflow-hidden rounded-full ${
-                                hasUnreadDot
-                                  ? "bg-sky-400 shadow-[0_0_6px_rgba(56,189,248,0.85)]"
-                                  : "bg-white/25 hover:bg-white/40"
+                    {/* Minimalist Tab Navigation */}
+                    <div className="px-3.5 pb-2">
+                      <div
+                        role="tablist"
+                        aria-label="Top Pill sections"
+                        onKeyDown={(e) => {
+                          if (e.key === "ArrowLeft") {
+                            e.preventDefault();
+                            stepCarousel(-1);
+                          } else if (e.key === "ArrowRight") {
+                            e.preventDefault();
+                            stepCarousel(1);
+                          }
+                        }}
+                        className="grid grid-cols-5 border-b border-white/[0.065]"
+                      >
+                        {PILL_TABS.map((tab) => {
+                          const isActive = activePillTab === tab;
+                          const hasUnreadDot =
+                            tab === "notifications" &&
+                            idleNotifBadge.showPaginationDot &&
+                            !isActive;
+                          const shortLabel =
+                            tab === "notifications" ? "Alerts" : PILL_TAB_TITLES[tab];
+
+                          return (
+                            <motion.button
+                              key={tab}
+                              type="button"
+                              role="tab"
+                              whileTap={{ scale: 0.95 }}
+                              aria-selected={isActive}
+                              aria-label={PILL_TAB_TITLES[tab]}
+                              title={PILL_TAB_TITLES[tab]}
+                              onClick={() => selectTab(tab)}
+                              className={`ui-transition relative flex h-8 items-center justify-center gap-1 px-1 text-[13px] font-medium ${
+                                isActive
+                                  ? "text-[#F8FAFC]"
+                                  : "text-[#949BA8] hover:text-[#CBD5E1]"
                               }`}
                             >
-                              {isActive && (
-                                <motion.span
-                                  layoutId="pill-pagination-active"
-                                  transition={springPresets.topPillMorph}
-                                  className="absolute inset-0 rounded-full bg-white"
+                              <span className="truncate">{shortLabel}</span>
+                              {hasUnreadDot && (
+                                <span
+                                  aria-hidden="true"
+                                  className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#8B9DFF]"
                                 />
                               )}
-                            </motion.span>
-                          </button>
-                        );
-                      })}
+                              {isActive && (
+                                <motion.span
+                                  layoutId="pill-segmented-active"
+                                  transition={springPresets.indicatorTransition}
+                                  className="active-indicator-h pointer-events-none absolute inset-x-3 bottom-0"
+                                />
+                              )}
+                            </motion.button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {/* Active Panel View */}
+                    <div className={`relative overflow-hidden ${expandedBodyPadClass}`}>
+                      <AnimatePresence mode="popLayout" initial={false} custom={slideDirection}>
+                        <motion.div
+                          key={activePillTab}
+                          custom={slideDirection}
+                          variants={CAROUSEL_VARIANTS}
+                          initial="enter"
+                          animate="center"
+                          exit="exit"
+                          transition={springPresets.contentTransition}
+                          style={{ willChange: "transform, opacity" }}
+                          className="w-full"
+                        >
+                          {activePillTab === "media" && (
+                            <MediaView
+                              media={media}
+                              onPlayPause={() => sendMediaAction("media_play_pause")}
+                              onNext={() => sendMediaAction("media_next")}
+                              onPrevious={() => sendMediaAction("media_previous")}
+                            />
+                          )}
+                          {activePillTab === "pomodoro" && (
+                            <PomodoroView
+                              pomodoro={pomodoro}
+                              onSelectPreset={handleSelectPreset}
+                              onToggleRun={handleTogglePomodoro}
+                              onReset={handleResetPomodoro}
+                            />
+                          )}
+                          {activePillTab === "stash" && (
+                            <StashView
+                              activeSubTab={stashSubTab}
+                              onSubTabChange={setStashSubTab}
+                              items={stashItems}
+                              clipboardItems={clipboardItems}
+                              nowMs={now.getTime()}
+                              onOpenItem={handleOpenStashItem}
+                              onCopyItem={handleCopyStashItem}
+                              onRemoveItem={handleRemoveStashItem}
+                              onClearAll={handleClearStash}
+                              onStartDragOut={handleStartDragOut}
+                              onCopyClipboardItem={handleCopyClipboardItem}
+                              onTogglePinClipboardItem={handleTogglePinClipboardItem}
+                              onDeleteClipboardItem={handleDeleteClipboardItem}
+                              onClearClipboardHistory={handleClearClipboardHistory}
+                            />
+                          )}
+                          {activePillTab === "battery" && (
+                            <BatteryView
+                              devices={batteryDevices}
+                              onRefresh={handleRefreshBatteries}
+                            />
+                          )}
+                          {activePillTab === "notifications" && (
+                            <NotificationsView
+                              state={notificationsState}
+                              nowMs={now.getTime()}
+                              onToggleDnd={handleToggleDnd}
+                              onDismiss={handleDismissNotification}
+                              onClearAll={handleClearAllNotifications}
+                            />
+                          )}
+                        </motion.div>
+                      </AnimatePresence>
                     </div>
                   </motion.div>
                 )}
@@ -1768,36 +1755,28 @@ export function TopPillApp() {
                 {resolvedMode === "pomodoroAlert" && pomoAlert && pomoAlertNext && (
                   <motion.div
                     key="pomodoro-alert-shell"
-                    initial={{ opacity: 0, scale: 0.95 }}
-                    animate={{ opacity: 1, scale: 1 }}
-                    exit={{ opacity: 0, scale: 0.95 }}
-                    transition={springPresets.topPillMorph}
-                    className="flex h-full w-full items-center justify-between gap-2.5 px-3.5 py-2.5"
+                    initial={{ opacity: 0, scale: 0.96, y: 4 }}
+                    animate={{ opacity: 1, scale: 1, y: 0 }}
+                    exit={{ opacity: 0, scale: 0.97, y: 2 }}
+                    transition={springPresets.contentTransition}
+                    className="flex h-full w-full items-center justify-between gap-3 px-3.5 py-2.5"
                   >
                     <div className="flex min-w-0 items-center gap-2.5">
-                      <div
-                        className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full border ${
-                          pomoAlertIsBreakFinished
-                            ? "border-emerald-400/40 bg-[#0e2217] text-emerald-300 shadow-[0_0_16px_rgba(34,197,94,0.3)]"
-                            : "border-rose-400/40 bg-[#271217] text-rose-300 shadow-[0_0_16px_rgba(255,77,90,0.32)]"
-                        }`}
-                      >
-                        {pomoAlertIsBreakFinished ? (
-                          <CheckCircle2 className="h-4.5 w-4.5" />
-                        ) : (
-                          <Coffee className="h-4.5 w-4.5" />
-                        )}
-                      </div>
+                      {pomoAlertIsBreakFinished ? (
+                        <IconCheckCircle active glowColor="rgba(52, 211, 153, 0.45)" className="h-5 w-5 shrink-0 text-[#34D399]" />
+                      ) : (
+                        <IconCoffee active glowColor="rgba(251, 191, 36, 0.45)" className="h-5 w-5 shrink-0 text-[#FBBF24]" />
+                      )}
                       <div className="min-w-0">
-                        <p className="truncate text-[12px] font-semibold text-white">
+                        <p className="truncate text-[14px] font-semibold tracking-[-0.015em] text-[#F8FAFC]">
                           {pomoAlertIsBreakFinished
                             ? "Break Finished"
-                            : "Focus Session Complete"}
+                            : "Focus Complete"}
                         </p>
-                        <p className="truncate text-[10px] text-[#8E8E93] tabular-nums">
+                        <p className="truncate text-[13px] text-[#949BA8] tabular-nums">
                           {pomoAlertIsBreakFinished
-                            ? "Ready for next 25m focus"
-                            : `Session #${pomoAlert.completedSessions} • ${pomoAlertNext.minutes}m break next`}
+                            ? "Ready for 25m focus"
+                            : `#${pomoAlert.completedSessions} · ${pomoAlertNext.minutes}m break`}
                         </p>
                       </div>
                     </div>
@@ -1805,27 +1784,21 @@ export function TopPillApp() {
                     <div className="flex shrink-0 items-center gap-1.5">
                       <motion.button
                         type="button"
+                        whileTap={{ scale: 0.95 }}
                         onClick={handlePomodoroAlertStartNext}
-                        whileHover={{ scale: 1.04 }}
-                        whileTap={{ scale: 0.94 }}
-                        transition={springPresets.microButton}
-                        className={`flex h-7 cursor-pointer items-center gap-1 rounded-full px-2.5 text-[10.5px] font-semibold text-white shadow-sm ${
-                          pomoAlertIsBreakFinished
-                            ? "bg-[#FF4D5A] shadow-[0_2px_10px_rgba(255,77,90,0.36)]"
-                            : "bg-emerald-500 text-black shadow-[0_2px_10px_rgba(34,197,94,0.36)]"
+                        className={`ui-transition flex h-8 items-center gap-1.5 rounded-[12px] px-3 text-[13px] font-semibold text-[#040507] hover:brightness-105 ${
+                          pomoAlertIsBreakFinished ? "bg-[#34D399]" : "bg-[#FBBF24]"
                         }`}
                       >
-                        <Play className="h-3 w-3 fill-current" />
+                        <IconPlay className="h-3.5 w-3.5" />
                         <span>{pomoAlertNext.actionLabel}</span>
                       </motion.button>
 
                       <motion.button
                         type="button"
+                        whileTap={{ scale: 0.95 }}
                         onClick={handlePomodoroAlertDismiss}
-                        whileHover={{ scale: 1.04 }}
-                        whileTap={{ scale: 0.94 }}
-                        transition={springPresets.microButton}
-                        className="oled-interactive h-7 cursor-pointer rounded-full px-2.5 text-[10.5px] font-medium text-white/80 hover:text-white"
+                        className="ui-transition h-8 rounded-[12px] px-2.5 text-[13px] font-medium text-[#949BA8] hover:bg-white/[0.06] hover:text-[#F8FAFC]"
                       >
                         Dismiss
                       </motion.button>
@@ -1837,37 +1810,44 @@ export function TopPillApp() {
                   <motion.div
                     key={`incoming-notif-${incomingNotif.id}`}
                     ref={incomingNotifRef}
-                    initial={{ opacity: 0, scale: 0.96 }}
-                    animate={{ opacity: 1, scale: 1 }}
-                    exit={{ opacity: 0, scale: 0.96 }}
-                    transition={springPresets.topPillMorph}
+                    role="button"
+                    tabIndex={0}
+                    initial={{ opacity: 0, scale: 0.96, y: 4 }}
+                    animate={{ opacity: 1, scale: 1, y: 0 }}
+                    exit={{ opacity: 0, scale: 0.97, y: 2 }}
+                    transition={springPresets.contentTransition}
                     onClick={handleOpenNotificationsTab}
-                    className="flex w-full cursor-pointer items-start justify-between gap-2.5 px-3.5 py-2.5"
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        handleOpenNotificationsTab();
+                      }
+                    }}
+                    className="flex w-full cursor-pointer items-start justify-between gap-3 px-4 py-3 text-left"
                   >
-                    <div className="flex min-w-0 flex-1 items-start gap-2.5">
-                      <span
-                        className={`mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-full border ${
+                    <div className="flex min-w-0 flex-1 items-start gap-3">
+                      <IconBell
+                        active={incomingNotif.source === "internal"}
+                        className={`mt-1 h-5 w-5 shrink-0 ${
                           incomingNotif.source === "internal"
-                            ? "border-emerald-400/30 bg-[#0d2117] text-emerald-300"
-                            : "border-sky-400/30 bg-[#0e1a26] text-sky-300"
+                            ? "text-[#8B9DFF]"
+                            : "text-[#F8FAFC]"
                         }`}
-                      >
-                        <Bell className="h-4 w-4" />
-                      </span>
+                      />
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-1.5">
-                          <span className="truncate text-[9.5px] font-semibold uppercase tracking-wider text-sky-300/90">
+                          <span className="truncate text-[12px] font-medium text-[#949BA8]">
                             {incomingNotif.appName}
                           </span>
-                          <span className="text-[9px] text-white/35">• now</span>
+                          <span className="text-[11.5px] text-[#949BA8]">· now</span>
                         </div>
                         {incomingNotif.title && (
-                          <p className="truncate text-[11.5px] font-semibold text-white/95">
+                          <p className="truncate text-[14px] font-semibold tracking-[-0.015em] text-[#F8FAFC]">
                             {incomingNotif.title}
                           </p>
                         )}
                         {incomingNotif.body && (
-                          <p className="mt-0.5 line-clamp-2 text-[10px] leading-snug text-[#8E8E93]">
+                          <p className="mt-0.5 line-clamp-2 text-[13px] leading-snug text-[#CBD5E1]">
                             {incomingNotif.body}
                           </p>
                         )}
@@ -1876,18 +1856,16 @@ export function TopPillApp() {
 
                     <motion.button
                       type="button"
+                      whileTap={{ scale: 0.95 }}
                       onClick={(e) => {
                         e.stopPropagation();
                         handleDismissIncomingNotification(incomingNotif.id);
                       }}
-                      whileHover={{ scale: 1.08 }}
-                      whileTap={{ scale: 0.92 }}
-                      transition={springPresets.microButton}
                       aria-label="Dismiss incoming notification"
                       title="Dismiss"
-                      className="oled-interactive mt-0.5 flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-full text-white/70 hover:text-white"
+                      className="ui-transition mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-[10px] text-[#949BA8] hover:bg-white/[0.06] hover:text-[#F8FAFC]"
                     >
-                      <X className="h-3 w-3" />
+                      <IconX className="h-3.5 w-3.5" />
                     </motion.button>
                   </motion.div>
                 )}
@@ -1895,37 +1873,36 @@ export function TopPillApp() {
                 {resolvedMode === "hardwareHud" && hardwareHud && (
                   <motion.div
                     key={`hud-${hardwareHud.kind}`}
-                    initial={{ opacity: 0, scale: 0.95 }}
-                    animate={{ opacity: 1, scale: 1 }}
-                    exit={{ opacity: 0, scale: 0.95 }}
-                    transition={springPresets.topPillMorph}
-                    className="flex h-full w-full items-center gap-2.5 px-3.5"
+                    initial={{ opacity: 0, scale: 0.96, y: 4 }}
+                    animate={{ opacity: 1, scale: 1, y: 0 }}
+                    exit={{ opacity: 0, scale: 0.97, y: 2 }}
+                    transition={springPresets.contentTransition}
+                    className="flex h-full w-full items-center gap-3 px-4"
                   >
                     <HardwareHudIcon
                       kind={hardwareHud.kind}
                       level={hardwareHud.level}
                       muted={hardwareHud.muted}
                     />
-                    <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-[#1a1a21]">
-                      <div
-                        className={`h-full w-full origin-left rounded-full transition-transform duration-100 ease-out ${
-                          hardwareHud.kind === "brightness"
-                            ? "bg-amber-300"
-                            : hardwareHud.muted
-                              ? "bg-rose-400/75"
-                              : "bg-emerald-400"
-                        }`}
-                        style={{
-                          transform: `scaleX(${
-                            hardwareHud.muted
-                              ? 0
-                              : Math.min(1, Math.max(0, hardwareHud.level / 100))
-                          })`,
-                          willChange: "transform",
+                    <div className="recessed-well h-[8px] flex-1 overflow-hidden rounded-full">
+                      <motion.div
+                        animate={{
+                          scaleX: hardwareHud.muted
+                            ? 0
+                            : Math.min(1, Math.max(0, hardwareHud.level / 100)),
                         }}
+                        transition={springPresets.progressBarTransition}
+                        className={`h-full w-full origin-left rounded-full ${
+                          hardwareHud.kind === "brightness"
+                            ? "bg-[#F8FAFC]"
+                            : hardwareHud.muted
+                              ? "bg-[#F87171]"
+                              : "bg-[#8B9DFF]"
+                        }`}
+                        style={{ willChange: "transform" }}
                       />
                     </div>
-                    <span className="w-[34px] shrink-0 text-right text-[11px] font-semibold text-white/95 tabular-nums">
+                    <span className="w-[42px] shrink-0 text-right text-[13.5px] font-semibold tracking-[-0.015em] text-[#F8FAFC] tabular-nums">
                       {hardwareHud.muted ? "Mute" : `${hardwareHud.level}%`}
                     </span>
                   </motion.div>
@@ -1934,23 +1911,32 @@ export function TopPillApp() {
                 {(resolvedMode === "idle" || resolvedMode === "systemToast") && (
                   <motion.div
                     key="idle-shell"
-                    initial={{ opacity: 0, scale: 0.96 }}
-                    animate={{ opacity: 1, scale: 1 }}
-                    exit={{ opacity: 0, scale: 0.96 }}
-                    transition={springPresets.topPillMorph}
+                    initial={{ opacity: 0, scale: 0.96, y: 4 }}
+                    animate={{ opacity: 1, scale: 1, y: 0 }}
+                    exit={{ opacity: 0, scale: 0.97, y: 2 }}
+                    transition={springPresets.contentTransition}
                     style={{ willChange: "transform, opacity" }}
                     className={`flex flex-col items-center ${idleOuterPadClass}`}
                   >
                     <div
                       ref={idleRowRef}
+                      role="button"
+                      tabIndex={0}
+                      aria-label="Expand Top Pill"
                       onClick={handleIdleClick}
+                      onKeyDown={(e) => {
+                        if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) {
+                          e.preventDefault();
+                          handleIdleClick();
+                        }
+                      }}
                       className={`inline-flex ${idleInnerRowHeightClass} w-max shrink-0 cursor-pointer items-center justify-center whitespace-nowrap`}
                     >
                       <motion.div
                         key={isExclusivePomodoro ? "pomo-exclusive" : "idle-standard"}
-                        initial={{ opacity: 0, scale: 0.95 }}
+                        initial={{ opacity: 0, scale: 0.96 }}
                         animate={{ opacity: 1, scale: 1 }}
-                        transition={springPresets.topPillMorph}
+                        transition={springPresets.contentTransition}
                         className={`inline-flex items-center justify-center ${idleGapClass}`}
                       >
                         {isExclusivePomodoro ? (
@@ -1958,167 +1944,157 @@ export function TopPillApp() {
                             <MiniProgressRing
                               ratio={pomodoroRatio}
                               phase={pomodoro.phase}
-                              glowing
                             />
-                            <Timer className="h-3.5 w-3.5 shrink-0 text-white/80" aria-hidden="true" />
-                            <span className={`${idleTimeClass} leading-none font-bold tracking-tight text-white tabular-nums`}>
+                            <IconTimer className="h-[17px] w-[17px] shrink-0 text-[#949BA8]" />
+                            <span className={`${idleTimeClass} leading-none font-semibold tracking-[-0.015em] text-[#F8FAFC] tabular-nums`}>
                               {formatDurationSecs(pomodoro.remainingSecs)}
                             </span>
                           </div>
                         ) : (
                           <>
-                            {showIdleMedia ? (
-                              <div className="flex items-center gap-1.5">
-                                <div className="h-5 w-5 shrink-0 overflow-hidden rounded-full border border-white/15 bg-[#18181b]">
-                                  {media.thumbnailBase64 ? (
-                                    <img
-                                      src={media.thumbnailBase64}
-                                      alt={media.title || "Track art"}
-                                      className="h-full w-full object-cover"
-                                      draggable={false}
-                                    />
-                                  ) : (
-                                    <div className="flex h-full w-full items-center justify-center text-emerald-300">
-                                      <Disc3 className="h-3 w-3" />
-                                    </div>
-                                  )}
-                                </div>
-                                <AudioVisualizerBars active={showIdleMedia && isPillVisible} />
-                                <span className="ml-0.5 h-3 w-px bg-white/15" />
-                              </div>
-                            ) : (
-                              <span
-                                className={`h-2 w-2 shrink-0 rounded-full ${
-                                  isLowBattery
-                                    ? "bg-[#FF4D5A] shadow-[0_0_8px_rgba(255,77,90,0.85)]"
-                                    : "bg-[#22C55E] shadow-[0_0_8px_rgba(34,197,94,0.75)]"
-                                }`}
-                              />
-                            )}
-
-                            <div className="flex items-center gap-1.5">
-                              <span className={`${idleTimeClass} font-bold tracking-tight text-white tabular-nums`}>
+                            {/* Zone 1: Clock & Date */}
+                            <div className="flex items-center gap-2">
+                              <span className={`${idleTimeClass} leading-none font-semibold tracking-[-0.015em] text-[#F8FAFC] tabular-nums`}>
                                 {formatHeaderTime(now)}
                               </span>
-                              <span className={`${idleDateClass} font-medium text-[#8E8E93]`}>
+                              <span className={`${idleDateClass} leading-none font-normal text-[#949BA8] tabular-nums`}>
                                 {formatIdleDate(now)}
                               </span>
                             </div>
 
-                            {(showIdlePomodoro ||
-                              stashItems.length > 0 ||
-                              idleNotifBadge.showBadge ||
-                              showIdleBatteryGlyph) && (
-                              <div className="flex items-center gap-1.5">
-                                <span className="h-3 w-px bg-white/15" />
-                                {showIdlePomodoro && (
-                                  <>
-                                    <MiniProgressRing ratio={pomodoroRatio} phase={pomodoro.phase} />
-                                    <span className="text-[11px] font-semibold text-white/60 tabular-nums">
-                                      {formatDurationSecs(pomodoro.remainingSecs)}
+                            {/* Zone 2: Mini Media / Pomodoro / Stash / Alerts */}
+                            {hasIdleMiddleZone && (
+                              <>
+                                <span className="h-3.5 w-px shrink-0 bg-white/[0.09]" aria-hidden="true" />
+                                <div className="flex items-center gap-2.5">
+                                  {showIdleMedia && (
+                                    <div className="flex items-center gap-2">
+                                      <div className="h-5 w-5 shrink-0 overflow-hidden rounded-full bg-[#020304] ring-1 ring-white/[0.08]">
+                                        {media.thumbnailBase64 ? (
+                                          <img
+                                            src={media.thumbnailBase64}
+                                            alt={media.title || "Track art"}
+                                            width={20}
+                                            height={20}
+                                            className="h-full w-full object-cover"
+                                            draggable={false}
+                                          />
+                                        ) : (
+                                          <div className="flex h-full w-full items-center justify-center text-[#8B9DFF]">
+                                            <IconMediaDisc active className="h-4 w-4" />
+                                          </div>
+                                        )}
+                                      </div>
+                                      <AudioVisualizerBars active={showIdleMedia && isPillVisible} />
+                                    </div>
+                                  )}
+
+                                  {showIdlePomodoro && (
+                                    <div className="flex items-center gap-1.5">
+                                      <MiniProgressRing ratio={pomodoroRatio} phase={pomodoro.phase} />
+                                      <span className="text-[13px] font-medium text-[#CBD5E1] tabular-nums">
+                                        {formatDurationSecs(pomodoro.remainingSecs)}
+                                      </span>
+                                    </div>
+                                  )}
+
+                                  {stashItems.length > 0 && (
+                                    <span className="flex items-center gap-1 text-[12.5px] font-medium text-[#CBD5E1] tabular-nums">
+                                      <IconFolderArchive className="h-4 w-4 text-[#949BA8]" />
+                                      {stashItems.length}
                                     </span>
-                                  </>
-                                )}
-                                {stashItems.length > 0 && (
-                                  <span className="flex items-center gap-0.5 rounded-full border border-sky-400/25 bg-[#0e1a26] px-1.5 py-0.5 text-[10px] font-medium text-sky-200 tabular-nums">
-                                    <FolderArchive className="h-2.5 w-2.5" />
-                                    {stashItems.length}
-                                  </span>
-                                )}
-                                {idleNotifBadge.showBadge && (
-                                  <button
-                                    type="button"
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      handleOpenNotificationsTab();
-                                    }}
-                                    title={
-                                      pillDndEnabled
-                                        ? idleNotifBadge.showUnreadCount
-                                          ? `Do Not Disturb On — ${unreadCount} unread`
-                                          : "Do Not Disturb On — Open Notifications"
-                                        : `${unreadCount} unread notifications`
-                                    }
-                                    aria-label="Open Notifications"
-                                    className={`flex cursor-pointer items-center gap-0.5 rounded-full border px-1.5 py-0.5 text-[10px] font-semibold tabular-nums transition-colors ${
-                                      pillDndEnabled
-                                        ? idleNotifBadge.showUnreadCount
-                                          ? "border-indigo-400/45 bg-indigo-500/25 text-indigo-100 hover:bg-indigo-500/35"
-                                          : "border-indigo-400/30 bg-indigo-500/15 text-indigo-300"
-                                        : "border-sky-400/35 bg-sky-500/20 text-sky-200 hover:bg-sky-500/30"
-                                    }`}
-                                  >
-                                    {pillDndEnabled ? (
-                                      <BellOff className="h-2.5 w-2.5" />
-                                    ) : (
-                                      <Bell className="h-2.5 w-2.5" />
-                                    )}
-                                    {idleNotifBadge.showUnreadCount && (
-                                      <span>{idleNotifBadge.badgeText}</span>
-                                    )}
-                                  </button>
-                                )}
-                                {showIdleBatteryGlyph && laptopBat && (
-                                  <IdleBatteryGlyph
-                                    percentage={laptopBat.percentage}
-                                    isCharging={laptopBat.isCharging}
-                                    sizePreset={customization.topPillSize}
-                                  />
-                                )}
-                              </div>
+                                  )}
+
+                                  {idleNotifBadge.showBadge && (
+                                    <motion.button
+                                      type="button"
+                                      whileTap={{ scale: 0.95 }}
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        handleOpenNotificationsTab();
+                                      }}
+                                      title={
+                                        pillDndEnabled
+                                          ? idleNotifBadge.showUnreadCount
+                                            ? `Do Not Disturb · ${unreadCount} unread`
+                                            : "Do Not Disturb · Open Notifications"
+                                          : `${unreadCount} unread notifications`
+                                      }
+                                      aria-label="Open Notifications"
+                                      className="ui-transition flex items-center gap-1 text-[12.5px] font-medium text-[#F8FAFC] tabular-nums hover:text-[#8B9DFF]"
+                                    >
+                                      {pillDndEnabled ? (
+                                        <IconBellOff active glowColor="rgba(251, 191, 36, 0.45)" className="h-4 w-4 text-[#FBBF24]" />
+                                      ) : (
+                                        <IconBell active className="h-4 w-4 text-[#8B9DFF]" />
+                                      )}
+                                      {idleNotifBadge.showUnreadCount && (
+                                        <span>{idleNotifBadge.badgeText}</span>
+                                      )}
+                                    </motion.button>
+                                  )}
+                                </div>
+                              </>
+                            )}
+
+                            {/* Zone 3: Battery */}
+                            {hasIdleBatteryZone && laptopBat && (
+                              <>
+                                <span className="h-3.5 w-px shrink-0 bg-white/[0.09]" aria-hidden="true" />
+                                <IdleBatteryGlyph
+                                  percentage={laptopBat.percentage}
+                                  isCharging={laptopBat.isCharging}
+                                  sizePreset={customization.topPillSize}
+                                />
+                              </>
                             )}
                           </>
                         )}
                       </motion.div>
                     </div>
 
-                    {resolvedMode === "systemToast" && systemToast && (
-                      <div
-                        ref={systemToastRef}
-                        className="mt-1.5 flex w-full items-center justify-between gap-2 border-t border-white/10 pt-1.5 pb-1"
-                      >
-                        <div className="flex min-w-0 items-center gap-2">
+                    <AnimatePresence>
+                      {resolvedMode === "systemToast" && systemToast && (
+                        <motion.div
+                          key={`toast-${systemToast.kind}-${systemToast.title}`}
+                          ref={systemToastRef}
+                          initial={{ opacity: 0, scale: 0.96, y: 4 }}
+                          animate={{ opacity: 1, scale: 1, y: 0 }}
+                          exit={{ opacity: 0, scale: 0.97, y: 2 }}
+                          transition={springPresets.contentTransition}
+                          className="mt-2 flex w-full items-center justify-between gap-2.5 border-t border-white/[0.065] pt-2 pb-0.5"
+                        >
+                          <div className="flex min-w-0 items-center gap-2.5">
+                            {systemToast.kind === "low-battery" ? (
+                              <IconBatteryWarning active className="h-5 w-5 shrink-0 text-[#F87171]" />
+                            ) : systemToast.kind === "emergency-restore" ? (
+                              <IconReset className="h-5 w-5 shrink-0 text-[#34D399]" />
+                            ) : systemToast.kind === "pomodoro" ? (
+                              <IconTimer active glowColor="rgba(52, 211, 153, 0.45)" className="h-5 w-5 shrink-0 text-[#34D399]" />
+                            ) : (
+                              <IconBluetooth active className="h-5 w-5 shrink-0 text-[#8B9DFF]" />
+                            )}
+                            <div className="min-w-0">
+                              <p className="truncate text-[14px] font-medium tracking-[-0.015em] text-[#F8FAFC]">
+                                {systemToast.title}
+                              </p>
+                              <p className="truncate text-[13px] text-[#949BA8]">
+                                {systemToast.subtitle}
+                              </p>
+                            </div>
+                          </div>
                           <span
-                            className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full ${
+                            className={`shrink-0 text-[13px] font-semibold tabular-nums ${
                               systemToast.kind === "low-battery"
-                                ? "bg-[#221015] text-rose-300"
-                                : systemToast.kind === "emergency-restore"
-                                  ? "bg-[#0d2117] text-emerald-300"
-                                  : systemToast.kind === "pomodoro"
-                                    ? "bg-[#241117] text-rose-300"
-                                    : "bg-[#0e1a26] text-sky-300"
+                                ? "text-[#F87171]"
+                                : "text-[#34D399]"
                             }`}
                           >
-                            {systemToast.kind === "low-battery" ? (
-                              <BatteryWarning className="h-3.5 w-3.5" />
-                            ) : systemToast.kind === "emergency-restore" ? (
-                              <RotateCcw className="h-3.5 w-3.5" />
-                            ) : systemToast.kind === "pomodoro" ? (
-                              <Timer className="h-3.5 w-3.5" />
-                            ) : (
-                              <Bluetooth className="h-3.5 w-3.5" />
-                            )}
+                            {systemToast.badgeText ?? `${systemToast.percentage ?? 0}%`}
                           </span>
-                          <div className="min-w-0">
-                            <p className="truncate text-[11px] font-medium text-white/95">
-                              {systemToast.title}
-                            </p>
-                            <p className="truncate text-[10px] text-[#8E8E93]">
-                              {systemToast.subtitle}
-                            </p>
-                          </div>
-                        </div>
-                        <span
-                          className={`shrink-0 text-[11px] font-semibold tabular-nums ${
-                            systemToast.kind === "low-battery"
-                              ? "text-rose-300"
-                              : "text-emerald-300"
-                          }`}
-                        >
-                          {systemToast.badgeText ?? `${systemToast.percentage ?? 0}%`}
-                        </span>
-                      </div>
-                    )}
+                        </motion.div>
+                      )}
+                    </AnimatePresence>
                   </motion.div>
                 )}
               </AnimatePresence>

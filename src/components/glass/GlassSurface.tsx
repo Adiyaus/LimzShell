@@ -35,7 +35,7 @@ export function GlassSurface({
     <motion.div
       transition={transition}
       style={{ willChange: "transform, opacity", ...style }}
-      className={`glass-surface glass-border text-white/95 ${radiusClass} ${className}`.trim()}
+      className={`glass-surface glass-border text-[#F8FAFC] ${radiusClass} ${className}`.trim()}
       {...rest}
     >
       {children}

@@ -11,22 +11,22 @@ export const INCOMING_NOTIFICATION_DURATION_MS = 4500;
 export const HARDWARE_HUD_DURATION_MS = 1500;
 export const SYSTEM_TOAST_DURATION_MS = 3500;
 
-export const TOP_PILL_EXPANDED_WIDTH = 438;
-export const TOP_PILL_EXPANDED_MIN_HEIGHT = 186;
+export const TOP_PILL_EXPANDED_WIDTH = 454;
+export const TOP_PILL_EXPANDED_MIN_HEIGHT = 210;
 export const TOP_PILL_EXPANDED_MAX_HEIGHT = 264;
-export const TOP_PILL_POMODORO_ALERT_WIDTH = 344;
-export const TOP_PILL_POMODORO_ALERT_HEIGHT = 86;
-export const TOP_PILL_INCOMING_NOTIF_WIDTH = 368;
-export const TOP_PILL_INCOMING_NOTIF_MIN_HEIGHT = 84;
-export const TOP_PILL_INCOMING_NOTIF_MAX_HEIGHT = 128;
-export const TOP_PILL_SYSTEM_TOAST_WIDTH = 324;
-export const TOP_PILL_SYSTEM_TOAST_MIN_HEIGHT = 84;
-export const TOP_PILL_SYSTEM_TOAST_MAX_HEIGHT = 110;
-export const TOP_PILL_HUD_WIDTH = 268;
-export const TOP_PILL_HUD_HEIGHT = 44;
-export const TOP_PILL_DROP_ZONE_WIDTH = 316;
-export const TOP_PILL_DROP_ZONE_HEIGHT = 88;
-export const TOP_PILL_IDLE_HEIGHT = 36;
+export const TOP_PILL_POMODORO_ALERT_WIDTH = 382;
+export const TOP_PILL_POMODORO_ALERT_HEIGHT = 92;
+export const TOP_PILL_INCOMING_NOTIF_WIDTH = 404;
+export const TOP_PILL_INCOMING_NOTIF_MIN_HEIGHT = 92;
+export const TOP_PILL_INCOMING_NOTIF_MAX_HEIGHT = 142;
+export const TOP_PILL_SYSTEM_TOAST_WIDTH = 360;
+export const TOP_PILL_SYSTEM_TOAST_MIN_HEIGHT = 92;
+export const TOP_PILL_SYSTEM_TOAST_MAX_HEIGHT = 128;
+export const TOP_PILL_HUD_WIDTH = 304;
+export const TOP_PILL_HUD_HEIGHT = 48;
+export const TOP_PILL_DROP_ZONE_WIDTH = 348;
+export const TOP_PILL_DROP_ZONE_HEIGHT = 96;
+export const TOP_PILL_IDLE_HEIGHT = 40;
 
 export interface TopPillSizeMetrics {
   readonly idleHeight: number;
@@ -63,48 +63,48 @@ export interface TopPillSizeMetrics {
 
 const TOP_PILL_SIZE_PRESETS: Record<ShellSizePreset, TopPillSizeMetrics> = {
   compact: {
-    idleHeight: 32,
-    idleRadius: 16,
-    standardIdleMinWidth: 172,
-    exclusivePomodoroMinWidth: 124,
-    maxIdleWidth: 396,
-    idleHorizontalChrome: 22,
-    expandedWidth: 416,
-    expandedMinHeight: 174,
-    expandedMaxHeight: 248,
-    expandedFallbackHeight: 198,
+    idleHeight: 34,
+    idleRadius: 17,
+    standardIdleMinWidth: 190,
+    exclusivePomodoroMinWidth: 134,
+    maxIdleWidth: 428,
+    idleHorizontalChrome: 26,
+    expandedWidth: 432,
+    expandedMinHeight: 196,
+    expandedMaxHeight: 256,
+    expandedFallbackHeight: 222,
     expandedRadius: 24,
-    pomodoroAlertWidth: 322,
-    pomodoroAlertHeight: 80,
+    pomodoroAlertWidth: 348,
+    pomodoroAlertHeight: 84,
     pomodoroAlertRadius: 22,
-    incomingNotifWidth: 340,
-    incomingNotifMinHeight: 78,
-    incomingNotifMaxHeight: 118,
-    incomingNotifFallbackHeight: 86,
+    incomingNotifWidth: 368,
+    incomingNotifMinHeight: 84,
+    incomingNotifMaxHeight: 132,
+    incomingNotifFallbackHeight: 96,
     incomingNotifRadius: 22,
-    systemToastWidth: 300,
-    systemToastMinHeight: 78,
-    systemToastMaxHeight: 104,
-    systemToastFallbackHeight: 80,
+    systemToastWidth: 332,
+    systemToastMinHeight: 84,
+    systemToastMaxHeight: 118,
+    systemToastFallbackHeight: 90,
     systemToastRadius: 20,
-    hudWidth: 244,
-    hudHeight: 40,
-    hudRadius: 20,
-    dropZoneWidth: 296,
-    dropZoneHeight: 82,
+    hudWidth: 276,
+    hudHeight: 42,
+    hudRadius: 21,
+    dropZoneWidth: 320,
+    dropZoneHeight: 88,
     dropZoneRadius: 22,
   },
   default: {
     idleHeight: TOP_PILL_IDLE_HEIGHT,
-    idleRadius: 18,
-    standardIdleMinWidth: 188,
-    exclusivePomodoroMinWidth: 136,
-    maxIdleWidth: 424,
+    idleRadius: 20,
+    standardIdleMinWidth: 214,
+    exclusivePomodoroMinWidth: 148,
+    maxIdleWidth: 452,
     idleHorizontalChrome: 30,
     expandedWidth: TOP_PILL_EXPANDED_WIDTH,
     expandedMinHeight: TOP_PILL_EXPANDED_MIN_HEIGHT,
     expandedMaxHeight: TOP_PILL_EXPANDED_MAX_HEIGHT,
-    expandedFallbackHeight: 212,
+    expandedFallbackHeight: 236,
     expandedRadius: 28,
     pomodoroAlertWidth: TOP_PILL_POMODORO_ALERT_WIDTH,
     pomodoroAlertHeight: TOP_PILL_POMODORO_ALERT_HEIGHT,
@@ -112,50 +112,50 @@ const TOP_PILL_SIZE_PRESETS: Record<ShellSizePreset, TopPillSizeMetrics> = {
     incomingNotifWidth: TOP_PILL_INCOMING_NOTIF_WIDTH,
     incomingNotifMinHeight: TOP_PILL_INCOMING_NOTIF_MIN_HEIGHT,
     incomingNotifMaxHeight: TOP_PILL_INCOMING_NOTIF_MAX_HEIGHT,
-    incomingNotifFallbackHeight: 92,
+    incomingNotifFallbackHeight: 106,
     incomingNotifRadius: 24,
     systemToastWidth: TOP_PILL_SYSTEM_TOAST_WIDTH,
     systemToastMinHeight: TOP_PILL_SYSTEM_TOAST_MIN_HEIGHT,
     systemToastMaxHeight: TOP_PILL_SYSTEM_TOAST_MAX_HEIGHT,
-    systemToastFallbackHeight: 86,
+    systemToastFallbackHeight: 100,
     systemToastRadius: 22,
     hudWidth: TOP_PILL_HUD_WIDTH,
     hudHeight: TOP_PILL_HUD_HEIGHT,
-    hudRadius: 22,
+    hudRadius: 24,
     dropZoneWidth: TOP_PILL_DROP_ZONE_WIDTH,
     dropZoneHeight: TOP_PILL_DROP_ZONE_HEIGHT,
     dropZoneRadius: 24,
   },
   large: {
-    idleHeight: 40,
-    idleRadius: 20,
-    standardIdleMinWidth: 208,
-    exclusivePomodoroMinWidth: 148,
-    maxIdleWidth: 452,
+    idleHeight: 46,
+    idleRadius: 23,
+    standardIdleMinWidth: 236,
+    exclusivePomodoroMinWidth: 162,
+    maxIdleWidth: 464,
     idleHorizontalChrome: 34,
-    expandedWidth: 462,
-    expandedMinHeight: 194,
-    expandedMaxHeight: 264,
-    expandedFallbackHeight: 220,
+    expandedWidth: 466,
+    expandedMinHeight: 222,
+    expandedMaxHeight: 266,
+    expandedFallbackHeight: 246,
     expandedRadius: 30,
-    pomodoroAlertWidth: 368,
-    pomodoroAlertHeight: 92,
+    pomodoroAlertWidth: 404,
+    pomodoroAlertHeight: 98,
     pomodoroAlertRadius: 26,
-    incomingNotifWidth: 396,
-    incomingNotifMinHeight: 88,
-    incomingNotifMaxHeight: 136,
-    incomingNotifFallbackHeight: 98,
+    incomingNotifWidth: 428,
+    incomingNotifMinHeight: 98,
+    incomingNotifMaxHeight: 150,
+    incomingNotifFallbackHeight: 114,
     incomingNotifRadius: 26,
-    systemToastWidth: 348,
-    systemToastMinHeight: 88,
-    systemToastMaxHeight: 116,
-    systemToastFallbackHeight: 92,
+    systemToastWidth: 384,
+    systemToastMinHeight: 96,
+    systemToastMaxHeight: 134,
+    systemToastFallbackHeight: 106,
     systemToastRadius: 24,
-    hudWidth: 292,
-    hudHeight: 48,
-    hudRadius: 24,
-    dropZoneWidth: 336,
-    dropZoneHeight: 94,
+    hudWidth: 328,
+    hudHeight: 52,
+    hudRadius: 26,
+    dropZoneWidth: 370,
+    dropZoneHeight: 102,
     dropZoneRadius: 26,
   },
 };

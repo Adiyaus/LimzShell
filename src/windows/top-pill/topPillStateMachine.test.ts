@@ -232,7 +232,7 @@ test("computeTopPillMorphMetrics produces strictly numeric dimensions inside 476
     measuredNotifHeight: 92,
     measuredToastHeight: 86,
   });
-  assert.deepEqual(idle, { width: 220, height: TOP_PILL_IDLE_HEIGHT, borderRadius: 18 });
+  assert.deepEqual(idle, { width: 220, height: TOP_PILL_IDLE_HEIGHT, borderRadius: 20 });
 
   const hud = computeTopPillMorphMetrics({
     mode: "hardwareHud",
@@ -244,7 +244,7 @@ test("computeTopPillMorphMetrics produces strictly numeric dimensions inside 476
   assert.deepEqual(hud, {
     width: TOP_PILL_HUD_WIDTH,
     height: TOP_PILL_HUD_HEIGHT,
-    borderRadius: 22,
+    borderRadius: 24,
   });
 
   const pomo = computeTopPillMorphMetrics({

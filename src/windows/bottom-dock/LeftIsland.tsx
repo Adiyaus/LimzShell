@@ -1,6 +1,11 @@
 import type { RefObject } from "react";
 import { motion } from "framer-motion";
-import { Cloud, CloudOff, Cpu, MemoryStick } from "lucide-react";
+import {
+  IconCloudOff,
+  IconCpu,
+  IconMemory,
+  IconWeatherCloud,
+} from "@/components/icons/ShellIcons";
 import { resolveShellSpringPresets } from "@/stores/shellCustomization";
 import type { ShellAnimationStyle, ShellSizePreset, SystemStats } from "@/types/ipc";
 import { MorphingIslandShell } from "./MorphingIslandShell";
@@ -46,8 +51,8 @@ export function LeftIsland({
   const sizeMetrics = getBottomDockSizeMetrics(sizePreset);
   const springs = resolveShellSpringPresets(animationStyle);
 
-  const expandedWidth = mode === "weather" ? 332 : 318;
-  const fallbackExpandedHeight = mode === "weather" ? 286 : 318;
+  const expandedWidth = mode === "weather" ? 356 : 344;
+  const fallbackExpandedHeight = mode === "weather" ? 304 : 336;
 
   return (
     <MorphingIslandShell
@@ -57,8 +62,8 @@ export function LeftIsland({
       expandedWidth={expandedWidth}
       fallbackExpandedHeight={fallbackExpandedHeight}
       sizePreset={sizePreset}
-      morphTransition={springs.islandMorph}
-      contentRevealTransition={springs.contentReveal}
+      morphTransition={springs.islandTransition}
+      contentRevealTransition={springs.contentTransition}
       onBoundsChange={onBoundsChange}
       onSettled={onSettled}
       expandedContent={
@@ -84,86 +89,97 @@ export function LeftIsland({
         >
           <motion.button
             type="button"
+            whileTap={{ scale: 0.95 }}
             onClick={() => onToggleMode("system")}
-            whileHover={{ scale: 1.025 }}
-            whileTap={{ scale: 0.96 }}
-            transition={springs.microButton}
-            title="System Monitor — CPU, RAM & Running Applications"
+            title="System Monitor · CPU, RAM & Running Applications"
             style={{
               height: sizeMetrics.sidePillHeightPx,
               fontSize: sizeMetrics.sideTextPx,
             }}
-            className={`relative flex cursor-pointer items-center gap-2 rounded-full px-2.5 transition-colors outline-none ${
+            className={`ui-transition relative flex items-center gap-2 rounded-full px-3 ${
               mode === "system"
-                ? "text-white"
-                : "text-white/85 hover:bg-white/[0.05] hover:text-white"
+                ? "text-[#F8FAFC]"
+                : "text-[#CBD5E1] hover:bg-white/[0.06] hover:text-[#F8FAFC]"
             }`}
           >
             {mode === "system" && (
               <motion.span
                 layoutId="left-island-active-pill"
-                transition={springs.islandMorph}
-                className="absolute inset-0 rounded-full border border-sky-400/35 bg-white/[0.08]"
-              />
+                transition={springs.indicatorTransition}
+                className="surface-selected pointer-events-none absolute inset-0 rounded-full"
+              >
+                <span className="active-indicator-h absolute inset-x-3.5 bottom-0" />
+              </motion.span>
             )}
-            <span className="relative z-10 flex items-center gap-1 tabular-nums">
-              <Cpu className="h-3.5 w-3.5 text-sky-300" />
-              <span className="font-medium">{cpuPct}%</span>
+            <span className="relative z-10 flex items-center gap-1.5 tabular-nums">
+              <IconCpu
+                active={mode === "system"}
+                className={`h-[18px] w-[18px] ${
+                  mode === "system" ? "text-[#F8FAFC]" : "text-[#949BA8]"
+                }`}
+              />
+              <span className="font-medium tracking-[-0.015em]">{cpuPct}%</span>
             </span>
-            <span className="relative z-10 h-3 w-px bg-white/14" />
-            <span className="relative z-10 flex items-center gap-1 tabular-nums">
-              <MemoryStick className="h-3.5 w-3.5 text-emerald-300" />
-              <span className="font-medium">{ramPct}%</span>
+            <span className="relative z-10 h-3.5 w-px bg-white/[0.09]" aria-hidden="true" />
+            <span className="relative z-10 flex items-center gap-1.5 tabular-nums">
+              <IconMemory
+                active={mode === "system"}
+                className={`h-[18px] w-[18px] ${
+                  mode === "system" ? "text-[#F8FAFC]" : "text-[#949BA8]"
+                }`}
+              />
+              <span className="font-medium tracking-[-0.015em]">{ramPct}%</span>
             </span>
           </motion.button>
 
-          <span aria-hidden="true" className="h-4 w-px shrink-0 bg-white/10" />
+          <span aria-hidden="true" className="h-4 w-px shrink-0 bg-white/[0.09]" />
 
           <motion.button
             type="button"
+            whileTap={{ scale: 0.95 }}
             onClick={() => onToggleMode("weather")}
-            whileHover={{ scale: 1.025 }}
-            whileTap={{ scale: 0.96 }}
-            transition={springs.microButton}
             title={
               weatherConfig.enabled
                 ? `Weather in ${weatherConfig.city}`
-                : "Weather hidden — click to enable"
+                : "Weather hidden · click to enable"
             }
             style={{
               height: sizeMetrics.sidePillHeightPx,
               fontSize: sizeMetrics.sideTextPx,
             }}
-            className={`relative flex cursor-pointer items-center gap-1.5 rounded-full px-2.5 transition-colors outline-none ${
+            className={`ui-transition relative flex items-center gap-1.5 rounded-full px-3 ${
               mode === "weather"
-                ? "text-white"
-                : "text-white/85 hover:bg-white/[0.05] hover:text-white"
+                ? "text-[#F8FAFC]"
+                : "text-[#CBD5E1] hover:bg-white/[0.06] hover:text-[#F8FAFC]"
             }`}
           >
             {mode === "weather" && (
               <motion.span
                 layoutId="left-island-active-pill"
-                transition={springs.islandMorph}
-                className="absolute inset-0 rounded-full border border-amber-300/35 bg-white/[0.08]"
-              />
+                transition={springs.indicatorTransition}
+                className="surface-selected pointer-events-none absolute inset-0 rounded-full"
+              >
+                <span className="active-indicator-h absolute inset-x-3.5 bottom-0" />
+              </motion.span>
             )}
             <span className="relative z-10 flex items-center gap-1.5">
               {!weatherConfig.enabled ? (
-                <CloudOff className="h-3.5 w-3.5 text-[#8E8E93]" />
+                <IconCloudOff className="h-[18px] w-[18px] text-[#949BA8]" />
               ) : weatherReading ? (
                 <>
                   <WeatherGlyph
                     kind={weatherReading.iconKind}
-                    className="h-3.5 w-3.5"
+                    active={mode === "weather"}
+                    className="h-[18px] w-[18px]"
                   />
-                  <span className="font-medium tabular-nums">
+                  <span className="font-medium tracking-[-0.015em] tabular-nums">
                     {weatherReading.temperatureC}°C
                   </span>
                 </>
               ) : (
                 <>
-                  <Cloud className="h-3.5 w-3.5 text-[#8E8E93]" />
-                  <span className="text-[#8E8E93] tabular-nums">--°</span>
+                  <IconWeatherCloud className="h-[18px] w-[18px] text-[#949BA8]" />
+                  <span className="text-[#949BA8] tabular-nums">--°</span>
                 </>
               )}
             </span>

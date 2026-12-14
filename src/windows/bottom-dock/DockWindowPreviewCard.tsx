@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
-import { AppWindow, X } from "lucide-react";
+import { IconAppWindow, IconX } from "@/components/icons/ShellIcons";
 import type { WindowPreview } from "@/types/ipc";
 import {
   PREVIEW_MAX_WINDOWS,
@@ -11,9 +11,9 @@ import {
 
 const PREVIEW_SLIDE_SPRING = {
   type: "spring" as const,
-  stiffness: 460,
-  damping: 34,
-  mass: 0.72,
+  stiffness: 420,
+  damping: 32,
+  mass: 0.75,
 };
 
 interface DockWindowPreviewShelfProps {
@@ -67,40 +67,37 @@ export function DockWindowPreviewShelf({
   const anchorInTrackX = innerTrackWidth / 2 + offsetFromCenter;
   const slideX = clampPreviewOffsetX(anchorInTrackX, totalCardsWidth, innerTrackWidth, 0);
   const fallbackIcon = item.iconBase64 ?? resolvedIcon;
-  const cleanAppName = item.name.split(" — ")[0] || item.appKey;
+  const cleanAppName = item.name.split(" · ")[0] || item.appKey;
 
   return (
     <div
       onMouseEnter={onMouseEnter}
       onMouseLeave={onMouseLeave}
-      className="px-3 pt-2.5 pb-2.5"
+      className="px-3.5 pt-3 pb-3"
     >
-      {/* Attached Shelf Header */}
-      <div className="mb-2 flex items-center justify-between gap-2 px-0.5">
-        <div className="flex min-w-0 items-center gap-1.5">
+      <div className="mb-2 flex items-center justify-between gap-2 border-b border-white/[0.065] pb-2">
+        <div className="flex min-w-0 items-center gap-2">
           {fallbackIcon ? (
             <img
               src={fallbackIcon}
               alt=""
+              width={16}
+              height={16}
               draggable={false}
-              className="h-3.5 w-3.5 shrink-0 object-contain"
+              className="h-4 w-4 shrink-0 object-contain"
             />
           ) : (
-            <AppWindow className="h-3.5 w-3.5 shrink-0 text-white/70" />
+            <IconAppWindow className="h-4 w-4 shrink-0 text-[#949BA8]" />
           )}
-          <span className="truncate text-[11px] font-semibold text-white/95">
+          <span className="truncate text-[13.5px] font-semibold tracking-[-0.015em] text-[#F8FAFC]">
             {cleanAppName}
           </span>
-          <span className="shrink-0 rounded-full border border-white/[0.08] bg-white/[0.04] px-1.5 py-0.2 text-[9px] font-medium text-[#8E8E93] tabular-nums">
-            {visibleWindows.length} {visibleWindows.length === 1 ? "window" : "windows"}
-          </span>
         </div>
-        <span className="shrink-0 text-[10px] text-[#8E8E93]">
-          Click to focus
+        <span className="shrink-0 text-[12px] text-[#949BA8] tabular-nums">
+          {visibleWindows.length} {visibleWindows.length === 1 ? "window" : "windows"}
         </span>
       </div>
 
-      {/* Sliding Preview Cards Bay */}
       <div ref={trackRef} className="relative overflow-hidden">
         <motion.div
           animate={{ x: slideX }}
@@ -111,16 +108,16 @@ export function DockWindowPreviewShelf({
           <AnimatePresence mode="popLayout" initial={false}>
             <motion.div
               key={item.key}
-              initial={{ opacity: 0, y: 6, filter: "blur(3px)" }}
-              animate={{ opacity: 1, y: 0, filter: "blur(0px)" }}
+              initial={{ opacity: 0, scale: 0.96, y: 4 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
               exit={{
                 opacity: 0,
-                y: -4,
-                filter: "blur(2px)",
-                transition: { duration: 0.1, ease: "easeOut" },
+                scale: 0.97,
+                y: 2,
+                transition: { duration: 0.12, ease: [0.22, 1, 0.36, 1] },
               }}
-              transition={{ duration: 0.16, ease: "easeOut" }}
-              style={{ willChange: "transform, opacity, filter" }}
+              transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
+              style={{ willChange: "transform, opacity" }}
               className="flex items-stretch gap-2"
             >
               {visibleWindows.map((win) => {
@@ -142,105 +139,97 @@ export function DockWindowPreviewShelf({
                         onFocusWindow(win.hwnd);
                       }
                     }}
-                    className={`group oled-card flex cursor-pointer flex-col overflow-hidden rounded-xl transition-colors hover:border-white/22 hover:bg-[#16161c] ${
+                    className={`group ui-transition flex cursor-pointer flex-col overflow-hidden rounded-[12px] p-1.5 hover:bg-white/[0.055] ${
                       isMulti ? "w-[204px]" : "w-[248px]"
                     }`}
                   >
-                    <div className="flex items-center justify-between gap-2 px-2.5 pt-2 pb-1.5">
+                    <div className="mb-1.5 flex items-center justify-between gap-2 px-1">
                       <div className="flex min-w-0 flex-1 items-center gap-1.5">
                         {iconSrc ? (
                           <img
                             src={iconSrc}
                             alt=""
+                            width={16}
+                            height={16}
                             draggable={false}
-                            className="h-3.5 w-3.5 shrink-0 object-contain"
+                            className="h-4 w-4 shrink-0 object-contain"
                           />
                         ) : (
-                          <AppWindow className="h-3.5 w-3.5 shrink-0 text-white/70" />
+                          <IconAppWindow className="h-4 w-4 shrink-0 text-[#949BA8]" />
                         )}
-                        <span className="truncate text-[11px] font-medium text-white/92">
+                        <span className="truncate text-[13px] font-medium text-[#CBD5E1] group-hover:text-[#F8FAFC]">
                           {title}
                         </span>
                       </div>
 
-                      <button
+                      <motion.button
                         type="button"
+                        whileTap={{ scale: 0.95 }}
                         aria-label={`Close ${title}`}
+                        title="Close window"
                         onClick={(e) => {
                           e.stopPropagation();
                           onCloseWindow(win.hwnd);
                         }}
-                        className="flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded-md text-[#8E8E93] transition-colors hover:bg-rose-500/25 hover:text-rose-200"
+                        className="ui-transition flex h-5.5 w-5.5 shrink-0 items-center justify-center rounded-[6px] text-[#949BA8] opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 hover:bg-white/[0.08] hover:text-[#F87171] focus-visible:opacity-100"
                       >
-                        <X className="h-3 w-3" />
-                      </button>
+                        <IconX className="h-3.5 w-3.5" />
+                      </motion.button>
                     </div>
 
-                    <div className="px-2 pb-2">
-                      <div
-                        className={`relative flex w-full items-center justify-center overflow-hidden rounded-lg border border-white/[0.08] bg-[#050507] ${
-                          isMulti ? "h-[110px]" : "h-[132px]"
-                        }`}
-                      >
-                        {thumbnail ? (
-                          <motion.img
-                            key={win.hwnd}
-                            src={thumbnail}
-                            alt={title}
-                            draggable={false}
-                            initial={{ opacity: 0 }}
-                            animate={{ opacity: 1 }}
-                            transition={{ duration: 0.14, ease: "easeOut" }}
-                            className="h-full w-full rounded-md object-contain"
-                          />
-                        ) : loading ? (
-                          <div className="flex h-full w-full flex-col items-center justify-center gap-2 bg-gradient-to-b from-white/[0.03] to-transparent">
-                            {iconSrc ? (
-                              <img
-                                src={iconSrc}
-                                alt=""
-                                draggable={false}
-                                className="h-7 w-7 animate-pulse object-contain opacity-75"
-                              />
-                            ) : (
-                              <AppWindow className="h-7 w-7 animate-pulse text-white/45" />
-                            )}
-                            <div className="h-1.5 w-16 animate-pulse rounded-full bg-white/10" />
-                          </div>
-                        ) : isMinimized ? (
-                          <div className="flex flex-col items-center gap-2">
-                            {iconSrc ? (
-                              <img
-                                src={iconSrc}
-                                alt=""
-                                draggable={false}
-                                className="h-7 w-7 object-contain opacity-80"
-                              />
-                            ) : (
-                              <AppWindow className="h-7 w-7 text-white/55" />
-                            )}
-                            <span className="rounded-full border border-white/12 bg-[#16161b] px-2 py-0.5 text-[10px] font-medium text-white/80">
-                              Minimized
-                            </span>
-                          </div>
-                        ) : (
-                          <div className="flex flex-col items-center gap-1.5">
-                            {iconSrc ? (
-                              <img
-                                src={iconSrc}
-                                alt=""
-                                draggable={false}
-                                className="h-7 w-7 object-contain opacity-65"
-                              />
-                            ) : (
-                              <AppWindow className="h-7 w-7 text-white/50" />
-                            )}
-                            <span className="text-[10px] text-[#8E8E93]">
-                              Preview unavailable
-                            </span>
-                          </div>
-                        )}
-                      </div>
+                    <div
+                      className={`recessed-well relative flex w-full items-center justify-center overflow-hidden rounded-[6px] ${
+                        isMulti ? "h-[112px]" : "h-[134px]"
+                      }`}
+                    >
+                      {thumbnail ? (
+                        <motion.img
+                          key={win.hwnd}
+                          src={thumbnail}
+                          alt={title}
+                          draggable={false}
+                          initial={{ opacity: 0 }}
+                          animate={{ opacity: 1 }}
+                          transition={{ duration: 0.14, ease: [0.22, 1, 0.36, 1] }}
+                          className="h-full w-full rounded-[6px] object-contain"
+                        />
+                      ) : loading ? (
+                        <div className="flex h-full w-full flex-col items-center justify-center gap-1.5">
+                          {iconSrc ? (
+                            <img
+                              src={iconSrc}
+                              alt=""
+                              width={30}
+                              height={30}
+                              draggable={false}
+                              className="h-7.5 w-7.5 object-contain opacity-65"
+                            />
+                          ) : (
+                            <IconAppWindow className="h-7.5 w-7.5 text-[#646B78]" />
+                          )}
+                          <span className="text-[12px] text-[#949BA8]">Capturing preview...</span>
+                        </div>
+                      ) : (
+                        <div className="flex flex-col items-center gap-1.5">
+                          {iconSrc ? (
+                            <img
+                              src={iconSrc}
+                              alt=""
+                              width={30}
+                              height={30}
+                              draggable={false}
+                              className={`h-7.5 w-7.5 object-contain ${
+                                isMinimized ? "opacity-75" : "opacity-60"
+                              }`}
+                            />
+                          ) : (
+                            <IconAppWindow className="h-7.5 w-7.5 text-[#646B78]" />
+                          )}
+                          <span className="text-[12px] text-[#949BA8]">
+                            {isMinimized ? "Minimized" : "Preview unavailable"}
+                          </span>
+                        </div>
+                      )}
                     </div>
                   </div>
                 );

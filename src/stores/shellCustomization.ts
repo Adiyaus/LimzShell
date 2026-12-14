@@ -197,7 +197,18 @@ export interface SpringPhysicsParams {
   readonly mass: number;
 }
 
+export interface TweenTransitionParams {
+  readonly type: "tween";
+  readonly duration: number;
+  readonly ease: readonly [number, number, number, number];
+}
+
+export const COORDINATED_EASE_OUT: readonly [number, number, number, number] = [
+  0.22, 1, 0.36, 1,
+];
+
 export interface ShellSpringPresetBundle {
+  readonly isReduced: boolean;
   readonly topPillMorph: SpringPhysicsParams;
   readonly islandMorph: SpringPhysicsParams;
   readonly searchMorph: SpringPhysicsParams;
@@ -207,6 +218,13 @@ export interface ShellSpringPresetBundle {
   readonly edgeIndicator: SpringPhysicsParams;
   readonly contextMenu: SpringPhysicsParams;
   readonly dockEntry: SpringPhysicsParams;
+  readonly morphTransition: SpringPhysicsParams | TweenTransitionParams;
+  readonly islandTransition: SpringPhysicsParams | TweenTransitionParams;
+  readonly searchTransition: SpringPhysicsParams | TweenTransitionParams;
+  readonly switcherTransition: SpringPhysicsParams | TweenTransitionParams;
+  readonly contentTransition: TweenTransitionParams;
+  readonly indicatorTransition: SpringPhysicsParams | TweenTransitionParams;
+  readonly progressBarTransition: SpringPhysicsParams | TweenTransitionParams;
   readonly dockMagnify: {
     readonly stiffness: number;
     readonly damping: number;
@@ -218,54 +236,84 @@ export interface ShellSpringPresetBundle {
   readonly dockMagnifyNeighborLiftPx: number;
 }
 
+const REDUCED_TWEEN_120MS: TweenTransitionParams = {
+  type: "tween",
+  duration: 0.12,
+  ease: COORDINATED_EASE_OUT,
+};
+
 const SHELL_SPRING_PRESETS: Record<ShellAnimationStyle, ShellSpringPresetBundle> = {
   smooth: {
-    topPillMorph: { type: "spring", stiffness: 360, damping: 28, mass: 0.85 },
-    islandMorph: { type: "spring", stiffness: 350, damping: 30, mass: 0.85 },
+    isReduced: false,
+    topPillMorph: { type: "spring", stiffness: 360, damping: 30, mass: 0.85 },
+    islandMorph: { type: "spring", stiffness: 360, damping: 30, mass: 0.85 },
     searchMorph: { type: "spring", stiffness: 360, damping: 30, mass: 0.85 },
-    switcherMorph: { type: "spring", stiffness: 400, damping: 32, mass: 0.8 },
-    contentReveal: { type: "spring", stiffness: 380, damping: 32, mass: 0.8 },
-    microButton: { type: "spring", stiffness: 500, damping: 28, mass: 0.6 },
-    edgeIndicator: { type: "spring", stiffness: 420, damping: 32, mass: 0.7 },
-    contextMenu: { type: "spring", stiffness: 380, damping: 28, mass: 0.78 },
-    dockEntry: { type: "spring", stiffness: 420, damping: 32, mass: 0.8 },
-    dockMagnify: { stiffness: 420, damping: 28, mass: 0.55 },
-    dockMagnifyPeakScale: 1.16,
-    dockMagnifyNeighborScale: 1.06,
-    dockMagnifyPeakLiftPx: -3.2,
-    dockMagnifyNeighborLiftPx: -1.4,
+    switcherMorph: { type: "spring", stiffness: 380, damping: 30, mass: 0.82 },
+    contentReveal: { type: "spring", stiffness: 360, damping: 30, mass: 0.85 },
+    microButton: { type: "spring", stiffness: 460, damping: 28, mass: 0.65 },
+    edgeIndicator: { type: "spring", stiffness: 400, damping: 30, mass: 0.75 },
+    contextMenu: { type: "spring", stiffness: 360, damping: 29, mass: 0.8 },
+    dockEntry: { type: "spring", stiffness: 380, damping: 30, mass: 0.85 },
+    morphTransition: { type: "spring", stiffness: 360, damping: 30, mass: 0.85 },
+    islandTransition: { type: "spring", stiffness: 360, damping: 30, mass: 0.85 },
+    searchTransition: { type: "spring", stiffness: 360, damping: 30, mass: 0.85 },
+    switcherTransition: { type: "spring", stiffness: 380, damping: 30, mass: 0.82 },
+    contentTransition: { type: "tween", duration: 0.16, ease: COORDINATED_EASE_OUT },
+    indicatorTransition: { type: "spring", stiffness: 420, damping: 32, mass: 0.72 },
+    progressBarTransition: { type: "spring", stiffness: 320, damping: 30, mass: 0.75 },
+    dockMagnify: { stiffness: 400, damping: 28, mass: 0.6 },
+    dockMagnifyPeakScale: 1.14,
+    dockMagnifyNeighborScale: 1.05,
+    dockMagnifyPeakLiftPx: -2.8,
+    dockMagnifyNeighborLiftPx: -1.1,
   },
   snappy: {
-    topPillMorph: { type: "spring", stiffness: 540, damping: 36, mass: 0.72 },
-    islandMorph: { type: "spring", stiffness: 520, damping: 36, mass: 0.72 },
-    searchMorph: { type: "spring", stiffness: 540, damping: 36, mass: 0.72 },
-    switcherMorph: { type: "spring", stiffness: 580, damping: 38, mass: 0.68 },
-    contentReveal: { type: "spring", stiffness: 540, damping: 38, mass: 0.68 },
-    microButton: { type: "spring", stiffness: 640, damping: 34, mass: 0.5 },
-    edgeIndicator: { type: "spring", stiffness: 560, damping: 36, mass: 0.6 },
-    contextMenu: { type: "spring", stiffness: 540, damping: 34, mass: 0.66 },
-    dockEntry: { type: "spring", stiffness: 560, damping: 36, mass: 0.68 },
-    dockMagnify: { stiffness: 580, damping: 34, mass: 0.45 },
-    dockMagnifyPeakScale: 1.16,
-    dockMagnifyNeighborScale: 1.06,
-    dockMagnifyPeakLiftPx: -3.2,
-    dockMagnifyNeighborLiftPx: -1.4,
+    isReduced: false,
+    topPillMorph: { type: "spring", stiffness: 480, damping: 34, mass: 0.75 },
+    islandMorph: { type: "spring", stiffness: 480, damping: 34, mass: 0.75 },
+    searchMorph: { type: "spring", stiffness: 480, damping: 34, mass: 0.75 },
+    switcherMorph: { type: "spring", stiffness: 520, damping: 36, mass: 0.7 },
+    contentReveal: { type: "spring", stiffness: 480, damping: 34, mass: 0.75 },
+    microButton: { type: "spring", stiffness: 580, damping: 32, mass: 0.55 },
+    edgeIndicator: { type: "spring", stiffness: 520, damping: 34, mass: 0.65 },
+    contextMenu: { type: "spring", stiffness: 480, damping: 32, mass: 0.7 },
+    dockEntry: { type: "spring", stiffness: 500, damping: 34, mass: 0.72 },
+    morphTransition: { type: "spring", stiffness: 480, damping: 34, mass: 0.75 },
+    islandTransition: { type: "spring", stiffness: 480, damping: 34, mass: 0.75 },
+    searchTransition: { type: "spring", stiffness: 480, damping: 34, mass: 0.75 },
+    switcherTransition: { type: "spring", stiffness: 520, damping: 36, mass: 0.7 },
+    contentTransition: { type: "tween", duration: 0.13, ease: COORDINATED_EASE_OUT },
+    indicatorTransition: { type: "spring", stiffness: 520, damping: 35, mass: 0.65 },
+    progressBarTransition: { type: "spring", stiffness: 440, damping: 34, mass: 0.65 },
+    dockMagnify: { stiffness: 540, damping: 32, mass: 0.5 },
+    dockMagnifyPeakScale: 1.14,
+    dockMagnifyNeighborScale: 1.05,
+    dockMagnifyPeakLiftPx: -2.8,
+    dockMagnifyNeighborLiftPx: -1.1,
   },
   reduced: {
-    topPillMorph: { type: "spring", stiffness: 760, damping: 60, mass: 0.58 },
-    islandMorph: { type: "spring", stiffness: 760, damping: 60, mass: 0.58 },
-    searchMorph: { type: "spring", stiffness: 780, damping: 62, mass: 0.56 },
-    switcherMorph: { type: "spring", stiffness: 800, damping: 64, mass: 0.55 },
-    contentReveal: { type: "spring", stiffness: 780, damping: 62, mass: 0.55 },
-    microButton: { type: "spring", stiffness: 820, damping: 64, mass: 0.5 },
-    edgeIndicator: { type: "spring", stiffness: 760, damping: 60, mass: 0.55 },
-    contextMenu: { type: "spring", stiffness: 760, damping: 60, mass: 0.55 },
-    dockEntry: { type: "spring", stiffness: 760, damping: 60, mass: 0.58 },
-    dockMagnify: { stiffness: 760, damping: 62, mass: 0.5 },
-    dockMagnifyPeakScale: 1.05,
-    dockMagnifyNeighborScale: 1.02,
-    dockMagnifyPeakLiftPx: -1.2,
-    dockMagnifyNeighborLiftPx: -0.5,
+    isReduced: true,
+    topPillMorph: { type: "spring", stiffness: 900, damping: 65, mass: 0.4 },
+    islandMorph: { type: "spring", stiffness: 900, damping: 65, mass: 0.4 },
+    searchMorph: { type: "spring", stiffness: 900, damping: 65, mass: 0.4 },
+    switcherMorph: { type: "spring", stiffness: 920, damping: 66, mass: 0.4 },
+    contentReveal: { type: "spring", stiffness: 900, damping: 65, mass: 0.4 },
+    microButton: { type: "spring", stiffness: 920, damping: 66, mass: 0.4 },
+    edgeIndicator: { type: "spring", stiffness: 900, damping: 65, mass: 0.4 },
+    contextMenu: { type: "spring", stiffness: 900, damping: 65, mass: 0.4 },
+    dockEntry: { type: "spring", stiffness: 900, damping: 65, mass: 0.4 },
+    morphTransition: REDUCED_TWEEN_120MS,
+    islandTransition: REDUCED_TWEEN_120MS,
+    searchTransition: REDUCED_TWEEN_120MS,
+    switcherTransition: REDUCED_TWEEN_120MS,
+    contentTransition: REDUCED_TWEEN_120MS,
+    indicatorTransition: REDUCED_TWEEN_120MS,
+    progressBarTransition: REDUCED_TWEEN_120MS,
+    dockMagnify: { stiffness: 820, damping: 64, mass: 0.45 },
+    dockMagnifyPeakScale: 1.02,
+    dockMagnifyNeighborScale: 1.0,
+    dockMagnifyPeakLiftPx: 0,
+    dockMagnifyNeighborLiftPx: 0,
   },
 };
 

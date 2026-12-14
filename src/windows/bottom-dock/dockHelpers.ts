@@ -258,9 +258,9 @@ export function computeBottomDockVisibility(params: {
   };
 }
 
-export const ISLAND_IDLE_HEIGHT = 52;
-export const ISLAND_IDLE_RADIUS = 26;
-export const ISLAND_EXPANDED_RADIUS = 22;
+export const ISLAND_IDLE_HEIGHT = 62;
+export const ISLAND_IDLE_RADIUS = 31;
+export const ISLAND_EXPANDED_RADIUS = 24;
 
 export interface BottomDockSizeMetrics {
   readonly islandIdleHeight: number;
@@ -279,46 +279,46 @@ export interface BottomDockSizeMetrics {
 
 const BOTTOM_DOCK_SIZE_PRESETS: Record<ShellSizePreset, BottomDockSizeMetrics> = {
   compact: {
-    islandIdleHeight: 46,
-    islandIdleRadius: 23,
-    islandExpandedRadius: 20,
-    dockButtonSizePx: 30,
-    dockIconSizePx: 18,
-    dockGapPx: 4,
-    dockPadXPx: 8,
-    sidePillHeightPx: 32,
-    sideGearSizePx: 32,
-    sideBarPadXPx: 6,
-    sideTextPx: 10.5,
-    islandRowGapPx: 10,
+    islandIdleHeight: 56,
+    islandIdleRadius: 28,
+    islandExpandedRadius: 22,
+    dockButtonSizePx: 38,
+    dockIconSizePx: 26,
+    dockGapPx: 6,
+    dockPadXPx: 10,
+    sidePillHeightPx: 38,
+    sideGearSizePx: 38,
+    sideBarPadXPx: 8,
+    sideTextPx: 12,
+    islandRowGapPx: 12,
   },
   default: {
     islandIdleHeight: ISLAND_IDLE_HEIGHT,
     islandIdleRadius: ISLAND_IDLE_RADIUS,
     islandExpandedRadius: ISLAND_EXPANDED_RADIUS,
-    dockButtonSizePx: 34,
-    dockIconSizePx: 20,
-    dockGapPx: 6,
-    dockPadXPx: 10,
-    sidePillHeightPx: 36,
-    sideGearSizePx: 36,
-    sideBarPadXPx: 8,
-    sideTextPx: 11,
-    islandRowGapPx: 12,
+    dockButtonSizePx: 44,
+    dockIconSizePx: 30,
+    dockGapPx: 7,
+    dockPadXPx: 12,
+    sidePillHeightPx: 42,
+    sideGearSizePx: 42,
+    sideBarPadXPx: 10,
+    sideTextPx: 13,
+    islandRowGapPx: 14,
   },
   large: {
-    islandIdleHeight: 58,
-    islandIdleRadius: 29,
-    islandExpandedRadius: 24,
-    dockButtonSizePx: 38,
-    dockIconSizePx: 22,
+    islandIdleHeight: 66,
+    islandIdleRadius: 33,
+    islandExpandedRadius: 26,
+    dockButtonSizePx: 46,
+    dockIconSizePx: 32,
     dockGapPx: 8,
-    dockPadXPx: 12,
-    sidePillHeightPx: 40,
-    sideGearSizePx: 40,
-    sideBarPadXPx: 10,
-    sideTextPx: 11.5,
-    islandRowGapPx: 14,
+    dockPadXPx: 14,
+    sidePillHeightPx: 46,
+    sideGearSizePx: 46,
+    sideBarPadXPx: 12,
+    sideTextPx: 14,
+    islandRowGapPx: 16,
   },
 };
 
@@ -506,7 +506,7 @@ export function buildDockItems(
     return {
       key: `pin:${pin.id}`,
       appKey: pin.appKey,
-      name: primary?.title ? `${pin.name} — ${primary.title}` : pin.name,
+      name: primary?.title ? `${pin.name} · ${primary.title}` : pin.name,
       launchPath: pin.launchPath.toLowerCase().startsWith("shell:appsfolder\\")
         ? pin.launchPath
         : (primary?.executablePath ?? pin.launchPath),

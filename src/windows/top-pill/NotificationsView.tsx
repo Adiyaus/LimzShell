@@ -1,5 +1,11 @@
 import { AnimatePresence, motion } from "framer-motion";
-import { Bell, BellOff, Moon, Trash2, X } from "lucide-react";
+import {
+  IconBell,
+  IconBellOff,
+  IconMoon,
+  IconTrash,
+  IconX,
+} from "@/components/icons/ShellIcons";
 import type { NotificationsState } from "@/types/ipc";
 import { formatNotificationRelativeTime } from "../bottom-dock/dockHelpers";
 
@@ -11,13 +17,6 @@ interface NotificationsViewProps {
   onClearAll: () => void;
 }
 
-const MICRO_SPRING = {
-  type: "spring",
-  stiffness: 520,
-  damping: 26,
-  mass: 0.6,
-} as const;
-
 export function NotificationsView({
   state,
   nowMs,
@@ -26,127 +25,133 @@ export function NotificationsView({
   onClearAll,
 }: NotificationsViewProps) {
   return (
-    <div className="flex flex-col gap-2">
-      <div className="flex items-center justify-between gap-2 px-0.5">
-        <div className="flex items-center gap-1.5 text-[10.5px] font-medium text-[#8E8E93]">
+    <div className="flex flex-col gap-1.5">
+      <div className="flex items-center justify-between gap-2">
+        <div className="section-label flex items-center gap-1.5">
           {state.dndEnabled ? (
-            <BellOff className="h-3 w-3 text-indigo-300" />
+            <IconBellOff active className="h-4 w-4 text-[#FBBF24]" />
           ) : (
-            <Bell className="h-3 w-3 text-sky-300" />
+            <IconBell className="h-4 w-4 text-[#949BA8]" />
           )}
-          <span>
+          <span className="tabular-nums">
             {state.dndEnabled
               ? state.items.length > 0
-                ? `DND · ${state.items.length} recent`
+                ? `DND · ${state.items.length}`
                 : "Do Not Disturb"
               : state.items.length > 0
                 ? `${state.items.length} recent`
-                : "Feed"}
+                : "Inbox"}
           </span>
         </div>
 
         <div className="flex items-center gap-1.5">
           <motion.button
             type="button"
+            whileTap={{ scale: 0.95 }}
             onClick={onToggleDnd}
-            whileHover={{ scale: 1.04 }}
-            whileTap={{ scale: 0.94 }}
-            transition={MICRO_SPRING}
             title={state.dndEnabled ? "Disable Do Not Disturb" : "Enable Do Not Disturb"}
             aria-label="Toggle Do Not Disturb"
-            className={`flex cursor-pointer items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium transition-colors ${
+            aria-pressed={state.dndEnabled}
+            className={`ui-transition flex h-7 cursor-pointer items-center gap-1.5 rounded-[8px] px-2.5 text-[12.5px] font-medium ${
               state.dndEnabled
-                ? "border-indigo-400/45 bg-indigo-500/25 text-indigo-200"
-                : "border-white/12 bg-[#16161b] text-[#8E8E93] hover:text-white"
+                ? "surface-selected text-[#F8FAFC]"
+                : "text-[#949BA8] hover:bg-white/[0.06] hover:text-[#F8FAFC]"
             }`}
           >
-            <Moon className="h-2.5 w-2.5" />
+            <IconMoon
+              active={state.dndEnabled}
+              className={`h-3.5 w-3.5 ${state.dndEnabled ? "text-[#8B9DFF]" : ""}`}
+            />
             <span>DND</span>
           </motion.button>
 
           <motion.button
             type="button"
+            whileTap={{ scale: 0.95 }}
             onClick={onClearAll}
             disabled={state.items.length === 0}
-            whileHover={state.items.length > 0 ? { scale: 1.04 } : undefined}
-            whileTap={state.items.length > 0 ? { scale: 0.94 } : undefined}
-            transition={MICRO_SPRING}
             title="Clear all notifications"
             aria-label="Clear all notifications"
-            className="oled-interactive flex cursor-pointer items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium text-white/80 hover:border-rose-400/35 hover:bg-rose-500/15 hover:text-rose-200 disabled:cursor-not-allowed disabled:opacity-35"
+            className="ui-transition flex h-7 items-center gap-1.5 rounded-[8px] px-2.5 text-[12.5px] font-medium text-[#949BA8] hover:bg-white/[0.06] hover:text-[#F87171] disabled:opacity-35"
           >
-            <Trash2 className="h-2.5 w-2.5" />
-            <span>Clear All</span>
+            <IconTrash className="h-3.5 w-3.5" />
+            <span>Clear</span>
           </motion.button>
         </div>
       </div>
 
       {state.items.length === 0 ? (
-        <div className="oled-card flex flex-col items-center justify-center rounded-2xl px-3 py-4 text-center">
+        <div className="flex flex-col items-center justify-center border-t border-white/[0.065] py-4 text-center">
           {state.dndEnabled ? (
-            <Moon className="mb-1 h-4 w-4 text-indigo-300/70" />
+            <IconMoon active glowColor="rgba(251, 191, 36, 0.45)" className="mb-2 h-5 w-5 text-[#FBBF24]" />
           ) : (
-            <Bell className="mb-1 h-4 w-4 text-[#8E8E93]/75" />
+            <IconBell className="mb-2 h-5 w-5 text-[#949BA8]" />
           )}
-          <p className="text-[11px] font-medium text-white/85">
-            No new notifications
+          <p className="text-[14px] font-medium text-[#F8FAFC]">
+            No notifications
           </p>
-          <p className="mt-0.5 text-[10px] text-[#8E8E93]">
-            {state.dndEnabled
-              ? "Do Not Disturb is silencing popups"
-              : "You're all caught up"}
-          </p>
+          {state.dndEnabled && (
+            <p className="mt-0.5 text-[13px] text-[#949BA8]">
+              Popups silenced while Do Not Disturb is active
+            </p>
+          )}
         </div>
       ) : (
         <div
           data-pill-scrollable="true"
-          className="pill-scroll flex max-h-[118px] flex-col gap-1.5 overflow-y-auto pr-0.5"
+          className="pill-scroll flex max-h-[126px] flex-col divide-y divide-white/[0.05] overflow-y-auto border-t border-white/[0.065] pr-0.5"
         >
           <AnimatePresence mode="popLayout" initial={false}>
             {state.items.map((item) => (
               <motion.div
                 key={item.id}
                 layout
-                initial={{ opacity: 0, y: 6, scale: 0.97 }}
-                animate={{ opacity: 1, y: 0, scale: 1 }}
-                exit={{ opacity: 0, x: 20, scale: 0.95 }}
-                transition={{ type: "spring", stiffness: 380, damping: 30 }}
-                className="group oled-card rounded-xl px-2.5 py-2 transition-colors hover:border-white/20 hover:bg-[#16161c]"
+                initial={{ opacity: 0, y: 6 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, x: 16 }}
+                transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
+                className={`group ui-transition row-hover-selected relative rounded-[10px] py-2 pr-1.5 pl-3 ${
+                  !item.isRead ? "surface-selected" : ""
+                }`}
               >
+                <span
+                  aria-hidden="true"
+                  className={`active-indicator-v pointer-events-none absolute top-2 bottom-2 left-0.5 transition-opacity duration-150 ${
+                    !item.isRead
+                      ? "opacity-100"
+                      : "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"
+                  }`}
+                />
+
                 <div className="mb-0.5 flex items-center justify-between gap-2">
-                  <div className="flex min-w-0 items-center gap-1.5">
-                    <span
-                      className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                        item.source === "internal" ? "bg-emerald-400" : "bg-sky-400"
-                      }`}
-                    />
-                    <span className="truncate text-[9.5px] font-semibold uppercase tracking-wide text-[#8E8E93]">
-                      {item.appName}
-                    </span>
-                  </div>
+                  <span className="truncate text-[12px] font-medium text-[#949BA8]">
+                    {item.appName}
+                  </span>
 
                   <div className="flex shrink-0 items-center gap-1.5">
-                    <span className="text-[9.5px] text-[#8E8E93] tabular-nums">
+                    <span className="text-[11.5px] text-[#949BA8] tabular-nums">
                       {formatNotificationRelativeTime(item.timestampMs, nowMs)}
                     </span>
-                    <button
+                    <motion.button
                       type="button"
+                      whileTap={{ scale: 0.95 }}
                       onClick={() => onDismiss(item.id)}
                       aria-label={`Dismiss ${item.title || item.appName}`}
-                      className="flex h-4 w-4 cursor-pointer items-center justify-center rounded text-[#8E8E93] transition-colors hover:bg-white/10 hover:text-white"
+                      title="Dismiss"
+                      className="ui-transition flex h-6 w-6 items-center justify-center rounded-[8px] text-[#949BA8] opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 hover:bg-white/[0.08] hover:text-[#F8FAFC] focus-visible:opacity-100"
                     >
-                      <X className="h-2.5 w-2.5" />
-                    </button>
+                      <IconX className="h-3.5 w-3.5" />
+                    </motion.button>
                   </div>
                 </div>
 
                 {item.title && (
-                  <p className="truncate text-[11px] font-semibold text-white/95">
+                  <p className="truncate text-[14px] font-semibold tracking-[-0.015em] text-[#F8FAFC]">
                     {item.title}
                   </p>
                 )}
                 {item.body && (
-                  <p className="mt-0.5 line-clamp-2 text-[10px] leading-snug text-[#8E8E93]">
+                  <p className="mt-0.5 line-clamp-2 text-[13px] leading-snug text-[#CBD5E1]">
                     {item.body}
                   </p>
                 )}

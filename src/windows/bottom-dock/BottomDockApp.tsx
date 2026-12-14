@@ -2,7 +2,17 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { AnimatePresence, motion, type Transition } from "framer-motion";
-import { Pin, PinOff, PlusSquare, Power, RefreshCw, Settings, XCircle } from "lucide-react";
+import {
+  ArrowLeft,
+  ArrowRight,
+  Pin,
+  PinOff,
+  PlusSquare,
+  Power,
+  RefreshCw,
+  Settings,
+  XCircle,
+} from "lucide-react";
 import { GLASS_SPRING_TRANSITION, GlassSurface } from "@/components/glass/GlassSurface";
 import { useShellStore } from "@/stores/useShellStore";
 import {
@@ -32,13 +42,18 @@ import {
   buildDockItems,
   collectPreviewHwnds,
   computeBottomDockVisibility,
+  getPinnedAppIndex,
   hasStoredPinnedApps,
   isDefaultOrEmptyPins,
   loadPinnedApps,
   loadWeatherConfig,
   mergeSyncedWindowsPins,
+  movePinnedAppLeft,
+  movePinnedAppRight,
+  reorderPinnedApps,
   savePinnedApps,
   saveWeatherConfig,
+  toggleInstalledAppPin,
   togglePinnedApp,
   type CenterIslandMode,
   type DockDisplayItem,
@@ -1273,6 +1288,12 @@ export function BottomDockApp() {
 
   const handleTogglePin = (item: DockDisplayItem) => {
     const cleanName = item.name.split(" — ")[0] || item.appKey;
+    if (item.iconBase64) {
+      setImportedIcons((prev) => ({
+        ...prev,
+        [item.launchPath]: item.iconBase64 as string,
+      }));
+    }
     const next = togglePinnedApp(pinnedApps, {
       id: `pin-${item.appKey}`,
       appKey: item.appKey,
@@ -1284,6 +1305,46 @@ export function BottomDockApp() {
     savePinnedApps(next);
     setContextMenu(null);
   };
+
+  const handleTogglePinInstalledApp = useCallback((app: InstalledApp) => {
+    if (app.iconBase64) {
+      setImportedIcons((prev) => ({
+        ...prev,
+        [app.launchPath]: app.iconBase64 as string,
+      }));
+    }
+    setPinnedApps((prev) => {
+      const next = toggleInstalledAppPin(prev, app);
+      savePinnedApps(next);
+      return next;
+    });
+  }, []);
+
+  const handleReorderPinnedApps = useCallback(
+    (fromIndex: number, toIndex: number) => {
+      setPinnedApps((prev) => {
+        const next = reorderPinnedApps(prev, fromIndex, toIndex);
+        savePinnedApps(next);
+        return next;
+      });
+    },
+    [],
+  );
+
+  const handleMovePinnedApp = useCallback(
+    (appKey: string, direction: "left" | "right") => {
+      setPinnedApps((prev) => {
+        const next =
+          direction === "left"
+            ? movePinnedAppLeft(prev, appKey)
+            : movePinnedAppRight(prev, appKey);
+        savePinnedApps(next);
+        return next;
+      });
+      setContextMenu(null);
+    },
+    [],
+  );
 
   const handleOpenNewInstance = (item: DockDisplayItem) => {
     void invoke("launch_app", {
@@ -1424,55 +1485,86 @@ export function BottomDockApp() {
                         : "Center Dock"}
                     </div>
 
-                    {contextMenu.item && (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            contextMenu.item && handleTogglePin(contextMenu.item)
-                          }
-                          className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-left text-white/90 transition-colors hover:bg-[#1a1a21]"
-                        >
-                          {contextMenu.item.isPinned ? (
-                            <>
-                              <PinOff className="h-3.5 w-3.5 text-amber-300" />
-                              <span>Unpin from Dock</span>
-                            </>
-                          ) : (
-                            <>
-                              <Pin className="h-3.5 w-3.5 text-sky-300" />
-                              <span>Pin to Dock</span>
-                            </>
-                          )}
-                        </button>
+                    {contextMenu.item && (() => {
+                      const activeItem = contextMenu.item;
+                      const pinIndex = activeItem.isPinned
+                        ? getPinnedAppIndex(pinnedApps, activeItem.appKey)
+                        : -1;
+                      const canMoveLeft = pinIndex > 0;
+                      const canMoveRight =
+                        pinIndex >= 0 && pinIndex < pinnedApps.length - 1;
 
-                        <button
-                          type="button"
-                          onClick={() =>
-                            contextMenu.item && handleOpenNewInstance(contextMenu.item)
-                          }
-                          className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-left text-white/90 transition-colors hover:bg-[#1a1a21]"
-                        >
-                          <PlusSquare className="h-3.5 w-3.5 text-emerald-300" />
-                          <span>Open New Instance</span>
-                        </button>
-
-                        {contextMenu.item.isRunning && (
+                      return (
+                        <>
                           <button
                             type="button"
-                            onClick={() =>
-                              contextMenu.item && handleCloseWindow(contextMenu.item)
-                            }
-                            className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-left text-rose-200 transition-colors hover:bg-rose-500/20"
+                            onClick={() => handleTogglePin(activeItem)}
+                            className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-left text-white/90 transition-colors hover:bg-[#1a1a21]"
                           >
-                            <XCircle className="h-3.5 w-3.5 text-rose-300" />
-                            <span>Close Window</span>
+                            {activeItem.isPinned ? (
+                              <>
+                                <PinOff className="h-3.5 w-3.5 text-amber-300" />
+                                <span>Unpin from Dock</span>
+                              </>
+                            ) : (
+                              <>
+                                <Pin className="h-3.5 w-3.5 text-sky-300" />
+                                <span>Pin to Dock</span>
+                              </>
+                            )}
                           </button>
-                        )}
 
-                        <div className="my-1 h-px bg-white/[0.08]" />
-                      </>
-                    )}
+                          {activeItem.isPinned && (
+                            <div className="my-0.5 flex items-center gap-1">
+                              <button
+                                type="button"
+                                disabled={!canMoveLeft}
+                                onClick={() =>
+                                  handleMovePinnedApp(activeItem.appKey, "left")
+                                }
+                                className="flex flex-1 cursor-pointer items-center justify-center gap-1 rounded-lg px-1.5 py-1 text-[10px] font-medium text-white/90 transition-colors hover:bg-[#1a1a21] disabled:cursor-not-allowed disabled:opacity-35 disabled:hover:bg-transparent"
+                              >
+                                <ArrowLeft className="h-3 w-3 text-sky-300" />
+                                <span>Move Left</span>
+                              </button>
+                              <button
+                                type="button"
+                                disabled={!canMoveRight}
+                                onClick={() =>
+                                  handleMovePinnedApp(activeItem.appKey, "right")
+                                }
+                                className="flex flex-1 cursor-pointer items-center justify-center gap-1 rounded-lg px-1.5 py-1 text-[10px] font-medium text-white/90 transition-colors hover:bg-[#1a1a21] disabled:cursor-not-allowed disabled:opacity-35 disabled:hover:bg-transparent"
+                              >
+                                <span>Move Right</span>
+                                <ArrowRight className="h-3 w-3 text-sky-300" />
+                              </button>
+                            </div>
+                          )}
+
+                          <button
+                            type="button"
+                            onClick={() => handleOpenNewInstance(activeItem)}
+                            className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-left text-white/90 transition-colors hover:bg-[#1a1a21]"
+                          >
+                            <PlusSquare className="h-3.5 w-3.5 text-emerald-300" />
+                            <span>Open New Instance</span>
+                          </button>
+
+                          {activeItem.isRunning && (
+                            <button
+                              type="button"
+                              onClick={() => handleCloseWindow(activeItem)}
+                              className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-left text-rose-200 transition-colors hover:bg-rose-500/20"
+                            >
+                              <XCircle className="h-3.5 w-3.5 text-rose-300" />
+                              <span>Close Window</span>
+                            </button>
+                          )}
+
+                          <div className="my-1 h-px bg-white/[0.08]" />
+                        </>
+                      );
+                    })()}
 
                     <button
                       type="button"
@@ -1548,6 +1640,7 @@ export function BottomDockApp() {
                   onRefreshApps: () => loadInstalledApps(true),
                   onCloseSearch: () => closeCenterOverlay(true),
                   onItemExecuted: () => closeCenterOverlay(false),
+                  onTogglePinApp: handleTogglePinInstalledApp,
                 }}
                 switcherData={{
                   windows: filteredSwitcherWindows,
@@ -1573,6 +1666,7 @@ export function BottomDockApp() {
                 onFocusPreviewWindow={handleFocusPreviewWindow}
                 onClosePreviewWindow={handleClosePreviewWindow}
                 onContextMenuOpen={handleOpenContextMenu}
+                onReorderPinnedApps={handleReorderPinnedApps}
                 onBoundsChange={scheduleHitRectSync}
                 onSettled={syncDockInteractiveRects}
               />

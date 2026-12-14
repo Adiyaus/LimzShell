@@ -4,6 +4,8 @@ import type { InstalledApp } from "../../types/ipc.ts";
 import {
   buildSearchResults,
   evaluateInlineMath,
+  expandSearchAliases,
+  groupAppsAlphabetically,
   matchQuickCommand,
 } from "./searchHelpers.ts";
 
@@ -107,4 +109,151 @@ test("buildSearchResults ranks calculator first, then quick commands, then fuzzy
   const zipResults = buildSearchResults("7z", SAMPLE_APPS);
   assert.equal(zipResults[0]?.kind, "app");
   assert.equal(zipResults[0]?.title, "7-Zip File Manager");
+});
+
+test("bilingual search aliases match Indonesian and English app names bidirectionally", () => {
+  const uwpApps: InstalledApp[] = [
+    {
+      id: "uwp-cam",
+      name: "Camera",
+      launchPath: "shell:AppsFolder\\Microsoft.WindowsCamera_8wekyb3d8bbwe!App",
+      iconBase64: null,
+      source: "appsFolder",
+    },
+    {
+      id: "uwp-calc",
+      name: "Calculator",
+      launchPath: "shell:AppsFolder\\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App",
+      iconBase64: null,
+      source: "appsFolder",
+    },
+    {
+      id: "uwp-set",
+      name: "Settings",
+      launchPath: "shell:AppsFolder\\windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel",
+      iconBase64: null,
+      source: "appsFolder",
+    },
+    {
+      id: "uwp-photos",
+      name: "Photos",
+      launchPath: "shell:AppsFolder\\Microsoft.Windows.Photos_8wekyb3d8bbwe!App",
+      iconBase64: null,
+      source: "appsFolder",
+    },
+    {
+      id: "uwp-notepad",
+      name: "Notepad",
+      launchPath: "shell:AppsFolder\\Microsoft.WindowsNotepad_8wekyb3d8bbwe!App",
+      iconBase64: null,
+      source: "appsFolder",
+    },
+    {
+      id: "uwp-clock",
+      name: "Clock",
+      launchPath: "shell:AppsFolder\\Microsoft.WindowsAlarms_8wekyb3d8bbwe!App",
+      iconBase64: null,
+      source: "appsFolder",
+    },
+    {
+      id: "uwp-cal",
+      name: "Calendar",
+      launchPath: "shell:AppsFolder\\microsoft.windowscommunicationsapps_8wekyb3d8bbwe!App",
+      iconBase64: null,
+      source: "appsFolder",
+    },
+    {
+      id: "uwp-weather",
+      name: "Weather",
+      launchPath: "shell:AppsFolder\\Microsoft.BingWeather_8wekyb3d8bbwe!App",
+      iconBase64: null,
+      source: "appsFolder",
+    },
+    {
+      id: "uwp-store",
+      name: "Microsoft Store",
+      launchPath: "shell:AppsFolder\\Microsoft.WindowsStore_8wekyb3d8bbwe!App",
+      iconBase64: null,
+      source: "appsFolder",
+    },
+    {
+      id: "uwp-rec",
+      name: "Sound Recorder",
+      launchPath: "shell:AppsFolder\\Microsoft.WindowsSoundRecorder_8wekyb3d8bbwe!App",
+      iconBase64: null,
+      source: "appsFolder",
+    },
+    {
+      id: "win-exp",
+      name: "File Explorer",
+      launchPath: "C:\\Windows\\explorer.exe",
+      iconBase64: null,
+      source: "startMenu",
+    },
+  ];
+
+  assert.equal(buildSearchResults("kamera", uwpApps)[0]?.title, "Camera");
+  assert.equal(buildSearchResults("kam", uwpApps)[0]?.title, "Camera");
+  assert.equal(buildSearchResults("kalkulator", uwpApps)[0]?.title, "Calculator");
+  assert.equal(buildSearchResults("pengaturan", uwpApps)[0]?.title, "Settings");
+  assert.equal(buildSearchResults("foto", uwpApps)[0]?.title, "Photos");
+  assert.equal(buildSearchResults("catatan", uwpApps)[0]?.title, "Notepad");
+  assert.equal(buildSearchResults("jam", uwpApps)[0]?.title, "Clock");
+  assert.equal(buildSearchResults("kalender", uwpApps)[0]?.title, "Calendar");
+  assert.equal(buildSearchResults("cuaca", uwpApps)[0]?.title, "Weather");
+  assert.equal(buildSearchResults("toko", uwpApps)[0]?.title, "Microsoft Store");
+  assert.equal(buildSearchResults("rekam suara", uwpApps)[0]?.title, "Sound Recorder");
+  assert.equal(buildSearchResults("berkas", uwpApps)[0]?.title, "File Explorer");
+
+  // Reverse direction EN -> ID localized app names
+  const idApps: InstalledApp[] = [
+    {
+      id: "id-cam",
+      name: "Kamera",
+      launchPath: "shell:AppsFolder\\Microsoft.WindowsCamera_8wekyb3d8bbwe!App",
+      iconBase64: null,
+      source: "appsFolder",
+    },
+    {
+      id: "id-set",
+      name: "Pengaturan",
+      launchPath: "shell:AppsFolder\\windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel",
+      iconBase64: null,
+      source: "appsFolder",
+    },
+  ];
+  assert.equal(buildSearchResults("camera", idApps)[0]?.title, "Kamera");
+  assert.equal(buildSearchResults("settings", idApps)[0]?.title, "Pengaturan");
+  assert.ok(expandSearchAliases("kamera").includes("camera"));
+});
+
+test("groupAppsAlphabetically sorts A-Z and places numeric/symbol apps into # group at end", () => {
+  const apps: InstalledApp[] = [
+    ...SAMPLE_APPS,
+    {
+      id: "app-5",
+      name: ".NET Runtime Tool",
+      launchPath: "C:\\dotnet.exe",
+      iconBase64: null,
+      source: "startMenu",
+    },
+    {
+      id: "app-6",
+      name: "Calculator",
+      launchPath: "shell:AppsFolder\\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App",
+      iconBase64: null,
+      source: "appsFolder",
+    },
+  ];
+
+  const groups = groupAppsAlphabetically(apps);
+  assert.deepEqual(
+    groups.map((g) => g.letter),
+    ["C", "G", "V", "W", "#"],
+  );
+  assert.deepEqual(
+    groups.find((g) => g.letter === "#")?.apps.map((a) => a.name),
+    [".NET Runtime Tool", "7-Zip File Manager"],
+  );
+  assert.equal(groups.find((g) => g.letter === "C")?.apps[0].name, "Calculator");
 });

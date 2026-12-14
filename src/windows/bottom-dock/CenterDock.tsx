@@ -1,4 +1,12 @@
-import { useEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type MouseEvent,
+  type PointerEvent as ReactPointerEvent,
+  type ReactNode,
+} from "react";
 import { invoke } from "@tauri-apps/api/core";
 import {
   motion,
@@ -9,13 +17,34 @@ import {
 } from "framer-motion";
 import { AppWindow } from "lucide-react";
 import type { PinnedAppConfig, RunningApp } from "@/types/ipc";
-import { buildDockItems, type DockDisplayItem } from "./dockHelpers";
+import {
+  buildDockItems,
+  computeDragTargetIndex,
+  type DockDisplayItem,
+} from "./dockHelpers";
 
 const DOCK_MAGNIFY_SPRING = {
   stiffness: 420,
   damping: 28,
   mass: 0.55,
 };
+
+const PIN_REORDER_SPRING = {
+  type: "spring" as const,
+  stiffness: 480,
+  damping: 34,
+  mass: 0.7,
+};
+
+const DRAG_THRESHOLD_PX = 6;
+
+interface PinDragState {
+  appKey: string;
+  fromIndex: number;
+  targetIndex: number;
+  offsetX: number;
+  slotStep: number;
+}
 
 interface CenterDockProps {
   pinnedApps: PinnedAppConfig[];
@@ -32,6 +61,7 @@ interface CenterDockProps {
   onIconAction: () => void;
   onTooltipChange: (tooltip: { label: string; clientCenterX: number } | null) => void;
   onContextMenuOpen: (item: DockDisplayItem | null, clientX: number, clientY: number) => void;
+  onReorderPinnedApps: (fromIndex: number, toIndex: number) => void;
 }
 
 function WindowsLauncherGlyph() {
@@ -55,6 +85,7 @@ function DockMotionButton({
   ariaLabel,
   className,
   onClick,
+  onPointerDown,
   onContextMenu,
   onHoverEnter,
   onHoverLeave,
@@ -65,6 +96,7 @@ function DockMotionButton({
   ariaLabel: string;
   className: string;
   onClick: () => void;
+  onPointerDown?: (e: ReactPointerEvent<HTMLButtonElement>) => void;
   onContextMenu?: (e: MouseEvent<HTMLButtonElement>) => void;
   onHoverEnter?: (centerX: number) => void;
   onHoverLeave?: () => void;
@@ -91,6 +123,7 @@ function DockMotionButton({
         ref={btnRef}
         type="button"
         onClick={onClick}
+        onPointerDown={onPointerDown}
         onContextMenu={onContextMenu}
         onMouseEnter={(e) => {
           const rect = e.currentTarget.getBoundingClientRect();
@@ -120,6 +153,9 @@ function DockAppButton({
   item,
   resolvedIcon,
   isPreviewActive,
+  isDragging = false,
+  disableHover = false,
+  onPointerDown,
   onHoverStart,
   onHoverEnd,
   onTooltipChange,
@@ -130,6 +166,9 @@ function DockAppButton({
   item: DockDisplayItem;
   resolvedIcon: string | null;
   isPreviewActive: boolean;
+  isDragging?: boolean;
+  disableHover?: boolean;
+  onPointerDown?: (e: ReactPointerEvent<HTMLButtonElement>) => void;
   onHoverStart: (
     item: DockDisplayItem,
     clientCenterX: number,
@@ -147,12 +186,14 @@ function DockAppButton({
       mouseX={mouseX}
       ariaLabel={item.name}
       onClick={() => onLeftClick(item)}
+      onPointerDown={onPointerDown}
       onContextMenu={(e) => {
         e.preventDefault();
         e.stopPropagation();
         onRightClick(item, e);
       }}
       onHoverEnter={(centerX) => {
+        if (disableHover) return;
         onTooltipChange(item.isRunning ? null : { label: item.name, clientCenterX: centerX });
         onHoverStart(item, centerX, resolvedIcon);
       }}
@@ -160,14 +201,16 @@ function DockAppButton({
         onTooltipChange(null);
         onHoverEnd(item);
       }}
-      className={`relative flex h-[34px] w-[34px] cursor-pointer items-center justify-center rounded-xl border transition-colors ${
-        item.isFocused
-          ? "border-white/30 bg-[#1d1d24] shadow-[0_0_12px_rgba(255,255,255,0.12)]"
-          : item.isRunning
-            ? isPreviewActive
-              ? "border-white/25 bg-[#1b1b22]"
-              : "border-white/12 bg-[#141419] hover:border-white/24 hover:bg-[#1b1b22]"
-            : "border-transparent bg-[#111115] hover:border-white/16 hover:bg-[#191920]"
+      className={`relative flex h-[34px] w-[34px] items-center justify-center rounded-xl border transition-colors ${
+        isDragging
+          ? "cursor-grabbing border-sky-400/65 bg-[#1e222e] shadow-[0_8px_20px_rgba(0,0,0,0.75)]"
+          : item.isFocused
+            ? "cursor-pointer border-white/30 bg-[#1d1d24] shadow-[0_0_12px_rgba(255,255,255,0.12)]"
+            : item.isRunning
+              ? isPreviewActive
+                ? "cursor-pointer border-white/25 bg-[#1b1b22]"
+                : "cursor-pointer border-white/12 bg-[#141419] hover:border-white/24 hover:bg-[#1b1b22]"
+              : "cursor-pointer border-transparent bg-[#111115] hover:border-white/16 hover:bg-[#191920]"
       }`}
       indicator={
         <span
@@ -209,9 +252,39 @@ export function CenterDock({
   onIconAction,
   onTooltipChange,
   onContextMenuOpen,
+  onReorderPinnedApps,
 }: CenterDockProps) {
   const [pinnedIcons, setPinnedIcons] = useState<Record<string, string | null>>({});
+  const [dragState, setDragState] = useState<PinDragState | null>(null);
   const mouseX = useMotionValue<number>(Number.POSITIVE_INFINITY);
+
+  const pinWrapperRefs = useRef<Array<HTMLDivElement | null>>([]);
+  const dragSessionRef = useRef<{
+    appKey: string;
+    fromIndex: number;
+    targetIndex: number;
+    startX: number;
+    startY: number;
+    slotCenters: number[];
+    slotStep: number;
+    active: boolean;
+  } | null>(null);
+  const dragCleanupRef = useRef<(() => void) | null>(null);
+  const suppressClickUntilRef = useRef<number>(0);
+
+  const onReorderRef = useRef(onReorderPinnedApps);
+  onReorderRef.current = onReorderPinnedApps;
+  const onTooltipRef = useRef(onTooltipChange);
+  onTooltipRef.current = onTooltipChange;
+  const onIconActionRef = useRef(onIconAction);
+  onIconActionRef.current = onIconAction;
+
+  useEffect(() => {
+    return () => {
+      dragCleanupRef.current?.();
+      dragCleanupRef.current = null;
+    };
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -238,7 +311,105 @@ export function CenterDock({
 
   const { pinnedItems, runningUnpinnedItems } = buildDockItems(pinnedApps, runningApps);
 
+  const handlePinPointerDown = useCallback(
+    (e: ReactPointerEvent<HTMLButtonElement>, item: DockDisplayItem, idx: number) => {
+      if (e.button !== 0 || pinnedItems.length <= 1) return;
+
+      const slotCenters = pinnedItems.map((_, i) => {
+        const rect = pinWrapperRefs.current[i]?.getBoundingClientRect();
+        return rect ? rect.left + rect.width / 2 : 0;
+      });
+      if (slotCenters.some((c) => c <= 0)) return;
+
+      const slotStep =
+        slotCenters.length > 1 ? Math.max(34, slotCenters[1] - slotCenters[0]) : 40;
+
+      dragCleanupRef.current?.();
+      dragSessionRef.current = {
+        appKey: item.appKey,
+        fromIndex: idx,
+        targetIndex: idx,
+        startX: e.clientX,
+        startY: e.clientY,
+        slotCenters,
+        slotStep,
+        active: false,
+      };
+
+      const finishDrag = (commit: boolean) => {
+        const session = dragSessionRef.current;
+        dragSessionRef.current = null;
+        dragCleanupRef.current?.();
+        dragCleanupRef.current = null;
+        setDragState(null);
+
+        if (session?.active) {
+          suppressClickUntilRef.current = performance.now() + 200;
+          if (commit && session.targetIndex !== session.fromIndex) {
+            onReorderRef.current(session.fromIndex, session.targetIndex);
+          }
+        }
+      };
+
+      const onPointerMove = (ev: PointerEvent) => {
+        const session = dragSessionRef.current;
+        if (!session) return;
+        const dx = ev.clientX - session.startX;
+        const dy = ev.clientY - session.startY;
+        if (!session.active) {
+          if (Math.hypot(dx, dy) < DRAG_THRESHOLD_PX) return;
+          session.active = true;
+          onTooltipRef.current(null);
+          onIconActionRef.current();
+          mouseX.set(Number.POSITIVE_INFINITY);
+        }
+
+        const minX = session.slotCenters[0] - session.slotStep * 0.4;
+        const maxX =
+          session.slotCenters[session.slotCenters.length - 1] +
+          session.slotStep * 0.4;
+        const dragCenterX = Math.max(
+          minX,
+          Math.min(maxX, session.slotCenters[session.fromIndex] + dx),
+        );
+        const offsetX = dragCenterX - session.slotCenters[session.fromIndex];
+        const targetIndex = computeDragTargetIndex(
+          session.slotCenters,
+          session.fromIndex,
+          dragCenterX,
+        );
+        session.targetIndex = targetIndex;
+        setDragState({
+          appKey: session.appKey,
+          fromIndex: session.fromIndex,
+          targetIndex,
+          offsetX,
+          slotStep: session.slotStep,
+        });
+      };
+
+      const onPointerUp = () => finishDrag(true);
+      const onPointerCancel = () => finishDrag(false);
+
+      window.addEventListener("pointermove", onPointerMove);
+      window.addEventListener("pointerup", onPointerUp);
+      window.addEventListener("pointercancel", onPointerCancel);
+      window.addEventListener("blur", onPointerCancel);
+      dragCleanupRef.current = () => {
+        window.removeEventListener("pointermove", onPointerMove);
+        window.removeEventListener("pointerup", onPointerUp);
+        window.removeEventListener("pointercancel", onPointerCancel);
+        window.removeEventListener("blur", onPointerCancel);
+      };
+    },
+    [mouseX, pinnedItems],
+  );
+
   const handleLeftClick = (item: DockDisplayItem) => {
+    if (performance.now() < suppressClickUntilRef.current) {
+      suppressClickUntilRef.current = 0;
+      return;
+    }
     onTooltipChange(null);
     onIconAction();
     if (item.isRunning && item.hwnd !== null) {
@@ -263,9 +434,15 @@ export function CenterDock({
     void invoke("toggle_search_overlay").catch(() => {});
   };
 
+  const isDraggingAny = dragState !== null;
+
   return (
     <div
-      onMouseMove={(e) => mouseX.set(e.clientX)}
+      onMouseMove={(e) => {
+        if (!isDraggingAny) {
+          mouseX.set(e.clientX);
+        }
+      }}
       onMouseLeave={() => {
         mouseX.set(Number.POSITIVE_INFINITY);
         onTooltipChange(null);
@@ -278,7 +455,7 @@ export function CenterDock({
         ariaLabel={isSearchOpen ? "Close Search Launcher" : "Open Search Launcher"}
         onClick={handleToggleLauncher}
         onHoverEnter={(centerX) => {
-          if (!isSearchOpen) {
+          if (!isSearchOpen && !isDraggingAny) {
             onTooltipChange({ label: "Search Launcher", clientCenterX: centerX });
           }
           onIconAction();
@@ -310,20 +487,83 @@ export function CenterDock({
         />
       )}
 
-      {pinnedItems.map((item) => (
-        <DockAppButton
-          key={item.key}
-          mouseX={mouseX}
-          item={item}
-          resolvedIcon={importedIcons[item.launchPath] ?? pinnedIcons[item.launchPath] ?? null}
-          isPreviewActive={activePreviewKey === item.key}
-          onHoverStart={onIconHoverStart}
-          onHoverEnd={onIconHoverEnd}
-          onTooltipChange={onTooltipChange}
-          onLeftClick={handleLeftClick}
-          onRightClick={handleRightClick}
-        />
-      ))}
+      {pinnedItems.map((item, idx) => {
+        const isDragged = dragState !== null && dragState.fromIndex === idx;
+        let shiftX = 0;
+        if (dragState && !isDragged) {
+          if (
+            dragState.fromIndex < dragState.targetIndex &&
+            idx > dragState.fromIndex &&
+            idx <= dragState.targetIndex
+          ) {
+            shiftX = -dragState.slotStep;
+          } else if (
+            dragState.fromIndex > dragState.targetIndex &&
+            idx >= dragState.targetIndex &&
+            idx < dragState.fromIndex
+          ) {
+            shiftX = dragState.slotStep;
+          }
+        }
+        const isTargetSlot =
+          dragState !== null &&
+          dragState.targetIndex === idx &&
+          dragState.targetIndex !== dragState.fromIndex;
+
+        return (
+          <div
+            key={item.key}
+            ref={(el) => {
+              pinWrapperRefs.current[idx] = el;
+            }}
+            className="relative flex items-center"
+          >
+            {isTargetSlot && (
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute top-0 left-0 h-[34px] w-[34px] rounded-xl border border-dashed border-sky-400/50 bg-sky-400/[0.08]"
+              />
+            )}
+            <motion.div
+              animate={{
+                x: isDragged ? dragState.offsetX : shiftX,
+                y: isDragged ? -5 : 0,
+                scale: isDragged ? 1.12 : 1,
+              }}
+              transition={
+                isDraggingAny
+                  ? isDragged
+                    ? { duration: 0 }
+                    : PIN_REORDER_SPRING
+                  : { duration: 0 }
+              }
+              style={{
+                zIndex: isDragged ? 30 : 1,
+                willChange: isDraggingAny ? "transform" : undefined,
+              }}
+            >
+              <DockAppButton
+                mouseX={mouseX}
+                item={item}
+                resolvedIcon={
+                  importedIcons[item.launchPath] ??
+                  pinnedIcons[item.launchPath] ??
+                  null
+                }
+                isPreviewActive={activePreviewKey === item.key}
+                isDragging={isDragged}
+                disableHover={isDraggingAny}
+                onPointerDown={(e) => handlePinPointerDown(e, item, idx)}
+                onHoverStart={onIconHoverStart}
+                onHoverEnd={onIconHoverEnd}
+                onTooltipChange={onTooltipChange}
+                onLeftClick={handleLeftClick}
+                onRightClick={handleRightClick}
+              />
+            </motion.div>
+          </div>
+        );
+      })}
 
       {pinnedItems.length > 0 && runningUnpinnedItems.length > 0 && (
         <span className="mb-1 h-5 w-px shrink-0 bg-white/[0.10]" />
@@ -336,6 +576,7 @@ export function CenterDock({
           item={item}
           resolvedIcon={null}
           isPreviewActive={activePreviewKey === item.key}
+          disableHover={isDraggingAny}
           onHoverStart={onIconHoverStart}
           onHoverEnd={onIconHoverEnd}
           onTooltipChange={onTooltipChange}

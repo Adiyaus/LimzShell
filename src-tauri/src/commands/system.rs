@@ -12,14 +12,17 @@ use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::Notify;
 use windows::Win32::Foundation::{
-    CloseHandle, BOOL, ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, HANDLE, HWND, LPARAM, WPARAM,
+    CloseHandle, BOOL, ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, HANDLE, HWND, LPARAM, SIZE, WPARAM,
 };
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
-use windows::Win32::Graphics::Gdi::{MonitorFromWindow, MONITOR_DEFAULTTONEAREST};
+use windows::Win32::Graphics::Gdi::{
+    DeleteObject, MonitorFromWindow, HBITMAP, HGDIOBJ, MONITOR_DEFAULTTONEAREST,
+};
+use windows::Win32::Graphics::Imaging::IWICImagingFactory;
 use windows::Win32::Storage::FileSystem::FILE_FLAGS_AND_ATTRIBUTES;
 use windows::Win32::System::Com::{
-    CoCreateInstance, CoInitializeEx, IPersistFile, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
-    STGM_READ,
+    CoCreateInstance, CoInitializeEx, IPersistFile, CLSCTX_ALL, CLSCTX_INPROC_SERVER,
+    COINIT_APARTMENTTHREADED, COINIT_MULTITHREADED, STGM_READ,
 };
 use windows::Win32::System::Environment::ExpandEnvironmentStringsW;
 use windows::Win32::System::Registry::{
@@ -33,8 +36,10 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, PROPERTYKEY};
 use windows::Win32::UI::Shell::{
-    ExtractIconExW, IShellLinkW, SHGetFileInfoW, ShellExecuteW, ShellLink, SHFILEINFOW,
-    SHGFI_ICON, SHGFI_LARGEICON, SLGP_RAWPATH,
+    ApplicationActivationManager, ExtractIconExW, IApplicationActivationManager, IShellItem,
+    IShellItemImageFactory, IShellLinkW, SHCreateItemFromParsingName, SHGetFileInfoW,
+    ShellExecuteW, ShellLink, AO_NONE, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON,
+    SIIGBF_ICONONLY, SIIGBF_RESIZETOFIT, SLGP_RAWPATH,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, BringWindowToTop, DestroyIcon, EnumChildWindows,
@@ -52,7 +57,9 @@ use crate::models::ProcessUsage;
 use crate::models::{
     AppResourceUsage, RunningApp, SystemStats, WindowInfo, WindowsPinnedApp,
 };
-use crate::os::wic::{hicon_to_png_data_uri, to_wide_null};
+use crate::os::wic::{
+    hbitmap_to_png_data_uri_with_factory, hicon_to_png_data_uri, to_wide_null,
+};
 
 const PKEY_APP_USER_MODEL_ID: PROPERTYKEY = PROPERTYKEY {
     fmtid: GUID::from_u128(0x9f4c2855_9f79_4b39_a8d0_e1d42de1d5f3),
@@ -61,7 +68,7 @@ const PKEY_APP_USER_MODEL_ID: PROPERTYKEY = PROPERTYKEY {
 
 pub const RUNNING_APPS_CHANGED_EVENT: &str = "running-apps-changed";
 const APPS_POLL_INTERVAL_MS: u64 = 1500;
-const ICON_CACHE_LIMIT: usize = 256;
+const ICON_CACHE_LIMIT: usize = 512;
 
 pub struct SystemSharedState {
     sys: Mutex<System>,
@@ -104,6 +111,18 @@ impl Drop for OwnedIconGuard {
         if !self.0.is_invalid() {
             unsafe {
                 let _ = DestroyIcon(self.0);
+            }
+        }
+    }
+}
+
+struct OwnedBitmapGuard(HBITMAP);
+
+impl Drop for OwnedBitmapGuard {
+    fn drop(&mut self) {
+        if !self.0.is_invalid() {
+            unsafe {
+                let _ = DeleteObject(HGDIOBJ(self.0 .0));
             }
         }
     }
@@ -511,7 +530,59 @@ fn resolve_executable_on_path(raw: &str) -> Option<PathBuf> {
     None
 }
 
+pub fn strip_apps_folder_prefix(path: &str) -> Option<&str> {
+    let trimmed = path.trim();
+    const PREFIX: &str = "shell:appsfolder\\";
+    if trimmed.len() <= PREFIX.len() {
+        return None;
+    }
+    if trimmed
+        .get(..PREFIX.len())
+        .is_some_and(|head| head.eq_ignore_ascii_case(PREFIX))
+    {
+        let aumid = trimmed[PREFIX.len()..].trim();
+        if !aumid.is_empty() {
+            return Some(aumid);
+        }
+    }
+    None
+}
+
+pub(crate) fn extract_shell_item_image_base64(
+    item: &IShellItem,
+    max_dim: u32,
+    wic_factory: Option<&IWICImagingFactory>,
+) -> Option<String> {
+    let factory: IShellItemImageFactory = item.cast().ok()?;
+    let size = SIZE {
+        cx: max_dim as i32,
+        cy: max_dim as i32,
+    };
+    let hbm = unsafe {
+        factory
+            .GetImage(size, SIIGBF_ICONONLY | SIIGBF_RESIZETOFIT)
+            .or_else(|_| factory.GetImage(size, SIIGBF_RESIZETOFIT))
+            .ok()?
+    };
+    let _bmp_guard = OwnedBitmapGuard(hbm);
+    hbitmap_to_png_data_uri_with_factory(wic_factory, hbm, max_dim)
+}
+
+fn extract_apps_folder_icon_base64(aumid: &str) -> Option<String> {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+    }
+    let parsing_path = format!("shell:AppsFolder\\{aumid}");
+    let wide = to_wide_null(&parsing_path);
+    let item: IShellItem =
+        unsafe { SHCreateItemFromParsingName(PCWSTR(wide.as_ptr()), None).ok()? };
+    extract_shell_item_image_base64(&item, 48, None)
+}
+
 fn extract_shell_icon_base64(path: &str) -> Option<String> {
+    if let Some(aumid) = strip_apps_folder_prefix(path) {
+        return extract_apps_folder_icon_base64(aumid);
+    }
     let resolved = resolve_executable_on_path(path);
     let target = resolved
         .as_deref()
@@ -986,7 +1057,7 @@ pub(crate) fn parse_taskbar_lnk_pin(
                 if !target_path.is_empty() {
                     extract_shell_icon_base64(&target_path)
                 } else {
-                    None
+                    extract_shell_icon_base64(&launch_path)
                 }
             });
 
@@ -1009,6 +1080,25 @@ pub(crate) fn parse_taskbar_lnk_pin(
         args,
         icon_base64,
     })
+}
+
+/// Deduplicates Windows pins while strictly preserving caller's ordered array.
+pub fn deduplicate_windows_pins_preserving_order(
+    pins: Vec<WindowsPinnedApp>,
+) -> Vec<WindowsPinnedApp> {
+    let mut seen_keys = HashSet::new();
+    let mut result = Vec::with_capacity(pins.len());
+    for mut pin in pins {
+        let key = pin.app_key.trim().to_ascii_lowercase();
+        if key.is_empty() || !seen_keys.insert(key.clone()) {
+            continue;
+        }
+        if pin.id.trim().is_empty() {
+            pin.id = format!("winpin-{key}");
+        }
+        result.push(pin);
+    }
+    result
 }
 
 fn collect_windows_taskbar_pins(app: &AppHandle) -> Vec<WindowsPinnedApp> {
@@ -1053,19 +1143,16 @@ fn collect_windows_taskbar_pins(app: &AppHandle) -> Vec<WindowsPinnedApp> {
     let apps_state = app.try_state::<AppsSharedState>();
     let icon_cache = apps_state.as_ref().map(|s| &s.icon_cache);
 
-    let mut seen_keys = HashSet::new();
-    let mut pins = Vec::new();
+    let parsed: Vec<WindowsPinnedApp> = lnk_paths
+        .iter()
+        .filter_map(|lnk| {
+            let mut pin = parse_taskbar_lnk_pin(lnk, icon_cache)?;
+            pin.id = format!("winpin-{}", pin.app_key);
+            Some(pin)
+        })
+        .collect();
 
-    for lnk in lnk_paths {
-        if let Some(mut pin) = parse_taskbar_lnk_pin(&lnk, icon_cache) {
-            if seen_keys.insert(pin.app_key.to_ascii_lowercase()) {
-                pin.id = format!("winpin-{}", pin.app_key);
-                pins.push(pin);
-            }
-        }
-    }
-
-    pins
+    deduplicate_windows_pins_preserving_order(parsed)
 }
 
 /// Reads pinned `.lnk` shortcuts from the Windows 11 Taskbar `User Pinned\TaskBar` folder.
@@ -1161,20 +1248,9 @@ pub async fn close_window(app: AppHandle, hwnd: isize) -> Result<(), String> {
     Ok(())
 }
 
-/// Launches an application or executable path via Windows `ShellExecuteW`.
-#[tauri::command]
-pub async fn launch_app(
-    app: AppHandle,
-    path: String,
-    args: Option<String>,
-) -> Result<(), String> {
-    let trimmed = path.trim();
-    if trimmed.is_empty() {
-        return Err(String::from("Launch path is empty"));
-    }
-    let file_wide = to_wide_null(trimmed);
+fn shell_execute_open(path: &str, args: Option<&str>) -> Result<(), String> {
+    let file_wide = to_wide_null(path);
     let args_wide = args
-        .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(to_wide_null);
@@ -1192,8 +1268,59 @@ pub async fn launch_app(
         )
     };
     if (instance.0 as isize) <= 32 {
-        return Err(format!("Failed to launch '{trimmed}'"));
+        return Err(format!("Failed to launch '{path}'"));
     }
+    Ok(())
+}
+
+fn activate_uwp_application(aumid: &str, args: Option<&str>) -> Result<(), String> {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let mgr: IApplicationActivationManager =
+            CoCreateInstance(&ApplicationActivationManager, None, CLSCTX_ALL)
+                .map_err(|e| format!("CoCreateInstance(ApplicationActivationManager): {e}"))?;
+        let aumid_wide = to_wide_null(aumid);
+        let args_wide = args
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(to_wide_null);
+        mgr.ActivateApplication(
+            PCWSTR(aumid_wide.as_ptr()),
+            args_wide
+                .as_ref()
+                .map_or(PCWSTR::null(), |v| PCWSTR(v.as_ptr())),
+            AO_NONE,
+        )
+        .map(|_| ())
+        .map_err(|e| format!("ActivateApplication('{aumid}'): {e}"))
+    }
+}
+
+/// Launches an application, executable, or `shell:AppsFolder\<AUMID>` UWP/MSIX app cleanly.
+#[tauri::command]
+pub async fn launch_app(
+    app: AppHandle,
+    path: String,
+    args: Option<String>,
+) -> Result<(), String> {
+    let trimmed = path.trim().to_string();
+    if trimmed.is_empty() {
+        return Err(String::from("Launch path is empty"));
+    }
+
+    let launch_path = trimmed.clone();
+    tokio::task::spawn_blocking(move || {
+        let args_ref = args.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        if let Some(aumid) = strip_apps_folder_prefix(&launch_path) {
+            if activate_uwp_application(aumid, args_ref).is_ok() {
+                return Ok(());
+            }
+        }
+        shell_execute_open(&launch_path, args_ref)
+    })
+    .await
+    .map_err(|e| format!("Launch task failed: {e}"))??;
+
     trigger_apps_refresh(&app);
     Ok(())
 }
@@ -2010,5 +2137,62 @@ mod tests {
         assert!(!is_startup_approved_bytes_enabled(&[0x03, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]));
         assert!(!is_startup_approved_bytes_enabled(&[0x01, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]));
         assert!(!is_startup_approved_bytes_enabled(&[0x07, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]));
+    }
+
+    #[test]
+    fn strip_apps_folder_prefix_extracts_aumid_case_insensitively() {
+        assert_eq!(
+            strip_apps_folder_prefix("shell:AppsFolder\\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App"),
+            Some("Microsoft.WindowsCalculator_8wekyb3d8bbwe!App")
+        );
+        assert_eq!(
+            strip_apps_folder_prefix("SHELL:APPSFOLDER\\Microsoft.WindowsCamera_8wekyb3d8bbwe!App"),
+            Some("Microsoft.WindowsCamera_8wekyb3d8bbwe!App")
+        );
+        assert_eq!(strip_apps_folder_prefix("shell:AppsFolder\\"), None);
+        assert_eq!(strip_apps_folder_prefix("C:\\Windows\\notepad.exe"), None);
+    }
+
+    #[test]
+    fn deduplicate_windows_pins_preserves_custom_non_alphabetical_order() {
+        let custom_order = vec![
+            WindowsPinnedApp {
+                id: "pin-zed".into(),
+                app_key: "zed".into(),
+                name: "Zed".into(),
+                launch_path: "C:\\Zed.exe".into(),
+                args: None,
+                icon_base64: None,
+            },
+            WindowsPinnedApp {
+                id: "pin-calc".into(),
+                app_key: "windowscalculator".into(),
+                name: "Calculator".into(),
+                launch_path: "shell:AppsFolder\\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App".into(),
+                args: None,
+                icon_base64: None,
+            },
+            WindowsPinnedApp {
+                id: "pin-zed-dup".into(),
+                app_key: "ZED".into(),
+                name: "Zed Duplicate".into(),
+                launch_path: "C:\\Zed.exe".into(),
+                args: None,
+                icon_base64: None,
+            },
+            WindowsPinnedApp {
+                id: "pin-alpha".into(),
+                app_key: "alpha".into(),
+                name: "Alpha".into(),
+                launch_path: "C:\\Alpha.exe".into(),
+                args: None,
+                icon_base64: None,
+            },
+        ];
+
+        let preserved = deduplicate_windows_pins_preserving_order(custom_order);
+        let keys: Vec<&str> = preserved.iter().map(|p| p.app_key.as_str()).collect();
+        // Must remain zed -> windowscalculator -> alpha (NEVER sorted A-Z)
+        assert_eq!(keys, vec!["zed", "windowscalculator", "alpha"]);
     }
 }

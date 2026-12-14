@@ -53,6 +53,7 @@ export interface CenterSearchData {
   onRefreshApps: () => void;
   onCloseSearch: () => void;
   onItemExecuted: () => void;
+  onTogglePinApp: (app: InstalledApp) => void;
 }
 
 export interface CenterSwitcherData {
@@ -95,6 +96,7 @@ interface CenterIslandProps {
     clientX: number,
     clientY: number,
   ) => void;
+  onReorderPinnedApps: (fromIndex: number, toIndex: number) => void;
   onBoundsChange: () => void;
   onSettled: () => void;
 }
@@ -117,6 +119,7 @@ export function CenterIsland({
   onFocusPreviewWindow,
   onClosePreviewWindow,
   onContextMenuOpen,
+  onReorderPinnedApps,
   onBoundsChange,
   onSettled,
 }: CenterIslandProps) {
@@ -247,11 +250,13 @@ export function CenterIsland({
               isOpen
               openSeq={searchData.openSeq}
               apps={searchData.apps}
+              pinnedApps={pinnedApps}
               loadingApps={searchData.loadingApps}
               refreshingApps={searchData.refreshingApps}
               onRefreshApps={searchData.onRefreshApps}
               onCloseSearch={searchData.onCloseSearch}
               onItemExecuted={searchData.onItemExecuted}
+              onTogglePinApp={searchData.onTogglePinApp}
             />
           ) : mode === "switcher" ? (
             <CenterSwitcherPanel
@@ -281,6 +286,7 @@ export function CenterIsland({
             onIconAction={onIconAction}
             onTooltipChange={handleTooltipChange}
             onContextMenuOpen={onContextMenuOpen}
+            onReorderPinnedApps={onReorderPinnedApps}
           />
         }
       />

@@ -342,37 +342,141 @@ function matchPartialCommands(rawQuery: string): QuickCommandDescriptor[] {
   );
 }
 
-function scoreAppMatch(queryLower: string, app: InstalledApp): number {
+const BILINGUAL_ALIAS_GROUPS: readonly (readonly string[])[] = [
+  ["kamera", "camera"],
+  ["kalkulator", "calculator"],
+  ["pengaturan", "settings"],
+  ["foto", "photos", "photo"],
+  ["catatan", "notepad"],
+  ["jam", "clock"],
+  ["kalender", "calendar"],
+  ["cuaca", "weather"],
+  ["toko", "store"],
+  ["rekam suara", "perekam suara", "sound recorder", "voice recorder"],
+  ["berkas", "penjelajah berkas", "file explorer"],
+];
+
+export function expandSearchAliases(rawQuery: string): string[] {
+  const q = rawQuery.trim().toLowerCase();
+  if (!q) return [];
+
+  const terms: string[] = [q];
+  for (const group of BILINGUAL_ALIAS_GROUPS) {
+    const matched = group.some(
+      (alias) =>
+        alias === q ||
+        (q.length >= 3 && alias.startsWith(q)) ||
+        (alias.length >= 3 && q.includes(alias)),
+    );
+    if (matched) {
+      for (const alias of group) {
+        if (!terms.includes(alias)) {
+          terms.push(alias);
+        }
+      }
+    }
+  }
+  return terms;
+}
+
+function scoreSingleTerm(
+  term: string,
+  app: InstalledApp,
+  allowSubsequence: boolean,
+): number {
   const nameLower = app.name.toLowerCase();
-  if (nameLower === queryLower) return 100;
-  if (nameLower.startsWith(queryLower)) return 88;
+  if (nameLower === term) return 100;
+  if (nameLower.startsWith(term)) return 88;
 
   const words = nameLower.split(/[\s\-_.]+/).filter(Boolean);
-  if (words.some((w) => w.startsWith(queryLower))) return 76;
+  if (words.some((w) => w.startsWith(term))) return 76;
 
-  if (nameLower.includes(queryLower)) return 64;
+  if (nameLower.includes(term)) return 64;
 
   const pathTail = (app.launchPath.split("\\").pop() ?? "").toLowerCase();
-  if (pathTail.startsWith(queryLower)) return 52;
-  if (pathTail.includes(queryLower)) return 42;
+  if (pathTail.startsWith(term)) return 52;
+  if (pathTail.includes(term)) return 42;
+
+  if (!allowSubsequence) return 0;
 
   // Ordered subsequence fuzzy match (e.g. "vsc" -> "Visual Studio Code").
   let qi = 0;
   let firstIdx = -1;
   let lastIdx = 0;
-  for (let i = 0; i < nameLower.length && qi < queryLower.length; i += 1) {
-    if (nameLower[i] === queryLower[qi]) {
+  for (let i = 0; i < nameLower.length && qi < term.length; i += 1) {
+    if (nameLower[i] === term[qi]) {
       if (firstIdx === -1) firstIdx = i;
       lastIdx = i;
       qi += 1;
     }
   }
-  if (qi === queryLower.length) {
+  if (qi === term.length) {
     const compactness = Math.max(0, 20 - Math.floor((lastIdx - firstIdx) / 2));
     return 20 + compactness;
   }
 
   return 0;
+}
+
+export function scoreAppMatch(queryLower: string, app: InstalledApp): number {
+  const terms = expandSearchAliases(queryLower);
+  if (terms.length === 0) return 0;
+
+  let best = scoreSingleTerm(terms[0], app, true);
+  for (let i = 1; i < terms.length; i += 1) {
+    const raw = scoreSingleTerm(terms[i], app, false);
+    if (raw > 0) {
+      best = Math.max(best, Math.round(raw * 0.9));
+    }
+  }
+  return best;
+}
+
+export interface AlphabetAppGroup {
+  letter: string;
+  apps: InstalledApp[];
+}
+
+export function getAlphabetGroupKey(appName: string): string {
+  const first = appName.trim().charAt(0).toUpperCase();
+  if (first >= "A" && first <= "Z") {
+    return first;
+  }
+  return "#";
+}
+
+export function groupAppsAlphabetically(
+  apps: readonly InstalledApp[],
+): AlphabetAppGroup[] {
+  const sorted = [...apps].sort((a, b) =>
+    a.name.trim().localeCompare(b.name.trim(), undefined, {
+      sensitivity: "base",
+      numeric: true,
+    }),
+  );
+
+  const buckets = new Map<string, InstalledApp[]>();
+  for (const app of sorted) {
+    const key = getAlphabetGroupKey(app.name);
+    const list = buckets.get(key);
+    if (list) {
+      list.push(app);
+    } else {
+      buckets.set(key, [app]);
+    }
+  }
+
+  const letters = Array.from(buckets.keys())
+    .filter((k) => k !== "#")
+    .sort((a, b) => a.localeCompare(b));
+  if (buckets.has("#")) {
+    letters.push("#");
+  }
+
+  return letters.map((letter) => ({
+    letter,
+    apps: buckets.get(letter) ?? [],
+  }));
 }
 
 export function compactLaunchPath(launchPath: string): string {

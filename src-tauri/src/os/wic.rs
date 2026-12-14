@@ -3,13 +3,17 @@ use std::slice;
 
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine as _;
-use windows::Win32::Foundation::{GENERIC_READ, HGLOBAL};
+use windows::Win32::Foundation::{GENERIC_READ, HGLOBAL, HWND};
+use windows::Win32::Graphics::Gdi::{
+    GetDC, GetDIBits, GetObjectW, ReleaseDC, BITMAP, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
+    DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ,
+};
 use windows::Win32::Graphics::Imaging::{
     CLSID_WICImagingFactory, GUID_ContainerFormatJpeg, GUID_ContainerFormatPng,
     GUID_WICPixelFormat24bppBGR, GUID_WICPixelFormat32bppBGR, GUID_WICPixelFormat32bppBGRA,
-    IWICBitmapFrameEncode, IWICBitmapSource, IWICImagingFactory, WICBitmapDitherTypeNone,
-    WICBitmapEncoderNoCache, WICBitmapInterpolationModeFant, WICBitmapPaletteTypeMedianCut,
-    WICDecodeMetadataCacheOnDemand, WICRect,
+    GUID_WICPixelFormat32bppPBGRA, IWICBitmapFrameEncode, IWICBitmapSource, IWICImagingFactory,
+    WICBitmapDitherTypeNone, WICBitmapEncoderNoCache, WICBitmapInterpolationModeFant,
+    WICBitmapPaletteTypeMedianCut, WICDecodeMetadataCacheOnDemand, WICRect,
 };
 use windows::Win32::System::Com::StructuredStorage::{
     CreateStreamOnHGlobal, GetHGlobalFromStream, IPropertyBag2, PROPBAG2,
@@ -75,7 +79,7 @@ fn ensure_com_mta() {
     }
 }
 
-fn create_wic_factory() -> Option<IWICImagingFactory> {
+pub(crate) fn create_wic_factory() -> Option<IWICImagingFactory> {
     ensure_com_mta();
     unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok() }
 }
@@ -367,6 +371,129 @@ pub fn hicon_to_png_data_uri(hicon: HICON, max_dim: u32) -> Option<String> {
     }
 }
 
+struct ScreenDcGuard(HDC);
+
+impl Drop for ScreenDcGuard {
+    fn drop(&mut self) {
+        if !self.0.is_invalid() {
+            unsafe {
+                let _ = ReleaseDC(HWND::default(), self.0);
+            }
+        }
+    }
+}
+
+pub(crate) fn detect_bgra_pixel_format(bgra: &[u8]) -> windows::core::GUID {
+    let mut any_alpha = false;
+    let mut straight_alpha = false;
+    for px in bgra.chunks_exact(4) {
+        let a = px[3];
+        if a != 0 {
+            any_alpha = true;
+            if a < 255 && (px[0] > a || px[1] > a || px[2] > a) {
+                straight_alpha = true;
+                break;
+            }
+        }
+    }
+    if !any_alpha {
+        GUID_WICPixelFormat32bppBGR
+    } else if straight_alpha {
+        GUID_WICPixelFormat32bppBGRA
+    } else {
+        GUID_WICPixelFormat32bppPBGRA
+    }
+}
+
+/// Converts a Win32 `HBITMAP` (e.g. from `IShellItemImageFactory::GetImage`) into a PNG data URI.
+/// Reuses an existing `IWICImagingFactory` when available; does not delete `hbitmap`.
+pub(crate) fn hbitmap_to_png_data_uri_with_factory(
+    factory: Option<&IWICImagingFactory>,
+    hbitmap: HBITMAP,
+    max_dim: u32,
+) -> Option<String> {
+    if hbitmap.is_invalid() {
+        return None;
+    }
+
+    let mut bm = BITMAP::default();
+    let got_obj = unsafe {
+        GetObjectW(
+            HGDIOBJ(hbitmap.0),
+            size_of::<BITMAP>() as i32,
+            Some(&mut bm as *mut BITMAP as *mut _),
+        )
+    };
+    if got_obj == 0 || bm.bmWidth <= 0 || bm.bmHeight <= 0 {
+        return None;
+    }
+
+    let width = bm.bmWidth as u32;
+    let height = bm.bmHeight as u32;
+    let stride = width.checked_mul(4)?;
+    let byte_len = (stride as usize).checked_mul(height as usize)?;
+    if byte_len == 0 || byte_len > 16 * 1024 * 1024 {
+        return None;
+    }
+
+    let mut bmi = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: width as i32,
+            biHeight: -(height as i32), // top-down DIB
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+
+    let mut bgra = vec![0u8; byte_len];
+    let hdc = unsafe { GetDC(HWND::default()) };
+    if hdc.is_invalid() {
+        return None;
+    }
+    let _dc_guard = ScreenDcGuard(hdc);
+
+    let scan_lines = unsafe {
+        GetDIBits(
+            hdc,
+            hbitmap,
+            0,
+            height,
+            Some(bgra.as_mut_ptr().cast()),
+            &mut bmi,
+            DIB_RGB_COLORS,
+        )
+    };
+    if scan_lines <= 0 {
+        return None;
+    }
+
+    let pixel_format = detect_bgra_pixel_format(&bgra);
+    let owned_factory;
+    let wic_factory = match factory {
+        Some(f) => f,
+        None => {
+            owned_factory = create_wic_factory()?;
+            &owned_factory
+        }
+    };
+    unsafe {
+        let bitmap = wic_factory
+            .CreateBitmapFromMemory(width, height, &pixel_format, stride, &bgra)
+            .ok()?;
+        let source: IWICBitmapSource = bitmap.cast().ok()?;
+        encode_wic_source_to_png_data_uri(wic_factory, &source, max_dim)
+    }
+}
+
+/// Converts a Win32 `HBITMAP` into a PNG data URI. Does not delete `hbitmap`.
+pub fn hbitmap_to_png_data_uri(hbitmap: HBITMAP, max_dim: u32) -> Option<String> {
+    hbitmap_to_png_data_uri_with_factory(None, hbitmap, max_dim)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -461,5 +588,24 @@ mod tests {
         dib_bf[16..20].copy_from_slice(&3u32.to_le_bytes()); // BI_BITFIELDS
         let bmp_bf = build_bmp_from_dib(&dib_bf).expect("BI_BITFIELDS DIB should wrap");
         assert_eq!(u32::from_le_bytes(bmp_bf[10..14].try_into().unwrap()), 66);
+    }
+
+    #[test]
+    fn detect_bgra_pixel_format_distinguishes_opaque_straight_and_premultiplied() {
+        // All-zero alpha falls back to 32bppBGR (opaque)
+        assert_eq!(
+            detect_bgra_pixel_format(&[10, 20, 30, 0, 40, 50, 60, 0]),
+            GUID_WICPixelFormat32bppBGR
+        );
+        // Premultiplied anti-aliased edge (RGB <= A)
+        assert_eq!(
+            detect_bgra_pixel_format(&[64, 32, 16, 128, 255, 255, 255, 255]),
+            GUID_WICPixelFormat32bppPBGRA
+        );
+        // Straight alpha with channel > alpha
+        assert_eq!(
+            detect_bgra_pixel_format(&[200, 100, 50, 128]),
+            GUID_WICPixelFormat32bppBGRA
+        );
     }
 }

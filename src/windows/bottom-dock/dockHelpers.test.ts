@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { PinnedAppConfig, RunningApp } from "../../types/ipc.ts";
+import type { InstalledApp, PinnedAppConfig, RunningApp } from "../../types/ipc.ts";
 import {
   buildDockItems,
   clampPreviewOffsetX,
@@ -8,8 +8,10 @@ import {
   computeAppMemoryBarRatio,
   computeAppMemoryPercent,
   computeBottomDockVisibility,
+  computeDragTargetIndex,
   computeIslandTargetMetrics,
   computePreviewCardWidth,
+  derivePinFromInstalledApp,
   describeMaximizedBehavior,
   extractUpcomingHourlyWeather,
   formatMemoryMb,
@@ -22,9 +24,14 @@ import {
   MAXIMIZED_BEHAVIOR_OPTIONS,
   mapWeatherCode,
   mergeSyncedWindowsPins,
+  movePinnedAppLeft,
+  movePinnedAppRight,
+  normalizePinnedApps,
   parseGeoJsLocation,
   parseIpWhoLocation,
   parseOpenMeteoGeocodingResult,
+  reorderPinnedApps,
+  toggleInstalledAppPin,
   togglePinnedApp,
   type CenterIslandMode,
 } from "./dockHelpers.ts";
@@ -379,4 +386,163 @@ test("computeBottomDockVisibility handles desktop, maximized autohide, borderles
     }),
     { isExclusiveGame: true, isDockVisible: false, showEdgeIndicator: false },
   );
+});
+
+test("reorderPinnedApps moves items across indices cleanly without mutating original array", () => {
+  const initial: PinnedAppConfig[] = [
+    { id: "pin-zed", appKey: "zed", name: "Zed", launchPath: "C:\\Zed.exe" },
+    { id: "pin-chrome", appKey: "chrome", name: "Chrome", launchPath: "C:\\chrome.exe" },
+    { id: "pin-alpha", appKey: "alpha", name: "Alpha", launchPath: "C:\\alpha.exe" },
+    { id: "pin-note", appKey: "notepad", name: "Notepad", launchPath: "notepad.exe" },
+  ];
+
+  // Forward move (index 0 -> index 2)
+  const forward = reorderPinnedApps(initial, 0, 2);
+  assert.deepEqual(
+    forward.map((p) => p.appKey),
+    ["chrome", "alpha", "zed", "notepad"],
+  );
+  // Original array must stay untouched
+  assert.deepEqual(
+    initial.map((p) => p.appKey),
+    ["zed", "chrome", "alpha", "notepad"],
+  );
+
+  // Backward move (index 3 -> index 1)
+  const backward = reorderPinnedApps(initial, 3, 1);
+  assert.deepEqual(
+    backward.map((p) => p.appKey),
+    ["zed", "notepad", "chrome", "alpha"],
+  );
+
+  // Out-of-bounds / no-op returns unchanged copy
+  assert.deepEqual(
+    reorderPinnedApps(initial, -1, 2).map((p) => p.appKey),
+    ["zed", "chrome", "alpha", "notepad"],
+  );
+  assert.deepEqual(
+    reorderPinnedApps(initial, 1, 99).map((p) => p.appKey),
+    ["zed", "chrome", "alpha", "notepad"],
+  );
+});
+
+test("movePinnedAppLeft and movePinnedAppRight shift 1 slot and clamp safely at boundaries", () => {
+  const list: PinnedAppConfig[] = [
+    { id: "pin-zed", appKey: "zed", name: "Zed", launchPath: "C:\\Zed.exe" },
+    { id: "pin-mid", appKey: "mid", name: "Mid", launchPath: "C:\\Mid.exe" },
+    { id: "pin-alpha", appKey: "alpha", name: "Alpha", launchPath: "C:\\Alpha.exe" },
+  ];
+
+  // Left boundary is a no-op
+  assert.deepEqual(
+    movePinnedAppLeft(list, "zed").map((p) => p.appKey),
+    ["zed", "mid", "alpha"],
+  );
+  // Middle moves left -> slot 0
+  assert.deepEqual(
+    movePinnedAppLeft(list, "mid").map((p) => p.appKey),
+    ["mid", "zed", "alpha"],
+  );
+  // Right boundary is a no-op
+  assert.deepEqual(
+    movePinnedAppRight(list, "alpha").map((p) => p.appKey),
+    ["zed", "mid", "alpha"],
+  );
+  // Middle moves right -> slot 2
+  assert.deepEqual(
+    movePinnedAppRight(list, "mid").map((p) => p.appKey),
+    ["zed", "alpha", "mid"],
+  );
+});
+
+test("computeDragTargetIndex selects nearest horizontal slot center", () => {
+  const centers = [100, 140, 180, 220];
+  assert.equal(computeDragTargetIndex(centers, 1, 140), 1);
+  assert.equal(computeDragTargetIndex(centers, 1, 165), 2);
+  assert.equal(computeDragTargetIndex(centers, 1, 230), 3);
+  assert.equal(computeDragTargetIndex(centers, 2, 110), 0);
+});
+
+test("normalizePinnedApps and toggleInstalledAppPin preserve user order and append new UWP pins at the right end", () => {
+  const migrated = normalizePinnedApps([
+    { id: "pin-zed", appKey: "zed", name: "Zed", launchPath: "C:\\Zed.exe" },
+    { id: "pin-calc", appKey: "windowscalculator", name: "Calculator", launchPath: "shell:AppsFolder\\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App" },
+    { id: "pin-alpha", appKey: "alpha", name: "Alpha", launchPath: "C:\\Alpha.exe" },
+  ]);
+  assert.ok(migrated);
+  assert.deepEqual(
+    migrated.map((p) => p.appKey),
+    ["zed", "windowscalculator", "alpha"],
+  );
+
+  const cameraApp: InstalledApp = {
+    id: "app-cam",
+    name: "Camera",
+    launchPath: "shell:AppsFolder\\Microsoft.WindowsCamera_8wekyb3d8bbwe!App",
+    iconBase64: null,
+    source: "appsFolder",
+  };
+  const derived = derivePinFromInstalledApp(cameraApp);
+  assert.equal(derived.appKey, "windowscamera");
+
+  // Pinning appends to the rightmost slot
+  const withCam = toggleInstalledAppPin(migrated, cameraApp);
+  assert.deepEqual(
+    withCam.map((p) => p.appKey),
+    ["zed", "windowscalculator", "alpha", "windowscamera"],
+  );
+
+  // Unpinning removes target while preserving relative order of remaining pins
+  const withoutCalc = toggleInstalledAppPin(withCam, {
+    id: "app-calc",
+    name: "Calculator",
+    launchPath: "shell:AppsFolder\\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App",
+    iconBase64: null,
+    source: "appsFolder",
+  });
+  assert.deepEqual(
+    withoutCalc.map((p) => p.appKey),
+    ["zed", "alpha", "windowscamera"],
+  );
+});
+
+test("buildDockItems preserves exact custom pin order and matches running UWP WindowsApps processes", () => {
+  const pinned: PinnedAppConfig[] = [
+    {
+      id: "pin-calc",
+      appKey: "windowscalculator",
+      name: "Calculator",
+      launchPath: "shell:AppsFolder\\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App",
+    },
+    {
+      id: "pin-alpha",
+      appKey: "alpha",
+      name: "Alpha",
+      launchPath: "C:\\Alpha.exe",
+    },
+  ];
+  const running: RunningApp[] = [
+    makeRunning({
+      hwnd: 55,
+      appKey: "calculatorapp",
+      processName: "CalculatorApp.exe",
+      executablePath:
+        "C:\\Program Files\\WindowsApps\\Microsoft.WindowsCalculator_11.2411.1.0_x64__8wekyb3d8bbwe\\CalculatorApp.exe",
+      title: "Calculator",
+      isFocused: true,
+    }),
+  ];
+
+  const { pinnedItems, runningUnpinnedItems } = buildDockItems(pinned, running);
+  assert.deepEqual(
+    pinnedItems.map((p) => p.appKey),
+    ["windowscalculator", "alpha"],
+  );
+  assert.equal(pinnedItems[0].isRunning, true);
+  assert.equal(pinnedItems[0].hwnd, 55);
+  assert.equal(
+    pinnedItems[0].launchPath,
+    "shell:AppsFolder\\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App",
+  );
+  assert.equal(runningUnpinnedItems.length, 0);
 });

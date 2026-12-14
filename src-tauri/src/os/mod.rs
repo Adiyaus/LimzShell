@@ -9,7 +9,8 @@ pub mod wic;
 pub mod window_pos;
 
 /// Initializes native Windows OS integration subsystems for Phase 1 & Phase 2.
-pub fn init_os_subsystems(app: &AppHandle) {
+pub fn init_os_subsystems(app: &AppHandle, launched_via_autostart: bool) {
+    system::auto_heal_autostart_on_launch();
     window_pos::enforce_window_frameless_sync(app, "top-pill");
     window_pos::enforce_window_frameless_sync(app, "bottom-dock");
     let _ = window_pos::position_top_pill(app);
@@ -55,9 +56,12 @@ pub fn init_os_subsystems(app: &AppHandle) {
     system::start_running_apps_watcher(app);
     window_pos::start_top_pill_hit_tester(app);
     window_pos::start_bottom_dock_hit_tester(app);
-    taskbar::init_taskbar_subsystem(app);
+    taskbar::init_taskbar_subsystem(app, launched_via_autostart);
     search::start_installed_apps_prewarm(app);
     if let Err(err) = hooks::install_keyboard_hook(app) {
         eprintln!("[LimzShell] Keyboard hook warning: {err}");
+        if launched_via_autostart {
+            system::log_autostart_error("install_keyboard_hook", &err);
+        }
     }
 }

@@ -7,6 +7,7 @@ import {
   collectPreviewHwnds,
   computeAppMemoryBarRatio,
   computeAppMemoryPercent,
+  computeBottomDockVisibility,
   computeIslandTargetMetrics,
   computePreviewCardWidth,
   describeMaximizedBehavior,
@@ -329,5 +330,53 @@ test("computeIslandTargetMetrics computes numeric-only morph targets for idle an
       height: ISLAND_IDLE_HEIGHT + 196,
       borderRadius: ISLAND_EXPANDED_RADIUS,
     },
+  );
+});
+
+test("computeBottomDockVisibility handles desktop, maximized autohide, borderless peek, and exclusive game", () => {
+  assert.deepEqual(
+    computeBottomDockVisibility({
+      fullscreenHidden: false,
+      fullscreenMode: "none",
+      autoHidden: false,
+      edgePeeking: false,
+    }),
+    { isExclusiveGame: false, isDockVisible: true, showEdgeIndicator: false },
+  );
+  assert.deepEqual(
+    computeBottomDockVisibility({
+      fullscreenHidden: false,
+      fullscreenMode: "none",
+      autoHidden: true,
+      edgePeeking: false,
+    }),
+    { isExclusiveGame: false, isDockVisible: false, showEdgeIndicator: true },
+  );
+  assert.deepEqual(
+    computeBottomDockVisibility({
+      fullscreenHidden: false,
+      fullscreenMode: "none",
+      autoHidden: true,
+      edgePeeking: true,
+    }),
+    { isExclusiveGame: false, isDockVisible: true, showEdgeIndicator: false },
+  );
+  assert.deepEqual(
+    computeBottomDockVisibility({
+      fullscreenHidden: true,
+      fullscreenMode: "borderlessOrVideo",
+      autoHidden: false,
+      edgePeeking: false,
+    }),
+    { isExclusiveGame: false, isDockVisible: false, showEdgeIndicator: true },
+  );
+  assert.deepEqual(
+    computeBottomDockVisibility({
+      fullscreenHidden: true,
+      fullscreenMode: "exclusiveGame",
+      autoHidden: true,
+      edgePeeking: true,
+    }),
+    { isExclusiveGame: true, isDockVisible: false, showEdgeIndicator: false },
   );
 });

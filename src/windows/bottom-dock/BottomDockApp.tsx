@@ -10,8 +10,10 @@ import {
   type BatteryDevice,
   type DockRect,
   type DockVisibilityEvent,
+  type EdgePeekEvent,
   type EmergencyRestoreEvent,
   type FullscreenEvent,
+  type FullscreenMode,
   type InstalledApp,
   type NotificationsState,
   type PinnedAppConfig,
@@ -30,6 +32,7 @@ import { useOpenMeteoWeather } from "./WeatherMiniPill";
 import {
   buildDockItems,
   collectPreviewHwnds,
+  computeBottomDockVisibility,
   hasStoredPinnedApps,
   isDefaultOrEmptyPins,
   loadPinnedApps,
@@ -67,6 +70,13 @@ const CONTEXT_MENU_SPRING: Transition = {
   mass: 0.78,
 };
 
+const EDGE_INDICATOR_SPRING: Transition = {
+  type: "spring",
+  stiffness: 420,
+  damping: 32,
+  mass: 0.7,
+};
+
 const PREVIEW_OPEN_DELAY_MS = 145;
 const PREVIEW_WARM_IPC_DEBOUNCE_MS = 50;
 const PREVIEW_CLOSE_GRACE_MS = 180;
@@ -77,11 +87,15 @@ const SWITCHER_PREVIEW_CHUNK_SIZE = 8;
 export function BottomDockApp() {
   const {
     isFullscreenHidden,
+    fullscreenMode,
     isAutoHidden,
+    isEdgePeeking,
     taskbarSettings,
     batteryDevices,
     setFullscreenHidden,
+    setFullscreenMode,
     setAutoHidden,
+    setEdgePeeking,
     setTaskbarSettings,
     setBatteryDevices,
   } = useShellStore();
@@ -143,6 +157,8 @@ export function BottomDockApp() {
 
   const isFullscreenHiddenRef = useRef(isFullscreenHidden);
   isFullscreenHiddenRef.current = isFullscreenHidden;
+  const isEdgePeekingRef = useRef(isEdgePeeking);
+  isEdgePeekingRef.current = isEdgePeeking;
   const centerOverlayModeRef = useRef<CenterOverlayMode>(centerOverlayMode);
   centerOverlayModeRef.current = centerOverlayMode;
   const installedAppsCountRef = useRef(0);
@@ -160,10 +176,15 @@ export function BottomDockApp() {
   const switcherOpenedAtRef = useRef<number>(0);
   const switcherPreviewSeqRef = useRef(0);
 
-  const isDockHidden = isFullscreenHidden || isAutoHidden;
+  const { isDockVisible, showEdgeIndicator } = computeBottomDockVisibility({
+    fullscreenHidden: isFullscreenHidden,
+    fullscreenMode,
+    autoHidden: isAutoHidden,
+    edgePeeking: isEdgePeeking,
+  });
   const hasSideIslandOpen = leftMode !== null || rightMode !== null;
   canShowPreviewRef.current =
-    !isDockHidden &&
+    isDockVisible &&
     !hasSideIslandOpen &&
     contextMenu === null &&
     centerOverlayMode === null;
@@ -197,7 +218,7 @@ export function BottomDockApp() {
     });
   }, []);
 
-  const systemStats = useSystemStatsPolling(leftMode === "system", isDockHidden);
+  const systemStats = useSystemStatsPolling(leftMode === "system", !isDockVisible);
   const {
     reading: weatherReading,
     refreshing: weatherRefreshing,
@@ -208,7 +229,7 @@ export function BottomDockApp() {
       rightMode === "wifi" ||
       rightMode === "bluetooth" ||
       rightMode === "sound",
-    isDockHidden,
+    !isDockVisible,
   );
 
   const clearPreviewTimers = useCallback(() => {
@@ -418,7 +439,11 @@ export function BottomDockApp() {
 
     void invoke<FullscreenEvent>("get_fullscreen_state")
       .then((initial) => {
-        if (active) setFullscreenHidden(initial.isFullscreen);
+        if (!active) return;
+        const mode: FullscreenMode =
+          initial.mode ?? (initial.isFullscreen ? "borderlessOrVideo" : "none");
+        setFullscreenHidden(initial.isFullscreen);
+        setFullscreenMode(mode);
       })
       .catch(() => {});
 
@@ -498,14 +523,29 @@ export function BottomDockApp() {
     register<TaskbarSettings>(SHELL_EVENTS.TASKBAR_SETTINGS_CHANGED, setTaskbarSettings);
     register<DockVisibilityEvent>(SHELL_EVENTS.DOCK_VISIBILITY_CHANGED, (payload) => {
       setAutoHidden(payload.autoHidden);
-      if (payload.autoHidden) {
+      if (payload.autoHidden && !isEdgePeekingRef.current) {
         closeAllIslands();
+      }
+      if (!payload.autoHidden && !isFullscreenHiddenRef.current) {
+        setEdgePeeking(false);
       }
     });
     register<FullscreenEvent>(SHELL_EVENTS.FULLSCREEN_CHANGED, (payload) => {
       const hidden = payload.isFullscreen;
+      const mode: FullscreenMode =
+        payload.mode ?? (hidden ? "borderlessOrVideo" : "none");
       setFullscreenHidden(hidden);
+      setFullscreenMode(mode);
       if (hidden) {
+        closeAllIslands();
+      }
+      if (mode !== "borderlessOrVideo") {
+        setEdgePeeking(false);
+      }
+    });
+    register<EdgePeekEvent>(SHELL_EVENTS.BOTTOM_DOCK_PEEK_CHANGED, (payload) => {
+      setEdgePeeking(payload.peeking);
+      if (!payload.peeking) {
         closeAllIslands();
       }
     });
@@ -612,7 +652,9 @@ export function BottomDockApp() {
     processBatterySnapshot,
     resetSwitcherUiState,
     setAutoHidden,
+    setEdgePeeking,
     setFullscreenHidden,
+    setFullscreenMode,
     setTaskbarSettings,
     syncSwitcherSelectionToBackend,
   ]);
@@ -830,7 +872,7 @@ export function BottomDockApp() {
 
   // Multi-rect dynamic click-through reporter across the 3 morphing islands (zero HWND resize)
   const syncDockInteractiveRects = useCallback(() => {
-    if (isDockHidden) {
+    if (!isDockVisible) {
       if (lastSentHitRectsRef.current !== "hidden") {
         lastSentHitRectsRef.current = "hidden";
         void invoke("set_bottom_dock_interactive_rects", {
@@ -885,7 +927,7 @@ export function BottomDockApp() {
       interactiveRects,
       hasActiveOverlay,
     }).catch(() => {});
-  }, [centerMode, contextMenu, isDockHidden, leftMode, rightMode]);
+  }, [centerMode, contextMenu, isDockVisible, leftMode, rightMode]);
 
   const scheduleHitRectSync = useCallback(() => {
     if (hitSyncRafRef.current !== null) return;
@@ -922,7 +964,7 @@ export function BottomDockApp() {
   }, [
     syncDockInteractiveRects,
     scheduleHitRectSync,
-    isDockHidden,
+    isDockVisible,
     leftMode,
     rightMode,
     centerMode,
@@ -1350,12 +1392,29 @@ export function BottomDockApp() {
       ref={rootRef}
       onClick={closeAllIslands}
       className={`relative flex h-full w-full flex-col items-center justify-end bg-transparent px-4 pb-2 ${
-        isDockHidden ? "pointer-events-none" : ""
+        !isDockVisible ? "pointer-events-none" : ""
       }`}
     >
       <AnimatePresence>
-        {!isDockHidden && (
+        {showEdgeIndicator && (
           <motion.div
+            key="bottom-dock-edge-indicator"
+            initial={{ opacity: 0, scaleX: 0.72, y: 4 }}
+            animate={{ opacity: 1, scaleX: 1, y: 0 }}
+            exit={{ opacity: 0, scaleX: 0.72, y: 4 }}
+            transition={EDGE_INDICATOR_SPRING}
+            aria-hidden="true"
+            className="pointer-events-none absolute bottom-0 left-1/2 h-[4px] w-[116px] -translate-x-1/2 rounded-full"
+            style={{
+              background: "rgba(5, 5, 7, 0.58)",
+              border: "1px solid rgba(255, 255, 255, 0.24)",
+              boxShadow: "0 1px 6px rgba(0, 0, 0, 0.45)",
+            }}
+          />
+        )}
+        {isDockVisible && (
+          <motion.div
+            key="bottom-dock-main"
             initial={{ opacity: 0, y: 34, scale: 0.96 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: 34, scale: 0.96 }}

@@ -256,10 +256,27 @@ pub struct WindowInfo {
     pub monitor_id: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum FullscreenMode {
+    #[default]
+    None,
+    BorderlessOrVideo,
+    ExclusiveGame,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EdgePeekEvent {
+    pub peeking: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct FullscreenEvent {
     pub is_fullscreen: bool,
+    #[serde(default)]
+    pub mode: FullscreenMode,
     pub reason: Option<String>,
     pub foreground_hwnd: Option<isize>,
     pub bypass_hooks: bool,
@@ -395,6 +412,7 @@ mod tests {
 
         let fs = serde_json::to_value(FullscreenEvent::default()).unwrap();
         assert!(fs.get("isFullscreen").is_some());
+        assert_eq!(fs.get("mode").and_then(|v| v.as_str()), Some("none"));
         assert!(fs.get("foregroundHwnd").is_some());
         assert!(fs.get("bypassHooks").is_some());
 

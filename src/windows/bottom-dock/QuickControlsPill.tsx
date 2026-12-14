@@ -201,7 +201,12 @@ export function QuickControlsPanel({
       setLoadingAutostart(true);
       void invoke<boolean>("get_autostart_enabled")
         .then((enabled) => setAutostartEnabled(enabled))
-        .catch(() => {})
+        .catch((err) => {
+          setAutostartEnabled(false);
+          setAutostartNotice(
+            typeof err === "string" ? err : "Unable to verify Windows Startup status",
+          );
+        })
         .finally(() => setLoadingAutostart(false));
     }
   }, [

@@ -39,6 +39,7 @@ fn try_acquire_named_mutex(name: windows::core::PCWSTR) -> Option<SingleInstance
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let launched_via_autostart = std::env::args().any(|arg| arg == "--autostart");
     let Some(_instance_guard) =
         try_acquire_named_mutex(windows::core::w!("Local\\LimzShell_SingleInstance_Mutex"))
     else {
@@ -63,8 +64,8 @@ pub fn run() {
         .manage(commands::system::AppsSharedState::default())
         .manage(commands::search::SearchAppsState::default())
         .manage(commands::preview::WindowPreviewCache::default())
-        .setup(|app| {
-            os::init_os_subsystems(app.handle());
+        .setup(move |app| {
+            os::init_os_subsystems(app.handle(), launched_via_autostart);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -145,7 +146,10 @@ pub fn run() {
             commands::stash::clear_clipboard_history,
         ])
         .build(tauri::generate_context!())
-        .expect("error while building LimzShell application");
+        .unwrap_or_else(|err| {
+            commands::system::log_autostart_error("tauri_build", &format!("{err}"));
+            panic!("error while building LimzShell application: {err}");
+        });
 
     app.run(|app_handle, event| {
         if matches!(

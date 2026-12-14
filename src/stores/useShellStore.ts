@@ -2,6 +2,7 @@ import { create } from "zustand";
 import type {
   BatteryDevice,
   ClipboardItem,
+  FullscreenMode,
   MediaState,
   PomodoroPhase,
   PomodoroState,
@@ -40,7 +41,9 @@ export const DEFAULT_POMODORO_STATE: PomodoroState = {
 
 interface ShellState {
   isFullscreenHidden: boolean;
+  fullscreenMode: FullscreenMode;
   isAutoHidden: boolean;
+  isEdgePeeking: boolean;
   taskbarSettings: TaskbarSettings;
   activeTheme: ShellTheme;
   isPillExpanded: boolean;
@@ -51,7 +54,9 @@ interface ShellState {
   clipboardItems: ClipboardItem[];
   batteryDevices: BatteryDevice[];
   setFullscreenHidden: (hidden: boolean) => void;
+  setFullscreenMode: (mode: FullscreenMode) => void;
   setAutoHidden: (hidden: boolean) => void;
+  setEdgePeeking: (peeking: boolean) => void;
   setTaskbarSettings: (settings: TaskbarSettings) => void;
   setActiveTheme: (theme: ShellTheme) => void;
   setPillExpanded: (expanded: boolean) => void;
@@ -69,7 +74,9 @@ interface ShellState {
 
 export const useShellStore = create<ShellState>((set) => ({
   isFullscreenHidden: false,
+  fullscreenMode: "none",
   isAutoHidden: false,
+  isEdgePeeking: false,
   taskbarSettings: DEFAULT_TASKBAR_SETTINGS,
   activeTheme: "dark",
   isPillExpanded: false,
@@ -80,7 +87,9 @@ export const useShellStore = create<ShellState>((set) => ({
   clipboardItems: [],
   batteryDevices: [],
   setFullscreenHidden: (hidden) => set({ isFullscreenHidden: hidden }),
+  setFullscreenMode: (fullscreenMode) => set({ fullscreenMode }),
   setAutoHidden: (hidden) => set({ isAutoHidden: hidden }),
+  setEdgePeeking: (isEdgePeeking) => set({ isEdgePeeking }),
   setTaskbarSettings: (taskbarSettings) => set({ taskbarSettings }),
   setActiveTheme: (theme) => set({ activeTheme: theme }),
   setPillExpanded: (expanded) => set({ isPillExpanded: expanded }),

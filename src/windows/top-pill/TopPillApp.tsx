@@ -21,8 +21,10 @@ import {
   type BatteryDevice,
   type ClipboardItem,
   type DockRect,
+  type EdgePeekEvent,
   type EmergencyRestoreEvent,
   type FullscreenEvent,
+  type FullscreenMode,
   type MediaState,
   type NotificationsState,
   type PomodoroPhase,
@@ -47,10 +49,12 @@ import {
   computeActivePillInteractiveRect,
   computeCarouselDirection,
   computeIdlePillWidth,
+  computeTopPillVisibility,
   createEmergencyRestoreToast,
   detectBatteryToastEvent,
   formatExpandedHeaderDate,
   formatHeaderTime,
+  getIdleBatteryTone,
   resolveIdleOpenTab,
   shouldUpdateClockSnapshot,
   stepPillTab,
@@ -79,6 +83,13 @@ const MICRO_BUTTON_SPRING: Transition = {
   stiffness: 520,
   damping: 26,
   mass: 0.6,
+};
+
+const EDGE_INDICATOR_SPRING: Transition = {
+  type: "spring",
+  stiffness: 420,
+  damping: 32,
+  mass: 0.7,
 };
 
 const CAROUSEL_VARIANTS = {
@@ -133,6 +144,74 @@ function AudioVisualizerBars({ active }: { active: boolean }) {
           />
         ),
       )}
+    </span>
+  );
+}
+
+function IdleBatteryGlyph({
+  percentage,
+  isCharging,
+}: {
+  percentage: number;
+  isCharging: boolean;
+}) {
+  const clamped = Math.min(100, Math.max(0, Math.round(percentage)));
+  const tone = getIdleBatteryTone(clamped, isCharging);
+  const fillWidth = Math.max(1.2, (clamped / 100) * 10.5);
+  const fillColor =
+    tone === "charging"
+      ? "#34D399"
+      : tone === "low"
+        ? "#FB7185"
+        : "rgba(244, 244, 245, 0.88)";
+  const textColor =
+    tone === "charging"
+      ? "text-emerald-300"
+      : tone === "low"
+        ? "text-rose-300"
+        : "text-zinc-200/90";
+
+  return (
+    <span
+      className={`inline-flex items-center gap-1 ${textColor}`}
+      title={`Battery ${clamped}%${isCharging ? " (Charging)" : ""}`}
+    >
+      <svg
+        className="h-[10px] w-[16px] shrink-0"
+        viewBox="0 0 18 11"
+        fill="none"
+        aria-hidden="true"
+      >
+        <rect
+          x="0.75"
+          y="1.25"
+          width="14"
+          height="8.5"
+          rx="2.1"
+          stroke="currentColor"
+          strokeOpacity="0.55"
+          strokeWidth="1.2"
+        />
+        <rect
+          x="2.5"
+          y="3"
+          width={fillWidth}
+          height="5"
+          rx="1"
+          fill={fillColor}
+        />
+        <path
+          d="M15.6 3.7C16.35 3.7 16.85 4.2 16.85 5.5C16.85 6.8 16.35 7.3 15.6 7.3V3.7Z"
+          fill="currentColor"
+          fillOpacity="0.55"
+        />
+      </svg>
+      {isCharging && (
+        <Zap className="-ml-0.5 h-2.5 w-2.5 shrink-0 fill-emerald-300 text-emerald-300" aria-hidden="true" />
+      )}
+      <span className="text-[11px] leading-none font-semibold tabular-nums">
+        {clamped}%
+      </span>
     </span>
   );
 }
@@ -270,6 +349,8 @@ export function TopPillApp() {
 
   const {
     isFullscreenHidden,
+    fullscreenMode,
+    isEdgePeeking,
     isPillExpanded,
     activePillTab,
     media,
@@ -278,6 +359,8 @@ export function TopPillApp() {
     clipboardItems,
     batteryDevices,
     setFullscreenHidden,
+    setFullscreenMode,
+    setEdgePeeking,
     setPillExpanded,
     setActivePillTab,
     setMedia,
@@ -287,6 +370,17 @@ export function TopPillApp() {
     setPomodoro,
     setPomodoroPreset,
   } = useShellStore();
+
+  const { isPillVisible, showEdgeIndicator } = computeTopPillVisibility({
+    fullscreenHidden: isFullscreenHidden,
+    fullscreenMode,
+    edgePeeking: isEdgePeeking,
+  });
+
+  const laptopBat = batteryDevices.find((d) => d.source === "laptop");
+  const isLowBattery = Boolean(laptopBat && !laptopBat.isCharging && laptopBat.percentage <= 20);
+  const batteryPct = laptopBat?.percentage ?? 100;
+  const batteryCharging = laptopBat?.isCharging ?? false;
 
   const pillRef = useRef<HTMLDivElement | null>(null);
   const idleRowRef = useRef<HTMLDivElement | null>(null);
@@ -324,10 +418,13 @@ export function TopPillApp() {
   );
 
   const syncInteractiveRects = useCallback(() => {
-    if (isFullscreenHidden) {
+    if (!isPillVisible) {
       if (lastSentRectKeyRef.current !== "hidden") {
         lastSentRectKeyRef.current = "hidden";
-        void invoke("set_top_pill_interactive_rects", { rects: [] }).catch(() => {});
+        void invoke("set_top_pill_interactive_rects", {
+          rects: [],
+          isExpanded: false,
+        }).catch(() => {});
       }
       return;
     }
@@ -352,13 +449,17 @@ export function TopPillApp() {
       dropZoneHeight: DROP_ZONE_HEIGHT,
     });
 
-    const key = `${rect.x}:${rect.y}:${rect.width}:${rect.height}`;
+    const expandedFlag = isPillExpanded || isDragHovering || activeToast !== null;
+    const key = `${expandedFlag ? 1 : 0}|${rect.x}:${rect.y}:${rect.width}:${rect.height}`;
     if (lastSentRectKeyRef.current === key) {
       return;
     }
     lastSentRectKeyRef.current = key;
-    void invoke("set_top_pill_interactive_rects", { rects: [rect] }).catch(() => {});
-  }, [isDragHovering, isFullscreenHidden, isPillExpanded]);
+    void invoke("set_top_pill_interactive_rects", {
+      rects: [rect],
+      isExpanded: expandedFlag,
+    }).catch(() => {});
+  }, [activeToast, isDragHovering, isPillExpanded, isPillVisible]);
 
   const showLiveToast = useCallback((payload: PillToastPayload) => {
     if (dndEnabledRef.current && payload.kind !== "emergency-restore") {
@@ -394,7 +495,7 @@ export function TopPillApp() {
   // Clock tick aligned to minute boundaries when idle (or 15s while Stash relative ages are visible)
   const needSubMinuteClock = isPillExpanded && activePillTab === "stash";
   useEffect(() => {
-    if (isFullscreenHidden) return;
+    if (!isPillVisible) return;
     let cancelled = false;
     let timerId: number | null = null;
 
@@ -425,7 +526,7 @@ export function TopPillApp() {
       cancelled = true;
       if (timerId !== null) window.clearTimeout(timerId);
     };
-  }, [isFullscreenHidden, needSubMinuteClock]);
+  }, [isPillVisible, needSubMinuteClock]);
 
   // Backend IPC hydration & event listeners (media, fullscreen, stash, clipboard, battery)
   useEffect(() => {
@@ -440,7 +541,11 @@ export function TopPillApp() {
 
     void invoke<FullscreenEvent>("get_fullscreen_state")
       .then((initial) => {
-        if (active) setFullscreenHidden(initial.isFullscreen);
+        if (!active) return;
+        const mode: FullscreenMode =
+          initial.mode ?? (initial.isFullscreen ? "borderlessOrVideo" : "none");
+        setFullscreenHidden(initial.isFullscreen);
+        setFullscreenMode(mode);
       })
       .catch(() => {});
 
@@ -512,8 +617,21 @@ export function TopPillApp() {
     });
     register<FullscreenEvent>(SHELL_EVENTS.FULLSCREEN_CHANGED, (payload) => {
       const hidden = payload.isFullscreen;
+      const mode: FullscreenMode =
+        payload.mode ?? (hidden ? "borderlessOrVideo" : "none");
       setFullscreenHidden(hidden);
+      setFullscreenMode(mode);
       if (hidden) {
+        setPillExpanded(false);
+        setIsDragHovering(false);
+      }
+      if (mode !== "borderlessOrVideo") {
+        setEdgePeeking(false);
+      }
+    });
+    register<EdgePeekEvent>(SHELL_EVENTS.TOP_PILL_PEEK_CHANGED, (payload) => {
+      setEdgePeeking(payload.peeking);
+      if (!payload.peeking) {
         setPillExpanded(false);
         setIsDragHovering(false);
       }
@@ -522,7 +640,13 @@ export function TopPillApp() {
     // Native OS drag-in listener from Explorer onto Top Pill
     void getCurrentWebview()
       .onDragDropEvent((event) => {
-        if (!active || useShellStore.getState().isFullscreenHidden) return;
+        const snap = useShellStore.getState();
+        const visibleNow = computeTopPillVisibility({
+          fullscreenHidden: snap.isFullscreenHidden,
+          fullscreenMode: snap.fullscreenMode,
+          edgePeeking: snap.isEdgePeeking,
+        }).isPillVisible;
+        if (!active || !visibleNow) return;
         const payload = event.payload;
         if (payload.type === "enter") {
           setIsDragHovering(true);
@@ -569,7 +693,9 @@ export function TopPillApp() {
     applyBatterySnapshot,
     selectTab,
     setClipboardItems,
+    setEdgePeeking,
     setFullscreenHidden,
+    setFullscreenMode,
     setMedia,
     setPillExpanded,
     setPomodoro,
@@ -632,7 +758,7 @@ export function TopPillApp() {
   // Measure intrinsic idle wrapper width (w-max) via offsetWidth + ResizeObserver
   // so parent pill width during collapse never stretches idle measurement.
   useLayoutEffect(() => {
-    if (isFullscreenHidden || isPillExpanded || isDragHovering) return;
+    if (!isPillVisible || isPillExpanded || isDragHovering) return;
     const el = idleRowRef.current;
     if (!el) return;
 
@@ -647,7 +773,7 @@ export function TopPillApp() {
     observer.observe(el);
     return () => observer.disconnect();
   }, [
-    isFullscreenHidden,
+    isPillVisible,
     isPillExpanded,
     isDragHovering,
     pomodoro.isRunning,
@@ -656,6 +782,8 @@ export function TopPillApp() {
     pomodoro.phase,
     stashItems.length,
     batteryDevices.length,
+    laptopBat?.percentage,
+    laptopBat?.isCharging,
   ]);
 
   // Report hit-tested active visual capsule rect to Rust without resizing native HWND
@@ -680,7 +808,7 @@ export function TopPillApp() {
     };
   }, [
     syncInteractiveRects,
-    isFullscreenHidden,
+    isPillVisible,
     isPillExpanded,
     isDragHovering,
     activeToast,
@@ -691,6 +819,8 @@ export function TopPillApp() {
     stashItems.length,
     clipboardItems.length,
     batteryDevices.length,
+    laptopBat?.percentage,
+    laptopBat?.isCharging,
   ]);
 
   useEffect(() => {
@@ -728,7 +858,7 @@ export function TopPillApp() {
 
   const handleMouseEnter = () => {
     clearPendingClose();
-    if (isFullscreenHidden || isPillExpanded || isDragHovering) return;
+    if (!isPillVisible || isPillExpanded || isDragHovering) return;
     openPillFromIdle();
   };
 
@@ -744,7 +874,7 @@ export function TopPillApp() {
   };
 
   const handleIdleClick = () => {
-    if (isFullscreenHidden || isDragHovering) return;
+    if (!isPillVisible || isDragHovering) return;
     if (!isPillExpanded) {
       openPillFromIdle();
     } else if (Date.now() - openedAtRef.current > 280) {
@@ -877,10 +1007,6 @@ export function TopPillApp() {
     pomodoro.remainingSecs,
     pomodoro.totalSecs,
   );
-  const laptopBat = batteryDevices.find((d) => d.source === "laptop");
-  const isLowBattery = Boolean(laptopBat && !laptopBat.isCharging && laptopBat.percentage <= 20);
-  const batteryPct = laptopBat?.percentage ?? 100;
-  const batteryCharging = laptopBat?.isCharging ?? false;
 
   const targetWidth = isDragHovering
     ? DROP_ZONE_WIDTH
@@ -898,10 +1024,27 @@ export function TopPillApp() {
         : 18;
 
   return (
-    <div className="pointer-events-none flex h-full w-full items-start justify-center bg-transparent pt-0.5">
+    <div className="pointer-events-none relative flex h-full w-full items-start justify-center bg-transparent pt-1">
       <AnimatePresence>
-        {!isFullscreenHidden && (
+        {showEdgeIndicator && (
           <motion.div
+            key="top-pill-edge-indicator"
+            initial={{ opacity: 0, scaleX: 0.72, y: -4 }}
+            animate={{ opacity: 1, scaleX: 1, y: 0 }}
+            exit={{ opacity: 0, scaleX: 0.72, y: -4 }}
+            transition={EDGE_INDICATOR_SPRING}
+            aria-hidden="true"
+            className="pointer-events-none absolute top-0 left-1/2 h-[4px] w-[72px] -translate-x-1/2 rounded-full"
+            style={{
+              background: "rgba(5, 5, 7, 0.58)",
+              border: "1px solid rgba(255, 255, 255, 0.24)",
+              boxShadow: "0 1px 6px rgba(0, 0, 0, 0.45)",
+            }}
+          />
+        )}
+        {isPillVisible && (
+          <motion.div
+            key="top-pill-main"
             ref={pillRef}
             initial={{ opacity: 0, y: -24, scale: 0.94, width: idleWidth, borderRadius: 18 }}
             animate={{
@@ -1000,7 +1143,7 @@ export function TopPillApp() {
                                     </div>
                                   )}
                                 </div>
-                                <AudioVisualizerBars active={showIdleMedia && !isFullscreenHidden} />
+                                <AudioVisualizerBars active={showIdleMedia && isPillVisible} />
                                 <span className="ml-0.5 h-3 w-px bg-white/15" />
                               </div>
                             ) : (
@@ -1022,7 +1165,7 @@ export function TopPillApp() {
                               </span>
                             </div>
 
-                            {(showIdlePomodoro || stashItems.length > 0 || isLowBattery) && (
+                            {(showIdlePomodoro || stashItems.length > 0 || Boolean(laptopBat)) && (
                               <div className="flex items-center gap-1.5">
                                 <span className="h-3 w-px bg-white/15" />
                                 {showIdlePomodoro && (
@@ -1039,10 +1182,11 @@ export function TopPillApp() {
                                     {stashItems.length}
                                   </span>
                                 )}
-                                {isLowBattery && laptopBat && (
-                                  <span className="flex items-center gap-0.5 rounded-full border border-rose-400/25 bg-[#221015] px-1.5 py-0.5 text-[10px] font-medium text-rose-200 tabular-nums">
-                                    {laptopBat.percentage}%
-                                  </span>
+                                {laptopBat && (
+                                  <IdleBatteryGlyph
+                                    percentage={laptopBat.percentage}
+                                    isCharging={laptopBat.isCharging}
+                                  />
                                 )}
                               </div>
                             )}
@@ -1158,7 +1302,7 @@ export function TopPillApp() {
                     aria-label="Open Media view"
                     title={media.hasSession ? media.title || "Media" : "Media"}
                   >
-                    <AudioVisualizerBars active={showIdleMedia && !isFullscreenHidden} />
+                    <AudioVisualizerBars active={showIdleMedia && isPillVisible} />
                   </button>
                 </div>
 

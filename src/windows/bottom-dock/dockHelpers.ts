@@ -1,4 +1,5 @@
 import type {
+  FullscreenMode,
   LocationSource,
   MaximizedDockBehavior,
   PinnedAppConfig,
@@ -213,6 +214,37 @@ export function extractUpcomingHourlyWeather(
 }
 
 export type CenterIslandMode = "idle" | "preview" | "search" | "switcher";
+
+export function computeBottomDockVisibility(params: {
+  fullscreenHidden: boolean;
+  fullscreenMode: FullscreenMode;
+  autoHidden: boolean;
+  edgePeeking: boolean;
+}): {
+  isExclusiveGame: boolean;
+  isDockVisible: boolean;
+  showEdgeIndicator: boolean;
+} {
+  const isExclusiveGame = params.fullscreenMode === "exclusiveGame";
+  if (isExclusiveGame) {
+    return {
+      isExclusiveGame: true,
+      isDockVisible: false,
+      showEdgeIndicator: false,
+    };
+  }
+  const hidden =
+    params.fullscreenHidden ||
+    params.fullscreenMode === "borderlessOrVideo" ||
+    params.autoHidden;
+  const isDockVisible = !hidden || params.edgePeeking;
+  const showEdgeIndicator = hidden && !params.edgePeeking;
+  return {
+    isExclusiveGame: false,
+    isDockVisible,
+    showEdgeIndicator,
+  };
+}
 
 export const ISLAND_IDLE_HEIGHT = 52;
 export const ISLAND_IDLE_RADIUS = 26;

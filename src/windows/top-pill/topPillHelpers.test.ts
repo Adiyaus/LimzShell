@@ -5,6 +5,7 @@ import {
   computeActivePillInteractiveRect,
   computeCarouselDirection,
   computeIdlePillWidth,
+  computeTopPillVisibility,
   createEmergencyRestoreToast,
   detectBatteryToastEvent,
   formatBytes,
@@ -13,6 +14,8 @@ import {
   formatHeaderTime,
   formatRelativeClipboardTime,
   getBatteryColorClass,
+  getIdleBatteryTone,
+  MAX_IDLE_PILL_WIDTH,
   PILL_TAB_TITLES,
   PILL_TABS,
   resolveIdleOpenTab,
@@ -156,7 +159,51 @@ test("computeIdlePillWidth computes compact symmetric numeric widths for standar
   assert.equal(computeIdlePillWidth(120, true), 150);
   assert.equal(computeIdlePillWidth(150, false), 188);
   assert.equal(computeIdlePillWidth(220, false), 250);
-  assert.equal(computeIdlePillWidth(408, false), 340);
+  assert.equal(computeIdlePillWidth(408, false), MAX_IDLE_PILL_WIDTH);
+  assert.equal(computeIdlePillWidth(460, false), MAX_IDLE_PILL_WIDTH);
+  assert.ok(MAX_IDLE_PILL_WIDTH < 476);
+});
+
+test("computeTopPillVisibility handles normal, borderless peek/indicator, and exclusive game", () => {
+  assert.deepEqual(
+    computeTopPillVisibility({
+      fullscreenHidden: false,
+      fullscreenMode: "none",
+      edgePeeking: false,
+    }),
+    { isExclusiveGame: false, isPillVisible: true, showEdgeIndicator: false },
+  );
+  assert.deepEqual(
+    computeTopPillVisibility({
+      fullscreenHidden: true,
+      fullscreenMode: "borderlessOrVideo",
+      edgePeeking: false,
+    }),
+    { isExclusiveGame: false, isPillVisible: false, showEdgeIndicator: true },
+  );
+  assert.deepEqual(
+    computeTopPillVisibility({
+      fullscreenHidden: true,
+      fullscreenMode: "borderlessOrVideo",
+      edgePeeking: true,
+    }),
+    { isExclusiveGame: false, isPillVisible: true, showEdgeIndicator: false },
+  );
+  assert.deepEqual(
+    computeTopPillVisibility({
+      fullscreenHidden: true,
+      fullscreenMode: "exclusiveGame",
+      edgePeeking: true,
+    }),
+    { isExclusiveGame: true, isPillVisible: false, showEdgeIndicator: false },
+  );
+});
+
+test("getIdleBatteryTone classifies charging, low <= 20%, and normal", () => {
+  assert.equal(getIdleBatteryTone(15, true), "charging");
+  assert.equal(getIdleBatteryTone(20, false), "low");
+  assert.equal(getIdleBatteryTone(21, false), "normal");
+  assert.equal(getIdleBatteryTone(84, false), "normal");
 });
 
 test("resolveIdleOpenTab prioritizes pomodoro when running even if media session exists", () => {

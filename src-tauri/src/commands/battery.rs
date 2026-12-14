@@ -599,13 +599,22 @@ pub(crate) fn bt_battery_lookup_by_name(app: &AppHandle) -> HashMap<String, u8> 
         .collect()
 }
 
-/// Starts a lightweight 12-second battery monitor emitting `battery-updated` only on changes.
+/// Starts a lightweight 15-second battery monitor emitting `battery-updated` only on changes.
+/// Pauses WinRT/SetupAPI queries while all overlays are hidden and not peeking.
 pub fn start_battery_watcher(app: &AppHandle) {
     let app_handle = app.clone();
     let _ = std::thread::Builder::new()
         .name(String::from("limzshell-battery"))
         .spawn(move || {
+            let mut was_paused = false;
+
             loop {
+                if crate::os::window_pos::are_all_overlays_hidden_and_idle(&app_handle) {
+                    was_paused = true;
+                    std::thread::sleep(Duration::from_secs(2));
+                    continue;
+                }
+
                 let snapshot = collect_all_batteries();
                 let mut changed = false;
 
@@ -619,7 +628,8 @@ pub fn start_battery_watcher(app: &AppHandle) {
                     state.ready.store(true, Ordering::Release);
                 }
 
-                if changed {
+                if changed || was_paused {
+                    was_paused = false;
                     let _ = app_handle.emit(BATTERY_UPDATED_EVENT, &snapshot);
                 }
 

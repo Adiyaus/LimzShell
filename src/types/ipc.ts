@@ -8,6 +8,8 @@ export const SHELL_EVENTS = {
   NOTIFICATIONS_UPDATED: "notifications-updated",
   TASKBAR_SETTINGS_CHANGED: "taskbar-settings-changed",
   DOCK_VISIBILITY_CHANGED: "dock-visibility-changed",
+  TOP_PILL_PEEK_CHANGED: "top-pill-peek-changed",
+  BOTTOM_DOCK_PEEK_CHANGED: "bottom-dock-peek-changed",
   BOTTOM_DOCK_OUTSIDE_CLICK: "bottom-dock-outside-click",
   EMERGENCY_RESTORE_TRIGGERED: "emergency-restore-triggered",
   SEARCH_OPEN: "search-open",
@@ -209,11 +211,18 @@ export interface WindowInfo {
   monitorId: string | null;
 }
 
+export type FullscreenMode = "none" | "borderlessOrVideo" | "exclusiveGame";
+
 export interface FullscreenEvent {
   isFullscreen: boolean;
+  mode?: FullscreenMode;
   reason: string | null;
   foregroundHwnd: number | null;
   bypassHooks: boolean;
+}
+
+export interface EdgePeekEvent {
+  peeking: boolean;
 }
 
 export type MaximizedDockBehavior = "autohide" | "workarea" | "float";

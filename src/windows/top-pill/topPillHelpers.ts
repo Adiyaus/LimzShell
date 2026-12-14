@@ -1,9 +1,9 @@
-import type { BatteryDevice, DockRect, PomodoroPhase } from "../../types/ipc.ts";
+import type { BatteryDevice, DockRect, FullscreenMode, PomodoroPhase } from "../../types/ipc.ts";
 
 export const DEFAULT_IDLE_PILL_WIDTH = 200;
 export const STANDARD_IDLE_MIN_WIDTH = 188;
 export const EXCLUSIVE_POMODORO_MIN_WIDTH = 136;
-export const MAX_IDLE_PILL_WIDTH = 340;
+export const MAX_IDLE_PILL_WIDTH = 416;
 export const IDLE_PILL_HORIZONTAL_CHROME = 30; // px-3.5 (28px) + 1px border each side (2px)
 
 export const PILL_TABS = ["media", "pomodoro", "stash", "battery"] as const;
@@ -198,6 +198,41 @@ export function formatEtaMinutes(minutes: number | null): string | null {
     return `${mins}m left`;
   }
   return `${hours}h ${mins}m left`;
+}
+
+export type IdleBatteryTone = "charging" | "low" | "normal";
+
+export function getIdleBatteryTone(percentage: number, isCharging: boolean): IdleBatteryTone {
+  if (isCharging) return "charging";
+  if (percentage <= 20) return "low";
+  return "normal";
+}
+
+export function computeTopPillVisibility(params: {
+  fullscreenHidden: boolean;
+  fullscreenMode: FullscreenMode;
+  edgePeeking: boolean;
+}): {
+  isExclusiveGame: boolean;
+  isPillVisible: boolean;
+  showEdgeIndicator: boolean;
+} {
+  const isExclusiveGame = params.fullscreenMode === "exclusiveGame";
+  if (isExclusiveGame) {
+    return {
+      isExclusiveGame: true,
+      isPillVisible: false,
+      showEdgeIndicator: false,
+    };
+  }
+  const hidden = params.fullscreenHidden || params.fullscreenMode === "borderlessOrVideo";
+  const isPillVisible = !hidden || params.edgePeeking;
+  const showEdgeIndicator = hidden && !params.edgePeeking;
+  return {
+    isExclusiveGame: false,
+    isPillVisible,
+    showEdgeIndicator,
+  };
 }
 
 export function getBatteryColorClass(percentage: number, isCharging: boolean): string {

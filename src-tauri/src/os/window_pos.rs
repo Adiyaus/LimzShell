@@ -1,7 +1,7 @@
 use std::mem::size_of;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
@@ -24,11 +24,12 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WS_THICKFRAME, WS_VISIBLE,
 };
 
-use crate::models::DockRect;
+use crate::models::{DockRect, EdgePeekEvent, FullscreenMode};
+use crate::os::fullscreen::RectBounds;
 
 pub const TOP_PILL_CANVAS_WIDTH: f64 = 476.0;
 pub const TOP_PILL_CANVAS_HEIGHT: f64 = 276.0;
-const TOP_MARGIN_LOGICAL: f64 = 4.0;
+const TOP_MARGIN_LOGICAL: f64 = 2.0;
 const PILL_HIT_TEST_ACTIVE_MS: u64 = 20;
 const PILL_HIT_TEST_IDLE_MS: u64 = 40;
 const PILL_HIT_TEST_NEAR_MARGIN_PX: i32 = 40;
@@ -45,10 +46,166 @@ const BOTTOM_MARGIN_LOGICAL: f64 = 8.0;
 const BOTTOM_MARGIN_TASKBAR_HIDDEN_LOGICAL: f64 = 3.0;
 
 const FULLSCREEN_HIDE_DELAY_MS: u64 = 260;
+const FULLSCREEN_TOPMOST_SETTLE_MS: u64 = 350;
 const HIT_TEST_ACTIVE_MS: u64 = 18;
 const HIT_TEST_IDLE_MS: u64 = 32;
 const HIT_TEST_NEAR_MARGIN_PX: i32 = 40;
 const DOCK_HOVER_HYSTERESIS_PX: f64 = 6.0;
+
+pub const TOP_PILL_PEEK_CHANGED_EVENT: &str = "top-pill-peek-changed";
+pub const BOTTOM_DOCK_PEEK_CHANGED_EVENT: &str = "bottom-dock-peek-changed";
+const EDGE_PEEK_DWELL_MS: u64 = 280;
+const EDGE_PEEK_HIDE_GRACE_MS: u64 = 400;
+const TOP_PILL_PEEK_EDGE_PX: i32 = 2;
+const TOP_PILL_PEEK_BAND_HALF_LOGICAL: f64 = 200.0;
+const BOTTOM_DOCK_PEEK_EDGE_PX: i32 = 2;
+const BOTTOM_DOCK_PEEK_BAND_HALF_LOGICAL: f64 = 400.0;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum OverlayHwndMode {
+    InteractiveVisible = 0,
+    EdgeIndicatorClickThrough = 1,
+    ExclusiveHidden = 2,
+}
+
+impl OverlayHwndMode {
+    fn from_u8(raw: u8) -> Self {
+        match raw {
+            1 => Self::EdgeIndicatorClickThrough,
+            2 => Self::ExclusiveHidden,
+            _ => Self::InteractiveVisible,
+        }
+    }
+}
+
+fn fullscreen_mode_to_u8(mode: FullscreenMode) -> u8 {
+    match mode {
+        FullscreenMode::None => 0,
+        FullscreenMode::BorderlessOrVideo => 1,
+        FullscreenMode::ExclusiveGame => 2,
+    }
+}
+
+fn fullscreen_mode_from_u8(raw: u8) -> FullscreenMode {
+    match raw {
+        1 => FullscreenMode::BorderlessOrVideo,
+        2 => FullscreenMode::ExclusiveGame,
+        _ => FullscreenMode::None,
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct EdgePeekTracker {
+    pub peeking: bool,
+    dwell_started: Option<Instant>,
+    leave_started: Option<Instant>,
+}
+
+impl EdgePeekTracker {
+    pub fn step(
+        &mut self,
+        now: Instant,
+        can_peek: bool,
+        in_trigger_zone: bool,
+        keep_open: bool,
+        dwell_ms: u64,
+        grace_ms: u64,
+    ) -> Option<bool> {
+        if !can_peek {
+            self.dwell_started = None;
+            self.leave_started = None;
+            if self.peeking {
+                self.peeking = false;
+                return Some(false);
+            }
+            return None;
+        }
+
+        if !self.peeking {
+            self.leave_started = None;
+            if in_trigger_zone {
+                let start = *self.dwell_started.get_or_insert(now);
+                if now.saturating_duration_since(start).as_millis() >= dwell_ms as u128 {
+                    self.peeking = true;
+                    self.dwell_started = None;
+                    return Some(true);
+                }
+            } else {
+                self.dwell_started = None;
+            }
+            return None;
+        }
+
+        self.dwell_started = None;
+        if in_trigger_zone || keep_open {
+            self.leave_started = None;
+            return None;
+        }
+
+        let leave_start = *self.leave_started.get_or_insert(now);
+        if now.saturating_duration_since(leave_start).as_millis() >= grace_ms as u128 {
+            self.peeking = false;
+            self.leave_started = None;
+            return Some(false);
+        }
+        None
+    }
+
+    fn is_dwelling(&self) -> bool {
+        !self.peeking && self.dwell_started.is_some()
+    }
+}
+
+pub fn is_cursor_in_top_pill_peek_zone(
+    cursor_x: i32,
+    cursor_y: i32,
+    monitor: RectBounds,
+    scale_factor: f64,
+) -> bool {
+    let mon_w = monitor.right - monitor.left;
+    if mon_w <= 0 || monitor.bottom <= monitor.top {
+        return false;
+    }
+    if cursor_y < monitor.top || cursor_y > monitor.top + TOP_PILL_PEEK_EDGE_PX {
+        return false;
+    }
+    let scale = normalize_scale(scale_factor);
+    let desired_half = (TOP_PILL_PEEK_BAND_HALF_LOGICAL * scale).round() as i32;
+    let max_half = ((mon_w as f64) * 0.35).round() as i32;
+    let half_band = desired_half.min(max_half).max(40);
+    let center_x = monitor.left + mon_w / 2;
+    cursor_x >= center_x - half_band && cursor_x <= center_x + half_band
+}
+
+pub fn is_cursor_in_bottom_dock_peek_zone(
+    cursor_x: i32,
+    cursor_y: i32,
+    monitor: RectBounds,
+    work_area: RectBounds,
+    scale_factor: f64,
+    hide_taskbar: bool,
+    is_fullscreen: bool,
+) -> bool {
+    let mon_w = monitor.right - monitor.left;
+    if mon_w <= 0 || monitor.bottom <= monitor.top {
+        return false;
+    }
+    let edge_y = if hide_taskbar || is_fullscreen {
+        monitor.bottom
+    } else {
+        work_area.bottom
+    };
+    if cursor_y < edge_y - BOTTOM_DOCK_PEEK_EDGE_PX || cursor_y > edge_y + BOTTOM_DOCK_PEEK_EDGE_PX {
+        return false;
+    }
+    let scale = normalize_scale(scale_factor);
+    let desired_half = (BOTTOM_DOCK_PEEK_BAND_HALF_LOGICAL * scale).round() as i32;
+    let max_half = ((mon_w as f64) * 0.42).round() as i32;
+    let half_band = desired_half.min(max_half).max(120);
+    let center_x = monitor.left + mon_w / 2;
+    cursor_x >= center_x - half_band && cursor_x <= center_x + half_band
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TopPillPhysicalBounds {
@@ -60,29 +217,61 @@ pub struct TopPillPhysicalBounds {
 
 pub struct OverlayWindowCore {
     last_bounds: Mutex<Option<TopPillPhysicalBounds>>,
+    monitor_rect: Mutex<Option<RectBounds>>,
+    work_rect: Mutex<Option<RectBounds>>,
     scale_factor: Mutex<f64>,
     base_ex_style: Mutex<Option<i32>>,
     hide_generation: AtomicU64,
-    fullscreen_hidden: AtomicBool,
+    fullscreen_mode: AtomicU8,
     auto_hidden: AtomicBool,
-    effective_hidden: AtomicBool,
+    edge_peeking: AtomicBool,
+    effective_mode: AtomicU8,
 }
 
 impl OverlayWindowCore {
     fn new() -> Self {
         Self {
             last_bounds: Mutex::new(None),
+            monitor_rect: Mutex::new(None),
+            work_rect: Mutex::new(None),
             scale_factor: Mutex::new(1.0),
             base_ex_style: Mutex::new(None),
             hide_generation: AtomicU64::new(0),
-            fullscreen_hidden: AtomicBool::new(false),
+            fullscreen_mode: AtomicU8::new(0),
             auto_hidden: AtomicBool::new(false),
-            effective_hidden: AtomicBool::new(false),
+            edge_peeking: AtomicBool::new(false),
+            effective_mode: AtomicU8::new(OverlayHwndMode::InteractiveVisible as u8),
+        }
+    }
+
+    fn fullscreen_mode(&self) -> FullscreenMode {
+        fullscreen_mode_from_u8(self.fullscreen_mode.load(Ordering::Acquire))
+    }
+
+    fn can_peek(&self) -> bool {
+        let fs = self.fullscreen_mode();
+        fs != FullscreenMode::ExclusiveGame
+            && (fs == FullscreenMode::BorderlessOrVideo || self.auto_hidden.load(Ordering::Acquire))
+    }
+
+    fn desired_hwnd_mode(&self) -> OverlayHwndMode {
+        let fs = self.fullscreen_mode();
+        if fs == FullscreenMode::ExclusiveGame {
+            return OverlayHwndMode::ExclusiveHidden;
+        }
+        if fs == FullscreenMode::BorderlessOrVideo || self.auto_hidden.load(Ordering::Acquire) {
+            if self.edge_peeking.load(Ordering::Acquire) {
+                OverlayHwndMode::InteractiveVisible
+            } else {
+                OverlayHwndMode::EdgeIndicatorClickThrough
+            }
+        } else {
+            OverlayHwndMode::InteractiveVisible
         }
     }
 
     fn is_hidden(&self) -> bool {
-        self.fullscreen_hidden.load(Ordering::Acquire) || self.auto_hidden.load(Ordering::Acquire)
+        self.desired_hwnd_mode() != OverlayHwndMode::InteractiveVisible
     }
 }
 
@@ -90,6 +279,7 @@ pub struct TopPillLayoutState {
     core: OverlayWindowCore,
     interactive_rects: Mutex<Vec<DockRect>>,
     is_dragging_out: AtomicBool,
+    is_expanded: AtomicBool,
 }
 
 impl Default for TopPillLayoutState {
@@ -98,6 +288,7 @@ impl Default for TopPillLayoutState {
             core: OverlayWindowCore::new(),
             interactive_rects: Mutex::new(Vec::new()),
             is_dragging_out: AtomicBool::new(false),
+            is_expanded: AtomicBool::new(false),
         }
     }
 }
@@ -392,8 +583,8 @@ fn apply_frameless_win32_style(
 }
 
 fn is_window_expected_visible(app: &AppHandle, window: &WebviewWindow, label: &str) -> bool {
-    if let Some(hidden) = with_overlay_core(app, label, |c| c.is_hidden()) {
-        return !hidden;
+    if let Some(mode) = with_overlay_core(app, label, |c| c.desired_hwnd_mode()) {
+        return mode != OverlayHwndMode::ExclusiveHidden;
     }
     window.is_visible().unwrap_or(false)
 }
@@ -430,7 +621,7 @@ pub fn focus_bottom_dock(app: &AppHandle) -> Result<(), String> {
 
     app.run_on_main_thread(move || {
         let is_fullscreen_hidden = with_overlay_core(&app_handle, "bottom-dock", |core| {
-            core.fullscreen_hidden.load(Ordering::Acquire)
+            core.fullscreen_mode() != FullscreenMode::None
         })
         .unwrap_or(false);
         if is_fullscreen_hidden || !crate::os::hooks::is_center_overlay_active() {
@@ -498,16 +689,36 @@ fn resolve_primary_monitor(
         .ok_or_else(|| format!("no active monitor available for {label}"))
 }
 
+fn monitor_rects_from_tauri(monitor: &tauri::Monitor) -> (RectBounds, RectBounds) {
+    let pos = monitor.position();
+    let size = monitor.size();
+    let mon_rect = RectBounds {
+        left: pos.x,
+        top: pos.y,
+        right: pos.x + size.width as i32,
+        bottom: pos.y + size.height as i32,
+    };
+    let work = monitor.work_area();
+    let work_rect = RectBounds {
+        left: work.position.x,
+        top: work.position.y,
+        right: work.position.x + work.size.width as i32,
+        bottom: work.position.y + work.size.height as i32,
+    };
+    (mon_rect, work_rect)
+}
+
 fn resolve_top_pill_bounds(
     app: &AppHandle,
     window: &WebviewWindow,
     logical_width: f64,
     logical_height: f64,
-) -> Result<(TopPillPhysicalBounds, f64), String> {
+) -> Result<(TopPillPhysicalBounds, f64, RectBounds, RectBounds), String> {
     let monitor = resolve_primary_monitor(app, window, "top-pill")?;
     let pos = monitor.position();
     let size = monitor.size();
     let scale = monitor.scale_factor();
+    let (mon_rect, work_rect) = monitor_rects_from_tauri(&monitor);
 
     Ok((
         compute_top_centered_bounds(
@@ -520,6 +731,8 @@ fn resolve_top_pill_bounds(
             TOP_MARGIN_LOGICAL,
         ),
         scale,
+        mon_rect,
+        work_rect,
     ))
 }
 
@@ -528,9 +741,10 @@ fn resolve_bottom_dock_bounds(
     window: &WebviewWindow,
     logical_width: f64,
     logical_height: f64,
-) -> Result<(TopPillPhysicalBounds, f64), String> {
+) -> Result<(TopPillPhysicalBounds, f64, RectBounds, RectBounds), String> {
     let monitor = resolve_primary_monitor(app, window, "bottom-dock")?;
     let scale = monitor.scale_factor();
+    let (mon_rect, work_rect) = monitor_rects_from_tauri(&monitor);
     let taskbar_hidden = app
         .try_state::<BottomDockLayoutState>()
         .map(|s| s.hide_taskbar_active.load(Ordering::Acquire))
@@ -563,6 +777,8 @@ fn resolve_bottom_dock_bounds(
             margin,
         ),
         scale,
+        mon_rect,
+        work_rect,
     ))
 }
 
@@ -576,8 +792,10 @@ fn apply_physical_bounds_on_main_thread(
     let win_label = label.to_string();
     let win = window.clone();
     app.run_on_main_thread(move || {
-        let ensure_visible =
-            !with_overlay_core(&app_handle, &win_label, |c| c.is_hidden()).unwrap_or(false);
+        let ensure_visible = with_overlay_core(&app_handle, &win_label, |c| {
+            c.desired_hwnd_mode() != OverlayHwndMode::ExclusiveHidden
+        })
+        .unwrap_or(true);
         apply_frameless_win32_style(&win, false, ensure_visible);
         if let Ok(raw_hwnd) = win.hwnd() {
             let hwnd = HWND(raw_hwnd.0);
@@ -606,122 +824,209 @@ fn sync_overlay_visibility(
         .get_webview_window(label)
         .ok_or_else(|| format!("{label} window is not registered"))?;
 
-    let (hidden, changed, generation) = with_overlay_core(app, label, |core| {
-        let next_hidden = core.is_hidden();
-        let prev_hidden = core.effective_hidden.swap(next_hidden, Ordering::AcqRel);
+    let (next_mode, changed, generation) = with_overlay_core(app, label, |core| {
+        let next = core.desired_hwnd_mode();
+        let prev = OverlayHwndMode::from_u8(core.effective_mode.swap(next as u8, Ordering::AcqRel));
         let gen = core.hide_generation.fetch_add(1, Ordering::SeqCst) + 1;
-        (next_hidden, prev_hidden != next_hidden, gen)
+        (next, prev != next, gen)
     })
-    .unwrap_or((false, false, 0));
+    .unwrap_or((OverlayHwndMode::InteractiveVisible, false, 0));
 
     if !changed {
         return Ok(());
     }
 
-    let bounds = if hidden { None } else { bounds_if_showing() };
+    let bounds = if next_mode == OverlayHwndMode::ExclusiveHidden {
+        None
+    } else {
+        bounds_if_showing()
+    };
     let app_handle = app.clone();
     let win = window.clone();
     let win_label = label.to_string();
 
-    if hidden {
-        app.run_on_main_thread(move || {
-            apply_frameless_win32_style(&win, false, false);
-            if let Ok(raw_hwnd) = win.hwnd() {
-                let hwnd = HWND(raw_hwnd.0);
-                unsafe {
-                    let current_ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-                    let clean_base = enforce_frameless_ex_style_bits(
-                        (current_ex as u32 & !(WS_EX_TRANSPARENT.0 | WS_EX_LAYERED.0)) as isize,
-                    );
-                    let _ = with_overlay_core(&app_handle, &win_label, |core| {
-                        if let Ok(mut base) = core.base_ex_style.lock() {
-                            if base.is_none() {
-                                *base = Some(clean_base as i32);
+    match next_mode {
+        OverlayHwndMode::ExclusiveHidden => {
+            app.run_on_main_thread(move || {
+                apply_frameless_win32_style(&win, false, false);
+                if let Ok(raw_hwnd) = win.hwnd() {
+                    let hwnd = HWND(raw_hwnd.0);
+                    unsafe {
+                        let current_ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+                        let clean_base = enforce_frameless_ex_style_bits(
+                            (current_ex as u32 & !(WS_EX_TRANSPARENT.0 | WS_EX_LAYERED.0)) as isize,
+                        );
+                        let _ = with_overlay_core(&app_handle, &win_label, |core| {
+                            if let Ok(mut base) = core.base_ex_style.lock() {
+                                if base.is_none() {
+                                    *base = Some(clean_base as i32);
+                                }
+                            }
+                        });
+                        let passthrough_ex = clean_base
+                            | (WS_EX_TRANSPARENT.0 | WS_EX_LAYERED.0 | WS_EX_NOACTIVATE.0) as isize;
+                        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, passthrough_ex);
+                        let _ = SetWindowPos(
+                            hwnd,
+                            None,
+                            0,
+                            0,
+                            0,
+                            0,
+                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                        );
+                    }
+                }
+            })
+            .map_err(|e| format!("failed to apply click-through hide for {label}: {e}"))?;
+
+            let delayed_app = app.clone();
+            let delayed_label = label.to_string();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(FULLSCREEN_HIDE_DELAY_MS)).await;
+                let should_hide = with_overlay_core(&delayed_app, &delayed_label, |core| {
+                    core.hide_generation.load(Ordering::SeqCst) == generation
+                        && core.desired_hwnd_mode() == OverlayHwndMode::ExclusiveHidden
+                })
+                .unwrap_or(false);
+                if !should_hide {
+                    return;
+                }
+                if let Some(win) = delayed_app.get_webview_window(&delayed_label) {
+                    let _ = delayed_app.run_on_main_thread(move || {
+                        if let Ok(raw_hwnd) = win.hwnd() {
+                            unsafe {
+                                let _ = ShowWindow(HWND(raw_hwnd.0), SW_HIDE);
                             }
                         }
                     });
-                    let passthrough_ex = clean_base
-                        | (WS_EX_TRANSPARENT.0 | WS_EX_LAYERED.0 | WS_EX_NOACTIVATE.0) as isize;
-                    SetWindowLongPtrW(hwnd, GWL_EXSTYLE, passthrough_ex);
-                    let _ = SetWindowPos(
-                        hwnd,
-                        None,
-                        0,
-                        0,
-                        0,
-                        0,
-                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
-                    );
                 }
-            }
-        })
-        .map_err(|e| format!("failed to apply click-through hide for {label}: {e}"))?;
-
-        let delayed_app = app.clone();
-        let delayed_label = label.to_string();
-        tauri::async_runtime::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(FULLSCREEN_HIDE_DELAY_MS)).await;
-            let should_hide = with_overlay_core(&delayed_app, &delayed_label, |core| {
-                core.hide_generation.load(Ordering::SeqCst) == generation && core.is_hidden()
-            })
-            .unwrap_or(false);
-            if !should_hide {
-                return;
-            }
-            if let Some(win) = delayed_app.get_webview_window(&delayed_label) {
-                let _ = delayed_app.run_on_main_thread(move || {
-                    if let Ok(raw_hwnd) = win.hwnd() {
-                        unsafe {
-                            let _ = ShowWindow(HWND(raw_hwnd.0), SW_HIDE);
+            });
+        }
+        OverlayHwndMode::EdgeIndicatorClickThrough => {
+            app.run_on_main_thread(move || {
+                apply_frameless_win32_style(&win, false, true);
+                if let Ok(raw_hwnd) = win.hwnd() {
+                    let hwnd = HWND(raw_hwnd.0);
+                    unsafe {
+                        let current_ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+                        let clean_base = enforce_frameless_ex_style_bits(
+                            (current_ex as u32 & !(WS_EX_TRANSPARENT.0 | WS_EX_LAYERED.0)) as isize,
+                        );
+                        let _ = with_overlay_core(&app_handle, &win_label, |core| {
+                            if let Ok(mut base) = core.base_ex_style.lock() {
+                                if base.is_none() {
+                                    *base = Some(clean_base as i32);
+                                }
+                            }
+                        });
+                        let passthrough_ex = clean_base
+                            | (WS_EX_TRANSPARENT.0 | WS_EX_LAYERED.0 | WS_EX_NOACTIVATE.0) as isize;
+                        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, passthrough_ex);
+                        let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+                        if let Some(b) = bounds {
+                            let _ = SetWindowPos(
+                                hwnd,
+                                HWND_TOPMOST,
+                                b.x,
+                                b.y,
+                                b.width as i32,
+                                b.height as i32,
+                                SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                            );
+                        } else {
+                            let _ = SetWindowPos(
+                                hwnd,
+                                HWND_TOPMOST,
+                                0,
+                                0,
+                                0,
+                                0,
+                                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                            );
                         }
                     }
-                });
-            }
-        });
-    } else {
-        app.run_on_main_thread(move || {
-            apply_frameless_win32_style(&win, false, true);
-            if let Ok(raw_hwnd) = win.hwnd() {
-                let hwnd = HWND(raw_hwnd.0);
-                unsafe {
-                    let saved_base = with_overlay_core(&app_handle, &win_label, |core| {
-                        core.base_ex_style.lock().ok().and_then(|g| *g)
-                    })
-                    .flatten();
+                }
+            })
+            .map_err(|e| format!("failed to apply edge indicator click-through for {label}: {e}"))?;
 
-                    let restored_raw = saved_base.map(|v| v as isize).unwrap_or_else(|| {
-                        (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32
-                            & !(WS_EX_TRANSPARENT.0 | WS_EX_LAYERED.0 | WS_EX_NOACTIVATE.0))
-                            as isize
+            // Re-assert TOPMOST once after fullscreen window transition settles so Edge Indicator stays visible over video.
+            let settle_app = app.clone();
+            let settle_label = label.to_string();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(FULLSCREEN_TOPMOST_SETTLE_MS)).await;
+                let still_edge = with_overlay_core(&settle_app, &settle_label, |core| {
+                    core.hide_generation.load(Ordering::SeqCst) == generation
+                        && core.desired_hwnd_mode() == OverlayHwndMode::EdgeIndicatorClickThrough
+                })
+                .unwrap_or(false);
+                if !still_edge {
+                    return;
+                }
+                if let Some(win) = settle_app.get_webview_window(&settle_label) {
+                    let _ = settle_app.run_on_main_thread(move || {
+                        if let Ok(raw_hwnd) = win.hwnd() {
+                            unsafe {
+                                let _ = SetWindowPos(
+                                    HWND(raw_hwnd.0),
+                                    HWND_TOPMOST,
+                                    0,
+                                    0,
+                                    0,
+                                    0,
+                                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                                );
+                            }
+                        }
                     });
-                    let restored_ex = enforce_frameless_ex_style_bits(restored_raw);
-                    SetWindowLongPtrW(hwnd, GWL_EXSTYLE, restored_ex);
-                    let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-                    if let Some(b) = bounds {
-                        let _ = SetWindowPos(
-                            hwnd,
-                            HWND_TOPMOST,
-                            b.x,
-                            b.y,
-                            b.width as i32,
-                            b.height as i32,
-                            SWP_NOACTIVATE | SWP_FRAMECHANGED,
-                        );
-                    } else {
-                        let _ = SetWindowPos(
-                            hwnd,
-                            HWND_TOPMOST,
-                            0,
-                            0,
-                            0,
-                            0,
-                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
-                        );
+                }
+            });
+        }
+        OverlayHwndMode::InteractiveVisible => {
+            app.run_on_main_thread(move || {
+                apply_frameless_win32_style(&win, false, true);
+                if let Ok(raw_hwnd) = win.hwnd() {
+                    let hwnd = HWND(raw_hwnd.0);
+                    unsafe {
+                        let saved_base = with_overlay_core(&app_handle, &win_label, |core| {
+                            core.base_ex_style.lock().ok().and_then(|g| *g)
+                        })
+                        .flatten();
+
+                        let restored_raw = saved_base.map(|v| v as isize).unwrap_or_else(|| {
+                            (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32
+                                & !(WS_EX_TRANSPARENT.0 | WS_EX_LAYERED.0 | WS_EX_NOACTIVATE.0))
+                                as isize
+                        });
+                        let restored_ex = enforce_frameless_ex_style_bits(restored_raw);
+                        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, restored_ex);
+                        let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+                        if let Some(b) = bounds {
+                            let _ = SetWindowPos(
+                                hwnd,
+                                HWND_TOPMOST,
+                                b.x,
+                                b.y,
+                                b.width as i32,
+                                b.height as i32,
+                                SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                            );
+                        } else {
+                            let _ = SetWindowPos(
+                                hwnd,
+                                HWND_TOPMOST,
+                                0,
+                                0,
+                                0,
+                                0,
+                                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                            );
+                        }
                     }
                 }
-            }
-        })
-        .map_err(|e| format!("failed to restore {label}: {e}"))?;
+            })
+            .map_err(|e| format!("failed to restore {label}: {e}"))?;
+        }
     }
 
     Ok(())
@@ -748,12 +1053,18 @@ pub fn position_top_pill(app: &AppHandle) -> Result<(), String> {
     let window = app
         .get_webview_window("top-pill")
         .ok_or_else(|| String::from("top-pill window is not registered"))?;
-    let (bounds, scale) =
+    let (bounds, scale, mon_rect, work_rect) =
         resolve_top_pill_bounds(app, &window, TOP_PILL_CANVAS_WIDTH, TOP_PILL_CANVAS_HEIGHT)?;
 
     if let Some(state) = app.try_state::<TopPillLayoutState>() {
         if let Ok(mut guard) = state.core.last_bounds.lock() {
             *guard = Some(bounds);
+        }
+        if let Ok(mut m_guard) = state.core.monitor_rect.lock() {
+            *m_guard = Some(mon_rect);
+        }
+        if let Ok(mut w_guard) = state.core.work_rect.lock() {
+            *w_guard = Some(work_rect);
         }
         if let Ok(mut s_guard) = state.core.scale_factor.lock() {
             *s_guard = scale;
@@ -765,7 +1076,11 @@ pub fn position_top_pill(app: &AppHandle) -> Result<(), String> {
 
 /// Updates `top-pill` hit-tested interactive capsule rectangles without resizing the native HWND.
 #[tauri::command]
-pub fn set_top_pill_interactive_rects(app: AppHandle, rects: Vec<DockRect>) -> Result<(), String> {
+pub fn set_top_pill_interactive_rects(
+    app: AppHandle,
+    rects: Vec<DockRect>,
+    is_expanded: Option<bool>,
+) -> Result<(), String> {
     let sanitized: Vec<DockRect> = rects
         .into_iter()
         .filter(|r| {
@@ -781,6 +1096,9 @@ pub fn set_top_pill_interactive_rects(app: AppHandle, rects: Vec<DockRect>) -> R
     if let Some(state) = app.try_state::<TopPillLayoutState>() {
         if let Ok(mut guard) = state.interactive_rects.lock() {
             *guard = sanitized;
+        }
+        if let Some(expanded) = is_expanded {
+            state.is_expanded.store(expanded, Ordering::Release);
         }
     }
     Ok(())
@@ -814,10 +1132,20 @@ pub fn compute_top_pill_should_ignore(
     true
 }
 
-/// Disables/restores mouse interaction and visibility of `top-pill` during fullscreen transitions.
-pub fn set_top_pill_fullscreen_hidden(app: &AppHandle, hidden: bool) -> Result<(), String> {
+/// Updates `top-pill` fullscreen visibility mode (`None`, `BorderlessOrVideo`, `ExclusiveGame`).
+pub fn set_top_pill_fullscreen_mode(app: &AppHandle, mode: FullscreenMode) -> Result<(), String> {
+    let mut emit_peek_clear = false;
     if let Some(state) = app.try_state::<TopPillLayoutState>() {
-        state.core.fullscreen_hidden.store(hidden, Ordering::Release);
+        state
+            .core
+            .fullscreen_mode
+            .store(fullscreen_mode_to_u8(mode), Ordering::Release);
+        if mode != FullscreenMode::BorderlessOrVideo {
+            emit_peek_clear = state.core.edge_peeking.swap(false, Ordering::AcqRel);
+        }
+    }
+    if emit_peek_clear {
+        let _ = app.emit_to("top-pill", TOP_PILL_PEEK_CHANGED_EVENT, &EdgePeekEvent { peeking: false });
     }
     sync_overlay_visibility(app, "top-pill", || {
         let window = app.get_webview_window("top-pill")?;
@@ -832,7 +1160,7 @@ pub fn position_bottom_dock(app: &AppHandle) -> Result<(), String> {
     let window = app
         .get_webview_window("bottom-dock")
         .ok_or_else(|| String::from("bottom-dock window is not registered"))?;
-    let (bounds, scale) = resolve_bottom_dock_bounds(
+    let (bounds, scale, mon_rect, work_rect) = resolve_bottom_dock_bounds(
         app,
         &window,
         BOTTOM_DOCK_CANVAS_WIDTH,
@@ -842,6 +1170,12 @@ pub fn position_bottom_dock(app: &AppHandle) -> Result<(), String> {
     if let Some(state) = app.try_state::<BottomDockLayoutState>() {
         if let Ok(mut guard) = state.core.last_bounds.lock() {
             *guard = Some(bounds);
+        }
+        if let Ok(mut m_guard) = state.core.monitor_rect.lock() {
+            *m_guard = Some(mon_rect);
+        }
+        if let Ok(mut w_guard) = state.core.work_rect.lock() {
+            *w_guard = Some(work_rect);
         }
         if let Ok(mut s_guard) = state.core.scale_factor.lock() {
             *s_guard = scale;
@@ -945,20 +1279,58 @@ fn current_bottom_dock_bounds(app: &AppHandle) -> Option<TopPillPhysicalBounds> 
     .map(|b| b.0)
 }
 
-/// Disables/restores mouse interaction and visibility of `bottom-dock` during fullscreen transitions.
-pub fn set_bottom_dock_fullscreen_hidden(app: &AppHandle, hidden: bool) -> Result<(), String> {
+/// Updates `bottom-dock` fullscreen visibility mode (`None`, `BorderlessOrVideo`, `ExclusiveGame`).
+pub fn set_bottom_dock_fullscreen_mode(app: &AppHandle, mode: FullscreenMode) -> Result<(), String> {
+    let mut emit_peek_clear = false;
     if let Some(state) = app.try_state::<BottomDockLayoutState>() {
-        state.core.fullscreen_hidden.store(hidden, Ordering::Release);
+        state
+            .core
+            .fullscreen_mode
+            .store(fullscreen_mode_to_u8(mode), Ordering::Release);
+        if mode == FullscreenMode::ExclusiveGame || !state.core.can_peek() {
+            emit_peek_clear = state.core.edge_peeking.swap(false, Ordering::AcqRel);
+        }
+    }
+    if emit_peek_clear {
+        let _ = app.emit_to(
+            "bottom-dock",
+            BOTTOM_DOCK_PEEK_CHANGED_EVENT,
+            &EdgePeekEvent { peeking: false },
+        );
     }
     sync_overlay_visibility(app, "bottom-dock", || current_bottom_dock_bounds(app))
 }
 
 /// Hides/restores `bottom-dock` for maximized-window auto-hide without overriding fullscreen priority.
 pub fn set_bottom_dock_auto_hidden(app: &AppHandle, hidden: bool) -> Result<(), String> {
+    let mut emit_peek_clear = false;
     if let Some(state) = app.try_state::<BottomDockLayoutState>() {
         state.core.auto_hidden.store(hidden, Ordering::Release);
+        if !state.core.can_peek() {
+            emit_peek_clear = state.core.edge_peeking.swap(false, Ordering::AcqRel);
+        }
+    }
+    if emit_peek_clear {
+        let _ = app.emit_to(
+            "bottom-dock",
+            BOTTOM_DOCK_PEEK_CHANGED_EVENT,
+            &EdgePeekEvent { peeking: false },
+        );
     }
     sync_overlay_visibility(app, "bottom-dock", || current_bottom_dock_bounds(app))
+}
+
+/// Returns `true` when both `top-pill` and `bottom-dock` are hidden and not peeking (so background pollers can pause).
+pub fn are_all_overlays_hidden_and_idle(app: &AppHandle) -> bool {
+    let pill_hidden = app
+        .try_state::<TopPillLayoutState>()
+        .map(|s| s.core.is_hidden())
+        .unwrap_or(false);
+    let dock_hidden = app
+        .try_state::<BottomDockLayoutState>()
+        .map(|s| s.core.is_hidden())
+        .unwrap_or(false);
+    pill_hidden && dock_hidden
 }
 
 /// Updates whether the Windows taskbar is hidden so `bottom-dock` anchors to monitor edge vs work area.
@@ -1065,14 +1437,44 @@ fn set_bottom_dock_click_through(app: &AppHandle, window: &WebviewWindow, ignore
     set_overlay_click_through(app, "bottom-dock", window, ignore)
 }
 
-/// Hit-tests `GetCursorPos` against `top-pill`'s active visual capsule rectangle so transparent
-/// surrounding space never intercepts clicks over browser tabs or top-edge apps.
+fn sync_top_pill_peek_state(app: &AppHandle, peeking: bool) {
+    if let Some(state) = app.try_state::<TopPillLayoutState>() {
+        state.core.edge_peeking.store(peeking, Ordering::Release);
+    }
+    let _ = app.emit_to(
+        "top-pill",
+        TOP_PILL_PEEK_CHANGED_EVENT,
+        &EdgePeekEvent { peeking },
+    );
+    let _ = sync_overlay_visibility(app, "top-pill", || {
+        let window = app.get_webview_window("top-pill")?;
+        resolve_top_pill_bounds(app, &window, TOP_PILL_CANVAS_WIDTH, TOP_PILL_CANVAS_HEIGHT)
+            .ok()
+            .map(|b| b.0)
+    });
+}
+
+fn sync_bottom_dock_peek_state(app: &AppHandle, peeking: bool) {
+    if let Some(state) = app.try_state::<BottomDockLayoutState>() {
+        state.core.edge_peeking.store(peeking, Ordering::Release);
+    }
+    let _ = app.emit_to(
+        "bottom-dock",
+        BOTTOM_DOCK_PEEK_CHANGED_EVENT,
+        &EdgePeekEvent { peeking },
+    );
+    let _ = sync_overlay_visibility(app, "bottom-dock", || current_bottom_dock_bounds(app));
+}
+
+/// Hit-tests `GetCursorPos` against `top-pill`'s active visual capsule rectangle and handles
+/// Cursor Edge Peek during `BorderlessOrVideo` fullscreen without blocking top-edge browser clicks.
 pub fn start_top_pill_hit_tester(app: &AppHandle) {
     let app_handle = app.clone();
     let _ = std::thread::Builder::new()
         .name(String::from("limzshell-pill-hittest"))
         .spawn(move || {
             let mut last_ignore: Option<bool> = None;
+            let mut peek_tracker = EdgePeekTracker::default();
 
             loop {
                 let mut sleep_ms = PILL_HIT_TEST_IDLE_MS;
@@ -1081,13 +1483,25 @@ pub fn start_top_pill_hit_tester(app: &AppHandle) {
                     app_handle.try_state::<TopPillLayoutState>(),
                     app_handle.get_webview_window("top-pill"),
                 ) {
-                    if state.core.is_hidden() {
+                    let fs_mode = state.core.fullscreen_mode();
+                    if fs_mode == FullscreenMode::ExclusiveGame {
+                        if let Some(false) = peek_tracker.step(
+                            Instant::now(),
+                            false,
+                            false,
+                            false,
+                            EDGE_PEEK_DWELL_MS,
+                            EDGE_PEEK_HIDE_GRACE_MS,
+                        ) {
+                            sync_top_pill_peek_state(&app_handle, false);
+                        }
                         last_ignore = None;
                         std::thread::sleep(Duration::from_millis(120));
                         continue;
                     }
 
                     let bounds = state.core.last_bounds.lock().ok().and_then(|g| *g);
+                    let mon_rect = state.core.monitor_rect.lock().ok().and_then(|g| *g);
                     let scale = state
                         .core
                         .scale_factor
@@ -1095,49 +1509,100 @@ pub fn start_top_pill_hit_tester(app: &AppHandle) {
                         .ok()
                         .map(|g| *g)
                         .unwrap_or(1.0);
+                    let can_peek = state.core.can_peek();
 
-                    if let Some(b) = bounds {
-                        let mut pt = POINT::default();
-                        if unsafe { GetCursorPos(&mut pt).is_ok() } {
-                            let near_window = pt.x >= b.x - PILL_HIT_TEST_NEAR_MARGIN_PX
-                                && pt.x <= b.x + b.width as i32 + PILL_HIT_TEST_NEAR_MARGIN_PX
-                                && pt.y >= b.y - PILL_HIT_TEST_NEAR_MARGIN_PX
-                                && pt.y <= b.y + b.height as i32 + PILL_HIT_TEST_NEAR_MARGIN_PX;
+                    let mut pt = POINT::default();
+                    let has_cursor = unsafe { GetCursorPos(&mut pt).is_ok() };
+                    let rects = state
+                        .interactive_rects
+                        .lock()
+                        .map(|g| g.clone())
+                        .unwrap_or_default();
 
-                            if near_window {
-                                sleep_ms = PILL_HIT_TEST_ACTIVE_MS;
+                    if can_peek {
+                        let in_zone = has_cursor
+                            && mon_rect
+                                .map(|m| is_cursor_in_top_pill_peek_zone(pt.x, pt.y, m, scale))
+                                .unwrap_or(false);
+                        let cursor_in_pill = has_cursor
+                            && bounds
+                                .map(|b| {
+                                    is_point_in_interactive_rects_with_margin(
+                                        pt.x, pt.y, b, scale, &rects, 6.0,
+                                    )
+                                })
+                                .unwrap_or(false);
+                        let is_expanded = state.is_expanded.load(Ordering::Acquire);
+                        let keep_open = cursor_in_pill || is_expanded;
+                        if let Some(next_peek) = peek_tracker.step(
+                            Instant::now(),
+                            true,
+                            in_zone,
+                            keep_open,
+                            EDGE_PEEK_DWELL_MS,
+                            EDGE_PEEK_HIDE_GRACE_MS,
+                        ) {
+                            sync_top_pill_peek_state(&app_handle, next_peek);
+                            if !next_peek {
+                                last_ignore = None;
                             }
+                        }
+                    } else if let Some(false) = peek_tracker.step(
+                        Instant::now(),
+                        false,
+                        false,
+                        false,
+                        EDGE_PEEK_DWELL_MS,
+                        EDGE_PEEK_HIDE_GRACE_MS,
+                    ) {
+                        sync_top_pill_peek_state(&app_handle, false);
+                    }
 
-                            let left_button_held =
-                                unsafe { (GetAsyncKeyState(VK_LBUTTON.0 as i32) as u16 & 0x8000) != 0 };
-                            let dragging_out = state.is_dragging_out.load(Ordering::Acquire);
-                            let rects = state
-                                .interactive_rects
-                                .lock()
-                                .map(|g| g.clone())
-                                .unwrap_or_default();
+                    if state.core.is_hidden() {
+                        last_ignore = None;
+                        if peek_tracker.is_dwelling() {
+                            sleep_ms = PILL_HIT_TEST_ACTIVE_MS;
+                        } else if !can_peek {
+                            sleep_ms = 120;
+                        }
+                        std::thread::sleep(Duration::from_millis(sleep_ms));
+                        continue;
+                    }
 
-                            let should_ignore = compute_top_pill_should_ignore(
-                                pt.x,
-                                pt.y,
-                                b,
-                                scale,
-                                &rects,
-                                left_button_held,
-                                last_ignore,
-                                dragging_out,
-                            );
+                    if let (Some(b), true) = (bounds, has_cursor) {
+                        let near_window = pt.x >= b.x - PILL_HIT_TEST_NEAR_MARGIN_PX
+                            && pt.x <= b.x + b.width as i32 + PILL_HIT_TEST_NEAR_MARGIN_PX
+                            && pt.y >= b.y - PILL_HIT_TEST_NEAR_MARGIN_PX
+                            && pt.y <= b.y + b.height as i32 + PILL_HIT_TEST_NEAR_MARGIN_PX;
 
-                            if last_ignore != Some(should_ignore)
-                                && set_overlay_click_through(
-                                    &app_handle,
-                                    "top-pill",
-                                    &window,
-                                    should_ignore,
-                                )
-                            {
-                                last_ignore = Some(should_ignore);
-                            }
+                        if near_window {
+                            sleep_ms = PILL_HIT_TEST_ACTIVE_MS;
+                        }
+
+                        let left_button_held =
+                            unsafe { (GetAsyncKeyState(VK_LBUTTON.0 as i32) as u16 & 0x8000) != 0 };
+                        let dragging_out = state.is_dragging_out.load(Ordering::Acquire);
+
+                        let should_ignore = compute_top_pill_should_ignore(
+                            pt.x,
+                            pt.y,
+                            b,
+                            scale,
+                            &rects,
+                            left_button_held,
+                            last_ignore,
+                            dragging_out,
+                        );
+
+                        if last_ignore != Some(should_ignore)
+                            && set_overlay_click_through(
+                                &app_handle,
+                                "top-pill",
+                                &window,
+                                should_ignore,
+                            )
+                        {
+                            last_ignore = Some(should_ignore);
                         }
                     }
                 }
@@ -1147,8 +1612,8 @@ pub fn start_top_pill_hit_tester(app: &AppHandle) {
         });
 }
 
-/// Hit-tests the mouse cursor against `bottom-dock`'s interactive zone & popover rectangles so
-/// transparent gaps and closed popover regions pass clicks cleanly through to apps behind.
+/// Hit-tests the mouse cursor against `bottom-dock`'s interactive zone & popover rectangles and
+/// handles Cursor Edge Peek during `BorderlessOrVideo` fullscreen and Maximize Auto-Hide.
 pub fn start_bottom_dock_hit_tester(app: &AppHandle) {
     let app_handle = app.clone();
     let _ = std::thread::Builder::new()
@@ -1156,6 +1621,7 @@ pub fn start_bottom_dock_hit_tester(app: &AppHandle) {
         .spawn(move || {
             let mut last_ignore: Option<bool> = None;
             let mut prev_mouse_down = false;
+            let mut peek_tracker = EdgePeekTracker::default();
 
             loop {
                 let mut sleep_ms = HIT_TEST_IDLE_MS;
@@ -1164,7 +1630,18 @@ pub fn start_bottom_dock_hit_tester(app: &AppHandle) {
                     app_handle.try_state::<BottomDockLayoutState>(),
                     app_handle.get_webview_window("bottom-dock"),
                 ) {
-                    if state.core.is_hidden() {
+                    let fs_mode = state.core.fullscreen_mode();
+                    if fs_mode == FullscreenMode::ExclusiveGame {
+                        if let Some(false) = peek_tracker.step(
+                            Instant::now(),
+                            false,
+                            false,
+                            false,
+                            EDGE_PEEK_DWELL_MS,
+                            EDGE_PEEK_HIDE_GRACE_MS,
+                        ) {
+                            sync_bottom_dock_peek_state(&app_handle, false);
+                        }
                         last_ignore = None;
                         prev_mouse_down = false;
                         std::thread::sleep(Duration::from_millis(120));
@@ -1172,6 +1649,8 @@ pub fn start_bottom_dock_hit_tester(app: &AppHandle) {
                     }
 
                     let bounds = state.core.last_bounds.lock().ok().and_then(|g| *g);
+                    let mon_rect = state.core.monitor_rect.lock().ok().and_then(|g| *g);
+                    let work_rect = state.core.work_rect.lock().ok().and_then(|g| *g);
                     let scale = state
                         .core
                         .scale_factor
@@ -1180,59 +1659,122 @@ pub fn start_bottom_dock_hit_tester(app: &AppHandle) {
                         .map(|g| *g)
                         .unwrap_or(1.0);
                     let has_active_overlay = state.has_active_overlay.load(Ordering::Acquire);
+                    let can_peek = state.core.can_peek();
+                    let hide_taskbar = state.hide_taskbar_active.load(Ordering::Acquire);
 
-                    if let Some(b) = bounds {
-                        let mut pt = POINT::default();
-                        if unsafe { GetCursorPos(&mut pt).is_ok() } {
-                            let near_window = pt.x >= b.x - HIT_TEST_NEAR_MARGIN_PX
-                                && pt.x <= b.x + b.width as i32 + HIT_TEST_NEAR_MARGIN_PX
-                                && pt.y >= b.y - HIT_TEST_NEAR_MARGIN_PX
-                                && pt.y <= b.y + b.height as i32 + HIT_TEST_NEAR_MARGIN_PX;
+                    let mut pt = POINT::default();
+                    let has_cursor = unsafe { GetCursorPos(&mut pt).is_ok() };
+                    let rects = state
+                        .interactive_rects
+                        .lock()
+                        .map(|g| g.clone())
+                        .unwrap_or_default();
 
-                            if near_window || has_active_overlay {
-                                sleep_ms = HIT_TEST_ACTIVE_MS;
+                    if can_peek {
+                        let in_zone = has_cursor
+                            && mon_rect
+                                .map(|m| {
+                                    is_cursor_in_bottom_dock_peek_zone(
+                                        pt.x,
+                                        pt.y,
+                                        m,
+                                        work_rect.unwrap_or(m),
+                                        scale,
+                                        hide_taskbar,
+                                        fs_mode != FullscreenMode::None,
+                                    )
+                                })
+                                .unwrap_or(false);
+                        let cursor_in_dock = has_cursor
+                            && bounds
+                                .map(|b| {
+                                    is_point_in_interactive_rects_with_margin(
+                                        pt.x, pt.y, b, scale, &rects, 8.0,
+                                    )
+                                })
+                                .unwrap_or(false);
+                        let keep_open = has_active_overlay || cursor_in_dock;
+                        if let Some(next_peek) = peek_tracker.step(
+                            Instant::now(),
+                            true,
+                            in_zone,
+                            keep_open,
+                            EDGE_PEEK_DWELL_MS,
+                            EDGE_PEEK_HIDE_GRACE_MS,
+                        ) {
+                            sync_bottom_dock_peek_state(&app_handle, next_peek);
+                            if !next_peek {
+                                last_ignore = None;
+                                prev_mouse_down = false;
                             }
+                        }
+                    } else if let Some(false) = peek_tracker.step(
+                        Instant::now(),
+                        false,
+                        false,
+                        false,
+                        EDGE_PEEK_DWELL_MS,
+                        EDGE_PEEK_HIDE_GRACE_MS,
+                    ) {
+                        sync_bottom_dock_peek_state(&app_handle, false);
+                    }
 
-                            let left_button_held =
-                                unsafe { (GetAsyncKeyState(VK_LBUTTON.0 as i32) as u16 & 0x8000) != 0 };
-                            let right_button_held =
-                                unsafe { (GetAsyncKeyState(VK_RBUTTON.0 as i32) as u16 & 0x8000) != 0 };
-                            let mouse_down = left_button_held || right_button_held;
-                            let rects = state
-                                .interactive_rects
-                                .lock()
-                                .map(|g| g.clone())
-                                .unwrap_or_default();
+                    if state.core.is_hidden() {
+                        last_ignore = None;
+                        prev_mouse_down = false;
+                        if peek_tracker.is_dwelling() {
+                            sleep_ms = HIT_TEST_ACTIVE_MS;
+                        } else if !can_peek {
+                            sleep_ms = 120;
+                        }
+                        std::thread::sleep(Duration::from_millis(sleep_ms));
+                        continue;
+                    }
 
-                            if should_emit_bottom_dock_outside_click(
-                                pt.x,
-                                pt.y,
-                                b,
-                                scale,
-                                &rects,
-                                has_active_overlay,
-                                prev_mouse_down,
-                                mouse_down,
-                            ) {
-                                let _ = app_handle.emit_to("bottom-dock", "bottom-dock-outside-click", ());
-                            }
-                            prev_mouse_down = mouse_down;
+                    if let (Some(b), true) = (bounds, has_cursor) {
+                        let near_window = pt.x >= b.x - HIT_TEST_NEAR_MARGIN_PX
+                            && pt.x <= b.x + b.width as i32 + HIT_TEST_NEAR_MARGIN_PX
+                            && pt.y >= b.y - HIT_TEST_NEAR_MARGIN_PX
+                            && pt.y <= b.y + b.height as i32 + HIT_TEST_NEAR_MARGIN_PX;
 
-                            let should_ignore = compute_bottom_dock_should_ignore(
-                                pt.x,
-                                pt.y,
-                                b,
-                                scale,
-                                &rects,
-                                left_button_held,
-                                last_ignore,
-                            );
+                        if near_window || has_active_overlay {
+                            sleep_ms = HIT_TEST_ACTIVE_MS;
+                        }
 
-                            if last_ignore != Some(should_ignore)
-                                && set_bottom_dock_click_through(&app_handle, &window, should_ignore)
-                            {
-                                last_ignore = Some(should_ignore);
-                            }
+                        let left_button_held =
+                            unsafe { (GetAsyncKeyState(VK_LBUTTON.0 as i32) as u16 & 0x8000) != 0 };
+                        let right_button_held =
+                            unsafe { (GetAsyncKeyState(VK_RBUTTON.0 as i32) as u16 & 0x8000) != 0 };
+                        let mouse_down = left_button_held || right_button_held;
+
+                        if should_emit_bottom_dock_outside_click(
+                            pt.x,
+                            pt.y,
+                            b,
+                            scale,
+                            &rects,
+                            has_active_overlay,
+                            prev_mouse_down,
+                            mouse_down,
+                        ) {
+                            let _ = app_handle.emit_to("bottom-dock", "bottom-dock-outside-click", ());
+                        }
+                        prev_mouse_down = mouse_down;
+
+                        let should_ignore = compute_bottom_dock_should_ignore(
+                            pt.x,
+                            pt.y,
+                            b,
+                            scale,
+                            &rects,
+                            left_button_held,
+                            last_ignore,
+                        );
+
+                        if last_ignore != Some(should_ignore)
+                            && set_bottom_dock_click_through(&app_handle, &window, should_ignore)
+                        {
+                            last_ignore = Some(should_ignore);
                         }
                     }
                 }
@@ -1557,5 +2099,93 @@ mod tests {
     fn compute_dock_bottom_margin_adapts_to_taskbar_visibility() {
         assert_eq!(compute_dock_bottom_margin_logical(true), 3.0);
         assert_eq!(compute_dock_bottom_margin_logical(false), 8.0);
+    }
+
+    #[test]
+    fn cursor_peek_zones_restrict_to_center_edges_and_ignore_corners() {
+        let mon = RectBounds {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1080,
+        };
+        let work = RectBounds {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1032,
+        };
+
+        // Top Pill: top edge center triggers; top-right Close X and top-left tabs do NOT trigger.
+        assert!(is_cursor_in_top_pill_peek_zone(960, 0, mon, 1.0));
+        assert!(is_cursor_in_top_pill_peek_zone(1140, 2, mon, 1.0));
+        assert!(!is_cursor_in_top_pill_peek_zone(1900, 0, mon, 1.0));
+        assert!(!is_cursor_in_top_pill_peek_zone(80, 0, mon, 1.0));
+        assert!(!is_cursor_in_top_pill_peek_zone(960, 8, mon, 1.0));
+
+        // Bottom Dock: bottom edge horizontal band triggers; corners and mid-screen do NOT trigger.
+        assert!(is_cursor_in_bottom_dock_peek_zone(960, 1079, mon, work, 1.0, true, true));
+        assert!(is_cursor_in_bottom_dock_peek_zone(1260, 1078, mon, work, 1.0, true, false));
+        assert!(!is_cursor_in_bottom_dock_peek_zone(40, 1079, mon, work, 1.0, true, true));
+        assert!(!is_cursor_in_bottom_dock_peek_zone(1890, 1079, mon, work, 1.0, true, true));
+        assert!(!is_cursor_in_bottom_dock_peek_zone(960, 1060, mon, work, 1.0, true, true));
+    }
+
+    #[test]
+    fn edge_peek_tracker_enforces_280ms_dwell_400ms_grace_and_exclusive_block() {
+        let mut tracker = EdgePeekTracker::default();
+        let t0 = Instant::now();
+
+        // Brief flick (< 280ms) does not peek.
+        assert_eq!(tracker.step(t0, true, true, false, 280, 400), None);
+        assert_eq!(
+            tracker.step(t0 + Duration::from_millis(200), true, true, false, 280, 400),
+            None
+        );
+        // Leaving resets dwell timer.
+        assert_eq!(
+            tracker.step(t0 + Duration::from_millis(210), true, false, false, 280, 400),
+            None
+        );
+        // Re-entering and dwelling >= 280ms activates peek.
+        let t1 = t0 + Duration::from_millis(300);
+        assert_eq!(tracker.step(t1, true, true, false, 280, 400), None);
+        assert_eq!(
+            tracker.step(t1 + Duration::from_millis(285), true, true, false, 280, 400),
+            Some(true)
+        );
+        assert!(tracker.peeking);
+
+        // Moving inside pill/dock interactive rect holds peek open indefinitely.
+        assert_eq!(
+            tracker.step(t1 + Duration::from_millis(900), true, false, true, 280, 400),
+            None
+        );
+
+        // Leaving interactive rect starts 400ms grace timer.
+        let t_leave = t1 + Duration::from_millis(1000);
+        assert_eq!(tracker.step(t_leave, true, false, false, 280, 400), None);
+        assert_eq!(
+            tracker.step(t_leave + Duration::from_millis(350), true, false, false, 280, 400),
+            None
+        );
+        assert_eq!(
+            tracker.step(t_leave + Duration::from_millis(405), true, false, false, 280, 400),
+            Some(false)
+        );
+        assert!(!tracker.peeking);
+
+        // ExclusiveGame (can_peek = false) cancels active peek immediately.
+        let t2 = t_leave + Duration::from_millis(500);
+        assert_eq!(tracker.step(t2, true, true, false, 280, 400), None);
+        assert_eq!(
+            tracker.step(t2 + Duration::from_millis(285), true, true, false, 280, 400),
+            Some(true)
+        );
+        assert_eq!(
+            tracker.step(t2 + Duration::from_millis(290), false, true, true, 280, 400),
+            Some(false)
+        );
+        assert!(!tracker.peeking);
     }
 }

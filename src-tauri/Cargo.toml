@@ -1,6 +1,6 @@
 [package]
 name = "limzshell"
-version = "1.0.0"
+version = "1.1.0"
 description = "LimzShell — Modern Windows 11 glassmorphic desktop shell overlay"
 authors = ["LimzShell"]
 edition = "2021"

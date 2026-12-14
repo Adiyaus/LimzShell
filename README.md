@@ -13,7 +13,7 @@ Featuring a morphing Top Pill and a seamless 3-island Bottom Dock with native Wi
     <img src="https://img.shields.io/badge/Tauri-v2-FFC131?style=for-the-badge&logo=tauri&logoColor=black" alt="Tauri v2" />
     <img src="https://img.shields.io/badge/Rust-Win32%20%2F%20WinRT-000000?style=for-the-badge&logo=rust&logoColor=white" alt="Rust" />
     <img src="https://img.shields.io/badge/React-19-61DAFB?style=for-the-badge&logo=react&logoColor=black" alt="React 19" />
-    <img src="https://img.shields.io/badge/Release-v1.0.0-10B981?style=for-the-badge" alt="Version 1.0.0" />
+    <img src="https://img.shields.io/badge/Release-v1.1.0-10B981?style=for-the-badge" alt="Version 1.1.0" />
   </p>
 
   <p>
@@ -43,21 +43,24 @@ Drop a desktop screenshot or GIF into `assets/preview.png` and uncomment below:
 
 ## Features
 
-### Dynamic Island Top Pill
+### Morphing Top Pill
 - **Clock & Date** with clean `tabular-nums` typography.
-- **Pomodoro Timer** with an integrated idle/focus mode.
+- **Idle Battery Icon & Percentage** in the compact pill with instant AC plug/unplug detection.
+- **Pomodoro Timer** with integrated idle/focus modes, completion chime, and an expanded alert card.
+- **Unified Notification Hub** featuring morphing incoming notification banners, DND mode, and safe native Windows toast suppression.
+- **Volume & Brightness Keyboard HUD** that automatically morphs when audio or brightness keys are pressed.
 - **WinRT SMTC Media Player** with live playback controls and track artwork.
 - **File Stash & Clipboard History** unified into one drop-ready shelf.
 - **Multi-Device Battery Monitor** & live morphing toast notifications.
 
 ### 3 Seamless Morphing Islands Bottom Dock
 - **Left Island:** Real-time **System Monitor** (CPU/RAM + grouped running apps) seamlessly cross-morphing with **Open-Meteo Weather** (WinRT geolocation + hourly forecast).
-- **Center Island:** App Dock with spring hover animations, live window thumbnail previews, unified **Search Launcher** (`Win` solo tap), and unified **Alt+Tab Window Switcher** (`Alt+Tab` with type-to-filter) expanding directly out of the dock.
-- **Right Island:** **Control Center** (Wi-Fi, Bluetooth, Brightness, Volume & Per-App Sound Mixer), **Notification Center**, and **Shell & Taskbar Settings**.
+- **Center Island:** App Dock with spring hover animations, **custom drag-and-drop & context-menu reordering** for Pinned Apps, live window thumbnail previews, unified **Search Launcher** (`Win` solo tap) with **UWP/MSIX (`shell:AppsFolder`)** indexing and a **"Lihat Semua" (A-Z)** all-apps view, plus unified **Alt+Tab Window Switcher** (`Alt+Tab` with type-to-filter) expanding directly out of the dock.
+- **Right Island:** **Control Center** (Wi-Fi, Bluetooth, Brightness, Volume & Per-App Sound Mixer), **Notification Center**, and **Shell & Taskbar Settings** including a **Customization** tab (Top Pill & Bottom Dock size presets, Edge Indicator style, Cursor Edge Peek dwell delay, notification banner duration, Pomodoro chime volume, and spring animation presets).
 
 ### Native Windows 11 Integration & Crash Safety
 - **Pure-Swallow Keyboard Hooks (`WH_KEYBOARD_LL`):** Intercepts solo `Win` tap without Start Menu leaks while preserving native system shortcuts (`Win+E`, `Win+D`, `Win+Shift+S`, `Win+L` via `LockWorkStation`).
-- **Smart Fullscreen Bypass:** Automatically hides the shell and yields hooks during exclusive D3D games and borderless fullscreen videos—without false positives on maximized frameless browsers.
+- **Smart Fullscreen Bypass & Edge Peek:** Automatically hides the shell and yields hooks during exclusive D3D games, borderless fullscreen videos, and **HTML5/YouTube & `F11` fullscreen**—without false positives on maximized frameless browsers—complete with **Cursor Edge Peek** (dwell delay) and a **Translucent Click-Through Edge Indicator** while hidden.
 - **Flexible Dock Modes:** Supports Float, Reserve Work Area (`SPI_SETWORKAREA` reserving only the idle bar height), and Auto-Hide on Maximize.
 - **Dual-Layer Taskbar Failsafe:** Combines Rust panic unwinding (`std::panic::set_hook`) with a detached bundled **`limzshell-watchdog.exe`** that restores the native Windows taskbar automatically if the shell exits unexpectedly.
 - **Daily-Driver Ready:** Single-instance Win32 Named Mutex guard and optional **Launch at Windows Startup** (HKCU Registry, no Administrator privileges required).
@@ -72,7 +75,7 @@ Drop a desktop screenshot or GIF into `assets/preview.png` and uncomment below:
 
 ### Download Installer
 1. Head to the [Releases](https://github.com/Adiyaus/LimzShell/releases/latest) page.
-2. Download **`LimzShell_1.0.0_x64-setup.exe`**.
+2. Download **`LimzShell_1.1.0_x64-setup.exe`**.
 3. Run the installer and launch **LimzShell** from the Start Menu.
 4. *(Optional)* Open **Right Island -> Shell & Taskbar Settings** and enable **Launch at Windows Startup**.
 

@@ -1,12 +1,12 @@
-# LimzShell — Architecture Invariants & Guardrails (v1.0)
+# LimzShell - Architecture Invariants & Guardrails (v1.2)
 
-Mandatory engineering guide for future updates (`v1.1+`). Follow every invariant below unless an explicit architectural migration is approved.
+Mandatory engineering guide for LimzShell (`v1.2+`). Follow every invariant below unless an explicit architectural migration is approved.
 
 ---
 
 ## 1. Environment & Verification Commands
 
-Run commands from workspace root (`D:\LimzShell`) in Windows PowerShell after dot-sourcing the local toolchain script:
+Run commands from the repository root (`.`) in Windows PowerShell after dot-sourcing the local toolchain script:
 
 ```powershell
 . .\use-env.ps1
@@ -34,13 +34,24 @@ npm run tauri build
 `src-tauri/tauri.conf.json` and `vite.config.ts` register **exactly two** native WebView2 windows:
 
 1. **`top-pill`** (`windows/top-pill.html` -> `src/windows/top-pill/TopPillApp.tsx`, fixed canvas `476x276`)
-   * Clock & Date, Pomodoro Timer, WinRT SMTC Media Player, File Stash + Clipboard History, Multi-Device Battery Monitor, and live morphing toasts.
+   * Clock & Date, Pomodoro Timer, WinRT SMTC Media Player, File Stash + Clipboard History, Multi-Device Battery Monitor, Unified Notification Hub (`NotificationsView.tsx`), and live morphing toasts.
 2. **`bottom-dock`** (`windows/bottom-dock.html` -> `src/windows/bottom-dock/BottomDockApp.tsx`, fixed canvas `1380x560`)
-   * **Left Island** (`LeftIsland.tsx`): System Monitor + Open-Meteo Weather.
+   * **Left Island** (`LeftIsland.tsx`): System Monitor + Open-Meteo Weather (`Auto` WinRT/IP or `Manual` city geocoding).
    * **Center Island** (`CenterIsland.tsx`): App Dock (`CenterDock.tsx`), Hover Window Previews (`DockWindowPreviewCard.tsx`), Unified Search Launcher (`CenterSearchPanel.tsx`, triggered by solo `Win`), and Unified Alt+Tab Switcher (`CenterSwitcherPanel.tsx`, triggered by `Alt+Tab` / `Alt+Shift+Tab`).
-   * **Right Island** (`RightIsland.tsx`): Control Center (`QuickControlsPill.tsx`), Notification Center (`NotificationCenterPopover.tsx`), and Shell & Taskbar Settings.
+   * **Right Island** (`RightIsland.tsx`): Control Center (`QuickControlsPill.tsx`) and Shell & Taskbar Settings (`General` + `Customization`).
 
 **INVARIANT:** Search and Window Switcher are permanently unified inside `bottom-dock`'s `CenterIsland`. **DO NOT** recreate separate overlay windows (`search-overlay`, `switcher-overlay`, or additional WebView2 windows).
+
+---
+
+## 3. Security Hardening & Least-Privilege Guardrails (v1.2.3+)
+
+* **Strict CSP (`src-tauri/tauri.conf.json`):** Maintain a restrictive `csp` (and `devCsp` for Vite HMR) permitting only `'self'`, Tauri IPC (`ipc:`, `http://ipc.localhost`, `https://ipc.localhost`), data/blob/asset images, inline styles for Tailwind/Framer Motion, and Open-Meteo APIs (`api.open-meteo.com`, `geocoding-api.open-meteo.com`). **NEVER** revert `"csp"` to `null`.
+* **Least-Privilege Capabilities (`src-tauri/capabilities/default.json`):** Register ONLY `"top-pill"` and `"bottom-dock"` with minimal required permissions (`core:event:allow-listen`, `core:event:allow-unlisten`).
+* **Allowlist Enforcement (`launch_app`, `open_stash_item`):**
+  * `launch_app` (`commands/system.rs`) MUST validate normalized paths/AUMIDs and exact argument pairs against `LaunchAllowlist` (Start Menu `.lnk` + `AppsFolder`, Windows Taskbar pins, validated `pinnedApps`, and running desktop window executables with `args: None`). Reject unindexed paths, scripts, UNC shares, and injected arguments.
+  * `open_stash_item` (`commands/stash.rs`) MUST verify the target exists in `StashSharedState`, reject non-`http(s)` URI schemes, reject UNC/traversal paths, and block direct shell execution of dangerous executable/script extensions.
+* **Privacy-Respecting Weather Location (`commands/weather.rs`):** When `weatherLocationMode` is `"manual"`, `get_accurate_location` and `WeatherMiniPill.tsx` MUST query only Open-Meteo city geocoding and skip WinRT geolocation, reverse-geocoding (`bigdatacloud` / `nominatim`), and IP fallback endpoints.
 
 ---
 
@@ -61,7 +72,7 @@ In `src-tauri/src/os/fullscreen.rs` (`detect_fullscreen_detail()`):
 
 * Only `QUNS_RUNNING_D3D_FULL_SCREEN` from `SHQueryUserNotificationState()` triggers immediate exclusive-fullscreen bypass.
 * **NEVER** treat `QUNS_BUSY` as fullscreen (Windows 11 reports `QUNS_BUSY` for maximized frameless browsers whenever the native taskbar is hidden).
-* **NEVER** treat maximized desktop windows (`IsZoomed(hwnd) == true`) or windows retaining `WS_CAPTION` / `WS_THICKFRAME` (`is_normal_or_maximized_window_style`) as fullscreen. Borderless fullscreen requires `!is_zoomed`, no `WS_CAPTION`/`WS_THICKFRAME`, and full monitor coverage (`MONITORINFO.rcMonitor`) — preventing false-positive hook bypass on Zephium, Chrome, Electron, or snapped apps.
+* **NEVER** treat maximized desktop windows (`IsZoomed(hwnd) == true`) or windows retaining `WS_CAPTION` / `WS_THICKFRAME` (`is_normal_or_maximized_window_style`) as fullscreen. Borderless fullscreen requires `!is_zoomed`, no `WS_CAPTION`/`WS_THICKFRAME`, and full monitor coverage (`MONITORINFO.rcMonitor`), preventing false-positive hook bypass on Zephium, Chrome, Electron, or snapped apps.
 * Keep filtering self PID (`std::process::id()`) and shell classes (`Progman`, `WorkerW`, `Shell_TrayWnd`, `Shell_SecondaryTrayWnd`).
 
 ---
@@ -70,17 +81,17 @@ In `src-tauri/src/os/fullscreen.rs` (`detect_fullscreen_detail()`):
 
 * **Zero-Resize Bounding Box + Precision Click-Through (`src-tauri/src/os/window_pos.rs`):**
   * **NEVER** call `window.set_size()` during expand/collapse transitions. Keep fixed native HWND canvas bounds (`476x276` for `top-pill`, `1380x560` for `bottom-dock`) and push DOM interactive bounds via `set_top_pill_interactive_rects` / `set_bottom_dock_interactive_rects`.
-  * Hit-tester threads (`limzshell-pill-hittest`, `limzshell-dock-hittest`) toggle `WS_EX_TRANSPARENT | WS_EX_LAYERED` directly via `SetWindowLongPtrW` — **DO NOT** use `tao`'s `set_ignore_cursor_events`, which resets `GWL_STYLE` back to `WS_CAPTION`.
+  * Hit-tester threads (`limzshell-pill-hittest`, `limzshell-dock-hittest`) toggle `WS_EX_TRANSPARENT | WS_EX_LAYERED` directly via `SetWindowLongPtrW`; **DO NOT** use `tao`'s `set_ignore_cursor_events`, which resets `GWL_STYLE` back to `WS_CAPTION`.
 * **Numeric-Only Morph Springs:**
   * Framer Motion morph animations (`TopPillApp.tsx`, `MorphingIslandShell.tsx`) MUST animate **numeric-to-numeric** `width`, `height`, and `borderRadius` values computed from `ResizeObserver` / `computeIslandTargetMetrics`. **NEVER** animate between numeric pixels and `"auto"`.
 * **Work Area Reservation (`src-tauri/src/os/taskbar.rs`):**
-  * `SPI_SETWORKAREA` in `MaximizedDockBehavior::WorkArea` ("Reserve Space") **MUST** reserve only the idle dock bar height (`DOCK_RESERVED_BOTTOM_LOGICAL = 64.0`, ~64–70px logical * DPI scale factor) — **NEVER** the `560px` transparent canvas height.
+  * `SPI_SETWORKAREA` in `MaximizedDockBehavior::WorkArea` ("Reserve Space") **MUST** reserve only the idle dock bar height (`DOCK_RESERVED_BOTTOM_LOGICAL = 64.0`, ~64-70px logical * DPI scale factor); **NEVER** the `560px` transparent canvas height.
 * **3-Layer Win32 Frameless Defense (`apply_frameless_win32_style` in `window_pos.rs`):**
   1. Force `WS_POPUP` and strip `WS_CAPTION` / `WS_THICKFRAME` / frame bits; enforce `WS_EX_TOOLWINDOW`.
   2. Disable DWM non-client artifacts via `DwmSetWindowAttribute` (`DWMNCRP_DISABLED`, `DWMWCP_DONOTROUND`, `DWMWA_COLOR_NONE`).
   3. Keep `SetWindowSubclass` (`frameless_subclass_proc`) swallowing `WM_NCCALCSIZE`, `WM_NCPAINT`, `WM_NCACTIVATE`, `WM_MENUCHAR`, and filtering `WM_STYLECHANGING` so Windows can never redraw a ghost title bar.
-* **Design Language (`src/styles/globals.css`):**
-  * Maintain **OLED Matte Black** surfaces (`.glass-surface` `#050507`, `.oled-card` `#111115`, `.oled-interactive` `#16161b` / hover `#1e1e25`, subtle white borders, `Segoe UI Variable`, `tabular-nums`). Do not apply OS-wide `window-vibrancy` blur across transparent bounding canvases.
+* **Design Language (`DESIGN.md` & `src/styles/globals.css`):**
+  * Maintain **Stealth Matte Obsidian** surfaces (`--surface-chassis` `#0D0E12 -> #07080B -> #040507`, `--surface-well` `#020304`, `--accent-periwinkle` `#8B9DFF`, subtle white borders, `Segoe UI Variable`, `tabular-nums`). Zero `backdrop-filter: blur(...)` across transparent bounding canvases.
 
 ---
 

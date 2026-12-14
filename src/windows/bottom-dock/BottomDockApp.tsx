@@ -230,7 +230,12 @@ export function BottomDockApp() {
     reading: weatherReading,
     refreshing: weatherRefreshing,
     refreshAll: refreshWeather,
-  } = useOpenMeteoWeather(weatherConfig, handleWeatherLocationDetected);
+  } = useOpenMeteoWeather(
+    weatherConfig,
+    customization.weatherLocationMode,
+    customization.weatherManualCity,
+    handleWeatherLocationDetected,
+  );
   const { controls, setControls, refresh: refreshControls } = useQuickControlsState(
     rightMode === "controls" ||
       rightMode === "wifi" ||
@@ -350,14 +355,14 @@ export function BottomDockApp() {
 
       if (current === "search") {
         if (notifyBackend) {
-          void invoke("hide_search_overlay").catch(() => {});
+          void invoke("hide_search_panel").catch(() => {});
         }
         return;
       }
 
       resetSwitcherUiState();
       if (notifyBackend) {
-        void invoke("hide_switcher_overlay").catch(() => {});
+        void invoke("hide_window_switcher").catch(() => {});
       }
     },
     [resetSwitcherUiState],
@@ -440,6 +445,23 @@ export function BottomDockApp() {
     },
     [setBatteryDevices],
   );
+
+  const syncPinnedAppsAllowlist = useCallback((pins: PinnedAppConfig[]) => {
+    void invoke("sync_pinned_apps_allowlist", {
+      pins: pins.map((p) => ({
+        id: p.id,
+        appKey: p.appKey,
+        name: p.name,
+        launchPath: p.launchPath,
+        ...(p.args ? { args: p.args } : {}),
+        iconBase64: null,
+      })),
+    }).catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    syncPinnedAppsAllowlist(pinnedApps);
+  }, [pinnedApps, syncPinnedAppsAllowlist]);
 
   // Hydrate dock data + listen for Search/Switcher & shell events routed to `bottom-dock`
   useEffect(() => {
@@ -808,13 +830,13 @@ export function BottomDockApp() {
       const mode = centerOverlayModeRef.current;
       if (mode === "search") {
         if (Date.now() - searchOpenedAtRef.current >= SEARCH_BLUR_GRACE_MS) {
-          void invoke("hide_search_overlay", { fromBlur: true }).catch(() => {});
+          void invoke("hide_search_panel", { fromBlur: true }).catch(() => {});
         }
         return;
       }
       if (mode === "switcher") {
         if (Date.now() - switcherOpenedAtRef.current >= SWITCHER_BLUR_GRACE_MS) {
-          void invoke("hide_switcher_overlay", { fromBlur: true }).catch(() => {});
+          void invoke("hide_window_switcher", { fromBlur: true }).catch(() => {});
         }
         return;
       }
@@ -1078,6 +1100,16 @@ export function BottomDockApp() {
     setWeatherConfig(next);
     saveWeatherConfig(next);
   };
+
+  const handleChangeWeatherLocationPreference = useCallback(
+    (weatherLocationMode: "auto" | "manual", weatherManualCity: string) => {
+      handleUpdateCustomization({
+        weatherLocationMode,
+        weatherManualCity,
+      });
+    },
+    [handleUpdateCustomization],
+  );
 
   const handleOpenContextMenu = (
     item: DockDisplayItem | null,
@@ -1701,11 +1733,14 @@ export function BottomDockApp() {
                 animationStyle={customization.animationStyle}
                 stats={systemStats}
                 weatherConfig={weatherConfig}
+                weatherLocationMode={customization.weatherLocationMode}
+                weatherManualCity={customization.weatherManualCity}
                 weatherReading={weatherReading}
                 weatherRefreshing={weatherRefreshing}
                 onToggleMode={handleToggleLeftMode}
                 onRefreshWeather={refreshWeather}
                 onChangeWeatherConfig={handleWeatherConfigChange}
+                onChangeWeatherLocationPreference={handleChangeWeatherLocationPreference}
                 onBoundsChange={scheduleHitRectSync}
                 onSettled={syncDockInteractiveRects}
               />
@@ -1771,6 +1806,7 @@ export function BottomDockApp() {
                 onUpdateTaskbarSettings={handleUpdateTaskbarSettings}
                 onUpdateCustomization={handleUpdateCustomization}
                 onResetCustomization={handleResetCustomization}
+                onWeatherLocationResolved={handleWeatherLocationDetected}
                 onTestPomodoroChime={handleTestPomodoroChime}
                 onQuitLimzShell={handleQuitLimzShell}
                 onBoundsChange={scheduleHitRectSync}

@@ -22,7 +22,7 @@ export default defineConfig({
     },
   },
   build: {
-    target: ["es2022", "chrome105", "safari13"],
+    target: ["es2022", "chrome105"],
     minify: !process.env.TAURI_ENV_DEBUG ? "esbuild" : false,
     sourcemap: !!process.env.TAURI_ENV_DEBUG,
     rollupOptions: {

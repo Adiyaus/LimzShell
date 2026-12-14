@@ -22,6 +22,7 @@ import type {
 import { getBottomDockSizeMetrics } from "./dockHelpers";
 import { MorphingIslandShell } from "./MorphingIslandShell";
 import { QuickControlsPanel, type ControlsSubView } from "./QuickControlsPill";
+import type { WeatherLocation } from "./dockHelpers";
 
 export type RightIslandMode =
   | "controls"
@@ -46,6 +47,7 @@ interface RightIslandProps {
   onUpdateTaskbarSettings: (next: TaskbarSettings) => void;
   onUpdateCustomization: (patch: Partial<ShellCustomizationConfig>) => void;
   onResetCustomization: () => void;
+  onWeatherLocationResolved: (loc: WeatherLocation) => void;
   onTestPomodoroChime: () => void;
   onQuitLimzShell: () => void;
   onBoundsChange: () => void;
@@ -79,6 +81,7 @@ export function RightIsland({
   onUpdateTaskbarSettings,
   onUpdateCustomization,
   onResetCustomization,
+  onWeatherLocationResolved,
   onTestPomodoroChime,
   onQuitLimzShell,
   onBoundsChange,
@@ -144,6 +147,7 @@ export function RightIsland({
             onUpdateTaskbarSettings={onUpdateTaskbarSettings}
             onUpdateCustomization={onUpdateCustomization}
             onResetCustomization={onResetCustomization}
+            onWeatherLocationResolved={onWeatherLocationResolved}
             onTestPomodoroChime={onTestPomodoroChime}
             onQuitLimzShell={onQuitLimzShell}
           />

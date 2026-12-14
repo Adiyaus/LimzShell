@@ -500,7 +500,7 @@ export function CenterDock({
   const handleToggleLauncher = () => {
     onTooltipChange(null);
     onIconAction();
-    void invoke("toggle_search_overlay").catch(() => {});
+    void invoke("toggle_search_panel").catch(() => {});
   };
 
   const isDraggingAny = dragState !== null;

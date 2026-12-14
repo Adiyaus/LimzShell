@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useState } from "react";
+import { useCallback, useEffect, useId, useState, type FormEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { AnimatePresence, motion, type Transition } from "framer-motion";
@@ -49,10 +49,16 @@ import {
   type SystemBrightnessEvent,
   type SystemVolumeEvent,
   type TaskbarSettings,
+  type WeatherLocationMode,
   type WifiNetwork,
 } from "@/types/ipc";
 import { OledSlider, PillSwitch } from "./MorphingIslandShell";
-import { MAXIMIZED_BEHAVIOR_OPTIONS, describeMaximizedBehavior } from "./dockHelpers";
+import { resolveManualWeatherLocation } from "./WeatherMiniPill";
+import {
+  MAXIMIZED_BEHAVIOR_OPTIONS,
+  describeMaximizedBehavior,
+  type WeatherLocation,
+} from "./dockHelpers";
 
 export type ControlsSubView = "main" | "wifi" | "bluetooth" | "sound" | "shell";
 export type ShellSettingsSubTab = "general" | "customization";
@@ -108,6 +114,14 @@ const ANIMATION_STYLE_OPTIONS: ReadonlyArray<{
   { value: "reduced", label: "Reduced" },
 ];
 
+const WEATHER_LOCATION_MODE_OPTIONS: ReadonlyArray<{
+  value: WeatherLocationMode;
+  label: string;
+}> = [
+  { value: "auto", label: "Auto" },
+  { value: "manual", label: "Manual" },
+];
+
 function SegmentedPills<T extends string | number>({
   options,
   value,
@@ -124,11 +138,12 @@ function SegmentedPills<T extends string | number>({
   indicatorTransition: Transition;
 }) {
   const groupId = useId();
+  const gridColsClass = options.length === 2 ? "grid-cols-2" : "grid-cols-3";
   return (
     <div
       role="radiogroup"
       aria-label={ariaLabel}
-      className={`recessed-well grid grid-cols-3 gap-0.5 rounded-[12px] p-0.5 transition-opacity ${
+      className={`recessed-well grid ${gridColsClass} gap-0.5 rounded-[12px] p-0.5 transition-opacity ${
         disabled ? "pointer-events-none opacity-40" : ""
       }`}
     >
@@ -282,6 +297,7 @@ export function QuickControlsPanel({
   onUpdateTaskbarSettings,
   onUpdateCustomization,
   onResetCustomization,
+  onWeatherLocationResolved,
   onTestPomodoroChime,
   onQuitLimzShell,
 }: {
@@ -297,6 +313,7 @@ export function QuickControlsPanel({
   onUpdateTaskbarSettings: (next: TaskbarSettings) => void;
   onUpdateCustomization: (patch: Partial<ShellCustomizationConfig>) => void;
   onResetCustomization: () => void;
+  onWeatherLocationResolved?: (loc: WeatherLocation) => void;
   onTestPomodoroChime: () => void;
   onQuitLimzShell: () => void;
 }) {
@@ -319,6 +336,16 @@ export function QuickControlsPanel({
   const [autostartEnabled, setAutostartEnabled] = useState(false);
   const [loadingAutostart, setLoadingAutostart] = useState(false);
   const [autostartNotice, setAutostartNotice] = useState<string | null>(null);
+  const [manualCityDraft, setManualCityDraft] = useState(customization.weatherManualCity);
+  const [savingWeatherCity, setSavingWeatherCity] = useState(false);
+  const [weatherCityNotice, setWeatherCityNotice] = useState<{
+    tone: "ok" | "error";
+    text: string;
+  } | null>(null);
+
+  useEffect(() => {
+    setManualCityDraft(customization.weatherManualCity);
+  }, [customization.weatherManualCity]);
 
   const springs = resolveShellSpringPresets(customization.animationStyle);
 
@@ -573,6 +600,40 @@ export function QuickControlsPanel({
         );
       })
       .finally(() => setLoadingAutostart(false));
+  };
+
+  const handleWeatherLocationModeChange = (weatherLocationMode: WeatherLocationMode) => {
+    setWeatherCityNotice(null);
+    onUpdateCustomization({ weatherLocationMode });
+  };
+
+  const handleApplyManualWeatherCity = async (e: FormEvent) => {
+    e.preventDefault();
+    const trimmed = manualCityDraft.trim();
+    if (!trimmed) {
+      setWeatherCityNotice({ tone: "error", text: "Enter a city name" });
+      return;
+    }
+    if (savingWeatherCity) return;
+
+    setSavingWeatherCity(true);
+    setWeatherCityNotice(null);
+    try {
+      const loc = await resolveManualWeatherLocation(trimmed);
+      if (!loc) {
+        setWeatherCityNotice({ tone: "error", text: "City not found" });
+        return;
+      }
+      setManualCityDraft(loc.city);
+      onUpdateCustomization({
+        weatherLocationMode: "manual",
+        weatherManualCity: loc.city,
+      });
+      onWeatherLocationResolved?.(loc);
+      setWeatherCityNotice({ tone: "ok", text: `Pinned to ${loc.city}` });
+    } finally {
+      setSavingWeatherCity(false);
+    }
   };
 
   return (
@@ -1470,6 +1531,82 @@ export function QuickControlsPanel({
                   <p className="mt-2 text-[12px] leading-snug text-[#949BA8]">
                     {describeMaximizedBehavior(taskbarSettings.maximizedBehavior)}
                   </p>
+                </div>
+
+                <div className="py-2.5">
+                  <div className="mb-2 flex items-center justify-between gap-2">
+                    <p className="text-[13.5px] font-medium text-[#F8FAFC]">
+                      Weather Location
+                    </p>
+                    <span className="text-[12px] text-[#949BA8]">
+                      {customization.weatherLocationMode === "manual"
+                        ? customization.weatherManualCity.trim()
+                          ? "Manual"
+                          : "City needed"
+                        : "Auto"}
+                    </span>
+                  </div>
+                  <SegmentedPills
+                    ariaLabel="Weather Location Mode"
+                    indicatorTransition={springs.indicatorTransition}
+                    options={WEATHER_LOCATION_MODE_OPTIONS}
+                    value={customization.weatherLocationMode}
+                    onChange={handleWeatherLocationModeChange}
+                  />
+                  <p className="mt-2 text-[12px] leading-snug text-[#949BA8]">
+                    {customization.weatherLocationMode === "manual"
+                      ? "Queries Open-Meteo by city only; skips location lookup."
+                      : "Uses Windows Location / IP lookup and reverse geocoding."}
+                  </p>
+
+                  {customization.weatherLocationMode === "manual" && (
+                    <form
+                      onSubmit={(e) => {
+                        void handleApplyManualWeatherCity(e);
+                      }}
+                      className="mt-2.5 space-y-1.5"
+                    >
+                      <div className="flex items-center gap-1.5">
+                        <label htmlFor="shell-weather-manual-city" className="sr-only">
+                          Manual weather city
+                        </label>
+                        <input
+                          id="shell-weather-manual-city"
+                          type="text"
+                          value={manualCityDraft}
+                          onChange={(e) => {
+                            setManualCityDraft(e.target.value);
+                            if (weatherCityNotice) setWeatherCityNotice(null);
+                          }}
+                          placeholder="Enter city (e.g. Bandung)"
+                          className="recessed-well h-8 min-w-0 flex-1 rounded-full px-3 text-[13px] font-medium text-[#F8FAFC] outline-none placeholder:text-[#646B78] focus-visible:ring-1 focus-visible:ring-[#8B9DFF]/70"
+                        />
+                        <motion.button
+                          type="submit"
+                          whileTap={{ scale: 0.95 }}
+                          disabled={savingWeatherCity || manualCityDraft.trim().length === 0}
+                          className="oled-interactive h-8 shrink-0 rounded-full px-3 text-[12.5px] font-medium text-[#F8FAFC] disabled:opacity-40"
+                        >
+                          {savingWeatherCity ? "..." : "Apply"}
+                        </motion.button>
+                      </div>
+                      {weatherCityNotice ? (
+                        <p
+                          className={`text-[12px] ${
+                            weatherCityNotice.tone === "error"
+                              ? "text-[#F87171]"
+                              : "text-[#34D399]"
+                          }`}
+                        >
+                          {weatherCityNotice.text}
+                        </p>
+                      ) : customization.weatherManualCity.trim().length === 0 ? (
+                        <p className="text-[12px] text-[#FBBF24]">
+                          Enter a city name to fetch manual weather.
+                        </p>
+                      ) : null}
+                    </form>
+                  )}
                 </div>
 
                 {autostartNotice && (

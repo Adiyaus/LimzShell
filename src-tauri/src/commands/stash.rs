@@ -830,27 +830,158 @@ pub async fn clear_stash(app: AppHandle) -> Result<(), String> {
     Ok(())
 }
 
-/// Opens a stashed file or folder with its default Windows OS handler.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ValidatedStashOpenTarget {
+    Path(String),
+    Url(String),
+}
+
+const DISALLOWED_STASH_OPEN_EXTS: &[&str] = &[
+    "exe", "bat", "cmd", "ps1", "psm1", "psd1", "vbs", "vbe", "js", "jse", "wsf", "wsh", "hta",
+    "scr", "pif", "reg", "msi", "msp", "com", "cpl", "lnk",
+];
+
+fn has_non_drive_scheme_prefix(raw: &str) -> bool {
+    if raw.contains("://") {
+        return true;
+    }
+    if let Some(colon_idx) = raw.find(':') {
+        let bytes = raw.as_bytes();
+        let is_drive_root = colon_idx == 1
+            && bytes[0].is_ascii_alphabetic()
+            && matches!(bytes.get(2), Some(b'\\') | Some(b'/'));
+        return !is_drive_root;
+    }
+    false
+}
+
+fn is_disallowed_stash_open_extension(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.trim().to_ascii_lowercase())
+        .is_some_and(|ext| DISALLOWED_STASH_OPEN_EXTS.contains(&ext.as_str()))
+}
+
+fn canonicalize_local_stash_path(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.starts_with(r"\\") || trimmed.starts_with("//") {
+        return Err(format!("Network UNC paths are not allowed: {trimmed}"));
+    }
+    let candidate = Path::new(trimmed);
+    if trimmed.contains("..")
+        || candidate
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err(format!("Path traversal is not allowed: {trimmed}"));
+    }
+    if !candidate.exists() {
+        return Err(format!("File no longer exists: {trimmed}"));
+    }
+    let canon = fs::canonicalize(candidate)
+        .map_err(|e| format!("Failed to resolve canonical path for '{trimmed}': {e}"))?;
+    let canon_str = canon.to_string_lossy();
+    if canon_str.starts_with(r"\\?\UNC\") {
+        return Err(format!("Network UNC paths are not allowed: {trimmed}"));
+    }
+    let clean = canon_str.strip_prefix(r"\\?\").unwrap_or(&canon_str).to_string();
+    if clean.starts_with(r"\\") {
+        return Err(format!("Network UNC paths are not allowed: {trimmed}"));
+    }
+    Ok(clean)
+}
+
+pub fn validate_stash_open_target(
+    raw_target: &str,
+    stash_items: &[StashItem],
+) -> Result<ValidatedStashOpenTarget, String> {
+    let trimmed = raw_target.trim();
+    if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
+        return Err(String::from("Stash target path is empty or contains invalid characters"));
+    }
+
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("http://") || lower.starts_with("https://") {
+        if trimmed.chars().any(char::is_whitespace) {
+            return Err(String::from("Stash URL contains invalid whitespace"));
+        }
+        let authority_part = trimmed.split_once("://").map(|(_, rest)| rest).unwrap_or("");
+        let host = authority_part.split(['/', '?', '#']).next().unwrap_or("");
+        if host.is_empty() {
+            return Err(String::from("Stash URL is missing host"));
+        }
+        let matched = stash_items
+            .iter()
+            .find(|item| item.path.trim().eq_ignore_ascii_case(trimmed))
+            .ok_or_else(|| String::from("Link is not registered in File Stash"))?;
+        return Ok(ValidatedStashOpenTarget::Url(matched.path.trim().to_string()));
+    }
+
+    if has_non_drive_scheme_prefix(trimmed) {
+        return Err(format!("Disallowed URI scheme in stash target: {trimmed}"));
+    }
+
+    let canonical_target = canonicalize_local_stash_path(trimmed)?;
+    let is_registered = stash_items.iter().any(|item| {
+        let item_trimmed = item.path.trim();
+        if item_trimmed.eq_ignore_ascii_case(&canonical_target) {
+            return true;
+        }
+        canonicalize_local_stash_path(item_trimmed)
+            .map(|c| c.eq_ignore_ascii_case(&canonical_target))
+            .unwrap_or(false)
+    });
+    if !is_registered {
+        return Err(format!("Target is not registered in File Stash: {trimmed}"));
+    }
+
+    let canon_path = Path::new(&canonical_target);
+    if !canon_path.is_dir() && is_disallowed_stash_open_extension(canon_path) {
+        return Err(format!(
+            "Direct execution of executable or script files from File Stash is blocked: {canonical_target}"
+        ));
+    }
+
+    Ok(ValidatedStashOpenTarget::Path(canonical_target))
+}
+
+/// Opens a registered, validated stashed file, folder, or HTTP(S) link with its default Windows OS handler.
 #[tauri::command]
-pub async fn open_stash_item(path: String) -> Result<(), String> {
-    if !Path::new(&path).exists() {
-        return Err(format!("File no longer exists: {path}"));
-    }
-    let wide = to_wide_null(&path);
-    let instance = unsafe {
-        ShellExecuteW(
-            HWND::default(),
-            w!("open"),
-            PCWSTR(wide.as_ptr()),
-            PCWSTR::null(),
-            PCWSTR::null(),
-            SW_SHOWNORMAL,
-        )
+pub async fn open_stash_item(app: AppHandle, path: String) -> Result<(), String> {
+    let stash_items = {
+        let state = app
+            .try_state::<StashSharedState>()
+            .ok_or_else(|| String::from("Stash state is not initialized"))?;
+        let guard = state
+            .items
+            .lock()
+            .map_err(|_| String::from("Stash state lock poisoned"))?;
+        guard.clone()
     };
-    if (instance.0 as isize) <= 32 {
-        return Err(format!("Windows ShellExecute failed for '{path}'"));
-    }
-    Ok(())
+
+    tokio::task::spawn_blocking(move || {
+        let validated = validate_stash_open_target(&path, &stash_items)?;
+        let open_target = match validated {
+            ValidatedStashOpenTarget::Path(p) | ValidatedStashOpenTarget::Url(p) => p,
+        };
+        let wide = to_wide_null(&open_target);
+        let instance = unsafe {
+            ShellExecuteW(
+                HWND::default(),
+                w!("open"),
+                PCWSTR(wide.as_ptr()),
+                PCWSTR::null(),
+                PCWSTR::null(),
+                SW_SHOWNORMAL,
+            )
+        };
+        if (instance.0 as isize) <= 32 {
+            return Err(format!("Windows ShellExecute failed for '{open_target}'"));
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("Open stash task failed: {e}"))?
 }
 
 pub(crate) fn copy_unicode_text_to_clipboard(text: &str) -> Result<(), String> {
@@ -1084,5 +1215,68 @@ mod tests {
             ]),
             "3 files: a.png, b.txt, c.zip"
         );
+    }
+
+    #[test]
+    fn validate_stash_open_target_enforces_registered_items_safe_schemes_and_non_script_files() {
+        let base_dir = std::env::temp_dir().join(format!("limzshell_stash_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base_dir);
+        fs::create_dir_all(&base_dir).unwrap();
+
+        let safe_note = base_dir.join("notes.txt");
+        let unregistered_note = base_dir.join("outside.txt");
+        let stashed_script = base_dir.join("payload.ps1");
+        let sub_dir = base_dir.join("folder");
+        fs::write(&safe_note, b"hello").unwrap();
+        fs::write(&unregistered_note, b"secret").unwrap();
+        fs::write(&stashed_script, b"Write-Host test").unwrap();
+        fs::create_dir_all(&sub_dir).unwrap();
+
+        let safe_note_canon = canonicalize_local_stash_path(safe_note.to_str().unwrap()).unwrap();
+        let script_canon = canonicalize_local_stash_path(stashed_script.to_str().unwrap()).unwrap();
+        let dir_canon = canonicalize_local_stash_path(sub_dir.to_str().unwrap()).unwrap();
+
+        let stash = vec![
+            sample_item("s-note", &safe_note_canon, "notes.txt"),
+            sample_item("s-script", &script_canon, "payload.ps1"),
+            StashItem {
+                id: "s-dir".into(),
+                name: "folder".into(),
+                path: dir_canon.clone(),
+                extension: "dir".into(),
+                is_dir: true,
+                size_bytes: 0,
+                mime_hint: Some("inode/directory".into()),
+                thumbnail_base64: None,
+                added_at_ms: 2,
+            },
+            sample_item("s-link", "https://open-meteo.com/en/docs", "Open-Meteo"),
+        ];
+
+        // Valid registered document, directory, and https link succeed
+        assert_eq!(
+            validate_stash_open_target(safe_note.to_str().unwrap(), &stash),
+            Ok(ValidatedStashOpenTarget::Path(safe_note_canon))
+        );
+        assert_eq!(
+            validate_stash_open_target(sub_dir.to_str().unwrap(), &stash),
+            Ok(ValidatedStashOpenTarget::Path(dir_canon))
+        );
+        assert_eq!(
+            validate_stash_open_target("https://open-meteo.com/en/docs", &stash),
+            Ok(ValidatedStashOpenTarget::Url(String::from("https://open-meteo.com/en/docs")))
+        );
+
+        // Unregistered paths, dangerous scripts, traversal, UNC, and disallowed schemes fail
+        assert!(validate_stash_open_target(unregistered_note.to_str().unwrap(), &stash).is_err());
+        assert!(validate_stash_open_target(stashed_script.to_str().unwrap(), &stash).is_err());
+        assert!(validate_stash_open_target("javascript:alert(1)", &stash).is_err());
+        assert!(validate_stash_open_target("file:///C:/Windows/win.ini", &stash).is_err());
+        assert!(validate_stash_open_target("ms-msdt:/id", &stash).is_err());
+        assert!(validate_stash_open_target("https://evil.example/phish", &stash).is_err());
+        assert!(validate_stash_open_target(r"\\attacker\share\file.txt", &stash).is_err());
+        assert!(validate_stash_open_target(r"C:\Temp\..\Windows\win.ini", &stash).is_err());
+
+        let _ = fs::remove_dir_all(&base_dir);
     }
 }

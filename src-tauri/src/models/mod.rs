@@ -359,6 +359,25 @@ pub enum ShellAnimationStyle {
     Reduced,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum WeatherLocationMode {
+    #[default]
+    Auto,
+    Manual,
+}
+
+pub fn sanitize_weather_manual_city(raw: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .filter(|c| !c.is_control())
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    cleaned.chars().take(80).collect()
+}
+
 pub fn sanitize_cursor_peek_delay_ms(raw: u64) -> u64 {
     match raw {
         150 | 280 | 450 => raw,
@@ -390,6 +409,8 @@ pub struct ShellCustomizationConfig {
     pub pomodoro_chime_enabled: bool,
     pub pomodoro_chime_volume: PomodoroChimeVolume,
     pub animation_style: ShellAnimationStyle,
+    pub weather_location_mode: WeatherLocationMode,
+    pub weather_manual_city: String,
 }
 
 impl Default for ShellCustomizationConfig {
@@ -409,6 +430,8 @@ impl Default for ShellCustomizationConfig {
             pomodoro_chime_enabled: true,
             pomodoro_chime_volume: PomodoroChimeVolume::Medium,
             animation_style: ShellAnimationStyle::Smooth,
+            weather_location_mode: WeatherLocationMode::Auto,
+            weather_manual_city: String::new(),
         }
     }
 }
@@ -418,6 +441,7 @@ impl ShellCustomizationConfig {
         self.cursor_peek_delay_ms = sanitize_cursor_peek_delay_ms(self.cursor_peek_delay_ms);
         self.notification_banner_duration_ms =
             sanitize_notification_banner_duration_ms(self.notification_banner_duration_ms);
+        self.weather_manual_city = sanitize_weather_manual_city(&self.weather_manual_city);
         self
     }
 }
@@ -794,9 +818,11 @@ mod tests {
         assert_eq!(custom["pomodoroChimeEnabled"], true);
         assert_eq!(custom["pomodoroChimeVolume"], "medium");
         assert_eq!(custom["animationStyle"], "smooth");
+        assert_eq!(custom["weatherLocationMode"], "auto");
+        assert_eq!(custom["weatherManualCity"], "");
 
         let partial: ShellCustomizationConfig = serde_json::from_str(
-            r#"{"topPillSize":"large","edgeIndicatorMode":"maximize-only","cursorPeekDelayMs":999,"notificationBannerDurationMs":1234}"#,
+            r#"{"topPillSize":"large","edgeIndicatorMode":"maximize-only","cursorPeekDelayMs":999,"notificationBannerDurationMs":1234,"weatherLocationMode":"manual","weatherManualCity":"  Bandung \n  Barat  "}"#,
         )
         .unwrap();
         let sanitized = partial.sanitized();
@@ -805,5 +831,7 @@ mod tests {
         assert_eq!(sanitized.edge_indicator_mode, EdgeIndicatorMode::MaximizeOnly);
         assert_eq!(sanitized.cursor_peek_delay_ms, 280);
         assert_eq!(sanitized.notification_banner_duration_ms, 4500);
+        assert_eq!(sanitized.weather_location_mode, WeatherLocationMode::Manual);
+        assert_eq!(sanitized.weather_manual_city, "Bandung Barat");
     }
 }

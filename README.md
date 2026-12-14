@@ -4,7 +4,7 @@
   <h1>LimzShell</h1>
 
   <p>
-    <strong>A lightweight, OLED Matte Black custom desktop shell for Windows 11</strong><br />
+    <strong>A lightweight, Stealth Matte Obsidian custom desktop shell for Windows 11</strong><br />
 Featuring a morphing Top Pill and a seamless 3-island Bottom Dock with native Win &amp; Alt+Tab integration.
   </p>
 
@@ -13,13 +13,14 @@ Featuring a morphing Top Pill and a seamless 3-island Bottom Dock with native Wi
     <img src="https://img.shields.io/badge/Tauri-v2-FFC131?style=for-the-badge&logo=tauri&logoColor=black" alt="Tauri v2" />
     <img src="https://img.shields.io/badge/Rust-Win32%20%2F%20WinRT-000000?style=for-the-badge&logo=rust&logoColor=white" alt="Rust" />
     <img src="https://img.shields.io/badge/React-19-61DAFB?style=for-the-badge&logo=react&logoColor=black" alt="React 19" />
-    <img src="https://img.shields.io/badge/Release-v1.1.0-10B981?style=for-the-badge" alt="Version 1.1.0" />
+    <img src="https://img.shields.io/badge/Release-v1.2.3-10B981?style=for-the-badge" alt="Version 1.2.3" />
   </p>
 
   <p>
     <a href="#features">Features</a> •
     <a href="#installation">Installation</a> •
     <a href="#keyboard-shortcuts">Shortcuts</a> •
+    <a href="#privacy--network-transparency">Privacy</a> •
     <a href="#architecture">Architecture</a> •
     <a href="#development">Development</a>
   </p>
@@ -37,7 +38,7 @@ Drop a desktop screenshot or GIF into `assets/preview.png` and uncomment below:
 
 ## Overview
 
-**LimzShell** replaces the native Windows 11 taskbar with a cohesive, ultra-responsive desktop shell built on **Tauri v2**, **Rust (Win32/WinRT)**, **React 19**, and **Framer Motion**. Instead of spawning heavy floating pop-ups or multiple background overlays, LimzShell runs strictly on **two GPU-accelerated WebView2 windows** whose OLED Matte Black surfaces organically expand and morph in place.
+**LimzShell** replaces the native Windows 11 taskbar with a cohesive, ultra-responsive desktop shell built on **Tauri v2**, **Rust (Win32/WinRT)**, **React 19**, and **Framer Motion**. Instead of spawning heavy floating pop-ups or multiple background overlays, LimzShell runs strictly on **two GPU-accelerated WebView2 windows** whose Stealth Matte Obsidian surfaces organically expand and morph in place.
 
 ---
 
@@ -54,13 +55,13 @@ Drop a desktop screenshot or GIF into `assets/preview.png` and uncomment below:
 - **Multi-Device Battery Monitor** & live morphing toast notifications.
 
 ### 3 Seamless Morphing Islands Bottom Dock
-- **Left Island:** Real-time **System Monitor** (CPU/RAM + grouped running apps) seamlessly cross-morphing with **Open-Meteo Weather** (WinRT geolocation + hourly forecast).
-- **Center Island:** App Dock with spring hover animations, **custom drag-and-drop & context-menu reordering** for Pinned Apps, live window thumbnail previews, unified **Search Launcher** (`Win` solo tap) with **UWP/MSIX (`shell:AppsFolder`)** indexing and a **"Lihat Semua" (A-Z)** all-apps view, plus unified **Alt+Tab Window Switcher** (`Alt+Tab` with type-to-filter) expanding directly out of the dock.
-- **Right Island:** **Control Center** (Wi-Fi, Bluetooth, Brightness, Volume & Per-App Sound Mixer), **Notification Center**, and **Shell & Taskbar Settings** including a **Customization** tab (Top Pill & Bottom Dock size presets, Edge Indicator style, Cursor Edge Peek dwell delay, notification banner duration, Pomodoro chime volume, and spring animation presets).
+- **Left Island:** Real-time **System Monitor** (CPU/RAM + grouped running apps) seamlessly cross-morphing with **Open-Meteo Weather** (Auto WinRT/IP location or privacy-first Manual City mode + hourly forecast).
+- **Center Island:** App Dock with spring hover animations, **custom drag-and-drop & context-menu reordering** for Pinned Apps, live window thumbnail previews, unified **Search Launcher** (`Win` solo tap) with **UWP/MSIX (`shell:AppsFolder`)** indexing and a **"View All" (A-Z)** all-apps view, plus unified **Alt+Tab Window Switcher** (`Alt+Tab` with type-to-filter) expanding directly out of the dock.
+- **Right Island:** **Control Center** (Wi-Fi, Bluetooth, DND, Display Brightness, Master Volume & Per-App Sound Mixer) and **Shell & Taskbar Settings** including **Weather Location Mode** (`Auto` / `Manual` city) and a **Customization** tab (Top Pill & Bottom Dock size presets, Edge Indicator style, Cursor Edge Peek dwell delay, notification banner duration, Pomodoro chime volume, and spring animation presets).
 
 ### Native Windows 11 Integration & Crash Safety
 - **Pure-Swallow Keyboard Hooks (`WH_KEYBOARD_LL`):** Intercepts solo `Win` tap without Start Menu leaks while preserving native system shortcuts (`Win+E`, `Win+D`, `Win+Shift+S`, `Win+L` via `LockWorkStation`).
-- **Smart Fullscreen Bypass & Edge Peek:** Automatically hides the shell and yields hooks during exclusive D3D games, borderless fullscreen videos, and **HTML5/YouTube & `F11` fullscreen**—without false positives on maximized frameless browsers—complete with **Cursor Edge Peek** (dwell delay) and a **Translucent Click-Through Edge Indicator** while hidden.
+- **Smart Fullscreen Bypass & Edge Peek:** Automatically hides the shell and yields hooks during exclusive D3D games, borderless fullscreen videos, and **HTML5/YouTube & `F11` fullscreen** without false positives on maximized frameless browsers, complete with **Cursor Edge Peek** (dwell delay) and a **Translucent Click-Through Edge Indicator** while hidden.
 - **Flexible Dock Modes:** Supports Float, Reserve Work Area (`SPI_SETWORKAREA` reserving only the idle bar height), and Auto-Hide on Maximize.
 - **Dual-Layer Taskbar Failsafe:** Combines Rust panic unwinding (`std::panic::set_hook`) with a detached bundled **`limzshell-watchdog.exe`** that restores the native Windows taskbar automatically if the shell exits unexpectedly.
 - **Daily-Driver Ready:** Single-instance Win32 Named Mutex guard and optional **Launch at Windows Startup** (HKCU Registry, no Administrator privileges required).
@@ -75,7 +76,7 @@ Drop a desktop screenshot or GIF into `assets/preview.png` and uncomment below:
 
 ### Download Installer
 1. Head to the [Releases](https://github.com/Adiyaus/LimzShell/releases/latest) page.
-2. Download **`LimzShell_1.1.0_x64-setup.exe`**.
+2. Download **`LimzShell_1.2.3_x64-setup.exe`**.
 3. Run the installer and launch **LimzShell** from the Start Menu.
 4. *(Optional)* Open **Right Island -> Shell & Taskbar Settings** and enable **Launch at Windows Startup**.
 
@@ -90,7 +91,16 @@ Drop a desktop screenshot or GIF into `assets/preview.png` and uncomment below:
 | `Win` *(solo tap)* | Toggle Unified Search Launcher inside Center Dock |
 | `Alt + Tab` / `Alt + Shift + Tab` | Open & cycle Unified Window Switcher inside Center Dock *(type to filter)* |
 | `Esc` | Collapse active Search, Switcher, or expanded Dock island |
-| `Ctrl + Alt + Shift + R` | **Emergency Restore** — immediately restores the native Windows taskbar and quits LimzShell |
+| `Ctrl + Alt + Shift + R` | **Emergency Restore** - immediately restores the native Windows taskbar and quits LimzShell |
+
+---
+
+## Privacy & Network Transparency
+
+- **100% Local Core Shell (Zero Analytics / Zero Telemetry):** Taskbar replacement, app indexing, Search Launcher, Alt+Tab Window Switcher, File Stash, Clipboard History, Notification Hub, and CPU/RAM telemetry run entirely locally on your PC with no user accounts, analytics, or tracking telemetry.
+- **Optional Weather API Connections:** When the Weather widget is enabled, LimzShell fetches weather forecasts from `Open-Meteo` (`api.open-meteo.com`).
+  - **Auto Location Mode (default):** Uses Windows native WinRT `Geolocator` paired with reverse geocoding (`api.bigdatacloud.net` / `nominatim.openstreetmap.org`) or IP geolocation fallback (`ipwho.is` / `get.geojs.io`) when WinRT location is unavailable.
+  - **Manual City Mode:** Open **Right Island -> Shell Settings -> General -> Weather Location** (or click the city name in the Weather panel) to switch to **Manual** mode and enter a city name. Manual mode queries only `geocoding-api.open-meteo.com` and `api.open-meteo.com`, and **never** calls automatic location detection or reverse geocoding endpoints. You can also toggle the Weather widget off completely from the Weather panel.
 
 ---
 
@@ -103,7 +113,7 @@ LimzShell is engineered for low idle overhead and smooth GPU-accelerated animati
 - **3-Layer Win32 Frameless Subclassing:** Forces `WS_POPUP`, disables DWM non-client borders, and intercepts `WM_NCCALCSIZE` / `WM_NCPAINT` / `WM_STYLECHANGING` to eliminate ghost title bars.
 - **Raw Input Conflict Prevention:** Configures Tauri v2 with `.device_event_filter(tauri::DeviceEventFilter::Always)` so `WH_KEYBOARD_LL` continues receiving events even when LimzShell windows hold focus.
 
-For detailed invariants and guardrails before contributing or building `v1.1+`, read [`AGENTS.md`](./AGENTS.md).
+For detailed invariants and guardrails before contributing or building `v1.2+`, read [`AGENTS.md`](./AGENTS.md).
 
 ---
 
@@ -113,7 +123,7 @@ For detailed invariants and guardrails before contributing or building `v1.1+`, 
 | :--- | :--- |
 | **Desktop Core** | Tauri v2, Rust, `windows-rs` (Win32 & WinRT APIs) |
 | **Frontend UI** | React 19, TypeScript, Tailwind CSS v4 |
-| **Motion & State** | Framer Motion, Zustand, Lucide React |
+| **Motion & State** | Framer Motion, Zustand, Dimensional Duotone SVG Icons |
 | **Bundling** | Vite 6, Cargo Release Profile (`opt-level = "s"`, thin LTO, `panic = "unwind"`), NSIS |
 
 ---
@@ -162,4 +172,4 @@ The final installer will be generated at:
 
 ## License
 
-This project is licensed under the MIT License — see the `LICENSE` file for details (if included).
+This project is licensed under the MIT License - see the [`LICENSE`](./LICENSE) file for details.

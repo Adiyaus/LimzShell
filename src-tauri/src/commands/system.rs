@@ -55,7 +55,7 @@ use windows::core::{w, BSTR, GUID, Interface, PCWSTR, PWSTR};
 #[cfg(test)]
 use crate::models::ProcessUsage;
 use crate::models::{
-    AppResourceUsage, RunningApp, ShellCustomizationConfig, SystemStats, WindowInfo,
+    AppResourceUsage, InstalledApp, RunningApp, ShellCustomizationConfig, SystemStats, WindowInfo,
     WindowsPinnedApp,
 };
 use crate::os::wic::{
@@ -93,11 +93,423 @@ impl Default for SystemSharedState {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuthorizedLaunchEntry {
+    pub launch_path: String,
+    pub args: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum NormalizedLaunchTarget {
+    AppsFolder {
+        canonical_key: String,
+        aumid: String,
+    },
+    FileSystem {
+        lexical_key: String,
+        canonical_key: Option<String>,
+        is_bare_exe: bool,
+        clean_path: String,
+    },
+}
+
+#[derive(Default)]
+pub struct LaunchAllowlist {
+    installed: HashMap<String, Vec<AuthorizedLaunchEntry>>,
+    taskbar_pins: HashMap<String, Vec<AuthorizedLaunchEntry>>,
+    running_apps: HashMap<String, Vec<AuthorizedLaunchEntry>>,
+    pinned_apps: HashMap<String, Vec<AuthorizedLaunchEntry>>,
+    persisted_pins: Vec<AuthorizedLaunchEntry>,
+}
+
+const DEFAULT_PINNED_BARE_EXES: &[&str] = &["explorer.exe", "powershell.exe", "notepad.exe"];
+
+fn has_disallowed_shell_chars(raw: &str, allow_semicolon: bool) -> bool {
+    raw.chars().any(|c| {
+        c.is_control()
+            || matches!(c, '"' | '\'' | '<' | '>' | '|' | '&' | '`' | '$')
+            || (!allow_semicolon && c == ';')
+    })
+}
+
+fn has_non_drive_uri_scheme(raw: &str) -> bool {
+    if raw.contains("://") {
+        return true;
+    }
+    if let Some(colon_idx) = raw.find(':') {
+        let bytes = raw.as_bytes();
+        // Only valid colon in a Windows filesystem path is `<DriveLetter>:\...` or `<DriveLetter>:/...`.
+        let is_drive_root = colon_idx == 1
+            && bytes[0].is_ascii_alphabetic()
+            && matches!(bytes.get(2), Some(b'\\') | Some(b'/'));
+        return !is_drive_root;
+    }
+    false
+}
+
+fn is_allowed_launch_extension(path: &str) -> bool {
+    Path::new(path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("exe") || ext.eq_ignore_ascii_case("msc"))
+}
+
+fn normalize_windows_slashes(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut prev_slash = false;
+    for ch in raw.chars() {
+        let mapped = if ch == '/' { '\\' } else { ch };
+        if mapped == '\\' {
+            if !prev_slash {
+                out.push('\\');
+            }
+            prev_slash = true;
+        } else {
+            out.push(mapped);
+            prev_slash = false;
+        }
+    }
+    out
+}
+
+fn canonicalize_local_fs_key(clean_path: &str) -> Result<Option<String>, String> {
+    let path = Path::new(clean_path);
+    if !path.is_file() {
+        return Ok(None);
+    }
+    let Ok(canon) = fs::canonicalize(path) else {
+        return Ok(None);
+    };
+    let canon_str = canon.to_string_lossy();
+    if canon_str.starts_with(r"\\?\UNC\") {
+        return Err(String::from("Network UNC executable paths are not allowed"));
+    }
+    let stripped = strip_windows_verbatim_prefix(&canon_str);
+    if stripped.starts_with(r"\\") {
+        return Err(String::from("Network UNC executable paths are not allowed"));
+    }
+    Ok(Some(stripped.to_ascii_lowercase()))
+}
+
+fn normalize_launch_target(raw_path: &str) -> Result<NormalizedLaunchTarget, String> {
+    let trimmed = raw_path.trim();
+    if trimmed.is_empty() {
+        return Err(String::from("Launch path is empty"));
+    }
+
+    if let Some(aumid) = strip_apps_folder_prefix(trimmed) {
+        if aumid.starts_with('\\')
+            || aumid.starts_with('/')
+            || aumid.contains("..")
+            || has_disallowed_shell_chars(aumid, true)
+        {
+            return Err(format!("Invalid AppsFolder AUMID: {trimmed}"));
+        }
+        return Ok(NormalizedLaunchTarget::AppsFolder {
+            canonical_key: format!("shell:appsfolder\\{}", aumid.to_ascii_lowercase()),
+            aumid: aumid.to_string(),
+        });
+    }
+
+    if has_disallowed_shell_chars(trimmed, false) {
+        return Err(format!("Launch path contains disallowed characters: {trimmed}"));
+    }
+    if trimmed.starts_with(r"\\") || trimmed.starts_with("//") {
+        return Err(format!("Network or verbatim paths are not allowed: {trimmed}"));
+    }
+    if has_non_drive_uri_scheme(trimmed) {
+        return Err(format!("Disallowed URI scheme in launch path: {trimmed}"));
+    }
+
+    let clean_path = normalize_windows_slashes(trimmed);
+    if clean_path.contains("..")
+        || Path::new(&clean_path)
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err(format!("Path traversal is not allowed in launch path: {trimmed}"));
+    }
+    if !is_allowed_launch_extension(&clean_path) {
+        return Err(format!(
+            "Unsupported launch target type (only .exe, .msc, or AppsFolder AUMID allowed): {trimmed}"
+        ));
+    }
+
+    let is_bare_exe = !clean_path.contains('\\') && !clean_path.contains(':');
+    let bytes = clean_path.as_bytes();
+    let is_rooted_drive =
+        bytes.len() >= 4 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && bytes[2] == b'\\';
+    if !is_bare_exe && !is_rooted_drive {
+        return Err(format!("Launch path must be an absolute local path: {trimmed}"));
+    }
+    if is_bare_exe && !clean_path.to_ascii_lowercase().ends_with(".exe") {
+        return Err(format!("Bare launch target must be an .exe filename: {trimmed}"));
+    }
+
+    let canonical_key = if is_rooted_drive {
+        canonicalize_local_fs_key(&clean_path)?
+    } else {
+        None
+    };
+
+    Ok(NormalizedLaunchTarget::FileSystem {
+        lexical_key: clean_path.to_ascii_lowercase(),
+        canonical_key,
+        is_bare_exe,
+        clean_path,
+    })
+}
+
+pub fn normalize_launch_args(raw_args: Option<&str>) -> Result<Option<String>, String> {
+    let Some(raw) = raw_args else {
+        return Ok(None);
+    };
+    if raw.chars().any(char::is_control) {
+        return Err(String::from("Launch arguments contain invalid control characters"));
+    }
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some(trimmed.to_string()))
+    }
+}
+
+fn args_match(expected: Option<&str>, actual: Option<&str>) -> bool {
+    expected.map(str::trim).filter(|s| !s.is_empty())
+        == actual.map(str::trim).filter(|s| !s.is_empty())
+}
+
+fn insert_allowlist_entry(
+    map: &mut HashMap<String, Vec<AuthorizedLaunchEntry>>,
+    key: String,
+    entry: &AuthorizedLaunchEntry,
+) {
+    let bucket = map.entry(key).or_default();
+    if !bucket.iter().any(|existing| {
+        existing.launch_path.eq_ignore_ascii_case(&entry.launch_path)
+            && args_match(existing.args.as_deref(), entry.args.as_deref())
+    }) {
+        bucket.push(entry.clone());
+    }
+}
+
+fn register_validated_entry(
+    map: &mut HashMap<String, Vec<AuthorizedLaunchEntry>>,
+    raw_path: &str,
+    raw_args: Option<&str>,
+) -> Option<AuthorizedLaunchEntry> {
+    let norm_target = normalize_launch_target(raw_path).ok()?;
+    let norm_args = normalize_launch_args(raw_args).ok()?;
+    match norm_target {
+        NormalizedLaunchTarget::AppsFolder {
+            canonical_key,
+            aumid,
+        } => {
+            let entry = AuthorizedLaunchEntry {
+                launch_path: format!("shell:AppsFolder\\{aumid}"),
+                args: norm_args,
+            };
+            insert_allowlist_entry(map, canonical_key, &entry);
+            Some(entry)
+        }
+        NormalizedLaunchTarget::FileSystem {
+            lexical_key,
+            canonical_key,
+            is_bare_exe,
+            clean_path,
+        } => {
+            let resolved_str = if is_bare_exe {
+                resolve_executable_on_path(&clean_path)
+                    .map(|p| strip_windows_verbatim_prefix(&p.to_string_lossy()))
+                    .unwrap_or(clean_path)
+            } else {
+                clean_path
+            };
+            let entry = AuthorizedLaunchEntry {
+                launch_path: resolved_str.clone(),
+                args: norm_args,
+            };
+            insert_allowlist_entry(map, lexical_key, &entry);
+            if let Some(ck) = canonical_key {
+                insert_allowlist_entry(map, ck, &entry);
+            }
+            let resolved_lower = resolved_str.to_ascii_lowercase();
+            insert_allowlist_entry(map, resolved_lower, &entry);
+            Some(entry)
+        }
+    }
+}
+
+fn find_matching_in_map(
+    map: &HashMap<String, Vec<AuthorizedLaunchEntry>>,
+    key: &str,
+    req_args: Option<&str>,
+) -> Option<AuthorizedLaunchEntry> {
+    map.get(key)?.iter().find(|entry| args_match(entry.args.as_deref(), req_args)).cloned()
+}
+
+impl LaunchAllowlist {
+    pub fn replace_installed_apps(&mut self, apps: &[InstalledApp]) {
+        let mut next = HashMap::new();
+        for app in apps {
+            let _ = register_validated_entry(&mut next, &app.launch_path, app.args.as_deref());
+        }
+        self.installed = next;
+    }
+
+    pub fn replace_taskbar_pins(&mut self, pins: &[WindowsPinnedApp]) {
+        let mut next = HashMap::new();
+        for pin in pins {
+            let _ = register_validated_entry(&mut next, &pin.launch_path, pin.args.as_deref());
+        }
+        self.taskbar_pins = next;
+    }
+
+    pub fn replace_running_apps(&mut self, apps: &[RunningApp]) {
+        let mut next = HashMap::new();
+        for app in apps {
+            if let Some(exe) = app.executable_path.as_deref() {
+                let _ = register_validated_entry(&mut next, exe, None);
+            }
+        }
+        self.running_apps = next;
+    }
+
+    pub fn load_persisted_pins(&mut self, entries: Vec<AuthorizedLaunchEntry>) {
+        let mut next = HashMap::new();
+        let mut persisted = Vec::new();
+        for entry in entries {
+            if let Some(valid) =
+                register_validated_entry(&mut next, &entry.launch_path, entry.args.as_deref())
+            {
+                if !persisted.contains(&valid) {
+                    persisted.push(valid);
+                }
+            }
+        }
+        self.pinned_apps = next;
+        self.persisted_pins = persisted;
+    }
+
+    pub fn sync_validated_pins(&mut self, requested: &[WindowsPinnedApp]) -> Vec<AuthorizedLaunchEntry> {
+        let mut next_map = HashMap::new();
+        let mut next_list = Vec::new();
+
+        for pin in requested {
+            let Ok(norm_args) = normalize_launch_args(pin.args.as_deref()) else {
+                continue;
+            };
+            let Ok(norm_target) = normalize_launch_target(&pin.launch_path) else {
+                continue;
+            };
+
+            let is_default_pin = match &norm_target {
+                NormalizedLaunchTarget::FileSystem {
+                    lexical_key,
+                    is_bare_exe: true,
+                    ..
+                } => {
+                    norm_args.is_none()
+                        && DEFAULT_PINNED_BARE_EXES
+                            .iter()
+                            .any(|d| d.eq_ignore_ascii_case(lexical_key))
+                }
+                _ => false,
+            };
+
+            let authorized = if is_default_pin {
+                register_validated_entry(&mut next_map, &pin.launch_path, None)
+            } else if let Ok(existing) = self.authorize(&pin.launch_path, norm_args.as_deref()) {
+                register_validated_entry(
+                    &mut next_map,
+                    &existing.launch_path,
+                    existing.args.as_deref(),
+                )
+            } else {
+                None
+            };
+
+            if let Some(valid) = authorized {
+                if !next_list.contains(&valid) {
+                    next_list.push(valid);
+                }
+            }
+        }
+
+        self.pinned_apps = next_map;
+        self.persisted_pins = next_list.clone();
+        next_list
+    }
+
+    pub fn authorize(
+        &self,
+        raw_path: &str,
+        raw_args: Option<&str>,
+    ) -> Result<AuthorizedLaunchEntry, String> {
+        let norm_target = normalize_launch_target(raw_path)?;
+        let norm_args = normalize_launch_args(raw_args)?;
+        let req_args = norm_args.as_deref();
+
+        let lookup_keys: Vec<String> = match &norm_target {
+            NormalizedLaunchTarget::AppsFolder { canonical_key, .. } => vec![canonical_key.clone()],
+            NormalizedLaunchTarget::FileSystem {
+                lexical_key,
+                canonical_key,
+                is_bare_exe,
+                clean_path,
+            } => {
+                let mut keys = vec![lexical_key.clone()];
+                if let Some(ck) = canonical_key {
+                    if !keys.contains(ck) {
+                        keys.push(ck.clone());
+                    }
+                }
+                if *is_bare_exe {
+                    if let Some(resolved) = resolve_executable_on_path(clean_path) {
+                        let resolved_str = strip_windows_verbatim_prefix(&resolved.to_string_lossy());
+                        let resolved_key = resolved_str.to_ascii_lowercase();
+                        if !keys.contains(&resolved_key) {
+                            keys.push(resolved_key);
+                        }
+                        if let Ok(Some(ck)) = canonicalize_local_fs_key(&resolved_str) {
+                            if !keys.contains(&ck) {
+                                keys.push(ck);
+                            }
+                        }
+                    }
+                }
+                keys
+            }
+        };
+
+        for map in [
+            &self.installed,
+            &self.taskbar_pins,
+            &self.pinned_apps,
+            &self.running_apps,
+        ] {
+            for key in &lookup_keys {
+                if let Some(found) = find_matching_in_map(map, key, req_args) {
+                    return Ok(found);
+                }
+            }
+        }
+
+        Err(format!(
+            "Launch target is not in the authorized application allowlist: {}",
+            raw_path.trim()
+        ))
+    }
+}
+
 #[derive(Default)]
 pub struct AppsSharedState {
     pub(crate) icon_cache: Mutex<HashMap<String, Option<String>>>,
     last_apps: Mutex<Vec<RunningApp>>,
     refresh_notify: Arc<Notify>,
+    pub(crate) launch_allowlist: Mutex<LaunchAllowlist>,
+    validated_pins_path: Mutex<Option<PathBuf>>,
 }
 
 struct HandleGuard(HANDLE);
@@ -794,6 +1206,12 @@ fn collect_running_apps(app: Option<&AppHandle>) -> Vec<RunningApp> {
         );
     }
 
+    if let Some(state) = apps_state.as_ref() {
+        if let Ok(mut guard) = state.launch_allowlist.lock() {
+            guard.replace_running_apps(&ctx.apps);
+        }
+    }
+
     ctx.apps
 }
 
@@ -1160,7 +1578,13 @@ fn collect_windows_taskbar_pins(app: &AppHandle) -> Vec<WindowsPinnedApp> {
         })
         .collect();
 
-    deduplicate_windows_pins_preserving_order(parsed)
+    let deduped = deduplicate_windows_pins_preserving_order(parsed);
+    if let Some(state) = apps_state {
+        if let Ok(mut guard) = state.launch_allowlist.lock() {
+            guard.replace_taskbar_pins(&deduped);
+        }
+    }
+    deduped
 }
 
 /// Reads pinned `.lnk` shortcuts from the Windows 11 Taskbar `User Pinned\TaskBar` folder.
@@ -1304,7 +1728,130 @@ fn activate_uwp_application(aumid: &str, args: Option<&str>) -> Result<(), Strin
     }
 }
 
-/// Launches an application, executable, or `shell:AppsFolder\<AUMID>` UWP/MSIX app cleanly.
+fn resolve_validated_pins_path(app: &AppHandle) -> Option<PathBuf> {
+    if let Ok(config_dir) = app.path().app_config_dir() {
+        return Some(config_dir.join("validated-pins.json"));
+    }
+    env::var_os("APPDATA")
+        .map(|dir| PathBuf::from(dir).join("LimzShell").join("validated-pins.json"))
+}
+
+fn load_validated_pins_from_disk(path: Option<&PathBuf>) -> Vec<AuthorizedLaunchEntry> {
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct StoredPinEntry {
+        launch_path: String,
+        #[serde(default)]
+        args: Option<String>,
+    }
+
+    let Some(file_path) = path else {
+        return Vec::new();
+    };
+    let Ok(raw) = fs::read_to_string(file_path) else {
+        return Vec::new();
+    };
+    serde_json::from_str::<Vec<StoredPinEntry>>(&raw)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|e| AuthorizedLaunchEntry {
+            launch_path: e.launch_path,
+            args: e.args,
+        })
+        .collect()
+}
+
+fn save_validated_pins_to_disk(path: Option<&PathBuf>, entries: &[AuthorizedLaunchEntry]) {
+    #[derive(serde::Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct StoredPinEntry<'a> {
+        launch_path: &'a str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        args: Option<&'a str>,
+    }
+
+    let Some(file_path) = path else {
+        return;
+    };
+    if let Some(parent) = file_path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let payload: Vec<StoredPinEntry<'_>> = entries
+        .iter()
+        .map(|e| StoredPinEntry {
+            launch_path: &e.launch_path,
+            args: e.args.as_deref(),
+        })
+        .collect();
+    if let Ok(json) = serde_json::to_string_pretty(&payload) {
+        let _ = fs::write(file_path, json);
+    }
+}
+
+pub fn init_launch_allowlist(app: &AppHandle) {
+    let path = resolve_validated_pins_path(app);
+    let persisted = load_validated_pins_from_disk(path.as_ref());
+    if let Some(state) = app.try_state::<AppsSharedState>() {
+        if let Ok(mut p_guard) = state.validated_pins_path.lock() {
+            *p_guard = path;
+        }
+        if let Ok(mut guard) = state.launch_allowlist.lock() {
+            guard.load_persisted_pins(persisted);
+        }
+    }
+}
+
+pub(crate) fn update_installed_apps_allowlist(app: &AppHandle, apps: &[InstalledApp]) {
+    if let Some(state) = app.try_state::<AppsSharedState>() {
+        if let Ok(mut guard) = state.launch_allowlist.lock() {
+            guard.replace_installed_apps(apps);
+        }
+    }
+}
+
+/// Validates and registers user-pinned dock apps into the backend launch allowlist.
+#[tauri::command]
+pub async fn sync_pinned_apps_allowlist(
+    app: AppHandle,
+    pins: Vec<WindowsPinnedApp>,
+) -> Result<usize, String> {
+    let needs_index_hydration = {
+        let state = app
+            .try_state::<AppsSharedState>()
+            .ok_or_else(|| String::from("Apps state is not initialized"))?;
+        let guard = state
+            .launch_allowlist
+            .lock()
+            .map_err(|_| String::from("Apps allowlist lock poisoned"))?;
+        guard.installed.is_empty() || guard.taskbar_pins.is_empty()
+    };
+
+    if needs_index_hydration {
+        let _ = crate::commands::search::get_installed_apps(app.clone(), Some(false)).await;
+        let app_clone = app.clone();
+        let _ = tokio::task::spawn_blocking(move || collect_windows_taskbar_pins(&app_clone)).await;
+    }
+
+    let state = app
+        .try_state::<AppsSharedState>()
+        .ok_or_else(|| String::from("Apps state is not initialized"))?;
+    let validated = {
+        let mut guard = state
+            .launch_allowlist
+            .lock()
+            .map_err(|_| String::from("Apps allowlist lock poisoned"))?;
+        guard.sync_validated_pins(&pins)
+    };
+    let path = state
+        .validated_pins_path
+        .lock()
+        .ok()
+        .and_then(|p| p.clone());
+    save_validated_pins_to_disk(path.as_ref(), &validated);
+    Ok(validated.len())
+}
+
+/// Launches an allowlisted application, executable, or `shell:AppsFolder\<AUMID>` UWP/MSIX app cleanly.
 #[tauri::command]
 pub async fn launch_app(
     app: AppHandle,
@@ -1316,15 +1863,45 @@ pub async fn launch_app(
         return Err(String::from("Launch path is empty"));
     }
 
-    let launch_path = trimmed.clone();
+    let try_authorize = || -> Result<AuthorizedLaunchEntry, String> {
+        let state = app
+            .try_state::<AppsSharedState>()
+            .ok_or_else(|| String::from("Apps state is not initialized"))?;
+        let guard = state
+            .launch_allowlist
+            .lock()
+            .map_err(|_| String::from("Apps allowlist lock poisoned"))?;
+        guard.authorize(&trimmed, args.as_deref())
+    };
+
+    let authorized = match try_authorize() {
+        Ok(entry) => entry,
+        Err(first_err) => {
+            // Hydrate Start Menu / AppsFolder, Taskbar pins, and Running Apps on early startup calls before rejecting.
+            let _ = crate::commands::search::get_installed_apps(app.clone(), Some(false)).await;
+            let app_clone = app.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                let _ = collect_windows_taskbar_pins(&app_clone);
+                let _ = collect_running_apps(Some(&app_clone));
+            })
+            .await;
+
+            try_authorize().map_err(|_| first_err)?
+        }
+    };
+
     tokio::task::spawn_blocking(move || {
-        let args_ref = args.as_deref().map(str::trim).filter(|s| !s.is_empty());
-        if let Some(aumid) = strip_apps_folder_prefix(&launch_path) {
+        let args_ref = authorized
+            .args
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        if let Some(aumid) = strip_apps_folder_prefix(&authorized.launch_path) {
             if activate_uwp_application(aumid, args_ref).is_ok() {
                 return Ok(());
             }
         }
-        shell_execute_open(&launch_path, args_ref)
+        shell_execute_open(&authorized.launch_path, args_ref)
     })
     .await
     .map_err(|e| format!("Launch task failed: {e}"))??;
@@ -1859,6 +2436,19 @@ pub fn current_hardware_hud_enabled(app: &AppHandle) -> bool {
         .unwrap_or(true)
 }
 
+pub fn current_weather_location_settings(
+    app: &AppHandle,
+) -> (crate::models::WeatherLocationMode, String) {
+    app.try_state::<ShellCustomizationSharedState>()
+        .and_then(|s| {
+            s.config
+                .lock()
+                .ok()
+                .map(|g| (g.weather_location_mode, g.weather_manual_city.clone()))
+        })
+        .unwrap_or_default()
+}
+
 pub fn sync_customization_suppress_native_toasts(
     app: &AppHandle,
     suppress_native_toasts: bool,
@@ -2318,5 +2908,153 @@ mod tests {
         let keys: Vec<&str> = preserved.iter().map(|p| p.app_key.as_str()).collect();
         // Must remain zed -> windowscalculator -> alpha (NEVER sorted A-Z)
         assert_eq!(keys, vec!["zed", "windowscalculator", "alpha"]);
+    }
+
+    #[test]
+    fn launch_allowlist_rejects_arbitrary_or_injected_targets_and_accepts_authorized_apps() {
+        let mut allowlist = LaunchAllowlist::default();
+        allowlist.replace_installed_apps(&[
+            InstalledApp {
+                id: "app-0".into(),
+                name: "Visual Studio Code".into(),
+                launch_path: r"C:\Program Files\Microsoft VS Code\Code.exe".into(),
+                args: None,
+                icon_base64: None,
+                source: "startMenu".into(),
+            },
+            InstalledApp {
+                id: "app-1".into(),
+                name: "Calculator".into(),
+                launch_path: r"shell:AppsFolder\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App".into(),
+                args: None,
+                icon_base64: None,
+                source: "appsFolder".into(),
+            },
+            InstalledApp {
+                id: "app-2".into(),
+                name: "Camera".into(),
+                launch_path: r"shell:AppsFolder\Microsoft.WindowsCamera_8wekyb3d8bbwe!App".into(),
+                args: None,
+                icon_base64: None,
+                source: "appsFolder".into(),
+            },
+            InstalledApp {
+                id: "app-3".into(),
+                name: "Settings".into(),
+                launch_path: r"shell:AppsFolder\windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel".into(),
+                args: None,
+                icon_base64: None,
+                source: "appsFolder".into(),
+            },
+            InstalledApp {
+                id: "app-4".into(),
+                name: "Dev Tool".into(),
+                launch_path: r"C:\Tools\devtool.exe".into(),
+                args: Some("--profile=work".into()),
+                icon_base64: None,
+                source: "startMenu".into(),
+            },
+        ]);
+        allowlist.replace_running_apps(&[RunningApp {
+            hwnd: 99,
+            title: "Firefox".into(),
+            process_name: "firefox.exe".into(),
+            executable_path: Some(r"C:\Program Files\Mozilla Firefox\firefox.exe".into()),
+            icon_base64: None,
+            is_minimized: false,
+            is_focused: true,
+            app_key: "firefox".into(),
+        }]);
+
+        // Reject arbitrary executables, interpreters, scripts, UNC shares, URLs, and traversal
+        assert!(allowlist.authorize(r"C:\Windows\System32\cmd.exe", None).is_err());
+        assert!(allowlist.authorize("powershell.exe", None).is_err());
+        assert!(allowlist.authorize("powershell.exe", Some("-Command calc")).is_err());
+        assert!(allowlist.authorize(r"C:\Temp\unindexed.exe", None).is_err());
+        assert!(allowlist.authorize(r"C:\Temp\payload.bat", None).is_err());
+        assert!(allowlist.authorize(r"C:\Temp\payload.ps1", None).is_err());
+        assert!(allowlist.authorize(r"\\evil-host\share\evil.exe", None).is_err());
+        assert!(allowlist.authorize("https://evil.example/app.exe", None).is_err());
+        assert!(allowlist.authorize("file:///C:/Windows/notepad.exe", None).is_err());
+        assert!(allowlist.authorize(r"C:\Program Files\Microsoft VS Code\..\Evil\evil.exe", None).is_err());
+
+        // Reject argument injection against allowlisted apps
+        assert!(allowlist
+            .authorize(
+                r"C:\Program Files\Microsoft VS Code\Code.exe",
+                Some("--gpu-launcher=cmd.exe")
+            )
+            .is_err());
+        assert!(allowlist
+            .authorize(r"C:\Tools\devtool.exe", Some("--profile=evil"))
+            .is_err());
+        assert!(allowlist
+            .authorize(
+                r"C:\Program Files\Mozilla Firefox\firefox.exe",
+                Some("--headless")
+            )
+            .is_err());
+
+        // Accept normalized Win32, exact-arg shortcut, UWP/MSIX AUMIDs, and running apps
+        let code = allowlist
+            .authorize("c:/program files/microsoft vs code/code.exe", None)
+            .unwrap();
+        assert_eq!(code.launch_path, r"C:\Program Files\Microsoft VS Code\Code.exe");
+
+        assert!(allowlist
+            .authorize(r"C:\Tools\devtool.exe", Some("--profile=work"))
+            .is_ok());
+        assert!(allowlist
+            .authorize(
+                r"SHELL:APPSFOLDER\microsoft.windowscalculator_8wekyb3d8bbwe!app",
+                None
+            )
+            .is_ok());
+        assert!(allowlist
+            .authorize(
+                r"shell:AppsFolder\Microsoft.WindowsCamera_8wekyb3d8bbwe!App",
+                None
+            )
+            .is_ok());
+        assert!(allowlist
+            .authorize(
+                r"shell:AppsFolder\windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel",
+                None
+            )
+            .is_ok());
+        assert!(allowlist
+            .authorize(r"C:\Program Files\Mozilla Firefox\firefox.exe", None)
+            .is_ok());
+
+        // Pin sync rejects spoofed pins while keeping validated indexed and default pins
+        let synced = allowlist.sync_validated_pins(&[
+            WindowsPinnedApp {
+                id: "pin-evil".into(),
+                app_key: "cmd".into(),
+                name: "Fake Cmd".into(),
+                launch_path: r"C:\Windows\System32\cmd.exe".into(),
+                args: Some("/c calc".into()),
+                icon_base64: None,
+            },
+            WindowsPinnedApp {
+                id: "pin-exp".into(),
+                app_key: "explorer".into(),
+                name: "File Explorer".into(),
+                launch_path: "explorer.exe".into(),
+                args: None,
+                icon_base64: None,
+            },
+            WindowsPinnedApp {
+                id: "pin-cam".into(),
+                app_key: "windowscamera".into(),
+                name: "Camera".into(),
+                launch_path: r"shell:AppsFolder\Microsoft.WindowsCamera_8wekyb3d8bbwe!App".into(),
+                args: None,
+                icon_base64: None,
+            },
+        ]);
+        assert_eq!(synced.len(), 2);
+        assert!(allowlist.authorize("explorer.exe", None).is_ok());
+        assert!(allowlist.authorize(r"C:\Windows\System32\cmd.exe", Some("/c calc")).is_err());
     }
 }

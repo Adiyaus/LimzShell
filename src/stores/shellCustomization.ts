@@ -6,6 +6,7 @@ import type {
   ShellAnimationStyle,
   ShellCustomizationConfig,
   ShellSizePreset,
+  WeatherLocationMode,
 } from "../types/ipc.ts";
 
 export const SHELL_CUSTOMIZATION_STORAGE_KEY = "limzshell:shell-customization:v1";
@@ -26,6 +27,8 @@ export const DEFAULT_SHELL_CUSTOMIZATION_CONFIG: Readonly<ShellCustomizationConf
     pomodoroChimeEnabled: true,
     pomodoroChimeVolume: "medium",
     animationStyle: "smooth",
+    weatherLocationMode: "auto",
+    weatherManualCity: "",
   });
 
 export function createDefaultShellCustomizationConfig(): ShellCustomizationConfig {
@@ -56,6 +59,19 @@ function isPomodoroChimeVolume(val: unknown): val is PomodoroChimeVolume {
 
 function isShellAnimationStyle(val: unknown): val is ShellAnimationStyle {
   return val === "snappy" || val === "smooth" || val === "reduced";
+}
+
+function isWeatherLocationMode(val: unknown): val is WeatherLocationMode {
+  return val === "auto" || val === "manual";
+}
+
+export function sanitizeWeatherManualCity(raw: unknown): string {
+  if (typeof raw !== "string") return "";
+  return raw
+    .replace(/[\u0000-\u001F\u007F]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 80);
 }
 
 export function normalizeShellCustomizationConfig(
@@ -119,6 +135,13 @@ export function normalizeShellCustomizationConfig(
     animationStyle: isShellAnimationStyle(obj.animationStyle)
       ? obj.animationStyle
       : fallback.animationStyle,
+    weatherLocationMode: isWeatherLocationMode(obj.weatherLocationMode)
+      ? obj.weatherLocationMode
+      : fallback.weatherLocationMode,
+    weatherManualCity:
+      typeof obj.weatherManualCity === "string"
+        ? sanitizeWeatherManualCity(obj.weatherManualCity)
+        : fallback.weatherManualCity,
   };
 }
 
@@ -144,7 +167,9 @@ export function isDefaultShellCustomization(
     config.hardwareHudEnabled === d.hardwareHudEnabled &&
     config.pomodoroChimeEnabled === d.pomodoroChimeEnabled &&
     config.pomodoroChimeVolume === d.pomodoroChimeVolume &&
-    config.animationStyle === d.animationStyle
+    config.animationStyle === d.animationStyle &&
+    config.weatherLocationMode === d.weatherLocationMode &&
+    config.weatherManualCity === d.weatherManualCity
   );
 }
 

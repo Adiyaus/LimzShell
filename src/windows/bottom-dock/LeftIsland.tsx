@@ -7,7 +7,12 @@ import {
   IconWeatherCloud,
 } from "@/components/icons/ShellIcons";
 import { resolveShellSpringPresets } from "@/stores/shellCustomization";
-import type { ShellAnimationStyle, ShellSizePreset, SystemStats } from "@/types/ipc";
+import type {
+  ShellAnimationStyle,
+  ShellSizePreset,
+  SystemStats,
+  WeatherLocationMode,
+} from "@/types/ipc";
 import { MorphingIslandShell } from "./MorphingIslandShell";
 import { SystemMonitorPanel } from "./SystemMonitorPill";
 import { WeatherGlyph, WeatherPanel, type WeatherReading } from "./WeatherMiniPill";
@@ -22,11 +27,14 @@ interface LeftIslandProps {
   animationStyle: ShellAnimationStyle;
   stats: SystemStats;
   weatherConfig: WeatherConfig;
+  weatherLocationMode: WeatherLocationMode;
+  weatherManualCity: string;
   weatherReading: WeatherReading | null;
   weatherRefreshing: boolean;
   onToggleMode: (target: Exclude<LeftIslandMode, null>) => void;
   onRefreshWeather: () => void;
   onChangeWeatherConfig: (next: WeatherConfig) => void;
+  onChangeWeatherLocationPreference: (mode: WeatherLocationMode, city: string) => void;
   onBoundsChange: () => void;
   onSettled: () => void;
 }
@@ -38,11 +46,14 @@ export function LeftIsland({
   animationStyle,
   stats,
   weatherConfig,
+  weatherLocationMode,
+  weatherManualCity,
   weatherReading,
   weatherRefreshing,
   onToggleMode,
   onRefreshWeather,
   onChangeWeatherConfig,
+  onChangeWeatherLocationPreference,
   onBoundsChange,
   onSettled,
 }: LeftIslandProps) {
@@ -72,10 +83,13 @@ export function LeftIsland({
         ) : mode === "weather" ? (
           <WeatherPanel
             config={weatherConfig}
+            locationMode={weatherLocationMode}
+            manualCitySetting={weatherManualCity}
             reading={weatherReading}
             refreshing={weatherRefreshing}
             onRefresh={onRefreshWeather}
             onChangeConfig={onChangeWeatherConfig}
+            onChangeLocationPreference={onChangeWeatherLocationPreference}
           />
         ) : null
       }

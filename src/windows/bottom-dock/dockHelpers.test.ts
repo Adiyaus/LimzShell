@@ -593,6 +593,8 @@ test("normalizeShellCustomizationConfig validates partial/corrupt payloads and r
     pomodoroChimeEnabled: true,
     pomodoroChimeVolume: "high",
     animationStyle: "snappy",
+    weatherLocationMode: "manual",
+    weatherManualCity: "  Bandung \n  City  ",
   });
 
   assert.equal(normalized.topPillSize, "compact");
@@ -607,6 +609,8 @@ test("normalizeShellCustomizationConfig validates partial/corrupt payloads and r
   assert.equal(normalized.hardwareHudEnabled, false);
   assert.equal(normalized.pomodoroChimeVolume, "high");
   assert.equal(normalized.animationStyle, "snappy");
+  assert.equal(normalized.weatherLocationMode, "manual");
+  assert.equal(normalized.weatherManualCity, "Bandung City");
   assert.equal(isDefaultShellCustomization(normalized), false);
 
   // Reset returns exact default snapshot without touching pinnedApps in storage

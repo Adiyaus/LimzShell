@@ -23,7 +23,8 @@ use windows::core::{BSTR, GUID, Interface, PWSTR};
 use crate::commands::stash::copy_unicode_text_to_clipboard;
 use crate::commands::system::{
     activate_window_hwnd, collect_running_apps_ordered, extract_shell_item_image_base64,
-    launch_app, parse_taskbar_lnk_pin, strip_apps_folder_prefix, AppsSharedState,
+    launch_app, parse_taskbar_lnk_pin, strip_apps_folder_prefix, update_installed_apps_allowlist,
+    AppsSharedState,
 };
 use crate::models::{InstalledApp, RunningApp, StartPomodoroEvent, SystemCommandResult};
 use crate::os::{fullscreen, hooks, taskbar, wic, window_pos};
@@ -118,6 +119,8 @@ pub fn is_valid_launch_target(launch_path: &str) -> bool {
     }
     const DOC_EXTS: &[&str] = &[
         ".txt", ".md", ".pdf", ".chm", ".hlp", ".html", ".htm", ".url", ".rtf", ".doc", ".docx",
+        ".bat", ".cmd", ".ps1", ".psm1", ".psd1", ".vbs", ".vbe", ".js", ".jse", ".wsf", ".wsh",
+        ".hta", ".scr", ".pif", ".reg", ".com", ".cpl", ".msp", ".lnk",
     ];
     !DOC_EXTS.iter().any(|ext| lower.ends_with(ext))
 }
@@ -632,6 +635,7 @@ pub fn start_installed_apps_prewarm(app: &AppHandle) {
         let scan_app = app_handle.clone();
         if let Ok(apps) = tokio::task::spawn_blocking(move || collect_installed_apps(&scan_app)).await
         {
+            update_installed_apps_allowlist(&app_handle, &apps);
             if let Some(state) = state_opt.as_ref() {
                 if let Ok(mut guard) = state.apps.lock() {
                     *guard = apps;
@@ -680,6 +684,7 @@ pub async fn get_installed_apps(
         .await
         .map_err(|e| format!("Failed to index Start Menu apps: {e}"))?;
 
+    update_installed_apps_allowlist(&app, &apps);
     if let Some(state) = state_opt.as_ref() {
         if let Ok(mut guard) = state.apps.lock() {
             *guard = apps.clone();
@@ -795,7 +800,7 @@ pub async fn copy_search_result(text: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn toggle_search_overlay(app: AppHandle) -> Result<bool, String> {
+pub fn toggle_search_panel(app: AppHandle) -> Result<bool, String> {
     if fullscreen::is_fullscreen_active(&app) {
         return Ok(false);
     }
@@ -817,7 +822,7 @@ pub fn toggle_search_overlay(app: AppHandle) -> Result<bool, String> {
 }
 
 #[tauri::command]
-pub fn hide_search_overlay(app: AppHandle, from_blur: Option<bool>) -> Result<(), String> {
+pub fn hide_search_panel(app: AppHandle, from_blur: Option<bool>) -> Result<(), String> {
     if from_blur.unwrap_or(false) {
         hooks::dismiss_search_on_blur(&app);
         return Ok(());
@@ -827,7 +832,7 @@ pub fn hide_search_overlay(app: AppHandle, from_blur: Option<bool>) -> Result<()
 }
 
 #[tauri::command]
-pub fn hide_switcher_overlay(app: AppHandle, from_blur: Option<bool>) -> Result<(), String> {
+pub fn hide_window_switcher(app: AppHandle, from_blur: Option<bool>) -> Result<(), String> {
     if from_blur.unwrap_or(false) {
         hooks::dismiss_switcher_on_blur(&app);
         return Ok(());

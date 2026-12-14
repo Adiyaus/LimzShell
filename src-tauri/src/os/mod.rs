@@ -62,6 +62,7 @@ pub fn init_os_subsystems(app: &AppHandle, launched_via_autostart: bool) {
     window_pos::start_bottom_dock_hit_tester(app);
     taskbar::init_taskbar_subsystem(app, launched_via_autostart);
     system::init_shell_customization(app);
+    system::init_launch_allowlist(app);
     search::start_installed_apps_prewarm(app);
     if let Err(err) = hooks::install_keyboard_hook(app) {
         eprintln!("[LimzShell] Keyboard hook warning: {err}");

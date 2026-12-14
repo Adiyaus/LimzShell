@@ -15,7 +15,7 @@ import {
   IconWeatherStorm,
   IconX,
 } from "@/components/icons/ShellIcons";
-import type { AccurateLocation } from "@/types/ipc";
+import type { AccurateLocation, WeatherLocationMode } from "@/types/ipc";
 import { PillSwitch } from "./MorphingIslandShell";
 import {
   extractUpcomingHourlyWeather,
@@ -67,9 +67,66 @@ export async function detectIpWeatherLocation(): Promise<WeatherLocation | null>
   return geoJs ? { ...geoJs, source: "ip" } : null;
 }
 
-export async function detectAccurateWeatherLocation(): Promise<WeatherLocation | null> {
+export async function geocodeManualCityOpenMeteo(
+  city: string,
+): Promise<WeatherLocation | null> {
+  const trimmed = city.trim();
+  if (!trimmed) return null;
+  const url = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(
+    trimmed,
+  )}&count=1&language=en&format=json`;
+  const raw = await fetchJsonWithTimeout(url, 5000);
+  return parseOpenMeteoGeocodingResult(raw);
+}
+
+export async function resolveManualWeatherLocation(
+  city: string,
+): Promise<WeatherLocation | null> {
+  const trimmed = city.trim();
+  if (!trimmed) return null;
+
+  if ("__TAURI_INTERNALS__" in window) {
+    try {
+      const loc = await invoke<AccurateLocation>("get_accurate_location", {
+        mode: "manual",
+        manualCity: trimmed,
+      });
+      if (
+        loc &&
+        typeof loc.city === "string" &&
+        loc.city.trim().length > 0 &&
+        Number.isFinite(loc.latitude) &&
+        Number.isFinite(loc.longitude)
+      ) {
+        return {
+          city: loc.city.trim(),
+          latitude: loc.latitude,
+          longitude: loc.longitude,
+          source: "manual",
+        };
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }
+
+  return geocodeManualCityOpenMeteo(trimmed);
+}
+
+export async function detectAccurateWeatherLocation(
+  mode: WeatherLocationMode = "auto",
+  manualCity = "",
+): Promise<WeatherLocation | null> {
+  if (mode === "manual") {
+    return resolveManualWeatherLocation(manualCity);
+  }
+
   try {
-    const loc = await invoke<AccurateLocation>("get_accurate_location");
+    const loc = await invoke<AccurateLocation>("get_accurate_location", {
+      mode: "auto",
+      manualCity: null,
+    });
     if (
       loc &&
       typeof loc.city === "string" &&
@@ -81,7 +138,12 @@ export async function detectAccurateWeatherLocation(): Promise<WeatherLocation |
         city: loc.city.trim(),
         latitude: loc.latitude,
         longitude: loc.longitude,
-        source: loc.source === "windows_location" ? "windows_location" : "ip",
+        source:
+          loc.source === "windows_location"
+            ? "windows_location"
+            : loc.source === "manual"
+              ? "manual"
+              : "ip",
       };
     }
   } catch {
@@ -94,6 +156,8 @@ export async function detectAccurateWeatherLocation(): Promise<WeatherLocation |
 
 export function useOpenMeteoWeather(
   config: WeatherConfig,
+  locationMode: WeatherLocationMode,
+  manualCity: string,
   onLocationDetected: (loc: WeatherLocation) => void,
 ): {
   reading: WeatherReading | null;
@@ -142,17 +206,38 @@ export function useOpenMeteoWeather(
     [],
   );
 
-  // Auto-detect location on startup when cache is absent/stale (respecting manual pin)
+  // Resolve location according to mode (`auto` WinRT/IP vs `manual` Open-Meteo city geocoding only)
   useEffect(() => {
-    if (!config.enabled || config.source === "manual") return;
+    if (!config.enabled) return;
+
+    if (locationMode === "manual") {
+      const trimmedCity = manualCity.trim();
+      if (!trimmedCity) return;
+      const alreadyMatched =
+        config.source === "manual" &&
+        config.city.trim().toLowerCase() === trimmedCity.toLowerCase();
+      if (alreadyMatched) return;
+
+      let active = true;
+      void resolveManualWeatherLocation(trimmedCity).then((loc) => {
+        if (active && loc) {
+          onLocationDetected(loc);
+        }
+      });
+      return () => {
+        active = false;
+      };
+    }
+
     const isStale =
       !hasStoredWeatherConfig() ||
+      config.source === "manual" ||
       !config.updatedAtMs ||
       Date.now() - config.updatedAtMs > LOCATION_CACHE_TTL_MS;
     if (!isStale) return;
 
     let active = true;
-    void detectAccurateWeatherLocation().then((loc) => {
+    void detectAccurateWeatherLocation("auto").then((loc) => {
       if (active && loc) {
         onLocationDetected(loc);
       }
@@ -160,11 +245,28 @@ export function useOpenMeteoWeather(
     return () => {
       active = false;
     };
-  }, [config.enabled, config.source, config.updatedAtMs, onLocationDetected]);
+  }, [
+    config.city,
+    config.enabled,
+    config.source,
+    config.updatedAtMs,
+    locationMode,
+    manualCity,
+    onLocationDetected,
+  ]);
+
+  const manualCityMissing =
+    locationMode === "manual" &&
+    manualCity.trim().length === 0 &&
+    config.source !== "manual";
 
   // Fetch weather immediately from cached/detected coordinates and refresh every 15 min
   useEffect(() => {
     if (!config.enabled) return;
+    if (manualCityMissing) {
+      setReading(null);
+      return;
+    }
 
     let active = true;
     const run = () => {
@@ -176,14 +278,35 @@ export function useOpenMeteoWeather(
       active = false;
       window.clearInterval(timer);
     };
-  }, [config.enabled, config.latitude, config.longitude, fetchForecast]);
+  }, [config.enabled, config.latitude, config.longitude, fetchForecast, manualCityMissing]);
 
   const refreshAll = useCallback(() => {
     if (refreshing) return;
     setRefreshing(true);
     void (async () => {
       try {
-        const loc = await detectAccurateWeatherLocation();
+        if (locationMode === "manual") {
+          const targetCity =
+            manualCity.trim() || (config.source === "manual" ? config.city.trim() : "");
+          if (!targetCity) {
+            return;
+          }
+          if (
+            config.source !== "manual" ||
+            config.city.trim().toLowerCase() !== targetCity.toLowerCase()
+          ) {
+            const loc = await resolveManualWeatherLocation(targetCity);
+            if (loc) {
+              onLocationDetected(loc);
+              await fetchForecast(loc.latitude, loc.longitude);
+              return;
+            }
+          }
+          await fetchForecast(config.latitude, config.longitude);
+          return;
+        }
+
+        const loc = await detectAccurateWeatherLocation("auto");
         if (loc) {
           onLocationDetected(loc);
           await fetchForecast(loc.latitude, loc.longitude);
@@ -194,10 +317,20 @@ export function useOpenMeteoWeather(
         setRefreshing(false);
       }
     })();
-  }, [config.latitude, config.longitude, fetchForecast, onLocationDetected, refreshing]);
+  }, [
+    config.city,
+    config.latitude,
+    config.longitude,
+    config.source,
+    fetchForecast,
+    locationMode,
+    manualCity,
+    onLocationDetected,
+    refreshing,
+  ]);
 
   return {
-    reading: config.enabled ? reading : null,
+    reading: config.enabled && !manualCityMissing ? reading : null,
     refreshing,
     refreshAll,
   };
@@ -262,16 +395,22 @@ export function WeatherGlyph({
 
 export function WeatherPanel({
   config,
+  locationMode,
+  manualCitySetting,
   reading,
   refreshing,
   onRefresh,
   onChangeConfig,
+  onChangeLocationPreference,
 }: {
   config: WeatherConfig;
+  locationMode: WeatherLocationMode;
+  manualCitySetting: string;
   reading: WeatherReading | null;
   refreshing: boolean;
   onRefresh: () => void;
   onChangeConfig: (next: WeatherConfig) => void;
+  onChangeLocationPreference?: (mode: WeatherLocationMode, city: string) => void;
 }) {
   const [editingCity, setEditingCity] = useState(false);
   const [cityInput, setCityInput] = useState("");
@@ -287,7 +426,11 @@ export function WeatherPanel({
   }, [editingCity]);
 
   const startCityEdit = () => {
-    setCityInput(config.city);
+    setCityInput(
+      locationMode === "manual" && manualCitySetting.trim()
+        ? manualCitySetting
+        : config.city,
+    );
     setCityError(null);
     setEditingCity(true);
   };
@@ -305,11 +448,7 @@ export function WeatherPanel({
     setSearchingCity(true);
     setCityError(null);
     try {
-      const url = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(
-        trimmed,
-      )}&count=1&language=en&format=json`;
-      const raw = await fetchJsonWithTimeout(url, 5000);
-      const loc = parseOpenMeteoGeocodingResult(raw);
+      const loc = await resolveManualWeatherLocation(trimmed);
       if (!loc) {
         setCityError("City not found");
         return;
@@ -322,6 +461,7 @@ export function WeatherPanel({
         source: "manual",
         updatedAtMs: Date.now(),
       });
+      onChangeLocationPreference?.("manual", loc.city);
       setEditingCity(false);
     } finally {
       setSearchingCity(false);
@@ -331,14 +471,19 @@ export function WeatherPanel({
   const handleUseAutoLocation = () => {
     setEditingCity(false);
     setCityError(null);
-    onRefresh();
+    onChangeLocationPreference?.("auto", manualCitySetting);
   };
 
+  const manualCityMissing =
+    locationMode === "manual" &&
+    manualCitySetting.trim().length === 0 &&
+    config.source !== "manual";
+
   const sourceHint =
-    config.source === "windows_location"
-      ? "WinRT"
-      : config.source === "manual"
-        ? "Pinned"
+    locationMode === "manual" || config.source === "manual"
+      ? "Manual"
+      : config.source === "windows_location"
+        ? "WinRT"
         : config.source === "ip"
           ? "IP"
           : "Auto";
@@ -416,7 +561,9 @@ export function WeatherPanel({
                 config.source === "manual" ? "text-[#FBBF24]" : "text-[#949BA8]"
               }`}
             />
-            <span className="truncate">{config.city}</span>
+            <span className="truncate">
+              {manualCityMissing ? "Set city..." : config.city}
+            </span>
             <IconPencil className="h-3.5 w-3.5 shrink-0 text-[#949BA8] opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-visible:opacity-100" />
           </button>
         )}
@@ -455,7 +602,11 @@ export function WeatherPanel({
                 {reading ? `${reading.temperatureC}°` : "--°"}
               </p>
               <p className="mt-1.5 text-[13px] text-[#949BA8]">
-                {reading ? reading.label : "Fetching forecast..."}
+                {manualCityMissing
+                  ? "Manual city not set"
+                  : reading
+                    ? reading.label
+                    : "Fetching forecast..."}
               </p>
             </div>
             {reading ? (
@@ -496,7 +647,9 @@ export function WeatherPanel({
               </div>
             ) : (
               <p className="py-3 text-center text-[13px] text-[#949BA8]">
-                Loading hourly forecast...
+                {manualCityMissing
+                  ? "Enter a city above or in Shell Settings"
+                  : "Loading hourly forecast..."}
               </p>
             )}
           </div>

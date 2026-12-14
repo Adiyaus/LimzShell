@@ -2,6 +2,7 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
+use tauri::AppHandle;
 use windows::core::{RuntimeType, HSTRING};
 use windows::Devices::Geolocation::{GeolocationAccessStatus, Geolocator, PositionAccuracy};
 use windows::Foundation::{
@@ -11,13 +12,14 @@ use windows::Foundation::{
 use windows::Web::Http::HttpClient;
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
 
-use crate::models::AccurateLocation;
+use crate::commands::system::current_weather_location_settings;
+use crate::models::{sanitize_weather_manual_city, AccurateLocation, WeatherLocationMode};
 
 const WINRT_LOCATION_TIMEOUT_MS: u64 = 4500;
 const WINRT_LOCATION_MAX_AGE_SECS: i64 = 300;
 const HTTP_TIMEOUT_MS: u64 = 3500;
 const TICKS_PER_SECOND: i64 = 10_000_000;
-const LOCATION_USER_AGENT: &str = "LimzShell/1.0";
+const LOCATION_USER_AGENT: &str = "LimzShell/1.2";
 
 fn is_valid_coords(lat: f64, lon: f64) -> bool {
     lat.is_finite()
@@ -256,32 +258,115 @@ fn detect_ip_location() -> Option<AccurateLocation> {
     None
 }
 
-/// Detects location using Windows native WinRT `Geolocator` (Wi-Fi triangulation) with IP fallback.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WeatherLocationPlan {
+    Auto,
+    ManualCity(String),
+    ManualMissingCity,
+}
+
+pub fn resolve_weather_location_plan(
+    mode: WeatherLocationMode,
+    manual_city: &str,
+) -> WeatherLocationPlan {
+    match mode {
+        WeatherLocationMode::Auto => WeatherLocationPlan::Auto,
+        WeatherLocationMode::Manual => {
+            let cleaned = sanitize_weather_manual_city(manual_city);
+            if cleaned.is_empty() {
+                WeatherLocationPlan::ManualMissingCity
+            } else {
+                WeatherLocationPlan::ManualCity(cleaned)
+            }
+        }
+    }
+}
+
+pub fn url_encode_component(raw: &str) -> String {
+    let mut encoded = String::with_capacity(raw.len());
+    for byte in raw.as_bytes() {
+        let ch = *byte as char;
+        if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.' | '~') {
+            encoded.push(ch);
+        } else {
+            encoded.push('%');
+            encoded.push_str(&format!("{byte:02X}"));
+        }
+    }
+    encoded
+}
+
+pub fn parse_open_meteo_geocoding_location(val: &Value) -> Option<AccurateLocation> {
+    let first = val.get("results")?.as_array()?.first()?;
+    let lat = json_f64(first, "latitude")?;
+    let lon = json_f64(first, "longitude")?;
+    if !is_valid_coords(lat, lon) {
+        return None;
+    }
+    let city = non_empty_str(first, "name")
+        .or_else(|| non_empty_str(first, "admin1"))?
+        .to_string();
+    Some(AccurateLocation {
+        city,
+        latitude: lat,
+        longitude: lon,
+        source: String::from("manual"),
+    })
+}
+
+fn geocode_open_meteo_city(city: &str) -> Result<AccurateLocation, String> {
+    let url = format!(
+        "https://geocoding-api.open-meteo.com/v1/search?name={}&count=1&language=en&format=json",
+        url_encode_component(city)
+    );
+    let json = http_get_json(&url, Duration::from_millis(HTTP_TIMEOUT_MS))
+        .ok_or_else(|| format!("Failed to reach Open-Meteo geocoding for '{city}'"))?;
+    parse_open_meteo_geocoding_location(&json)
+        .ok_or_else(|| format!("City '{city}' not found via Open-Meteo geocoding"))
+}
+
+/// Resolves location using either Open-Meteo city geocoding (`manual` mode, skipping WinRT/IP/reverse-geocoding)
+/// or Windows native WinRT `Geolocator` with reverse-geocoding & IP fallback (`auto` mode).
 #[tauri::command]
-pub async fn get_accurate_location() -> Result<AccurateLocation, String> {
-    tokio::task::spawn_blocking(|| {
-        if let Some((lat, lon)) = try_windows_geolocation() {
-            let city = reverse_geocode_city(lat, lon);
-            #[cfg(debug_assertions)]
-            eprintln!("[WEATHER] Accurate location via WinRT Geolocator -> {city} ({lat:.4}, {lon:.4})");
-            return Ok(AccurateLocation {
-                city,
-                latitude: lat,
-                longitude: lon,
-                source: String::from("windows_location"),
-            });
-        }
+pub async fn get_accurate_location(
+    app: AppHandle,
+    mode: Option<WeatherLocationMode>,
+    manual_city: Option<String>,
+) -> Result<AccurateLocation, String> {
+    let (stored_mode, stored_city) = current_weather_location_settings(&app);
+    let effective_mode = mode.unwrap_or(stored_mode);
+    let effective_city = manual_city.unwrap_or(stored_city);
+    let plan = resolve_weather_location_plan(effective_mode, &effective_city);
 
-        if let Some(ip_loc) = detect_ip_location() {
-            #[cfg(debug_assertions)]
-            eprintln!(
-                "[WEATHER] Accurate location via IP fallback -> {} ({:.4}, {:.4})",
-                ip_loc.city, ip_loc.latitude, ip_loc.longitude
-            );
-            return Ok(ip_loc);
-        }
+    tokio::task::spawn_blocking(move || match plan {
+        WeatherLocationPlan::ManualMissingCity => Err(String::from(
+            "Manual weather mode is active without a city name. Set a city in Shell Settings or switch to Auto.",
+        )),
+        WeatherLocationPlan::ManualCity(city) => geocode_open_meteo_city(&city),
+        WeatherLocationPlan::Auto => {
+            if let Some((lat, lon)) = try_windows_geolocation() {
+                let city = reverse_geocode_city(lat, lon);
+                #[cfg(debug_assertions)]
+                eprintln!("[WEATHER] Accurate location via WinRT Geolocator -> {city} ({lat:.4}, {lon:.4})");
+                return Ok(AccurateLocation {
+                    city,
+                    latitude: lat,
+                    longitude: lon,
+                    source: String::from("windows_location"),
+                });
+            }
 
-        Err(String::from("Unable to determine accurate location"))
+            if let Some(ip_loc) = detect_ip_location() {
+                #[cfg(debug_assertions)]
+                eprintln!(
+                    "[WEATHER] Accurate location via IP fallback -> {} ({:.4}, {:.4})",
+                    ip_loc.city, ip_loc.latitude, ip_loc.longitude
+                );
+                return Ok(ip_loc);
+            }
+
+            Err(String::from("Unable to determine accurate location"))
+        }
     })
     .await
     .map_err(|e| format!("Location lookup task failed: {e}"))?
@@ -346,5 +431,47 @@ mod tests {
         assert_eq!(geojs.city, "Yogyakarta");
         assert_eq!(geojs.source, "ip");
         assert!((geojs.latitude + 7.7956).abs() < 1e-6);
+    }
+
+    #[test]
+    fn resolve_weather_location_plan_routes_auto_vs_manual_modes_safely() {
+        assert_eq!(
+            resolve_weather_location_plan(WeatherLocationMode::Auto, ""),
+            WeatherLocationPlan::Auto
+        );
+        assert_eq!(
+            resolve_weather_location_plan(WeatherLocationMode::Auto, "Bandung"),
+            WeatherLocationPlan::Auto
+        );
+        assert_eq!(
+            resolve_weather_location_plan(WeatherLocationMode::Manual, "   \n "),
+            WeatherLocationPlan::ManualMissingCity
+        );
+        assert_eq!(
+            resolve_weather_location_plan(WeatherLocationMode::Manual, "  Bandung \t Barat "),
+            WeatherLocationPlan::ManualCity(String::from("Bandung Barat"))
+        );
+    }
+
+    #[test]
+    fn parse_open_meteo_geocoding_and_url_encoding_work_safely() {
+        assert_eq!(
+            url_encode_component("New York & Co=1"),
+            "New%20York%20%26%20Co%3D1"
+        );
+
+        let parsed = parse_open_meteo_geocoding_location(&json!({
+            "results": [{
+                "name": "Bandung",
+                "admin1": "West Java",
+                "latitude": -6.9222,
+                "longitude": 107.6069
+            }]
+        }))
+        .unwrap();
+        assert_eq!(parsed.city, "Bandung");
+        assert_eq!(parsed.source, "manual");
+        assert!((parsed.latitude + 6.9222).abs() < 1e-6);
+        assert_eq!(parse_open_meteo_geocoding_location(&json!({ "results": [] })), None);
     }
 }

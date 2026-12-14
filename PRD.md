@@ -1,50 +1,44 @@
-# Product Requirements Document (PRD) — LimzShell
+# Product Requirements Document (PRD) - LimzShell
+
+> **Status & Source of Truth:** LimzShell has shipped and evolved into **v1.2.3**. For architectural invariants, security guardrails, and build checks, see [`AGENTS.md`](./AGENTS.md) and [`DESIGN.md`](./DESIGN.md).
+
+---
 
 ## 1. Product Overview
 
 * **Nama Produk:** LimzShell
-* **Platform Target:** Windows 11 (64-bit, Intel/AMD/ARM)
-* **Visi & Tujuan:** Membangun *desktop shell overlay* yang ringan, modular, dan modern dengan konsep *split layout* (**Top Floating Pill** + **Bottom Floating Hybrid Dock**) serta antarmuka **Search Launcher** (`Win`) dan **Window Switcher** (`Alt+Tab`) yang dipoles, menggantikan taskbar bawaan Windows 11 dengan estetika **Glassmorphism Dark**.
-* **Prinsip Desain:** 100% lokal, *zero telemetry*, tanpa akun/lisensi, minim konsumsi sumber daya, serta aman terhadap jendela *fullscreen* maupun *anti-cheat*.
+* **Platform Target:** Windows 11 (64-bit, x64)
+* **Visi & Tujuan:** Membangun *desktop shell overlay* yang ringan, modular, dan modern dengan konsep *split layout* (**Top Floating Pill** + **Bottom Floating 3-Island Dock**) serta antarmuka **Search Launcher** (`Win`) dan **Window Switcher** (`Alt+Tab`) yang menyatu di dalam dock, menggantikan taskbar bawaan Windows 11 dengan estetika **Stealth Matte Obsidian**.
+* **Prinsip Privasi & Desain:** Inti shell (taskbar replacement, search, switcher, notifications, file stash, clipboard history, CPU/RAM telemetry) berjalan **100% lokal** dengan **zero analytics/telemetry**, tanpa akun/lisensi, minim konsumsi sumber daya, serta aman terhadap jendela *fullscreen* maupun *anti-cheat*. Fitur opsional Weather terhubung ke API eksternal (`Open-Meteo`, serta layanan reverse geocoding/IP saat mode lokasi otomatis aktif) dan dapat dialihkan ke mode **Manual City** di Settings atau dinonaktifkan sepenuhnya.
 
 ---
 
-## 2. Tech Stack & Architecture
+## 2. Tech Stack & Strict 2-Window Architecture
 
 ### Tech Stack
 
-* **Core Framework:** **Tauri v2** (Rust + WebView2)
+* **Core Framework:** **Tauri v2** (Rust + WebView2, strict CSP & least-privilege `capabilities/default.json`)
 * **Backend / OS Layer (Rust):**
-  * `windows` (`windows-rs`): Akses Win32 API (Window enumeration, `ShowWindow`, `SetWinEventHook`, `WH_KEYBOARD_LL`, `SHQueryUserNotificationState`, `GetSystemPowerStatus`, `SetupAPI`/`CfgMgr32`, `WGC`/`PrintWindow`, Core Audio / Brightness) dan WinRT API (SMTC Media Controls, Bluetooth LE GATT).
-  * `sysinfo`: Monitoring CPU, RAM, disk, dan proses ringan.
-  * `window-vibrancy`: Efek Acrylic/Mica native Windows 11 pada window transparan.
-  * `tauri-plugin-drag`: Dukungan *native outbound drag-and-drop* dari File Stash ke aplikasi Windows lain.
-* **Frontend / UI Layer:** **React 19 + TypeScript + Vite** (Multi-Page / Multi-Window Rollup Inputs)
-* **Styling & Animasi:** **Tailwind CSS v4** (`@tailwindcss/vite`), **Framer Motion** (*spring physics* `stiffness: 380, damping: 30`), dan **Lucide React**.
+  * `windows` (`windows-rs`): Akses Win32 API (Window enumeration, `ShowWindow`, `SetWinEventHook`, `WH_KEYBOARD_LL`, `SHQueryUserNotificationState`, `GetSystemPowerStatus`, `SetupAPI`/`CfgMgr32`, `PrintWindow` + WIC, Core Audio / WMI Brightness, OLE/Shell `SHDoDragDrop`) dan WinRT API (SMTC Media Controls, Bluetooth LE GATT, `UserNotificationListener`, `Geolocator`, `HttpClient`).
+  * `sysinfo`: Monitoring CPU, RAM, uptime, dan agregasi proses ringan per aplikasi.
+* **Frontend / UI Layer:** **React 19 + TypeScript + Vite** (2-window Rollup inputs, target `chrome105`)
+* **Styling, Ikon & Animasi:** **Tailwind CSS v4** (`@tailwindcss/vite`), **Framer Motion** (calibrated numeric-only spring physics), dan **Dimensional Duotone SVG Icons** (`src/components/icons/ShellIcons.tsx`).
 * **State Management:** **Zustand** (sinkronisasi state UI lokal & event Tauri lintas window).
 
-### Arsitektur Multi-Window (4 Native Borderless Transparent Windows)
+### Arsitektur 2-Window Terpadu (`top-pill` & `bottom-dock`)
 
-Aplikasi tidak memakai satu kanvas *fullscreen* transparan (untuk menghindari pemborosan GPU dan konflik *click-through*), melainkan **4 Native Borderless Transparent Windows** independen:
+LimzShell hanya menjalankan **2 native borderless transparent WebView2 windows** dengan ukuran kanvas tetap (zero-resize morphing + multi-rect click-through `SetWindowLongPtrW` dan 3-layer Win32 frameless subclassing):
 
-1. **`top-pill`** (`windows/top-pill.html`)
+1. **`top-pill`** (`windows/top-pill.html` -> `src/windows/top-pill/TopPillApp.tsx`, kanvas tetap `476x276`)
    * Melayang di tengah atas layar (`alwaysOnTop`, `skipTaskbar`, transparan, tanpa dekorasi/shadow OS).
-   * Menampilkan Jam & Tanggal, Media Player + Kontrol via WinRT SMTC, Pomodoro Timer, File Stash (drag-in & native drag-out), dan Multi-Device Battery Monitor (Laptop + Bluetooth peripherals).
-   * Ukuran *bounding box* dinamis mengikuti *state* (idle vs expanded / toast morphing).
-2. **`bottom-dock`** (`windows/bottom-dock.html`)
-   * Hybrid Dock melayang di tengah bawah layar dalam 3 zona sejajar:
-     * **Left Mini-Pills:** System Monitor (CPU/RAM + popover detail) dan Weather / Quick Widget.
-     * **Center Dock:** Pinned Apps & Running Apps (indikator titik aktif, highlight fokus, hover lift/scale, context menu).
-     * **Right Mini-Pills:** Quick Controls (Wi-Fi, Bluetooth, Volume, Brightness) dan System Tray access.
-3. **`search-overlay`** (`windows/search-overlay.html`)
-   * Tersembunyi secara default; muncul instan di tengah layar saat tombol `Win` tunggal ditekan.
-   * Mempertahankan shortcut sistem Windows (`Win+E`, `Win+D`, `Win+L`, `Win+Shift+S`, dll.) agar tetap diteruskan ke OS.
-   * Mendukung pencarian aplikasi terinstal, kalkulator inline, *quick commands* (misal `pomo 25`, `sleep`, `restart`), dan pencarian file dasar.
-4. **`switcher-overlay`** (`windows/switcher-overlay.html`)
-   * Tersembunyi secara default; muncul di tengah layar saat `Alt+Tab` atau `Alt+Shift+Tab` ditekan.
-   * Menampilkan kartu jendela aktif dengan live/fresh window preview (`WGC` / `PrintWindow`), ikon app, judul jendela, serta fitur **type-to-filter** selama `Alt` ditahan atau dalam mode *sticky*.
+   * Menampilkan Jam & Tanggal, Media Player + Kontrol via WinRT SMTC, Pomodoro Timer + Web Audio completion chime, File Stash (drag-in & native Win32 OLE `SHDoDragDrop` drag-out) + Live Clipboard History, Multi-Device Battery Monitor (Laptop + Bluetooth), serta Unified Notification Hub (`NotificationsView.tsx`) dengan morphing banner & Hardware Volume/Brightness HUD.
+2. **`bottom-dock`** (`windows/bottom-dock.html` -> `src/windows/bottom-dock/BottomDockApp.tsx`, kanvas tetap `1380x560`)
+   * Hybrid Dock melayang di tengah bawah layar dalam 3 pulau sejajar:
+     * **Left Island (`LeftIsland.tsx`):** System Monitor (CPU/RAM + pemakaian RAM/CPU per aplikasi) dan widget Weather opsional (`Open-Meteo` dengan mode lokasi `Auto` atau `Manual` city).
+     * **Center Island (`CenterIsland.tsx`):** App Dock (Pinned Apps + Running Apps dengan custom drag-and-drop & context-menu reordering + hover window thumbnail previews), **Unified Search Launcher** (`Win` solo tap -> `CenterSearchPanel.tsx` dengan Start Menu + `shell:AppsFolder` UWP/MSIX indexing, inline calculator, quick commands, & `"View All"` A-Z), dan **Unified Alt+Tab Switcher** (`Alt+Tab` / `Alt+Shift+Tab` -> `CenterSwitcherPanel.tsx` dengan live window preview & type-to-filter).
+     * **Right Island (`RightIsland.tsx`):** Control Center (`QuickControlsPill.tsx`: Wi-Fi, Bluetooth, DND, Display Brightness, Master Volume & Per-App Sound Mixer) dan Shell & Taskbar Settings (`General` + `Customization`).
 
-*(Ditambah 1 binary watchdog terpisah **`limzshell-watchdog.exe`** yang memantau PID proses utama agar taskbar Windows selalu dipulihkan secara otomatis jika proses utama berhenti tidak normal).*
+*(Ditambah 1 binary watchdog terpisah **`limzshell-watchdog.exe`** yang memantau PID proses utama agar taskbar Windows dan work area selalu dipulihkan secara otomatis jika proses utama berhenti tidak normal).*
 
 ---
 
@@ -53,85 +47,55 @@ Aplikasi tidak memakai satu kanvas *fullscreen* transparan (untuk menghindari pe
 ### Module A: Top Floating Pill (`top-pill`)
 
 * **Jam & Tanggal:** Format waktu dan tanggal yang dapat dikonfigurasi dengan tipografi `tabular-nums`.
-* **Media Player & Controls (WinRT SMTC):**
-  * Mendeteksi media dari Spotify, browser (YouTube/web player), dan media player lokal.
-  * *Idle state:* Album art mini + indikator visualizer ringkas.
-  * *Expanded state:* Cover art besar, judul lagu, nama artis, progress bar, serta tombol Previous, Play/Pause, Next.
-* **Pomodoro Timer:**
-  * Preset default (25m Focus / 5m Short Break / 15m Long Break) + durasi kustom.
-  * Countdown tampil persisten saat timer berjalan beserta indikator progres tipis.
-* **File Stash (Drag-and-Drop Shelf):**
-  * **Drag-In:** Menyeret file/gambar dari Explorer atau browser ke area atas layar memicu Pill menjadi *drop zone* sementara.
-  * **Drag-Out:** Mengeluarkan file dari stash ke aplikasi lain (Explorer, Discord, WhatsApp, Browser, Figma) memakai *native OS drag-and-drop* (`tauri-plugin-drag`), dilengkapi aksi Copy, Open, dan Clear Stash.
-* **Multi-Device Battery Monitor:**
-  * **Laptop Battery:** Via Win32 `GetSystemPowerStatus` (persentase, status AC/charging, estimasi sisa waktu).
-  * **Bluetooth Peripherals:** Via WinRT Bluetooth LE GATT Battery Service (`0x180F`) dan Win32 PnP Device Property (`DEVPKEY_Bluetooth_Battery`) untuk TWS, mouse, keyboard, dan controller Bluetooth.
-  * **Live Toast Morphing:** Notifikasi singkat di Pill saat perangkat Bluetooth baru terhubung.
-  * *Catatan Batasan:* Perangkat dengan dongle 2.4GHz proprietary non-Bluetooth umumnya tidak mengekspos status baterai ke API Windows standar sehingga cakupan v1 berfokus pada baterai laptop + perangkat Bluetooth.
+* **Media Player & Controls (WinRT SMTC):** Mendeteksi media dari Spotify, browser (YouTube/web player), dan media player lokal dengan cover art, progress bar, serta kontrol Previous, Play/Pause, Next.
+* **Pomodoro Timer:** Preset default (25m Focus / 5m Short Break / 15m Long Break), durasi kustom, serta Web Audio completion chime.
+* **File Stash & Clipboard History:** Drag-in file/folder dari Explorer, native Win32 `SHDoDragDrop` drag-out, Copy/Open tervalidasi, dan riwayat clipboard (teks/gambar/file dengan pin & hapus).
+* **Unified Notification Hub & Hardware HUD:** Morphing notification banner, DND, safe native Windows toast suppression, serta HUD Volume/Brightness saat tombol hardware ditekan.
+* **Multi-Device Battery Monitor:** Baterai laptop (`GetSystemPowerStatus`) dan periferal Bluetooth (WinRT GATT `0x180F` & PnP properties).
 
-### Module B: Bottom Floating Hybrid Dock (`bottom-dock`)
+### Module B: Bottom Floating 3-Island Dock (`bottom-dock`)
 
-* **Left Mini-Pills:** System Monitor CPU/RAM (klik untuk popover top processes/disk) dan widget Cuaca opsional (Open-Meteo tanpa API key).
-* **Center Dock:** Enumerasi aplikasi berjalan via Win32 `EnumWindows` (dengan filter jendela valid) digabung dengan daftar *Pinned Apps* persisten. Klik kiri untuk fokus/minimize/launch, klik kanan untuk context menu.
-* **Right Mini-Pills:** Ringkasan status Wi-Fi, Bluetooth, Volume, dan Battery + popover Quick Controls (Volume via Core Audio, Brightness via WMI/DDC-CI, toggle koneksi) serta akses System Tray (dengan fallback ke tray overflow Windows bila diperlukan).
+* **Left Island:** System Monitor CPU/RAM (termasuk agregasi aplikasi terbuka & shortcut Task Manager) dan widget Weather opsional (`Open-Meteo` dengan pilihan mode lokasi `Auto` / `Manual`).
+* **Center Island:** Enumerasi jendela aktif via Win32 `EnumWindows` digabung *Pinned Apps* persisten, hover thumbnail preview (`PrintWindow` + WIC JPEG, cache max `16` entri / TTL `1800ms`), Unified Search (`Win` tunggal), dan Unified Alt+Tab Switcher (`Alt+Tab`).
+* **Right Island:** Status & kontrol Wi-Fi, Bluetooth, DND, Volume & Per-App Audio Mixer, Brightness, serta Shell & Taskbar Settings (termasuk Weather Location mode, autostart `HKCU\...\Run`, dan Customization presets).
 
-### Module C: Polished Search & Alt+Tab (`search-overlay` & `switcher-overlay`)
+### Module C: Global Keyboard Hook (`WH_KEYBOARD_LL`) & Security
 
-* **Global Keyboard Hook (`WH_KEYBOARD_LL`):**
-  * Menangkap `Win` tunggal -> membuka `search-overlay`. Kombinasi `Win+<key>` tetap tembus ke Windows.
-  * Menangkap `Alt+Tab` / `Alt+Shift+Tab` -> membuka `switcher-overlay` dengan navigasi keyboard & filter ketik cepat.
+* **Pure-Swallow `Win` + Deferred Replay:** Menangkap `Win` tunggal -> membuka/menutup Search Panel di `CenterIsland` tanpa bocor ke Start Menu; `Win+L` memanggil `LockWorkStation()`, sementara `Win+<key>` lainnya diteruskan via `SendInput`.
+* **Strict `Alt+Tab` Swallow + `FailsafePoller`:** Menangkap `Alt+Tab` / `Alt+Shift+Tab` -> membuka Switcher di `CenterIsland`, dengan `FailsafePoller` untuk mencegah stuck key di aplikasi elevated/UIPI.
+* **Security Hardening (v1.2.3):** Strict CSP, least-privilege Tauri capabilities (`top-pill` & `bottom-dock` saja), validasi allowlist terpusat pada `launch_app` (Start Menu `.lnk`, `AppsFolder` AUMID, Windows Taskbar pins, validated `pinnedApps`, dan running desktop apps dengan `args: None`), serta validasi ketat state & canonical path pada `open_stash_item`.
 
 ### Module D: OS Integration, Taskbar Management & Failsafe
 
-* **Native Taskbar Hiding:** Menyembunyikan `Shell_TrayWnd` dan `Shell_SecondaryTrayWnd` (multi-monitor) saat LimzShell aktif, disertai `SetWinEventHook` watcher untuk mencegah taskbar muncul kembali secara tidak sengaja.
-* **Work Area & Auto-Hide on Maximized:** Opsi di pengaturan untuk memilih dock mengambang, menyisakan margin *work area*, atau otomatis sembunyi saat ada jendela *maximized* (muncul kembali saat kursor menyentuh tepi bawah).
-* **Smart Fullscreen Auto-Hide:** Deteksi real-time mode fullscreen (game, video fullscreen) via `SHQueryUserNotificationState` (`QUNS_BUSY` / `QUNS_RUNNING_D3D_FULL_SCREEN`) dan dimensi jendela terhadap `MONITORINFO`. Saat aktif:
-  1. `top-pill` dan `bottom-dock` otomatis animasi *slide-out* / sembunyi.
-  2. Keyboard hook global di-bypass sementara agar tidak mengganggu kontrol game atau memicu *anti-cheat*.
-* **Watchdog & Emergency Recovery:**
-  * Binary terpisah `limzshell-watchdog.exe` memantau PID proses utama LimzShell; jika proses mati/di-End Task, watchdog langsung memulihkan `Shell_TrayWnd` & `Shell_SecondaryTrayWnd` serta *work area*.
-  * Shortcut darurat `Ctrl + Alt + Shift + R` untuk memulihkan taskbar Windows kapan saja.
+* **Native Taskbar Hiding:** Menyembunyikan `Shell_TrayWnd` dan `Shell_SecondaryTrayWnd` dengan `SetWinEventHook` watcher.
+* **Work Area & Auto-Hide on Maximized:** Mendukung mode `Auto-Hide`, `Reserve Space` (`SPI_SETWORKAREA` menyisakan tinggi idle dock `64px` logical), dan `Always Float`.
+* **Smart Fullscreen Auto-Hide:** Hanya memakai `QUNS_RUNNING_D3D_FULL_SCREEN` atau jendela borderless unzoomed full-monitor rect (`QUNS_BUSY` dan jendela `IsZoomed` / ber-`WS_CAPTION` / `WS_THICKFRAME` tidak dianggap fullscreen). Saat aktif, shell bersembunyi dan hook di-bypass.
+* **Watchdog & Emergency Recovery:** `limzshell-watchdog.exe`, panic unwinding hook, single-instance Win32 Mutex `Local\LimzShell_SingleInstance_Mutex`, serta shortcut darurat `Ctrl + Alt + Shift + R`.
 
 ---
 
-## 4. UI/UX & Design System (Glassmorphism Dark)
+## 4. UI/UX & Design System (Stealth Matte Obsidian)
 
-* **Surface Material:** Backdrop blur CSS (`backdrop-filter: blur(20px)`) dikombinasikan dengan Win11 native Acrylic/Mica melalui `window-vibrancy` di atas window berlatar transparan.
-* **Borders & Depth:** 1px *inner highlight border* (`rgba(255, 255, 255, 0.14)`) dan *soft ambient shadow* agar tetap terbaca kontras di atas wallpaper gelap maupun terang.
-* **Motion Design:** Framer Motion spring physics (`type: "spring", stiffness: 380, damping: 30`) untuk ekspansi Pill, popover widget, dan interaksi hover Dock.
-* **DPI Scaling:** Dukungan penuh multi-monitor dengan DPI berbeda (100%, 125%, 150%, dst.) melalui koordinat logical/physical Tauri v2.
+* **Surface Material:** Stealth Matte Obsidian (`#0D0E12 -> #07080B -> #040507`) dengan recessed wells (`#020304`), hairline perimeter border (`rgba(255, 255, 255, 0.075)`), specular top rim, dan **zero `backdrop-filter: blur(...)`** untuk menghindari artefak WebView2 di Windows 11.
+* **Accent & Typography:** Cool Periwinkle (`#8B9DFF`) untuk active indicator bars, semantic accents (`#34D399`, `#FBBF24`, `#F87171`), font `Segoe UI Variable`, dan `tabular-nums`.
+* **Motion Design:** Framer Motion numeric-only morph springs (`smooth`, `snappy`, `reduced`) + `layoutId` active indicators.
+* **DPI Scaling:** Dukungan penuh multi-monitor dengan DPI berbeda melalui koordinat logical/physical Tauri v2.
 
 ---
 
 ## 5. Non-Functional Requirements (NFR)
 
-* **Memory Footprint:** Target gabungan Rust + WebView2 di bawah **120 MB** saat *idle*.
-* **CPU Usage:** Target **< 1-2%** saat *idle* (event-driven untuk media & window events; polling interval terukur untuk CPU/baterai).
-* **Startup Time:** Siap digunakan dalam **< 1.5 detik**.
-* **Reliabilitas:** Zero insiden taskbar hilang permanen berkat `limzshell-watchdog.exe` dan *graceful cleanup* saat shutdown.
+* **Memory Footprint:** Target ringan saat *idle* dengan pembersihan state preview ketika `CenterIsland` kembali ke idle.
+* **CPU Usage:** Target minimal saat *idle* (event-driven watchers, idle hit-test throttling, dan pause polling saat hidden).
+* **Reliabilitas:** Zero insiden taskbar hilang permanen berkat `limzshell-watchdog.exe`, panic hook, dan *graceful cleanup* saat shutdown.
 
 ---
 
-## 6. Phased Implementation Roadmap
+## 6. Release History Summary
 
-| Fase | Fokus Deliverables | Kriteria Selesai (Definition of Done) |
-| :--- | :--- | :--- |
-| **Phase 0: Scaffolding & Boilerplate** | Struktur folder modular, `PRD.md`, multi-entry Vite (4 windows), Tailwind v4 + Glassmorphism base, `src-tauri` Tauri v2 + models & stub commands/os. | `tsc --noEmit`, `npm run build`, dan `cargo check` lolos 100% tanpa error; `top-pill` dasar siap dijalankan. |
-| **Phase 1: Core Shell & Top Pill** | Posisi window dinamis & `window-vibrancy`, Jam & Tanggal, Pomodoro Timer, Media Player (WinRT SMTC), serta Smart Fullscreen Auto-Hide. | `top-pill` melayang mulus, kontrol lagu Spotify/browser bekerja, timer jalan, otomatis bersembunyi saat game/video fullscreen. |
-| **Phase 2: Advanced Pill & Hybrid Dock** | File Stash (Drag-in & Native Drag-out via `tauri-plugin-drag`), Multi-Device Battery (Laptop + BT), dan `bottom-dock` (Left/Center/Right zones). | File bisa di-drag masuk/keluar ke aplikasi lain, baterai laptop & Bluetooth tampil, Dock mampu meluncurkan/mengganti app serta kontrol volume/brightness. |
-| **Phase 3: Taskbar Replacement & Watchdog** | Hide `Shell_TrayWnd` & `Shell_SecondaryTrayWnd`, `SetWinEventHook` watcher, Work Area / Auto-hide on Maximize, `limzshell-watchdog.exe`, dan `Ctrl+Alt+Shift+R`. | Taskbar asli hilang rapi; saat proses utama di-End Task dari Task Manager, taskbar asli Windows otomatis pulih dalam < 1 detik. |
-| **Phase 4: Polished Search & Alt+Tab** | `WH_KEYBOARD_LL` hook (dengan bypass fullscreen/game), `search-overlay` (App launcher + kalkulator + quick commands), dan `switcher-overlay` (Window preview + type-to-filter). | Tekan `Win` membuka Search Launcher (`Win+E`/`Win+D` tetap normal); tekan `Alt+Tab` membuka Switcher baru dengan preview jendela dan filter ketik. |
-
----
-
-## v1.0.0 Shipped Architecture Notes
-
-> **Status Rilis:** Seluruh fase (**Phase 0 -> Phase 4**) telah **selesai dan dirilis sebagai v1.0.0**. Untuk seluruh pengembangan `v1.1+`, [AGENTS.md](./AGENTS.md) adalah panduan wajib (*source of truth*) yang menggantikan bagian draf di atas apabila ada perbedaan.
-
-Ringkasan penyelarasan arsitektur aktual `v1.0.0` terhadap draf awal PRD:
-
-* **Arsitektur 2-Window Terpadu (Menggantikan 4-Window Overlay):** Tidak ada `search-overlay.html` maupun `switcher-overlay.html` terpisah. LimzShell hanya menjalankan **2 native WebView2 windows** (`top-pill` kanvas tetap `476x276` dan `bottom-dock` kanvas tetap `1380x560`) + `limzshell-watchdog.exe`. Search (`Win`) dan Window Switcher (`Alt+Tab`) menyatu di dalam `CenterIsland` milik `bottom-dock` dengan animasi morphing *zero-resize* dan multi-rect click-through (`SetWindowLongPtrW`).
-* **Design System & Drag-Out Native (Tanpa `window-vibrancy` / `tauri-plugin-drag`):** Tampilan menggunakan **OLED Matte Black** (`#050507`, `#111115`, `#16161b` di `src/styles/globals.css`) dengan 3-layer Win32 frameless subclassing (`src-tauri/src/os/window_pos.rs`). Native drag-out File Stash memakai Win32 OLE/Shell `SHDoDragDrop` langsung (`src-tauri/src/commands/stash.rs`).
-* **Smart Fullscreen & Global Input Hooks:** `src-tauri/src/os/fullscreen.rs` hanya memakai `QUNS_RUNNING_D3D_FULL_SCREEN` atau jendela borderless unzoomed full-monitor rect — **`QUNS_BUSY` dan jendela `IsZoomed` / ber-`WS_CAPTION` / `WS_THICKFRAME` tidak dianggap fullscreen**. `src-tauri/src/lib.rs` mempertahankan `.device_event_filter(tauri::DeviceEventFilter::Always)` agar `WH_KEYBOARD_LL` tetap menerima input saat jendela LimzShell fokus.
-* **Preview, Taskbar & Failsafe:** Live window preview menggunakan `PrintWindow` + encoder JPEG WIC (`src-tauri/src/commands/preview.rs`, cache max `16` entri / TTL `1800ms`) dan state preview UI dibersihkan saat idle. Reservasi *work area* (`SPI_SETWORKAREA`) memakai tinggi idle dock (`64px` logical), release profile mempertahankan `panic = "unwind"`, dan single-instance dijaga dengan Win32 Mutex `Local\LimzShell_SingleInstance_Mutex`.
-* **Tambahan Fitur v1.0.0:** Clipboard History di `top-pill`, Notification Center + DND, Sound Output & Per-App Volume Mixer di `bottom-dock`, sinkronisasi pin taskbar Windows, serta opsi *Launch at Windows Startup* (`HKCU\...\Run`).
+| Rilis | Ringkasan Pencapaian |
+| :--- | :--- |
+| **v1.0.0** | Peluncuran arsitektur 2-window (`top-pill` + `bottom-dock`), `WH_KEYBOARD_LL` pure-swallow `Win`/`Alt+Tab`, File Stash + Clipboard History, Notification Hub, Sound Mixer, Taskbar sync, dan `limzshell-watchdog.exe`. |
+| **v1.1.0** | UWP/MSIX (`shell:AppsFolder`) indexing, A-Z all-apps view, custom drag-and-drop dock pin ordering, Customization settings tab, dan HTML5 fullscreen Edge Peek. |
+| **v1.2.2** | Stealth Matte Obsidian surface craft, ergonomic scale-up (~15%-20%), dimensional duotone SVG icons, dan calibrated spring transitions (`DESIGN.md`). |
+| **v1.2.3** | Strict CSP, `launch_app` & `open_stash_item` allowlist enforcement, least-privilege capabilities, legacy command/UI cleanup, manual weather location mode, privacy transparency, dan MIT `LICENSE`. |

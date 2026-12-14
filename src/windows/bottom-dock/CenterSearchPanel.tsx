@@ -371,12 +371,12 @@ export function CenterSearchPanel({
           {viewMode === "all" ? (
             <>
               <IconArrowLeft className="h-4 w-4" />
-              <span>Kembali</span>
+              <span>Back</span>
             </>
           ) : (
             <>
               <IconLayoutGrid className="h-4 w-4" />
-              <span>Lihat Semua</span>
+              <span>View All</span>
               {apps.length > 0 && (
                 <span className="text-[12px] text-[#949BA8] tabular-nums">
                   {apps.length}

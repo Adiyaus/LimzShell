@@ -245,6 +245,7 @@ export type CursorPeekDelayMs = 150 | 280 | 450;
 export type NotificationBannerDurationMs = 3000 | 4500 | 7000;
 export type PomodoroChimeVolume = "low" | "medium" | "high";
 export type ShellAnimationStyle = "snappy" | "smooth" | "reduced";
+export type WeatherLocationMode = "auto" | "manual";
 
 export interface ShellCustomizationConfig {
   topPillSize: ShellSizePreset;
@@ -261,6 +262,8 @@ export interface ShellCustomizationConfig {
   pomodoroChimeEnabled: boolean;
   pomodoroChimeVolume: PomodoroChimeVolume;
   animationStyle: ShellAnimationStyle;
+  weatherLocationMode: WeatherLocationMode;
+  weatherManualCity: string;
 }
 
 export interface InstalledApp {
@@ -320,5 +323,5 @@ export interface AccurateLocation {
   city: string;
   latitude: number;
   longitude: number;
-  source: "windows_location" | "ip";
+  source: LocationSource;
 }

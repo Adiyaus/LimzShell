@@ -1,24 +1,13 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Default capabilities for LimzShell overlay windows",
+  "description": "Least-privilege capabilities for LimzShell top-pill and bottom-dock windows",
   "windows": [
     "top-pill",
-    "bottom-dock",
-    "search-overlay",
-    "switcher-overlay"
+    "bottom-dock"
   ],
   "permissions": [
-    "core:default",
-    "core:event:default",
-    "core:webview:default",
-    "core:window:default",
-    "core:window:allow-show",
-    "core:window:allow-hide",
-    "core:window:allow-set-size",
-    "core:window:allow-set-position",
-    "core:window:allow-set-always-on-top",
-    "core:window:allow-set-focus",
-    "core:window:allow-set-ignore-cursor-events"
+    "core:event:allow-listen",
+    "core:event:allow-unlisten"
   ]
 }

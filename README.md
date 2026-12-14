@@ -14,6 +14,7 @@ Featuring a morphing Top Pill and a seamless 3-island Bottom Dock with native Wi
     <img src="https://img.shields.io/badge/Rust-Win32%20%2F%20WinRT-000000?style=for-the-badge&logo=rust&logoColor=white" alt="Rust" />
     <img src="https://img.shields.io/badge/React-19-61DAFB?style=for-the-badge&logo=react&logoColor=black" alt="React 19" />
     <img src="https://img.shields.io/badge/Release-v1.2.3-10B981?style=for-the-badge" alt="Version 1.2.3" />
+    <a href="https://github.com/Adiyaus/LimzShell/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/Adiyaus/LimzShell/ci.yml?branch=main&style=for-the-badge&logo=githubactions&logoColor=white&label=CI" alt="CI Status" /></a>
   </p>
 
   <p>
@@ -131,15 +132,16 @@ For detailed invariants and guardrails before contributing or building `v1.2+`, 
 ## Development
 
 ### Prerequisites
-- Node.js (LTS) & npm
-- Rust toolchain (`x86_64-pc-windows-msvc`) + Visual Studio C++ Build Tools
+- **Node.js `>= 22.0.0`** & **npm `>= 10.0.0`** (required for `node --experimental-strip-types`, Vite 6, and Tauri v2)
+- **Rust `stable`** (`x86_64-pc-windows-msvc`, automatically selected via [`rust-toolchain.toml`](./rust-toolchain.toml) with `rustfmt` and `clippy`)
+- **Visual Studio C++ Build Tools** with **Windows 10/11 SDK** and **Microsoft Edge WebView2 Runtime**
 
 ### Local Setup & Run
 
 > Make sure any installed production instance of `LimzShell` is closed first (`Ctrl + Alt + Shift + R` or via Dock Settings -> Quit).
 
 ```powershell
-# Load local toolchain environment (if using the bundled .toolchain script)
+# Optional: activate a bundled portable toolchain if present in .toolchain\
 . .\use-env.ps1
 
 # Install frontend dependencies
@@ -156,8 +158,9 @@ npm run tauri dev
 npx tsc --noEmit
 npm run build
 
-# Frontend & Rust tests
+# Frontend & Rust checks
 node --experimental-strip-types --test src/windows/top-pill/*.test.ts src/windows/bottom-dock/*.test.ts
+cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets
 cargo test --manifest-path src-tauri/Cargo.toml
 cargo check --manifest-path src-tauri/Cargo.toml --bins
 

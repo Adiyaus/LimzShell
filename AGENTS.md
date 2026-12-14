@@ -68,6 +68,9 @@ npm run tauri build
     * `commands/system/` -> `mod.rs`, `apps.rs`, `autostart.rs`, `customization.rs`, `stats.rs`
   * `os/` -> `mod.rs`, `flyout_cloak.rs`, `fullscreen.rs`, `hooks.rs`, `taskbar.rs`, `wic.rs`
     * `os/window_pos/` -> `mod.rs`, `hit_test.rs`, `positioning.rs`, `subclass.rs`
+* **Toolchain & CI/CD (root & `.github/`):**
+  * `rust-toolchain.toml` (pins `stable` channel with `rustfmt` and `clippy`)
+  * `.github/workflows/` -> `ci.yml` (Windows CI verification), `release.yml` (tagged `v*` NSIS installer release)
 
 ---
 

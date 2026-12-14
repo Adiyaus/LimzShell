@@ -29,13 +29,19 @@ Featuring a morphing Top Pill and a seamless 3-island Bottom Dock with native Wi
 
 ---
 
-<!--
 ## Preview
-Drop a desktop screenshot or GIF into `assets/preview.png` and uncomment below:
+
 <p align="center">
-  <img src="assets/preview.png" alt="LimzShell Desktop Preview" width="100%" />
+  <img src="docs/screenshots/top-pill-idle.png" alt="LimzShell Top Pill — Idle" />
 </p>
--->
+
+<p align="center">
+  <img src="docs/screenshots/top-pill-media.png" alt="LimzShell Top Pill — Media Controls" width="460" />
+</p>
+
+<p align="center">
+  <img src="docs/screenshots/bottom-dock.png" alt="LimzShell Bottom Dock — 3-Island Layout" width="100%" />
+</p>
 
 ## Overview
 

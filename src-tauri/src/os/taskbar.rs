@@ -46,7 +46,7 @@ pub const TASKBAR_SETTINGS_CHANGED_EVENT: &str = "taskbar-settings-changed";
 pub const DOCK_VISIBILITY_CHANGED_EVENT: &str = "dock-visibility-changed";
 pub const EMERGENCY_RESTORE_TRIGGERED_EVENT: &str = "emergency-restore-triggered";
 
-const DOCK_RESERVED_BOTTOM_LOGICAL: f64 = 64.0;
+pub const DOCK_RESERVED_BOTTOM_LOGICAL: f64 = 64.0;
 const AUTOHIDE_POLL_MS: u64 = 100;
 const IDLE_GUARD_POLL_MS: u64 = 400;
 const TASKBAR_GUARD_INTERVAL_MS: u64 = 1000;

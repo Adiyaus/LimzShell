@@ -321,6 +321,107 @@ impl Default for TaskbarSettings {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum ShellSizePreset {
+    Compact,
+    #[default]
+    Default,
+    Large,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum EdgeIndicatorMode {
+    #[serde(rename = "off")]
+    Off,
+    #[serde(rename = "maximize-only")]
+    MaximizeOnly,
+    #[default]
+    #[serde(rename = "always")]
+    Always,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum PomodoroChimeVolume {
+    Low,
+    #[default]
+    Medium,
+    High,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum ShellAnimationStyle {
+    Snappy,
+    #[default]
+    Smooth,
+    Reduced,
+}
+
+pub fn sanitize_cursor_peek_delay_ms(raw: u64) -> u64 {
+    match raw {
+        150 | 280 | 450 => raw,
+        _ => 280,
+    }
+}
+
+pub fn sanitize_notification_banner_duration_ms(raw: u64) -> u64 {
+    match raw {
+        3000 | 4500 | 7000 => raw,
+        _ => 4500,
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ShellCustomizationConfig {
+    pub top_pill_size: ShellSizePreset,
+    pub bottom_dock_size: ShellSizePreset,
+    pub edge_indicator_mode: EdgeIndicatorMode,
+    pub auto_hide_pill_in_fullscreen: bool,
+    pub cursor_edge_peek_enabled: bool,
+    pub cursor_peek_delay_ms: u64,
+    pub show_idle_battery: bool,
+    pub notification_expand_enabled: bool,
+    pub notification_banner_duration_ms: u64,
+    pub suppress_native_toasts: bool,
+    pub hardware_hud_enabled: bool,
+    pub pomodoro_chime_enabled: bool,
+    pub pomodoro_chime_volume: PomodoroChimeVolume,
+    pub animation_style: ShellAnimationStyle,
+}
+
+impl Default for ShellCustomizationConfig {
+    fn default() -> Self {
+        Self {
+            top_pill_size: ShellSizePreset::Default,
+            bottom_dock_size: ShellSizePreset::Default,
+            edge_indicator_mode: EdgeIndicatorMode::Always,
+            auto_hide_pill_in_fullscreen: true,
+            cursor_edge_peek_enabled: true,
+            cursor_peek_delay_ms: 280,
+            show_idle_battery: true,
+            notification_expand_enabled: true,
+            notification_banner_duration_ms: 4500,
+            suppress_native_toasts: true,
+            hardware_hud_enabled: true,
+            pomodoro_chime_enabled: true,
+            pomodoro_chime_volume: PomodoroChimeVolume::Medium,
+            animation_style: ShellAnimationStyle::Smooth,
+        }
+    }
+}
+
+impl ShellCustomizationConfig {
+    pub fn sanitized(mut self) -> Self {
+        self.cursor_peek_delay_ms = sanitize_cursor_peek_delay_ms(self.cursor_peek_delay_ms);
+        self.notification_banner_duration_ms =
+            sanitize_notification_banner_duration_ms(self.notification_banner_duration_ms);
+        self
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InstalledApp {
@@ -677,5 +778,32 @@ mod tests {
 
         let ctrl_open = serde_json::to_value(DockControlsOpenEvent { open: true }).unwrap();
         assert_eq!(ctrl_open["open"], true);
+
+        let custom = serde_json::to_value(ShellCustomizationConfig::default()).unwrap();
+        assert_eq!(custom["topPillSize"], "default");
+        assert_eq!(custom["bottomDockSize"], "default");
+        assert_eq!(custom["edgeIndicatorMode"], "always");
+        assert_eq!(custom["autoHidePillInFullscreen"], true);
+        assert_eq!(custom["cursorEdgePeekEnabled"], true);
+        assert_eq!(custom["cursorPeekDelayMs"], 280);
+        assert_eq!(custom["showIdleBattery"], true);
+        assert_eq!(custom["notificationExpandEnabled"], true);
+        assert_eq!(custom["notificationBannerDurationMs"], 4500);
+        assert_eq!(custom["suppressNativeToasts"], true);
+        assert_eq!(custom["hardwareHudEnabled"], true);
+        assert_eq!(custom["pomodoroChimeEnabled"], true);
+        assert_eq!(custom["pomodoroChimeVolume"], "medium");
+        assert_eq!(custom["animationStyle"], "smooth");
+
+        let partial: ShellCustomizationConfig = serde_json::from_str(
+            r#"{"topPillSize":"large","edgeIndicatorMode":"maximize-only","cursorPeekDelayMs":999,"notificationBannerDurationMs":1234}"#,
+        )
+        .unwrap();
+        let sanitized = partial.sanitized();
+        assert_eq!(sanitized.top_pill_size, ShellSizePreset::Large);
+        assert_eq!(sanitized.bottom_dock_size, ShellSizePreset::Default);
+        assert_eq!(sanitized.edge_indicator_mode, EdgeIndicatorMode::MaximizeOnly);
+        assert_eq!(sanitized.cursor_peek_delay_ms, 280);
+        assert_eq!(sanitized.notification_banner_duration_ms, 4500);
     }
 }

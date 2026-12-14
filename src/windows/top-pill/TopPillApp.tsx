@@ -10,7 +10,7 @@ import {
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { AnimatePresence, motion, type Transition } from "framer-motion";
+import { AnimatePresence, motion } from "framer-motion";
 import {
   BatteryWarning,
   Bell,
@@ -34,6 +34,7 @@ import {
   X,
   Zap,
 } from "lucide-react";
+import { resolveShellSpringPresets } from "@/stores/shellCustomization";
 import { useShellStore } from "@/stores/useShellStore";
 import {
   SHELL_EVENTS,
@@ -48,7 +49,9 @@ import {
   type MediaState,
   type NotificationsState,
   type PomodoroPhase,
+  type ShellCustomizationConfig,
   type ShellNotification,
+  type ShellSizePreset,
   type StartPomodoroEvent,
   type StashItem,
   type SystemBrightnessEvent,
@@ -83,6 +86,7 @@ import {
   getIdleBatteryTone,
   getIdleNotificationBadgeState,
   resolveIdleOpenTab,
+  shouldRenderIdleBattery,
   shouldUpdateClockSnapshot,
   stepPillTab,
   type PillTabId,
@@ -92,12 +96,8 @@ import {
   INCOMING_NOTIFICATION_DURATION_MS,
   INITIAL_TOP_PILL_MACHINE_STATE,
   SYSTEM_TOAST_DURATION_MS,
-  TOP_PILL_DROP_ZONE_HEIGHT,
-  TOP_PILL_DROP_ZONE_WIDTH,
-  TOP_PILL_EXPANDED_MAX_HEIGHT,
-  TOP_PILL_EXPANDED_MIN_HEIGHT,
-  TOP_PILL_EXPANDED_WIDTH,
   computeTopPillMorphMetrics,
+  getTopPillSizeMetrics,
   reduceTopPillState,
   resolveTopPillMode,
   shouldAutoOpenOnIdleHover,
@@ -111,27 +111,6 @@ const DEFAULT_NOTIFICATIONS_STATE: NotificationsState = {
   items: [],
   unreadCount: 0,
   dndEnabled: false,
-};
-
-const DYNAMIC_ISLAND_SPRING: Transition = {
-  type: "spring",
-  stiffness: 360,
-  damping: 28,
-  mass: 0.85,
-};
-
-const MICRO_BUTTON_SPRING: Transition = {
-  type: "spring",
-  stiffness: 520,
-  damping: 26,
-  mass: 0.6,
-};
-
-const EDGE_INDICATOR_SPRING: Transition = {
-  type: "spring",
-  stiffness: 420,
-  damping: 32,
-  mass: 0.7,
 };
 
 const CAROUSEL_VARIANTS = {
@@ -193,9 +172,11 @@ function AudioVisualizerBars({ active }: { active: boolean }) {
 function IdleBatteryGlyph({
   percentage,
   isCharging,
+  sizePreset = "default",
 }: {
   percentage: number;
   isCharging: boolean;
+  sizePreset?: ShellSizePreset;
 }) {
   const clamped = Math.min(100, Math.max(0, Math.round(percentage)));
   const tone = getIdleBatteryTone(clamped, isCharging);
@@ -212,6 +193,18 @@ function IdleBatteryGlyph({
       : tone === "low"
         ? "text-rose-300"
         : "text-zinc-200/90";
+  const svgSizeClass =
+    sizePreset === "compact"
+      ? "h-[9px] w-[14px]"
+      : sizePreset === "large"
+        ? "h-[11px] w-[17px]"
+        : "h-[10px] w-[16px]";
+  const labelSizeClass =
+    sizePreset === "compact"
+      ? "text-[10px]"
+      : sizePreset === "large"
+        ? "text-[11.5px]"
+        : "text-[11px]";
 
   return (
     <span
@@ -219,7 +212,7 @@ function IdleBatteryGlyph({
       title={`Battery ${clamped}%${isCharging ? " (Charging)" : ""}`}
     >
       <svg
-        className="h-[10px] w-[16px] shrink-0"
+        className={`${svgSizeClass} shrink-0`}
         viewBox="0 0 18 11"
         fill="none"
         aria-hidden="true"
@@ -251,7 +244,7 @@ function IdleBatteryGlyph({
       {isCharging && (
         <Zap className="-ml-0.5 h-2.5 w-2.5 shrink-0 fill-emerald-300 text-emerald-300" aria-hidden="true" />
       )}
-      <span className="text-[11px] leading-none font-semibold tabular-nums">
+      <span className={`${labelSizeClass} leading-none font-semibold tabular-nums`}>
         {clamped}%
       </span>
     </span>
@@ -425,6 +418,7 @@ export function TopPillApp() {
     isFullscreenHidden,
     fullscreenMode,
     isEdgePeeking,
+    customization,
     activePillTab,
     media,
     pomodoro,
@@ -434,6 +428,7 @@ export function TopPillApp() {
     setFullscreenHidden,
     setFullscreenMode,
     setEdgePeeking,
+    setCustomization,
     setPillExpanded,
     setActivePillTab,
     setMedia,
@@ -446,11 +441,15 @@ export function TopPillApp() {
 
   const resolvedMode = resolveTopPillMode(machineState);
   const isManualExpanded = resolvedMode === "manualExpanded";
+  const pillSizeMetrics = getTopPillSizeMetrics(customization.topPillSize);
+  const springPresets = resolveShellSpringPresets(customization.animationStyle);
 
   const { isPillVisible, showEdgeIndicator } = computeTopPillVisibility({
     fullscreenHidden: isFullscreenHidden,
     fullscreenMode,
     edgePeeking: isEdgePeeking,
+    autoHidePillInFullscreen: customization.autoHidePillInFullscreen,
+    edgeIndicatorMode: customization.edgeIndicatorMode,
   });
 
   const laptopBat = batteryDevices.find((d) => d.source === "laptop");
@@ -481,6 +480,8 @@ export function TopPillApp() {
   const hudSeqRef = useRef(0);
   const resolvedModeRef = useRef(resolvedMode);
   resolvedModeRef.current = resolvedMode;
+  const customizationRef = useRef(customization);
+  customizationRef.current = customization;
 
   useEffect(() => {
     setPillExpanded(isManualExpanded);
@@ -516,12 +517,16 @@ export function TopPillApp() {
   }, []);
 
   const scheduleIncomingNotifExpiry = useCallback(
-    (id: string, delayMs = INCOMING_NOTIFICATION_DURATION_MS) => {
+    (id: string, delayMs?: number) => {
+      const effectiveDelay =
+        delayMs ??
+        (customizationRef.current.notificationBannerDurationMs ||
+          INCOMING_NOTIFICATION_DURATION_MS);
       clearIncomingNotifTimer();
       incomingNotifTimerRef.current = window.setTimeout(() => {
         incomingNotifTimerRef.current = null;
         dispatch({ type: "DISMISS_INCOMING_NOTIFICATION", id });
-      }, delayMs);
+      }, effectiveDelay);
     },
     [clearIncomingNotifTimer],
   );
@@ -543,12 +548,17 @@ export function TopPillApp() {
 
   const triggerHardwareHud = useCallback(
     (kind: "volume" | "brightness", level: number, muted: boolean) => {
+      const hudEnabled = customizationRef.current.hardwareHudEnabled;
       const seq = ++hudSeqRef.current;
       dispatch({
         type: "RECEIVE_HARDWARE_HUD",
         hud: { kind, level, muted, seq },
         dockControlsOpen: dockControlsOpenRef.current,
+        hardwareHudEnabled: hudEnabled,
       });
+      if (!hudEnabled) {
+        return;
+      }
       if (hudTimerRef.current !== null) {
         window.clearTimeout(hudTimerRef.current);
       }
@@ -583,7 +593,39 @@ export function TopPillApp() {
     measuredExpandedHeight,
     measuredNotifHeight,
     measuredToastHeight,
+    sizePreset: customization.topPillSize,
   });
+
+  useEffect(() => {
+    if (!customization.hardwareHudEnabled && machineState.hardwareHud !== null) {
+      if (hudTimerRef.current !== null) {
+        window.clearTimeout(hudTimerRef.current);
+        hudTimerRef.current = null;
+      }
+      dispatch({ type: "EXPIRE_HARDWARE_HUD" });
+    }
+  }, [customization.hardwareHudEnabled, machineState.hardwareHud]);
+
+  useEffect(() => {
+    if (
+      !customization.notificationExpandEnabled &&
+      machineState.incomingNotification !== null
+    ) {
+      clearIncomingNotifTimer();
+      dispatch({ type: "DISMISS_INCOMING_NOTIFICATION" });
+      void invoke("clear_top_pill_alert_peek").catch(() => {});
+    }
+  }, [
+    clearIncomingNotifTimer,
+    customization.notificationExpandEnabled,
+    machineState.incomingNotification,
+  ]);
+
+  useEffect(() => {
+    if (!customization.pomodoroChimeEnabled) {
+      stopCompletionChime();
+    }
+  }, [customization.pomodoroChimeEnabled]);
 
   const syncInteractiveRects = useCallback(() => {
     if (!isPillVisible) {
@@ -611,11 +653,11 @@ export function TopPillApp() {
         : null,
       viewportWidth: window.innerWidth || 476,
       isExpanded: isManualExpanded,
-      expandedWidth: TOP_PILL_EXPANDED_WIDTH,
-      expandedMinHeight: Math.max(TOP_PILL_EXPANDED_MIN_HEIGHT, morphMetrics.height),
+      expandedWidth: pillSizeMetrics.expandedWidth,
+      expandedMinHeight: Math.max(pillSizeMetrics.expandedMinHeight, morphMetrics.height),
       isDragHovering: resolvedMode === "dragDrop",
-      dropZoneWidth: TOP_PILL_DROP_ZONE_WIDTH,
-      dropZoneHeight: TOP_PILL_DROP_ZONE_HEIGHT,
+      dropZoneWidth: pillSizeMetrics.dropZoneWidth,
+      dropZoneHeight: pillSizeMetrics.dropZoneHeight,
       minWidth: isNonIdle ? morphMetrics.width : 0,
       minHeight: isNonIdle ? morphMetrics.height : 0,
     });
@@ -635,6 +677,10 @@ export function TopPillApp() {
     isPillVisible,
     morphMetrics.height,
     morphMetrics.width,
+    pillSizeMetrics.dropZoneHeight,
+    pillSizeMetrics.dropZoneWidth,
+    pillSizeMetrics.expandedMinHeight,
+    pillSizeMetrics.expandedWidth,
     resolvedMode,
   ]);
 
@@ -736,6 +782,12 @@ export function TopPillApp() {
       })
       .catch(() => {});
 
+    void invoke<ShellCustomizationConfig>("get_shell_customization")
+      .then((initial) => {
+        if (active) setCustomization(initial);
+      })
+      .catch(() => {});
+
     const register = <T,>(eventName: string, handler: (payload: T) => void) => {
       void listen<T>(eventName, (event) => {
         if (active) handler(event.payload);
@@ -751,23 +803,33 @@ export function TopPillApp() {
     register<StashItem[]>(SHELL_EVENTS.STASH_UPDATED, setStashItems);
     register<ClipboardItem[]>(SHELL_EVENTS.CLIPBOARD_UPDATED, setClipboardItems);
     register<BatteryDevice[]>(SHELL_EVENTS.BATTERY_UPDATED, applyBatterySnapshot);
+    register<ShellCustomizationConfig>(
+      SHELL_EVENTS.SHELL_CUSTOMIZATION_UPDATED,
+      setCustomization,
+    );
     register<NotificationsState>(SHELL_EVENTS.NOTIFICATIONS_UPDATED, (payload) => {
       pillDndEnabledRef.current = payload.dndEnabled;
       setNotificationsState(payload);
     });
     register<ShellNotification>(SHELL_EVENTS.NOTIFICATION_ARRIVED, (notif) => {
       const currentMode = resolvedModeRef.current;
+      const expandEnabled = customizationRef.current.notificationExpandEnabled;
       dispatch({
         type: "RECEIVE_INCOMING_NOTIFICATION",
         notification: notif,
         pillDndEnabled: pillDndEnabledRef.current,
+        notificationExpandEnabled: expandEnabled,
       });
       if (
+        expandEnabled &&
         !pillDndEnabledRef.current &&
         currentMode !== "manualExpanded" &&
         currentMode !== "pomodoroAlert"
       ) {
-        scheduleIncomingNotifExpiry(notif.id);
+        scheduleIncomingNotifExpiry(
+          notif.id,
+          customizationRef.current.notificationBannerDurationMs,
+        );
       }
     });
     register<SystemVolumeEvent>(SHELL_EVENTS.SYSTEM_VOLUME_CHANGED, (payload) => {
@@ -814,7 +876,10 @@ export function TopPillApp() {
         payload.mode ?? (hidden ? "borderlessOrVideo" : "none");
       setFullscreenHidden(hidden);
       setFullscreenMode(mode);
-      if (hidden) {
+      if (
+        mode === "exclusiveGame" ||
+        (hidden && customizationRef.current.autoHidePillInFullscreen)
+      ) {
         dispatch({ type: "FULLSCREEN_HIDDEN" });
       }
       if (mode !== "borderlessOrVideo") {
@@ -837,6 +902,8 @@ export function TopPillApp() {
           fullscreenHidden: snap.isFullscreenHidden,
           fullscreenMode: snap.fullscreenMode,
           edgePeeking: snap.isEdgePeeking,
+          autoHidePillInFullscreen: snap.customization.autoHidePillInFullscreen,
+          edgeIndicatorMode: snap.customization.edgeIndicatorMode,
         }).isPillVisible;
         if (!active || !visibleNow) return;
         const payload = event.payload;
@@ -886,6 +953,7 @@ export function TopPillApp() {
     scheduleIncomingNotifExpiry,
     selectTab,
     setClipboardItems,
+    setCustomization,
     setEdgePeeking,
     setFullscreenHidden,
     setFullscreenMode,
@@ -930,7 +998,11 @@ export function TopPillApp() {
           completedSessions: nextCompleted,
         }));
 
-        startCompletionChimeLoop();
+        const { pomodoroChimeEnabled, pomodoroChimeVolume } =
+          useShellStore.getState().customization;
+        if (pomodoroChimeEnabled) {
+          startCompletionChimeLoop(pomodoroChimeVolume);
+        }
         dispatch({
           type: "TRIGGER_POMODORO_ALERT",
           alert: {
@@ -969,8 +1041,9 @@ export function TopPillApp() {
     if (!el) return;
 
     const exclusive = pomodoro.isRunning;
+    const sizePreset = customization.topPillSize;
     const updateWidth = () => {
-      const next = computeIdlePillWidth(el.offsetWidth, exclusive);
+      const next = computeIdlePillWidth(el.offsetWidth, exclusive, sizePreset);
       setIdleWidth((prev) => (prev === next ? prev : next));
     };
 
@@ -981,6 +1054,8 @@ export function TopPillApp() {
   }, [
     isPillVisible,
     resolvedMode,
+    customization.topPillSize,
+    customization.showIdleBattery,
     pomodoro.isRunning,
     media.hasSession,
     media.isPlaying,
@@ -1001,8 +1076,8 @@ export function TopPillApp() {
 
     const measure = () => {
       const h = Math.min(
-        TOP_PILL_EXPANDED_MAX_HEIGHT,
-        Math.max(TOP_PILL_EXPANDED_MIN_HEIGHT, Math.ceil(el.offsetHeight)),
+        pillSizeMetrics.expandedMaxHeight,
+        Math.max(pillSizeMetrics.expandedMinHeight, Math.ceil(el.offsetHeight)),
       );
       setMeasuredExpandedHeight((prev) => (prev === h ? prev : h));
     };
@@ -1024,6 +1099,9 @@ export function TopPillApp() {
     batteryDevices.length,
     notificationsState.items.length,
     notificationsState.dndEnabled,
+    customization.topPillSize,
+    pillSizeMetrics.expandedMaxHeight,
+    pillSizeMetrics.expandedMinHeight,
   ]);
 
   // Measure IncomingNotification & SystemToast heights numerically
@@ -1357,7 +1435,49 @@ export function TopPillApp() {
 
   const showIdleMedia = media.hasSession && media.isPlaying;
   const showIdlePomodoro = pomodoro.phase !== "idle";
+  const showIdleBatteryGlyph = shouldRenderIdleBattery(
+    customization.showIdleBattery,
+    laptopBat,
+  );
   const isExclusivePomodoro = pomodoro.isRunning;
+  const idleOuterPadClass =
+    customization.topPillSize === "compact"
+      ? "px-2.5 py-1"
+      : customization.topPillSize === "large"
+        ? "px-4 py-1.5"
+        : "px-3.5 py-1.5";
+  const idleInnerRowHeightClass =
+    customization.topPillSize === "large" ? "h-[26px]" : "h-[22px]";
+  const idleGapClass =
+    customization.topPillSize === "compact"
+      ? "gap-2"
+      : customization.topPillSize === "large"
+        ? "gap-3"
+        : "gap-2.5";
+  const idleTimeClass =
+    customization.topPillSize === "compact"
+      ? "text-[11px]"
+      : customization.topPillSize === "large"
+        ? "text-[13px]"
+        : "text-xs";
+  const idleDateClass =
+    customization.topPillSize === "compact"
+      ? "text-[10px]"
+      : customization.topPillSize === "large"
+        ? "text-[11.5px]"
+        : "text-[11px]";
+  const expandedHeaderPadClass =
+    customization.topPillSize === "compact"
+      ? "px-3.5 pt-2.5 pb-1.5"
+      : customization.topPillSize === "large"
+        ? "px-4.5 pt-3 pb-2"
+        : "px-4 pt-3 pb-2";
+  const expandedCarouselPadClass =
+    customization.topPillSize === "compact"
+      ? "px-2.5 py-0.5"
+      : customization.topPillSize === "large"
+        ? "px-3.5 py-1"
+        : "px-3 py-1";
   const pomodoroRatio = computeProgressRatio(
     pomodoro.remainingSecs,
     pomodoro.totalSecs,
@@ -1387,7 +1507,7 @@ export function TopPillApp() {
             initial={{ opacity: 0, scaleX: 0.72, y: -4 }}
             animate={{ opacity: 1, scaleX: 1, y: 0 }}
             exit={{ opacity: 0, scaleX: 0.72, y: -4 }}
-            transition={EDGE_INDICATOR_SPRING}
+            transition={springPresets.edgeIndicator}
             aria-hidden="true"
             className="pointer-events-none absolute top-0 left-1/2 h-[4px] w-[72px] -translate-x-1/2 rounded-full"
             style={{
@@ -1418,7 +1538,7 @@ export function TopPillApp() {
               borderRadius: morphMetrics.borderRadius,
             }}
             exit={{ opacity: 0, y: -24, scale: 0.94 }}
-            transition={DYNAMIC_ISLAND_SPRING}
+            transition={springPresets.topPillMorph}
             onMouseEnter={handleMouseEnter}
             onMouseLeave={handleMouseLeave}
             onWheel={handleExpandedWheel}
@@ -1441,7 +1561,7 @@ export function TopPillApp() {
               <motion.div
                 initial={{ opacity: 0.65, scale: 0.96 }}
                 animate={{ opacity: 1, scale: 1 }}
-                transition={DYNAMIC_ISLAND_SPRING}
+                transition={springPresets.topPillMorph}
                 style={{ willChange: "transform, opacity" }}
                 className="flex h-full items-center justify-center gap-2.5 rounded-2xl border border-dashed border-emerald-300/45 bg-[#0a1d14] px-4 py-3 text-emerald-100"
               >
@@ -1464,12 +1584,12 @@ export function TopPillApp() {
                     initial={{ opacity: 0, scale: 0.97 }}
                     animate={{ opacity: 1, scale: 1 }}
                     exit={{ opacity: 0, scale: 0.97 }}
-                    transition={DYNAMIC_ISLAND_SPRING}
+                    transition={springPresets.topPillMorph}
                     style={{ willChange: "transform, opacity", transformOrigin: "top center" }}
                     className="flex flex-col"
                   >
                     {/* Unified Persistent Header */}
-                    <div className="flex items-center justify-between gap-2 px-4 pt-3 pb-2">
+                    <div className={`flex items-center justify-between gap-2 ${expandedHeaderPadClass}`}>
                       <button
                         type="button"
                         onClick={() => dispatch({ type: "CLOSE_MANUAL" })}
@@ -1513,13 +1633,13 @@ export function TopPillApp() {
                     </div>
 
                     {/* Carousel Body: < [Active View] > */}
-                    <div className="flex items-center gap-1.5 px-3 py-1">
+                    <div className={`flex items-center gap-1.5 ${expandedCarouselPadClass}`}>
                       <motion.button
                         type="button"
                         onClick={() => stepCarousel(-1)}
                         whileHover={{ scale: 1.04 }}
                         whileTap={{ scale: 0.94 }}
-                        transition={MICRO_BUTTON_SPRING}
+                        transition={springPresets.microButton}
                         aria-label="Previous pill page"
                         className="oled-interactive flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-full text-white/70 transition-colors hover:text-white"
                       >
@@ -1535,7 +1655,7 @@ export function TopPillApp() {
                             initial="enter"
                             animate="center"
                             exit="exit"
-                            transition={DYNAMIC_ISLAND_SPRING}
+                            transition={springPresets.topPillMorph}
                             style={{ willChange: "transform, opacity" }}
                             className="w-full"
                           >
@@ -1597,7 +1717,7 @@ export function TopPillApp() {
                         onClick={() => stepCarousel(1)}
                         whileHover={{ scale: 1.04 }}
                         whileTap={{ scale: 0.94 }}
-                        transition={MICRO_BUTTON_SPRING}
+                        transition={springPresets.microButton}
                         aria-label="Next pill page"
                         className="oled-interactive flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-full text-white/70 transition-colors hover:text-white"
                       >
@@ -1623,7 +1743,7 @@ export function TopPillApp() {
                           >
                             <motion.span
                               animate={{ width: isActive ? 20 : 6 }}
-                              transition={DYNAMIC_ISLAND_SPRING}
+                              transition={springPresets.topPillMorph}
                               className={`relative block h-1.5 overflow-hidden rounded-full ${
                                 hasUnreadDot
                                   ? "bg-sky-400 shadow-[0_0_6px_rgba(56,189,248,0.85)]"
@@ -1633,7 +1753,7 @@ export function TopPillApp() {
                               {isActive && (
                                 <motion.span
                                   layoutId="pill-pagination-active"
-                                  transition={DYNAMIC_ISLAND_SPRING}
+                                  transition={springPresets.topPillMorph}
                                   className="absolute inset-0 rounded-full bg-white"
                                 />
                               )}
@@ -1651,7 +1771,7 @@ export function TopPillApp() {
                     initial={{ opacity: 0, scale: 0.95 }}
                     animate={{ opacity: 1, scale: 1 }}
                     exit={{ opacity: 0, scale: 0.95 }}
-                    transition={DYNAMIC_ISLAND_SPRING}
+                    transition={springPresets.topPillMorph}
                     className="flex h-full w-full items-center justify-between gap-2.5 px-3.5 py-2.5"
                   >
                     <div className="flex min-w-0 items-center gap-2.5">
@@ -1688,7 +1808,7 @@ export function TopPillApp() {
                         onClick={handlePomodoroAlertStartNext}
                         whileHover={{ scale: 1.04 }}
                         whileTap={{ scale: 0.94 }}
-                        transition={MICRO_BUTTON_SPRING}
+                        transition={springPresets.microButton}
                         className={`flex h-7 cursor-pointer items-center gap-1 rounded-full px-2.5 text-[10.5px] font-semibold text-white shadow-sm ${
                           pomoAlertIsBreakFinished
                             ? "bg-[#FF4D5A] shadow-[0_2px_10px_rgba(255,77,90,0.36)]"
@@ -1704,7 +1824,7 @@ export function TopPillApp() {
                         onClick={handlePomodoroAlertDismiss}
                         whileHover={{ scale: 1.04 }}
                         whileTap={{ scale: 0.94 }}
-                        transition={MICRO_BUTTON_SPRING}
+                        transition={springPresets.microButton}
                         className="oled-interactive h-7 cursor-pointer rounded-full px-2.5 text-[10.5px] font-medium text-white/80 hover:text-white"
                       >
                         Dismiss
@@ -1720,7 +1840,7 @@ export function TopPillApp() {
                     initial={{ opacity: 0, scale: 0.96 }}
                     animate={{ opacity: 1, scale: 1 }}
                     exit={{ opacity: 0, scale: 0.96 }}
-                    transition={DYNAMIC_ISLAND_SPRING}
+                    transition={springPresets.topPillMorph}
                     onClick={handleOpenNotificationsTab}
                     className="flex w-full cursor-pointer items-start justify-between gap-2.5 px-3.5 py-2.5"
                   >
@@ -1762,7 +1882,7 @@ export function TopPillApp() {
                       }}
                       whileHover={{ scale: 1.08 }}
                       whileTap={{ scale: 0.92 }}
-                      transition={MICRO_BUTTON_SPRING}
+                      transition={springPresets.microButton}
                       aria-label="Dismiss incoming notification"
                       title="Dismiss"
                       className="oled-interactive mt-0.5 flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-full text-white/70 hover:text-white"
@@ -1778,7 +1898,7 @@ export function TopPillApp() {
                     initial={{ opacity: 0, scale: 0.95 }}
                     animate={{ opacity: 1, scale: 1 }}
                     exit={{ opacity: 0, scale: 0.95 }}
-                    transition={DYNAMIC_ISLAND_SPRING}
+                    transition={springPresets.topPillMorph}
                     className="flex h-full w-full items-center gap-2.5 px-3.5"
                   >
                     <HardwareHudIcon
@@ -1817,21 +1937,21 @@ export function TopPillApp() {
                     initial={{ opacity: 0, scale: 0.96 }}
                     animate={{ opacity: 1, scale: 1 }}
                     exit={{ opacity: 0, scale: 0.96 }}
-                    transition={DYNAMIC_ISLAND_SPRING}
+                    transition={springPresets.topPillMorph}
                     style={{ willChange: "transform, opacity" }}
-                    className="flex flex-col items-center px-3.5 py-1.5"
+                    className={`flex flex-col items-center ${idleOuterPadClass}`}
                   >
                     <div
                       ref={idleRowRef}
                       onClick={handleIdleClick}
-                      className="inline-flex h-[22px] w-max shrink-0 cursor-pointer items-center justify-center whitespace-nowrap"
+                      className={`inline-flex ${idleInnerRowHeightClass} w-max shrink-0 cursor-pointer items-center justify-center whitespace-nowrap`}
                     >
                       <motion.div
                         key={isExclusivePomodoro ? "pomo-exclusive" : "idle-standard"}
                         initial={{ opacity: 0, scale: 0.95 }}
                         animate={{ opacity: 1, scale: 1 }}
-                        transition={DYNAMIC_ISLAND_SPRING}
-                        className="inline-flex items-center justify-center gap-2.5"
+                        transition={springPresets.topPillMorph}
+                        className={`inline-flex items-center justify-center ${idleGapClass}`}
                       >
                         {isExclusivePomodoro ? (
                           <div className="inline-flex items-center gap-2">
@@ -1841,7 +1961,7 @@ export function TopPillApp() {
                               glowing
                             />
                             <Timer className="h-3.5 w-3.5 shrink-0 text-white/80" aria-hidden="true" />
-                            <span className="text-[12.5px] leading-none font-bold tracking-tight text-white tabular-nums">
+                            <span className={`${idleTimeClass} leading-none font-bold tracking-tight text-white tabular-nums`}>
                               {formatDurationSecs(pomodoro.remainingSecs)}
                             </span>
                           </div>
@@ -1877,10 +1997,10 @@ export function TopPillApp() {
                             )}
 
                             <div className="flex items-center gap-1.5">
-                              <span className="text-xs font-bold tracking-tight text-white tabular-nums">
+                              <span className={`${idleTimeClass} font-bold tracking-tight text-white tabular-nums`}>
                                 {formatHeaderTime(now)}
                               </span>
-                              <span className="text-[11px] font-medium text-[#8E8E93]">
+                              <span className={`${idleDateClass} font-medium text-[#8E8E93]`}>
                                 {formatIdleDate(now)}
                               </span>
                             </div>
@@ -1888,7 +2008,7 @@ export function TopPillApp() {
                             {(showIdlePomodoro ||
                               stashItems.length > 0 ||
                               idleNotifBadge.showBadge ||
-                              Boolean(laptopBat)) && (
+                              showIdleBatteryGlyph) && (
                               <div className="flex items-center gap-1.5">
                                 <span className="h-3 w-px bg-white/15" />
                                 {showIdlePomodoro && (
@@ -1938,10 +2058,11 @@ export function TopPillApp() {
                                     )}
                                   </button>
                                 )}
-                                {laptopBat && (
+                                {showIdleBatteryGlyph && laptopBat && (
                                   <IdleBatteryGlyph
                                     percentage={laptopBat.percentage}
                                     isCharging={laptopBat.isCharging}
+                                    sizePreset={customization.topPillSize}
                                   />
                                 )}
                               </div>

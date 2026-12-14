@@ -11,6 +11,7 @@ export const SHELL_EVENTS = {
   SYSTEM_BRIGHTNESS_CHANGED: "system-brightness-changed",
   DOCK_CONTROLS_OPEN_CHANGED: "dock-controls-open-changed",
   TASKBAR_SETTINGS_CHANGED: "taskbar-settings-changed",
+  SHELL_CUSTOMIZATION_UPDATED: "shell-customization-updated",
   DOCK_VISIBILITY_CHANGED: "dock-visibility-changed",
   TOP_PILL_PEEK_CHANGED: "top-pill-peek-changed",
   BOTTOM_DOCK_PEEK_CHANGED: "bottom-dock-peek-changed",
@@ -236,6 +237,30 @@ export interface TaskbarSettings {
   maximizedBehavior: MaximizedDockBehavior;
   enableCustomHooks: boolean;
   suppressNativeToasts: boolean;
+}
+
+export type ShellSizePreset = "compact" | "default" | "large";
+export type EdgeIndicatorMode = "off" | "maximize-only" | "always";
+export type CursorPeekDelayMs = 150 | 280 | 450;
+export type NotificationBannerDurationMs = 3000 | 4500 | 7000;
+export type PomodoroChimeVolume = "low" | "medium" | "high";
+export type ShellAnimationStyle = "snappy" | "smooth" | "reduced";
+
+export interface ShellCustomizationConfig {
+  topPillSize: ShellSizePreset;
+  bottomDockSize: ShellSizePreset;
+  edgeIndicatorMode: EdgeIndicatorMode;
+  autoHidePillInFullscreen: boolean;
+  cursorEdgePeekEnabled: boolean;
+  cursorPeekDelayMs: CursorPeekDelayMs;
+  showIdleBattery: boolean;
+  notificationExpandEnabled: boolean;
+  notificationBannerDurationMs: NotificationBannerDurationMs;
+  suppressNativeToasts: boolean;
+  hardwareHudEnabled: boolean;
+  pomodoroChimeEnabled: boolean;
+  pomodoroChimeVolume: PomodoroChimeVolume;
+  animationStyle: ShellAnimationStyle;
 }
 
 export interface InstalledApp {

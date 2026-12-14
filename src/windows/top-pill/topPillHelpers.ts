@@ -1,5 +1,15 @@
-import type { BatteryDevice, DockRect, FullscreenMode, PomodoroPhase } from "../../types/ipc.ts";
-import type { PillToastPayload } from "./topPillStateMachine.ts";
+import type {
+  BatteryDevice,
+  DockRect,
+  EdgeIndicatorMode,
+  FullscreenMode,
+  PomodoroPhase,
+  ShellSizePreset,
+} from "../../types/ipc.ts";
+import {
+  getTopPillSizeMetrics,
+  type PillToastPayload,
+} from "./topPillStateMachine.ts";
 export type { PillToastPayload } from "./topPillStateMachine.ts";
 
 export const DEFAULT_IDLE_PILL_WIDTH = 200;
@@ -92,15 +102,24 @@ export function formatRelativeClipboardTime(timestampMs: number, nowMs: number):
 export function computeIdlePillWidth(
   contentWidth: number,
   isExclusivePomodoro: boolean,
+  sizePreset: ShellSizePreset = "default",
 ): number {
+  const preset = getTopPillSizeMetrics(sizePreset);
   const minWidth = isExclusivePomodoro
-    ? EXCLUSIVE_POMODORO_MIN_WIDTH
-    : STANDARD_IDLE_MIN_WIDTH;
+    ? preset.exclusivePomodoroMinWidth
+    : preset.standardIdleMinWidth;
   if (!Number.isFinite(contentWidth) || contentWidth <= 0) {
     return minWidth;
   }
-  const withChrome = Math.ceil(contentWidth) + IDLE_PILL_HORIZONTAL_CHROME;
-  return Math.max(minWidth, Math.min(MAX_IDLE_PILL_WIDTH, withChrome));
+  const withChrome = Math.ceil(contentWidth) + preset.idleHorizontalChrome;
+  return Math.max(minWidth, Math.min(preset.maxIdleWidth, withChrome));
+}
+
+export function shouldRenderIdleBattery(
+  showIdleBattery: boolean,
+  laptopBattery: BatteryDevice | null | undefined,
+): boolean {
+  return Boolean(showIdleBattery && laptopBattery);
 }
 
 export function resolveIdleOpenTab(
@@ -234,6 +253,8 @@ export function computeTopPillVisibility(params: {
   fullscreenHidden: boolean;
   fullscreenMode: FullscreenMode;
   edgePeeking: boolean;
+  autoHidePillInFullscreen?: boolean;
+  edgeIndicatorMode?: EdgeIndicatorMode;
 }): {
   isExclusiveGame: boolean;
   isPillVisible: boolean;
@@ -247,9 +268,14 @@ export function computeTopPillVisibility(params: {
       showEdgeIndicator: false,
     };
   }
-  const hidden = params.fullscreenHidden || params.fullscreenMode === "borderlessOrVideo";
+  const autoHide = params.autoHidePillInFullscreen ?? true;
+  const indicatorMode = params.edgeIndicatorMode ?? "always";
+  const hidden =
+    autoHide &&
+    (params.fullscreenHidden || params.fullscreenMode === "borderlessOrVideo");
   const isPillVisible = !hidden || params.edgePeeking;
-  const showEdgeIndicator = hidden && !params.edgePeeking;
+  const showEdgeIndicator =
+    hidden && !params.edgePeeking && indicatorMode === "always";
   return {
     isExclusiveGame: false,
     isPillVisible,

@@ -108,6 +108,7 @@ static MONOTONIC_EPOCH: OnceLock<Instant> = OnceLock::new();
 static CLOAK_STARTED: AtomicBool = AtomicBool::new(false);
 static CLOAK_THREAD_ID: AtomicU32 = AtomicU32::new(0);
 static TOAST_SUPPRESSION_ENABLED: AtomicBool = AtomicBool::new(true);
+static HARDWARE_OSD_SUPPRESSION_ENABLED: AtomicBool = AtomicBool::new(true);
 static EMERGENCY_RESTORED: AtomicBool = AtomicBool::new(false);
 static FULLSCREEN_ACTIVE: AtomicBool = AtomicBool::new(false);
 static LAST_HW_OSD_EVENT_MS: AtomicU64 = AtomicU64::new(0);
@@ -321,6 +322,29 @@ pub fn classify_flyout_window(
     last_hw_event_ms: u64,
     last_toast_event_ms: u64,
 ) -> FlyoutSuppressionKind {
+    classify_flyout_window_with_osd(
+        candidate,
+        suppress_native_toasts,
+        true,
+        emergency_restored,
+        fullscreen_active,
+        now_ms,
+        last_hw_event_ms,
+        last_toast_event_ms,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn classify_flyout_window_with_osd(
+    candidate: &FlyoutWindowCandidate<'_>,
+    suppress_native_toasts: bool,
+    suppress_hardware_osd: bool,
+    emergency_restored: bool,
+    fullscreen_active: bool,
+    now_ms: u64,
+    last_hw_event_ms: u64,
+    last_toast_event_ms: u64,
+) -> FlyoutSuppressionKind {
     if emergency_restored || candidate.is_foreground || is_excluded_interactive_title(candidate.title)
     {
         return FlyoutSuppressionKind::None;
@@ -352,7 +376,8 @@ pub fn classify_flyout_window(
         }
     }
 
-    if !fullscreen_active
+    if suppress_hardware_osd
+        && !fullscreen_active
         && !candidate.is_create_event
         && !candidate.shares_foreground_process
         && is_osd_host_process_and_class(candidate.process_name, candidate.class_name)
@@ -616,6 +641,17 @@ pub fn set_toast_suppression_enabled(enabled: bool) {
     }
 }
 
+pub fn set_hardware_osd_suppression_enabled(enabled: bool) {
+    let prev = HARDWARE_OSD_SUPPRESSION_ENABLED.swap(enabled, Ordering::AcqRel);
+    if prev && !enabled {
+        if let Ok(mut pending) = pending_osd_cell().lock() {
+            *pending = None;
+            HAS_PENDING_OSD.store(false, Ordering::Release);
+        }
+        restore_cloaked_matching(|k| k == FlyoutSuppressionKind::HardwareOsd);
+    }
+}
+
 pub fn set_emergency_restored(restored: bool) {
     EMERGENCY_RESTORED.store(restored, Ordering::Release);
     if restored {
@@ -646,6 +682,11 @@ pub fn record_hardware_osd_trigger_lock_free() {
 
 /// Updates the 700ms OSD correlation timestamp and triggers the active sweep & retroactive check.
 pub fn record_hardware_osd_trigger() {
+    if !HARDWARE_OSD_SUPPRESSION_ENABLED.load(Ordering::Acquire)
+        || EMERGENCY_RESTORED.load(Ordering::Acquire)
+    {
+        return;
+    }
     let now_ms = monotonic_ms();
     LAST_HW_OSD_EVENT_MS.store(now_ms, Ordering::Release);
     SWEEP_DEADLINE_MS.store(now_ms.saturating_add(ACTIVE_SWEEP_DURATION_MS), Ordering::Release);
@@ -713,11 +754,13 @@ fn evaluate_and_apply_hwnd(hwnd: HWND, event_code: u32, start_sweep_on_suppress:
 
     let now_ms = monotonic_ms();
     let toast_enabled = TOAST_SUPPRESSION_ENABLED.load(Ordering::Acquire);
+    let osd_enabled = HARDWARE_OSD_SUPPRESSION_ENABLED.load(Ordering::Acquire);
     let emergency_restored = EMERGENCY_RESTORED.load(Ordering::Acquire);
     let fullscreen_active = FULLSCREEN_ACTIVE.load(Ordering::Acquire);
     let last_hw_ms = LAST_HW_OSD_EVENT_MS.load(Ordering::Acquire);
     let last_toast_ms = LAST_TOAST_EVENT_MS.load(Ordering::Acquire);
-    let osd_window_active = !fullscreen_active && is_within_hw_osd_correlation(now_ms, last_hw_ms);
+    let osd_window_active =
+        osd_enabled && !fullscreen_active && is_within_hw_osd_correlation(now_ms, last_hw_ms);
 
     let fg_hwnd = unsafe { GetForegroundWindow() };
     let mut fg_pid = 0u32;
@@ -775,6 +818,7 @@ fn evaluate_and_apply_hwnd(hwnd: HWND, event_code: u32, start_sweep_on_suppress:
             }
             FlyoutSuppressionKind::HardwareOsd => {
                 !emergency_restored
+                    && osd_enabled
                     && !fullscreen_active
                     && !is_foreground
                     && !shares_foreground_process
@@ -829,9 +873,10 @@ fn evaluate_and_apply_hwnd(hwnd: HWND, event_code: u32, start_sweep_on_suppress:
         shares_foreground_process,
     };
 
-    let decision = classify_flyout_window(
+    let decision = classify_flyout_window_with_osd(
         &candidate,
         toast_enabled,
+        osd_enabled,
         emergency_restored,
         fullscreen_active,
         now_ms,
@@ -847,7 +892,8 @@ fn evaluate_and_apply_hwnd(hwnd: HWND, event_code: u32, start_sweep_on_suppress:
             }
         }
         FlyoutSuppressionKind::None => {
-            if !is_create_event
+            if osd_enabled
+                && !is_create_event
                 && !emergency_restored
                 && !fullscreen_active
                 && !osd_window_active
@@ -888,6 +934,7 @@ fn check_and_cloak_pending_osd() {
     };
     let now_ms = monotonic_ms();
     if !is_pending_osd_candidate_eligible(pending.shown_at_ms, now_ms)
+        || !HARDWARE_OSD_SUPPRESSION_ENABLED.load(Ordering::Acquire)
         || EMERGENCY_RESTORED.load(Ordering::Acquire)
         || FULLSCREEN_ACTIVE.load(Ordering::Acquire)
     {
@@ -1415,6 +1462,11 @@ mod tests {
         );
         assert_eq!(
             classify_flyout_window(&win11_osd, true, true, false, 1050, 1000, 0),
+            FlyoutSuppressionKind::None
+        );
+        // Allowed when hardwareHudEnabled=false disables native OSD suppression
+        assert_eq!(
+            classify_flyout_window_with_osd(&win11_osd, true, false, false, false, 1050, 1000, 0),
             FlyoutSuppressionKind::None
         );
     }

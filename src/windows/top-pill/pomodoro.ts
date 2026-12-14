@@ -1,4 +1,4 @@
-import type { PomodoroPhase } from "../../types/ipc.ts";
+import type { PomodoroChimeVolume, PomodoroPhase } from "../../types/ipc.ts";
 
 export interface PomodoroPreset {
   phase: Exclude<PomodoroPhase, "idle">;
@@ -126,13 +126,31 @@ export function warmUpAudioContext(): void {
   }
 }
 
-function playSingleChimeCycle(ctx: AudioContext): void {
+export function getPomodoroChimeGainMultiplier(
+  volume: PomodoroChimeVolume = "medium",
+): number {
+  switch (volume) {
+    case "low":
+      return 0.45;
+    case "high":
+      return 1.85;
+    case "medium":
+    default:
+      return 1.0;
+  }
+}
+
+function playSingleChimeCycle(
+  ctx: AudioContext,
+  volume: PomodoroChimeVolume = "medium",
+): void {
   const now = ctx.currentTime;
+  const gainMul = getPomodoroChimeGainMultiplier(volume);
   // Warm 3-note harmonic chord (C5 -> E5 -> G5) with soft attack/decay envelope.
   const notes = [
-    { freq: 523.25, delay: 0.0, duration: 0.72, peak: 0.08 },
-    { freq: 659.25, delay: 0.14, duration: 0.82, peak: 0.072 },
-    { freq: 783.99, delay: 0.28, duration: 1.1, peak: 0.064 },
+    { freq: 523.25, delay: 0.0, duration: 0.72, peak: 0.08 * gainMul },
+    { freq: 659.25, delay: 0.14, duration: 0.82, peak: 0.072 * gainMul },
+    { freq: 783.99, delay: 0.28, duration: 1.1, peak: 0.064 * gainMul },
   ];
 
   for (const note of notes) {
@@ -202,7 +220,9 @@ export function stopCompletionChime(): void {
 /**
  * Plays a gentle 3-note harmonic bell chime purely via Web Audio API.
  */
-export function playCompletionChime(): void {
+export function playCompletionChime(
+  volume: PomodoroChimeVolume = "medium",
+): void {
   const ctx = getAudioContext();
   if (!ctx) {
     return;
@@ -210,10 +230,10 @@ export function playCompletionChime(): void {
   if (ctx.state === "suspended") {
     void ctx
       .resume()
-      .then(() => playSingleChimeCycle(ctx))
+      .then(() => playSingleChimeCycle(ctx, volume))
       .catch(() => {});
   } else {
-    playSingleChimeCycle(ctx);
+    playSingleChimeCycle(ctx, volume);
   }
 }
 
@@ -221,7 +241,9 @@ export function playCompletionChime(): void {
  * Plays up to 3 gentle harmonic chime cycles (~8.5s total) then stops automatically,
  * or stops immediately when `stopCompletionChime()` is called.
  */
-export function startCompletionChimeLoop(): void {
+export function startCompletionChimeLoop(
+  volume: PomodoroChimeVolume = "medium",
+): void {
   stopCompletionChime();
   const ctx = getAudioContext();
   if (!ctx || typeof window === "undefined") {
@@ -231,11 +253,11 @@ export function startCompletionChimeLoop(): void {
   const scheduleAll = () => {
     for (let cycle = 0; cycle < CHIME_MAX_CYCLES; cycle += 1) {
       if (cycle === 0) {
-        playSingleChimeCycle(ctx);
+        playSingleChimeCycle(ctx, volume);
       } else {
         const timerId = window.setTimeout(() => {
           activeChimeTimers = activeChimeTimers.filter((id) => id !== timerId);
-          playSingleChimeCycle(ctx);
+          playSingleChimeCycle(ctx, volume);
         }, cycle * CHIME_CYCLE_INTERVAL_MS);
         activeChimeTimers.push(timerId);
       }

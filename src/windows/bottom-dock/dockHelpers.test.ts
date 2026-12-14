@@ -1,7 +1,24 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { InstalledApp, PinnedAppConfig, RunningApp } from "../../types/ipc.ts";
 import {
+  DEFAULT_SHELL_CUSTOMIZATION_CONFIG,
+  SHELL_CUSTOMIZATION_STORAGE_KEY,
+  isDefaultShellCustomization,
+  loadShellCustomizationFromStorage,
+  normalizeShellCustomizationConfig,
+  resetShellCustomizationToDefaults,
+  resolveShellSpringPresets,
+  saveShellCustomizationToStorage,
+} from "../../stores/shellCustomization.ts";
+import type {
+  InstalledApp,
+  PinnedAppConfig,
+  RunningApp,
+  ShellSizePreset,
+} from "../../types/ipc.ts";
+import {
+  BOTTOM_DOCK_CANVAS_MAX_HEIGHT,
+  BOTTOM_DOCK_CANVAS_MAX_WIDTH,
   buildDockItems,
   clampPreviewOffsetX,
   collectPreviewHwnds,
@@ -17,6 +34,7 @@ import {
   formatMemoryMb,
   formatNotificationRelativeTime,
   formatUptime,
+  getBottomDockSizeMetrics,
   ISLAND_EXPANDED_RADIUS,
   ISLAND_IDLE_HEIGHT,
   ISLAND_IDLE_RADIUS,
@@ -27,6 +45,7 @@ import {
   movePinnedAppLeft,
   movePinnedAppRight,
   normalizePinnedApps,
+  PINNED_APPS_STORAGE_KEY,
   parseGeoJsLocation,
   parseIpWhoLocation,
   parseOpenMeteoGeocodingResult,
@@ -545,4 +564,178 @@ test("buildDockItems preserves exact custom pin order and matches running UWP Wi
     "shell:AppsFolder\\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App",
   );
   assert.equal(runningUnpinnedItems.length, 0);
+});
+
+test("normalizeShellCustomizationConfig validates partial/corrupt payloads and reset preserves pinnedApps storage", () => {
+  // Null or non-object falls back cleanly to v1.1 defaults
+  assert.deepEqual(
+    normalizeShellCustomizationConfig(null),
+    DEFAULT_SHELL_CUSTOMIZATION_CONFIG,
+  );
+  assert.deepEqual(
+    normalizeShellCustomizationConfig("invalid"),
+    DEFAULT_SHELL_CUSTOMIZATION_CONFIG,
+  );
+
+  // Partial valid fields merge while invalid enum/number fields snap back to defaults
+  const normalized = normalizeShellCustomizationConfig({
+    topPillSize: "compact",
+    bottomDockSize: "extra-huge",
+    edgeIndicatorMode: "maximize-only",
+    autoHidePillInFullscreen: false,
+    cursorEdgePeekEnabled: true,
+    cursorPeekDelayMs: 150,
+    showIdleBattery: false,
+    notificationExpandEnabled: false,
+    notificationBannerDurationMs: 9999,
+    suppressNativeToasts: false,
+    hardwareHudEnabled: false,
+    pomodoroChimeEnabled: true,
+    pomodoroChimeVolume: "high",
+    animationStyle: "snappy",
+  });
+
+  assert.equal(normalized.topPillSize, "compact");
+  assert.equal(normalized.bottomDockSize, "default");
+  assert.equal(normalized.edgeIndicatorMode, "maximize-only");
+  assert.equal(normalized.autoHidePillInFullscreen, false);
+  assert.equal(normalized.cursorPeekDelayMs, 150);
+  assert.equal(normalized.showIdleBattery, false);
+  assert.equal(normalized.notificationExpandEnabled, false);
+  assert.equal(normalized.notificationBannerDurationMs, 4500);
+  assert.equal(normalized.suppressNativeToasts, false);
+  assert.equal(normalized.hardwareHudEnabled, false);
+  assert.equal(normalized.pomodoroChimeVolume, "high");
+  assert.equal(normalized.animationStyle, "snappy");
+  assert.equal(isDefaultShellCustomization(normalized), false);
+
+  // Reset returns exact default snapshot without touching pinnedApps in storage
+  const backing = new Map<string, string>();
+  const mockStorage = {
+    getItem: (k: string) => backing.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      backing.set(k, v);
+    },
+  };
+  mockStorage.setItem(
+    PINNED_APPS_STORAGE_KEY,
+    JSON.stringify([{ id: "pin-zed", appKey: "zed", name: "Zed", launchPath: "C:\\Zed.exe" }]),
+  );
+
+  saveShellCustomizationToStorage(normalized, mockStorage);
+  assert.equal(
+    loadShellCustomizationFromStorage(mockStorage).topPillSize,
+    "compact",
+  );
+
+  const reset = resetShellCustomizationToDefaults();
+  assert.equal(isDefaultShellCustomization(reset), true);
+  saveShellCustomizationToStorage(reset, mockStorage);
+  assert.deepEqual(
+    loadShellCustomizationFromStorage(mockStorage),
+    DEFAULT_SHELL_CUSTOMIZATION_CONFIG,
+  );
+  assert.ok(backing.has(SHELL_CUSTOMIZATION_STORAGE_KEY));
+  assert.ok(
+    mockStorage.getItem(PINNED_APPS_STORAGE_KEY)?.includes("pin-zed"),
+    "Resetting customization must never erase user pinnedApps",
+  );
+});
+
+test("getBottomDockSizeMetrics and resolveShellSpringPresets keep compact, default, and large presets bounded inside 1380x560", () => {
+  const presets: ShellSizePreset[] = ["compact", "default", "large"];
+  const springs = resolveShellSpringPresets("smooth");
+
+  for (const preset of presets) {
+    const m = getBottomDockSizeMetrics(preset);
+    // Hover magnification + lift + bottom indicator must fit inside idle island capsule without clipping
+    const hoverTopNeeded =
+      m.dockButtonSizePx * springs.dockMagnifyPeakScale +
+      Math.abs(springs.dockMagnifyPeakLiftPx) +
+      7;
+    assert.ok(
+      hoverTopNeeded < m.islandIdleHeight,
+      `${preset} hover zoom ${hoverTopNeeded} clipped idle height ${m.islandIdleHeight}`,
+    );
+
+    // Tallest expanded island (Settings Customization: ~444px content + idleHeight + 8px bottom margin) must stay <= 560px
+    const settingsMetrics = computeIslandTargetMetrics({
+      isExpanded: true,
+      idleWidth: 184,
+      idleHeight: m.islandIdleHeight,
+      expandedMinWidth: 344,
+      expandedContentHeight: 456,
+      idleRadius: m.islandIdleRadius,
+      expandedRadius: m.islandExpandedRadius,
+    });
+    assert.ok(settingsMetrics.width <= BOTTOM_DOCK_CANVAS_MAX_WIDTH);
+    assert.ok(
+      settingsMetrics.height + 8 <= BOTTOM_DOCK_CANVAS_MAX_HEIGHT,
+      `${preset} expanded settings height ${settingsMetrics.height + 8} exceeded 560`,
+    );
+  }
+
+  // All 3 motion styles must remain strictly numeric spring definitions
+  for (const style of ["snappy", "smooth", "reduced"] as const) {
+    const bundle = resolveShellSpringPresets(style);
+    assert.equal(bundle.topPillMorph.type, "spring");
+    assert.equal(bundle.islandMorph.type, "spring");
+    assert.ok(bundle.topPillMorph.stiffness > 0 && bundle.topPillMorph.damping > 0);
+  }
+});
+
+test("computeBottomDockVisibility respects edgeIndicatorMode off, maximize-only, and always", () => {
+  // Maximize auto-hide shows edge indicator on both "always" and "maximize-only", hides on "off"
+  assert.equal(
+    computeBottomDockVisibility({
+      fullscreenHidden: false,
+      fullscreenMode: "none",
+      autoHidden: true,
+      edgePeeking: false,
+      edgeIndicatorMode: "maximize-only",
+    }).showEdgeIndicator,
+    true,
+  );
+  assert.equal(
+    computeBottomDockVisibility({
+      fullscreenHidden: false,
+      fullscreenMode: "none",
+      autoHidden: true,
+      edgePeeking: false,
+      edgeIndicatorMode: "off",
+    }).showEdgeIndicator,
+    false,
+  );
+
+  // Borderless/video fullscreen shows edge indicator only on "always", hides on "maximize-only" and "off"
+  assert.equal(
+    computeBottomDockVisibility({
+      fullscreenHidden: true,
+      fullscreenMode: "borderlessOrVideo",
+      autoHidden: false,
+      edgePeeking: false,
+      edgeIndicatorMode: "always",
+    }).showEdgeIndicator,
+    true,
+  );
+  assert.equal(
+    computeBottomDockVisibility({
+      fullscreenHidden: true,
+      fullscreenMode: "borderlessOrVideo",
+      autoHidden: true,
+      edgePeeking: false,
+      edgeIndicatorMode: "maximize-only",
+    }).showEdgeIndicator,
+    false,
+  );
+  assert.equal(
+    computeBottomDockVisibility({
+      fullscreenHidden: true,
+      fullscreenMode: "borderlessOrVideo",
+      autoHidden: false,
+      edgePeeking: false,
+      edgeIndicatorMode: "off",
+    }).showEdgeIndicator,
+    false,
+  );
 });

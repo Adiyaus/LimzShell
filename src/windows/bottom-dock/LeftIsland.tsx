@@ -1,21 +1,20 @@
 import type { RefObject } from "react";
 import { motion } from "framer-motion";
 import { Cloud, CloudOff, Cpu, MemoryStick } from "lucide-react";
-import type { SystemStats } from "@/types/ipc";
-import {
-  ISLAND_MICRO_SPRING,
-  ISLAND_MORPH_SPRING,
-  MorphingIslandShell,
-} from "./MorphingIslandShell";
+import { resolveShellSpringPresets } from "@/stores/shellCustomization";
+import type { ShellAnimationStyle, ShellSizePreset, SystemStats } from "@/types/ipc";
+import { MorphingIslandShell } from "./MorphingIslandShell";
 import { SystemMonitorPanel } from "./SystemMonitorPill";
 import { WeatherGlyph, WeatherPanel, type WeatherReading } from "./WeatherMiniPill";
-import type { WeatherConfig } from "./dockHelpers";
+import { getBottomDockSizeMetrics, type WeatherConfig } from "./dockHelpers";
 
 export type LeftIslandMode = "system" | "weather" | null;
 
 interface LeftIslandProps {
   islandRef: RefObject<HTMLDivElement | null>;
   mode: LeftIslandMode;
+  sizePreset: ShellSizePreset;
+  animationStyle: ShellAnimationStyle;
   stats: SystemStats;
   weatherConfig: WeatherConfig;
   weatherReading: WeatherReading | null;
@@ -30,6 +29,8 @@ interface LeftIslandProps {
 export function LeftIsland({
   islandRef,
   mode,
+  sizePreset,
+  animationStyle,
   stats,
   weatherConfig,
   weatherReading,
@@ -42,6 +43,8 @@ export function LeftIsland({
 }: LeftIslandProps) {
   const cpuPct = Math.round(stats.cpuUsagePercent);
   const ramPct = Math.round(stats.memoryUsagePercent);
+  const sizeMetrics = getBottomDockSizeMetrics(sizePreset);
+  const springs = resolveShellSpringPresets(animationStyle);
 
   const expandedWidth = mode === "weather" ? 332 : 318;
   const fallbackExpandedHeight = mode === "weather" ? 286 : 318;
@@ -53,6 +56,9 @@ export function LeftIsland({
       expandedKey={mode ?? "idle"}
       expandedWidth={expandedWidth}
       fallbackExpandedHeight={fallbackExpandedHeight}
+      sizePreset={sizePreset}
+      morphTransition={springs.islandMorph}
+      contentRevealTransition={springs.contentReveal}
       onBoundsChange={onBoundsChange}
       onSettled={onSettled}
       expandedContent={
@@ -69,15 +75,25 @@ export function LeftIsland({
         ) : null
       }
       bottomBar={
-        <div className="flex items-center gap-1 px-2">
+        <div
+          style={{
+            paddingLeft: sizeMetrics.sideBarPadXPx,
+            paddingRight: sizeMetrics.sideBarPadXPx,
+          }}
+          className="flex items-center gap-1"
+        >
           <motion.button
             type="button"
             onClick={() => onToggleMode("system")}
             whileHover={{ scale: 1.025 }}
             whileTap={{ scale: 0.96 }}
-            transition={ISLAND_MICRO_SPRING}
+            transition={springs.microButton}
             title="System Monitor — CPU, RAM & Running Applications"
-            className={`relative flex h-9 cursor-pointer items-center gap-2 rounded-full px-2.5 text-[11px] transition-colors outline-none ${
+            style={{
+              height: sizeMetrics.sidePillHeightPx,
+              fontSize: sizeMetrics.sideTextPx,
+            }}
+            className={`relative flex cursor-pointer items-center gap-2 rounded-full px-2.5 transition-colors outline-none ${
               mode === "system"
                 ? "text-white"
                 : "text-white/85 hover:bg-white/[0.05] hover:text-white"
@@ -86,7 +102,7 @@ export function LeftIsland({
             {mode === "system" && (
               <motion.span
                 layoutId="left-island-active-pill"
-                transition={ISLAND_MORPH_SPRING}
+                transition={springs.islandMorph}
                 className="absolute inset-0 rounded-full border border-sky-400/35 bg-white/[0.08]"
               />
             )}
@@ -108,13 +124,17 @@ export function LeftIsland({
             onClick={() => onToggleMode("weather")}
             whileHover={{ scale: 1.025 }}
             whileTap={{ scale: 0.96 }}
-            transition={ISLAND_MICRO_SPRING}
+            transition={springs.microButton}
             title={
               weatherConfig.enabled
                 ? `Weather in ${weatherConfig.city}`
                 : "Weather hidden — click to enable"
             }
-            className={`relative flex h-9 cursor-pointer items-center gap-1.5 rounded-full px-2.5 text-[11px] transition-colors outline-none ${
+            style={{
+              height: sizeMetrics.sidePillHeightPx,
+              fontSize: sizeMetrics.sideTextPx,
+            }}
+            className={`relative flex cursor-pointer items-center gap-1.5 rounded-full px-2.5 transition-colors outline-none ${
               mode === "weather"
                 ? "text-white"
                 : "text-white/85 hover:bg-white/[0.05] hover:text-white"
@@ -123,7 +143,7 @@ export function LeftIsland({
             {mode === "weather" && (
               <motion.span
                 layoutId="left-island-active-pill"
-                transition={ISLAND_MORPH_SPRING}
+                transition={springs.islandMorph}
                 className="absolute inset-0 rounded-full border border-amber-300/35 bg-white/[0.08]"
               />
             )}

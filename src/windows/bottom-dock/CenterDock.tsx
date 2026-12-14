@@ -16,18 +16,22 @@ import {
   type MotionValue,
 } from "framer-motion";
 import { AppWindow } from "lucide-react";
-import type { PinnedAppConfig, RunningApp } from "@/types/ipc";
+import {
+  resolveShellSpringPresets,
+  type ShellSpringPresetBundle,
+} from "@/stores/shellCustomization";
+import type {
+  PinnedAppConfig,
+  RunningApp,
+  ShellAnimationStyle,
+  ShellSizePreset,
+} from "@/types/ipc";
 import {
   buildDockItems,
   computeDragTargetIndex,
+  getBottomDockSizeMetrics,
   type DockDisplayItem,
 } from "./dockHelpers";
-
-const DOCK_MAGNIFY_SPRING = {
-  stiffness: 420,
-  damping: 28,
-  mass: 0.55,
-};
 
 const PIN_REORDER_SPRING = {
   type: "spring" as const,
@@ -52,6 +56,8 @@ interface CenterDockProps {
   importedIcons: Record<string, string>;
   activePreviewKey: string | null;
   isSearchOpen?: boolean;
+  sizePreset?: ShellSizePreset;
+  animationStyle?: ShellAnimationStyle;
   onIconHoverStart: (
     item: DockDisplayItem,
     clientCenterX: number,
@@ -64,13 +70,15 @@ interface CenterDockProps {
   onReorderPinnedApps: (fromIndex: number, toIndex: number) => void;
 }
 
-function WindowsLauncherGlyph() {
+function WindowsLauncherGlyph({ iconSizePx }: { iconSizePx: number }) {
+  const glyphSize = Math.max(14, iconSizePx - 4);
   return (
     <svg
       viewBox="0 0 16 16"
       fill="currentColor"
       aria-hidden="true"
-      className="h-4 w-4 text-sky-200 transition-colors group-hover:text-white"
+      style={{ width: glyphSize, height: glyphSize }}
+      className="text-sky-200 transition-colors group-hover:text-white"
     >
       <rect x="1.5" y="1.5" width="5.75" height="5.75" rx="1.2" />
       <rect x="8.75" y="1.5" width="5.75" height="5.75" rx="1.2" />
@@ -82,6 +90,8 @@ function WindowsLauncherGlyph() {
 
 function DockMotionButton({
   mouseX,
+  buttonSizePx,
+  springs,
   ariaLabel,
   className,
   onClick,
@@ -93,6 +103,8 @@ function DockMotionButton({
   indicator,
 }: {
   mouseX: MotionValue<number>;
+  buttonSizePx: number;
+  springs: ShellSpringPresetBundle;
   ariaLabel: string;
   className: string;
   onClick: () => void;
@@ -111,11 +123,31 @@ function DockMotionButton({
     return val - (rect.left + rect.width / 2);
   });
 
-  // Kept within 52px idle capsule headroom (34px * 1.18 + 3.5px lift + 8px bottom = 51.6px)
-  const rawScale = useTransform(distance, [-95, -45, 0, 45, 95], [1, 1.07, 1.18, 1.07, 1]);
-  const rawY = useTransform(distance, [-95, -45, 0, 45, 95], [0, -1.5, -3.5, -1.5, 0]);
-  const scale = useSpring(rawScale, DOCK_MAGNIFY_SPRING);
-  const y = useSpring(rawY, DOCK_MAGNIFY_SPRING);
+  // Kept within idle capsule headroom across compact (46px), default (52px), and large (58px).
+  const rawScale = useTransform(
+    distance,
+    [-95, -45, 0, 45, 95],
+    [
+      1,
+      springs.dockMagnifyNeighborScale,
+      springs.dockMagnifyPeakScale,
+      springs.dockMagnifyNeighborScale,
+      1,
+    ],
+  );
+  const rawY = useTransform(
+    distance,
+    [-95, -45, 0, 45, 95],
+    [
+      0,
+      springs.dockMagnifyNeighborLiftPx,
+      springs.dockMagnifyPeakLiftPx,
+      springs.dockMagnifyNeighborLiftPx,
+      0,
+    ],
+  );
+  const scale = useSpring(rawScale, springs.dockMagnify);
+  const y = useSpring(rawY, springs.dockMagnify);
 
   return (
     <div className="relative flex flex-col items-center">
@@ -132,6 +164,8 @@ function DockMotionButton({
         onMouseLeave={onHoverLeave}
         whileTap={{ scale: 0.9 }}
         style={{
+          width: buttonSizePx,
+          height: buttonSizePx,
           scale,
           y,
           transformOrigin: "bottom center",
@@ -150,6 +184,9 @@ function DockMotionButton({
 
 function DockAppButton({
   mouseX,
+  buttonSizePx,
+  iconSizePx,
+  springs,
   item,
   resolvedIcon,
   isPreviewActive,
@@ -163,6 +200,9 @@ function DockAppButton({
   onRightClick,
 }: {
   mouseX: MotionValue<number>;
+  buttonSizePx: number;
+  iconSizePx: number;
+  springs: ShellSpringPresetBundle;
   item: DockDisplayItem;
   resolvedIcon: string | null;
   isPreviewActive: boolean;
@@ -184,6 +224,8 @@ function DockAppButton({
   return (
     <DockMotionButton
       mouseX={mouseX}
+      buttonSizePx={buttonSizePx}
+      springs={springs}
       ariaLabel={item.name}
       onClick={() => onLeftClick(item)}
       onPointerDown={onPointerDown}
@@ -201,7 +243,7 @@ function DockAppButton({
         onTooltipChange(null);
         onHoverEnd(item);
       }}
-      className={`relative flex h-[34px] w-[34px] items-center justify-center rounded-xl border transition-colors ${
+      className={`relative flex items-center justify-center rounded-xl border transition-colors ${
         isDragging
           ? "cursor-grabbing border-sky-400/65 bg-[#1e222e] shadow-[0_8px_20px_rgba(0,0,0,0.75)]"
           : item.isFocused
@@ -230,12 +272,16 @@ function DockAppButton({
           src={iconSrc}
           alt={item.name}
           draggable={false}
-          className={`h-5 w-5 object-contain transition-opacity ${
+          style={{ width: iconSizePx, height: iconSizePx }}
+          className={`object-contain transition-opacity ${
             item.isMinimized ? "opacity-60" : "opacity-100"
           }`}
         />
       ) : (
-        <AppWindow className="h-4.5 w-4.5 text-white/80" />
+        <AppWindow
+          style={{ width: iconSizePx - 2, height: iconSizePx - 2 }}
+          className="text-white/80"
+        />
       )}
     </DockMotionButton>
   );
@@ -247,6 +293,8 @@ export function CenterDock({
   importedIcons,
   activePreviewKey,
   isSearchOpen = false,
+  sizePreset = "default",
+  animationStyle = "smooth",
   onIconHoverStart,
   onIconHoverEnd,
   onIconAction,
@@ -257,6 +305,8 @@ export function CenterDock({
   const [pinnedIcons, setPinnedIcons] = useState<Record<string, string | null>>({});
   const [dragState, setDragState] = useState<PinDragState | null>(null);
   const mouseX = useMotionValue<number>(Number.POSITIVE_INFINITY);
+  const sizeMetrics = getBottomDockSizeMetrics(sizePreset);
+  const springs = resolveShellSpringPresets(animationStyle);
 
   const pinWrapperRefs = useRef<Array<HTMLDivElement | null>>([]);
   const dragSessionRef = useRef<{
@@ -447,11 +497,18 @@ export function CenterDock({
         mouseX.set(Number.POSITIVE_INFINITY);
         onTooltipChange(null);
       }}
-      className="flex h-full items-center gap-1.5 px-2.5 pt-1"
+      style={{
+        gap: sizeMetrics.dockGapPx,
+        paddingLeft: sizeMetrics.dockPadXPx,
+        paddingRight: sizeMetrics.dockPadXPx,
+      }}
+      className="flex h-full items-center pt-1"
     >
       {/* Leftmost Windows / Search Launcher Trigger */}
       <DockMotionButton
         mouseX={mouseX}
+        buttonSizePx={sizeMetrics.dockButtonSizePx}
+        springs={springs}
         ariaLabel={isSearchOpen ? "Close Search Launcher" : "Open Search Launcher"}
         onClick={handleToggleLauncher}
         onHoverEnter={(centerX) => {
@@ -461,7 +518,7 @@ export function CenterDock({
           onIconAction();
         }}
         onHoverLeave={() => onTooltipChange(null)}
-        className={`group relative flex h-[34px] w-[34px] cursor-pointer items-center justify-center rounded-xl border transition-colors ${
+        className={`group relative flex cursor-pointer items-center justify-center rounded-xl border transition-colors ${
           isSearchOpen
             ? "border-sky-400/55 bg-sky-500/20 shadow-[0_0_14px_rgba(56,189,248,0.28)]"
             : "border-white/10 bg-[#121319] hover:border-sky-400/35 hover:bg-[#191c25]"
@@ -477,7 +534,7 @@ export function CenterDock({
           />
         }
       >
-        <WindowsLauncherGlyph />
+        <WindowsLauncherGlyph iconSizePx={sizeMetrics.dockIconSizePx} />
       </DockMotionButton>
 
       {(pinnedItems.length > 0 || runningUnpinnedItems.length > 0) && (
@@ -521,7 +578,11 @@ export function CenterDock({
             {isTargetSlot && (
               <span
                 aria-hidden="true"
-                className="pointer-events-none absolute top-0 left-0 h-[34px] w-[34px] rounded-xl border border-dashed border-sky-400/50 bg-sky-400/[0.08]"
+                style={{
+                  width: sizeMetrics.dockButtonSizePx,
+                  height: sizeMetrics.dockButtonSizePx,
+                }}
+                className="pointer-events-none absolute top-0 left-0 rounded-xl border border-dashed border-sky-400/50 bg-sky-400/[0.08]"
               />
             )}
             <motion.div
@@ -544,6 +605,9 @@ export function CenterDock({
             >
               <DockAppButton
                 mouseX={mouseX}
+                buttonSizePx={sizeMetrics.dockButtonSizePx}
+                iconSizePx={sizeMetrics.dockIconSizePx}
+                springs={springs}
                 item={item}
                 resolvedIcon={
                   importedIcons[item.launchPath] ??
@@ -573,6 +637,9 @@ export function CenterDock({
         <DockAppButton
           key={item.key}
           mouseX={mouseX}
+          buttonSizePx={sizeMetrics.dockButtonSizePx}
+          iconSizePx={sizeMetrics.dockIconSizePx}
+          springs={springs}
           item={item}
           resolvedIcon={null}
           isPreviewActive={activePreviewKey === item.key}

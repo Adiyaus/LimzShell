@@ -6,9 +6,14 @@ import type {
   MediaState,
   PomodoroPhase,
   PomodoroState,
+  ShellCustomizationConfig,
   StashItem,
   TaskbarSettings,
 } from "@/types/ipc";
+import {
+  loadShellCustomizationFromStorage,
+  saveShellCustomizationToStorage,
+} from "./shellCustomization";
 
 export type ShellTheme = "dark" | "light";
 export type TopPillTab = "media" | "pomodoro" | "stash" | "battery" | "notifications";
@@ -46,6 +51,7 @@ interface ShellState {
   isAutoHidden: boolean;
   isEdgePeeking: boolean;
   taskbarSettings: TaskbarSettings;
+  customization: ShellCustomizationConfig;
   activeTheme: ShellTheme;
   isPillExpanded: boolean;
   activePillTab: TopPillTab;
@@ -59,6 +65,7 @@ interface ShellState {
   setAutoHidden: (hidden: boolean) => void;
   setEdgePeeking: (peeking: boolean) => void;
   setTaskbarSettings: (settings: TaskbarSettings) => void;
+  setCustomization: (config: ShellCustomizationConfig) => void;
   setActiveTheme: (theme: ShellTheme) => void;
   setPillExpanded: (expanded: boolean) => void;
   togglePillExpanded: () => void;
@@ -79,6 +86,7 @@ export const useShellStore = create<ShellState>((set) => ({
   isAutoHidden: false,
   isEdgePeeking: false,
   taskbarSettings: DEFAULT_TASKBAR_SETTINGS,
+  customization: loadShellCustomizationFromStorage(),
   activeTheme: "dark",
   isPillExpanded: false,
   activePillTab: "media",
@@ -92,6 +100,10 @@ export const useShellStore = create<ShellState>((set) => ({
   setAutoHidden: (hidden) => set({ isAutoHidden: hidden }),
   setEdgePeeking: (isEdgePeeking) => set({ isEdgePeeking }),
   setTaskbarSettings: (taskbarSettings) => set({ taskbarSettings }),
+  setCustomization: (config) => {
+    const normalized = saveShellCustomizationToStorage(config);
+    set({ customization: normalized });
+  },
   setActiveTheme: (theme) => set({ activeTheme: theme }),
   setPillExpanded: (expanded) => set({ isPillExpanded: expanded }),
   togglePillExpanded: () =>

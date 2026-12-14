@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { AnimatePresence, motion, type Transition } from "framer-motion";
+import { AnimatePresence, motion } from "framer-motion";
 import {
   ArrowLeft,
   ArrowRight,
@@ -13,7 +13,12 @@ import {
   Settings,
   XCircle,
 } from "lucide-react";
-import { GLASS_SPRING_TRANSITION, GlassSurface } from "@/components/glass/GlassSurface";
+import { GlassSurface } from "@/components/glass/GlassSurface";
+import {
+  normalizeShellCustomizationConfig,
+  resetShellCustomizationToDefaults,
+  resolveShellSpringPresets,
+} from "@/stores/shellCustomization";
 import { useShellStore } from "@/stores/useShellStore";
 import {
   SHELL_EVENTS,
@@ -27,11 +32,13 @@ import {
   type InstalledApp,
   type PinnedAppConfig,
   type RunningApp,
+  type ShellCustomizationConfig,
   type SwitcherOpenEvent,
   type SwitcherStepEvent,
   type TaskbarSettings,
   type WindowPreview,
 } from "@/types/ipc";
+import { playCompletionChime } from "../top-pill/pomodoro";
 import { CenterIsland, type CenterPreviewData } from "./CenterIsland";
 import { LeftIsland, type LeftIslandMode } from "./LeftIsland";
 import { useQuickControlsState } from "./QuickControlsPill";
@@ -42,6 +49,7 @@ import {
   buildDockItems,
   collectPreviewHwnds,
   computeBottomDockVisibility,
+  getBottomDockSizeMetrics,
   getPinnedAppIndex,
   hasStoredPinnedApps,
   isDefaultOrEmptyPins,
@@ -71,20 +79,6 @@ interface HoverPreviewState extends CenterPreviewData {}
 
 type CenterOverlayMode = "search" | "switcher" | null;
 
-const CONTEXT_MENU_SPRING: Transition = {
-  type: "spring",
-  stiffness: 380,
-  damping: 28,
-  mass: 0.78,
-};
-
-const EDGE_INDICATOR_SPRING: Transition = {
-  type: "spring",
-  stiffness: 420,
-  damping: 32,
-  mass: 0.7,
-};
-
 const PREVIEW_OPEN_DELAY_MS = 145;
 const PREVIEW_WARM_IPC_DEBOUNCE_MS = 50;
 const PREVIEW_CLOSE_GRACE_MS = 180;
@@ -99,12 +93,14 @@ export function BottomDockApp() {
     isAutoHidden,
     isEdgePeeking,
     taskbarSettings,
+    customization,
     batteryDevices,
     setFullscreenHidden,
     setFullscreenMode,
     setAutoHidden,
     setEdgePeeking,
     setTaskbarSettings,
+    setCustomization,
     setBatteryDevices,
   } = useShellStore();
 
@@ -181,11 +177,15 @@ export function BottomDockApp() {
   const switcherOpenedAtRef = useRef<number>(0);
   const switcherPreviewSeqRef = useRef(0);
 
+  const dockSizeMetrics = getBottomDockSizeMetrics(customization.bottomDockSize);
+  const springPresets = resolveShellSpringPresets(customization.animationStyle);
+
   const { isDockVisible, showEdgeIndicator } = computeBottomDockVisibility({
     fullscreenHidden: isFullscreenHidden,
     fullscreenMode,
     autoHidden: isAutoHidden,
     edgePeeking: isEdgePeeking,
+    edgeIndicatorMode: customization.edgeIndicatorMode,
   });
   const hasSideIslandOpen = leftMode !== null || rightMode !== null;
   canShowPreviewRef.current =
@@ -466,6 +466,12 @@ export function BottomDockApp() {
       })
       .catch(() => {});
 
+    void invoke<ShellCustomizationConfig>("get_shell_customization")
+      .then((initial) => {
+        if (active) setCustomization(initial);
+      })
+      .catch(() => {});
+
     void invoke<RunningApp[]>("get_running_apps")
       .then((apps) => {
         if (active) setRunningApps(apps);
@@ -519,6 +525,10 @@ export function BottomDockApp() {
       },
     );
     register<TaskbarSettings>(SHELL_EVENTS.TASKBAR_SETTINGS_CHANGED, setTaskbarSettings);
+    register<ShellCustomizationConfig>(
+      SHELL_EVENTS.SHELL_CUSTOMIZATION_UPDATED,
+      setCustomization,
+    );
     register<DockVisibilityEvent>(SHELL_EVENTS.DOCK_VISIBILITY_CHANGED, (payload) => {
       setAutoHidden(payload.autoHidden);
       if (payload.autoHidden && !isEdgePeekingRef.current) {
@@ -650,6 +660,7 @@ export function BottomDockApp() {
     processBatterySnapshot,
     resetSwitcherUiState,
     setAutoHidden,
+    setCustomization,
     setEdgePeeking,
     setFullscreenHidden,
     setFullscreenMode,
@@ -974,6 +985,7 @@ export function BottomDockApp() {
     pinnedApps.length,
     weatherConfig.enabled,
     weatherReading?.temperatureC,
+    customization.bottomDockSize,
   ]);
 
   const handleToggleLeftMode = (target: Exclude<LeftIslandMode, null>) => {
@@ -1003,6 +1015,40 @@ export function BottomDockApp() {
       .then((confirmed) => setTaskbarSettings(confirmed))
       .catch(() => {});
   };
+
+  const applyAndBroadcastCustomization = useCallback(
+    (next: ShellCustomizationConfig) => {
+      const normalized = normalizeShellCustomizationConfig(next);
+      setCustomization(normalized);
+      if (taskbarSettings.suppressNativeToasts !== normalized.suppressNativeToasts) {
+        setTaskbarSettings({
+          ...taskbarSettings,
+          suppressNativeToasts: normalized.suppressNativeToasts,
+        });
+      }
+      void invoke<ShellCustomizationConfig>("set_shell_customization", {
+        config: normalized,
+      })
+        .then((confirmed) => setCustomization(confirmed))
+        .catch(() => {});
+    },
+    [setCustomization, setTaskbarSettings, taskbarSettings],
+  );
+
+  const handleUpdateCustomization = useCallback(
+    (patch: Partial<ShellCustomizationConfig>) => {
+      applyAndBroadcastCustomization({ ...customization, ...patch });
+    },
+    [applyAndBroadcastCustomization, customization],
+  );
+
+  const handleResetCustomization = useCallback(() => {
+    applyAndBroadcastCustomization(resetShellCustomizationToDefaults());
+  }, [applyAndBroadcastCustomization]);
+
+  const handleTestPomodoroChime = useCallback(() => {
+    playCompletionChime(customization.pomodoroChimeVolume);
+  }, [customization.pomodoroChimeVolume]);
 
   const handleQuitLimzShell = () => {
     closeAllIslands();
@@ -1441,7 +1487,7 @@ export function BottomDockApp() {
             initial={{ opacity: 0, scaleX: 0.72, y: 4 }}
             animate={{ opacity: 1, scaleX: 1, y: 0 }}
             exit={{ opacity: 0, scaleX: 0.72, y: 4 }}
-            transition={EDGE_INDICATOR_SPRING}
+            transition={springPresets.edgeIndicator}
             aria-hidden="true"
             className="pointer-events-none absolute bottom-0 left-1/2 h-[4px] w-[116px] -translate-x-1/2 rounded-full"
             style={{
@@ -1457,7 +1503,7 @@ export function BottomDockApp() {
             initial={{ opacity: 0, y: 34, scale: 0.96 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: 34, scale: 0.96 }}
-            transition={GLASS_SPRING_TRANSITION}
+            transition={springPresets.dockEntry}
             className="relative flex flex-col items-center"
           >
             {/* Right-Click Context Menu above Dock */}
@@ -1468,15 +1514,16 @@ export function BottomDockApp() {
                   initial={{ opacity: 0, y: 10, scale: 0.93 }}
                   animate={{ opacity: 1, y: 0, scale: 1 }}
                   exit={{ opacity: 0, y: 8, scale: 0.95 }}
-                  transition={CONTEXT_MENU_SPRING}
+                  transition={springPresets.contextMenu}
                   onAnimationComplete={syncDockInteractiveRects}
                   style={{
+                    bottom: dockSizeMetrics.islandIdleHeight + 8,
                     left: contextMenu.x,
                     transformOrigin: "bottom center",
                     willChange: "transform, opacity",
                   }}
                   onClick={(e) => e.stopPropagation()}
-                  className="absolute bottom-[60px] z-40"
+                  className="absolute z-40"
                 >
                   <GlassSurface className="w-48 rounded-2xl p-1.5 text-[11px]">
                     <div className="mb-1 truncate border-b border-white/[0.08] px-2 py-1 text-[10px] font-semibold text-[#8E8E93]">
@@ -1611,11 +1658,14 @@ export function BottomDockApp() {
                 e.stopPropagation();
                 handleOpenContextMenu(null, e.clientX, e.clientY);
               }}
-              className="flex items-end justify-center gap-3"
+              style={{ gap: dockSizeMetrics.islandRowGapPx }}
+              className="flex items-end justify-center"
             >
               <LeftIsland
                 islandRef={leftIslandRef}
                 mode={leftMode}
+                sizePreset={customization.bottomDockSize}
+                animationStyle={customization.animationStyle}
                 stats={systemStats}
                 weatherConfig={weatherConfig}
                 weatherReading={weatherReading}
@@ -1630,6 +1680,8 @@ export function BottomDockApp() {
               <CenterIsland
                 islandRef={centerIslandRef}
                 mode={centerMode}
+                sizePreset={customization.bottomDockSize}
+                animationStyle={customization.animationStyle}
                 maxCenterWidth={maxCenterWidth}
                 previewData={hoverPreview}
                 searchData={{
@@ -1677,10 +1729,14 @@ export function BottomDockApp() {
                 controls={controls}
                 laptopBattery={laptopBattery}
                 taskbarSettings={taskbarSettings}
+                customization={customization}
                 onSelectMode={handleSelectRightMode}
                 onUpdateControls={setControls}
                 onRefreshControls={refreshControls}
                 onUpdateTaskbarSettings={handleUpdateTaskbarSettings}
+                onUpdateCustomization={handleUpdateCustomization}
+                onResetCustomization={handleResetCustomization}
+                onTestPomodoroChime={handleTestPomodoroChime}
                 onQuitLimzShell={handleQuitLimzShell}
                 onBoundsChange={scheduleHitRectSync}
                 onSettled={syncDockInteractiveRects}

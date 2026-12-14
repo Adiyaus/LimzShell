@@ -4,6 +4,7 @@ import { listen } from "@tauri-apps/api/event";
 import { motion } from "framer-motion";
 import {
   ArrowLeft,
+  BellRing,
   Bluetooth,
   BluetoothOff,
   Check,
@@ -16,9 +17,11 @@ import {
   PanelBottom,
   Power,
   RefreshCw,
+  RotateCcw,
   Settings,
   SlidersHorizontal,
   Smartphone,
+  Sparkles,
   Speaker,
   Sun,
   Volume2,
@@ -26,13 +29,21 @@ import {
   Wifi,
   WifiOff,
 } from "lucide-react";
+import { isDefaultShellCustomization } from "@/stores/shellCustomization";
 import {
   SHELL_EVENTS,
   type AudioOutputDevice,
   type AudioSessionVolume,
   type BluetoothDeviceInfo,
+  type CursorPeekDelayMs,
+  type EdgeIndicatorMode,
   type MaximizedDockBehavior,
+  type NotificationBannerDurationMs,
+  type PomodoroChimeVolume,
   type QuickControlsState,
+  type ShellAnimationStyle,
+  type ShellCustomizationConfig,
+  type ShellSizePreset,
   type SystemBrightnessEvent,
   type SystemVolumeEvent,
   type TaskbarSettings,
@@ -46,6 +57,103 @@ import {
 import { MAXIMIZED_BEHAVIOR_OPTIONS, describeMaximizedBehavior } from "./dockHelpers";
 
 export type ControlsSubView = "main" | "wifi" | "bluetooth" | "sound" | "shell";
+export type ShellSettingsSubTab = "general" | "customization";
+
+const SIZE_PRESET_OPTIONS: ReadonlyArray<{ value: ShellSizePreset; label: string }> = [
+  { value: "compact", label: "Compact" },
+  { value: "default", label: "Default" },
+  { value: "large", label: "Large" },
+];
+
+const EDGE_INDICATOR_OPTIONS: ReadonlyArray<{
+  value: EdgeIndicatorMode;
+  label: string;
+}> = [
+  { value: "off", label: "Off" },
+  { value: "maximize-only", label: "Max Only" },
+  { value: "always", label: "Always" },
+];
+
+const PEEK_DELAY_OPTIONS: ReadonlyArray<{
+  value: CursorPeekDelayMs;
+  label: string;
+}> = [
+  { value: 150, label: "Fast 150ms" },
+  { value: 280, label: "Default 280ms" },
+  { value: 450, label: "Relaxed 450ms" },
+];
+
+const BANNER_DURATION_OPTIONS: ReadonlyArray<{
+  value: NotificationBannerDurationMs;
+  label: string;
+}> = [
+  { value: 3000, label: "3s" },
+  { value: 4500, label: "4.5s" },
+  { value: 7000, label: "7s" },
+];
+
+const CHIME_VOLUME_OPTIONS: ReadonlyArray<{
+  value: PomodoroChimeVolume;
+  label: string;
+}> = [
+  { value: "low", label: "Low" },
+  { value: "medium", label: "Medium" },
+  { value: "high", label: "High" },
+];
+
+const ANIMATION_STYLE_OPTIONS: ReadonlyArray<{
+  value: ShellAnimationStyle;
+  label: string;
+}> = [
+  { value: "snappy", label: "Snappy" },
+  { value: "smooth", label: "Smooth" },
+  { value: "reduced", label: "Reduced" },
+];
+
+function SegmentedPills<T extends string | number>({
+  options,
+  value,
+  onChange,
+  disabled = false,
+  ariaLabel,
+}: {
+  options: ReadonlyArray<{ value: T; label: string }>;
+  value: T;
+  onChange: (next: T) => void;
+  disabled?: boolean;
+  ariaLabel: string;
+}) {
+  return (
+    <div
+      role="radiogroup"
+      aria-label={ariaLabel}
+      className={`grid grid-cols-3 gap-1 rounded-lg border border-white/[0.08] bg-[#0a0a0d] p-0.5 transition-opacity ${
+        disabled ? "pointer-events-none opacity-40" : ""
+      }`}
+    >
+      {options.map((opt) => {
+        const selected = value === opt.value;
+        return (
+          <button
+            key={String(opt.value)}
+            type="button"
+            role="radio"
+            aria-checked={selected}
+            disabled={disabled}
+            onClick={() => onChange(opt.value)}
+            className={`cursor-pointer truncate rounded-md px-1.5 py-1 text-[10px] font-medium transition-colors ${
+              selected
+                ? "border border-white/16 bg-[#1d1d24] text-white"
+                : "border border-transparent text-[#8E8E93] hover:text-white/90"
+            }`}
+          >
+            {opt.label}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
 
 const DEFAULT_CONTROLS: QuickControlsState = {
   volumePercent: 50,
@@ -152,22 +260,32 @@ function formatBtKindLabel(kind: string): string {
 export function QuickControlsPanel({
   controls,
   taskbarSettings,
+  customization,
   subView,
   onChangeSubView,
   onUpdateControls,
   onRefreshControls,
   onUpdateTaskbarSettings,
+  onUpdateCustomization,
+  onResetCustomization,
+  onTestPomodoroChime,
   onQuitLimzShell,
 }: {
   controls: QuickControlsState;
   taskbarSettings: TaskbarSettings;
+  customization: ShellCustomizationConfig;
   subView: ControlsSubView;
   onChangeSubView: (view: ControlsSubView) => void;
   onUpdateControls: (updater: (prev: QuickControlsState) => QuickControlsState) => void;
   onRefreshControls?: () => void;
   onUpdateTaskbarSettings: (next: TaskbarSettings) => void;
+  onUpdateCustomization: (patch: Partial<ShellCustomizationConfig>) => void;
+  onResetCustomization: () => void;
+  onTestPomodoroChime: () => void;
   onQuitLimzShell: () => void;
 }) {
+  const [shellTab, setShellTab] = useState<ShellSettingsSubTab>("general");
+  const [resetConfirmed, setResetConfirmed] = useState(false);
   const [wifiNetworks, setWifiNetworks] = useState<WifiNetwork[]>([]);
   const [loadingWifi, setLoadingWifi] = useState(false);
   const [connectingSsid, setConnectingSsid] = useState<string | null>(null);
@@ -1113,7 +1231,7 @@ export function QuickControlsPanel({
 
       {subView === "shell" && (
         <div>
-          <div className="mb-2.5 flex items-center justify-between gap-2">
+          <div className="mb-2 flex items-center justify-between gap-2">
             <div className="flex items-center gap-1.5">
               <motion.button
                 type="button"
@@ -1128,7 +1246,7 @@ export function QuickControlsPanel({
               </motion.button>
               <div className="flex items-center gap-1.5 font-semibold text-white/95">
                 <PanelBottom className="h-3.5 w-3.5 text-emerald-300" />
-                <span>Shell &amp; Taskbar</span>
+                <span>Shell Settings</span>
               </div>
             </div>
             <span
@@ -1142,153 +1260,509 @@ export function QuickControlsPanel({
             </span>
           </div>
 
-          {/* Hide Windows Taskbar Toggle */}
-          <div className="oled-card mb-2 flex items-center justify-between gap-2.5 rounded-xl p-2.5">
-            <div className="min-w-0">
-              <p className="text-[11px] font-medium text-white/95">
-                Hide Windows Taskbar
-              </p>
-              <p className="text-[10px] text-[#8E8E93]">
-                Native multi-monitor taskbar replacement
-              </p>
-            </div>
-            <PillSwitch
-              checked={taskbarSettings.hideTaskbar}
-              ariaLabel="Hide Windows Taskbar"
-              accent="emerald"
-              onToggle={() =>
-                onUpdateTaskbarSettings({
-                  ...taskbarSettings,
-                  hideTaskbar: !taskbarSettings.hideTaskbar,
-                })
-              }
-            />
+          {/* Settings Sub-Tab Navigation: General | Customization */}
+          <div
+            role="tablist"
+            aria-label="Settings Categories"
+            className="mb-2.5 grid grid-cols-2 gap-1 rounded-xl border border-white/[0.08] bg-[#0b0b0f] p-0.5"
+          >
+            {(
+              [
+                { id: "general", label: "General", Icon: Settings },
+                { id: "customization", label: "Customization", Icon: Sparkles },
+              ] as const
+            ).map(({ id, label, Icon }) => {
+              const active = shellTab === id;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => setShellTab(id)}
+                  className={`relative flex cursor-pointer items-center justify-center gap-1.5 rounded-[9px] px-2.5 py-1.5 text-[11px] font-semibold transition-colors ${
+                    active ? "text-white" : "text-[#8E8E93] hover:text-white/85"
+                  }`}
+                >
+                  {active && (
+                    <motion.span
+                      layoutId="shell-settings-subtab-pill"
+                      transition={{ type: "spring", stiffness: 460, damping: 32 }}
+                      className="absolute inset-0 rounded-[9px] border border-white/14 bg-[#1a1a22]"
+                    />
+                  )}
+                  <Icon
+                    className={`relative z-10 h-3 w-3 ${
+                      active ? "text-emerald-300" : "text-[#8E8E93]"
+                    }`}
+                  />
+                  <span className="relative z-10">{label}</span>
+                </button>
+              );
+            })}
           </div>
 
-          {/* Custom Keyboard Hook Toggle (Win Search & Alt+Tab) */}
-          <div className="oled-card mb-2 flex items-center justify-between gap-2.5 rounded-xl p-2.5">
-            <div className="min-w-0">
-              <p className="text-[11px] font-medium text-white/95">
-                Custom Win Search &amp; Alt+Tab
-              </p>
-              <p className="text-[10px] text-[#8E8E93]">
-                Global Win &amp; Alt+Tab overlay hooks
-              </p>
+          {shellTab === "general" ? (
+            <div className="pill-scroll max-h-[358px] space-y-2 overflow-y-auto pr-0.5">
+              {/* Hide Windows Taskbar Toggle */}
+              <div className="oled-card flex items-center justify-between gap-2.5 rounded-xl p-2.5">
+                <div className="min-w-0">
+                  <p className="text-[11px] font-medium text-white/95">
+                    Hide Windows Taskbar
+                  </p>
+                  <p className="text-[10px] text-[#8E8E93]">
+                    Native multi-monitor taskbar replacement
+                  </p>
+                </div>
+                <PillSwitch
+                  checked={taskbarSettings.hideTaskbar}
+                  ariaLabel="Hide Windows Taskbar"
+                  accent="emerald"
+                  onToggle={() =>
+                    onUpdateTaskbarSettings({
+                      ...taskbarSettings,
+                      hideTaskbar: !taskbarSettings.hideTaskbar,
+                    })
+                  }
+                />
+              </div>
+
+              {/* Maximized Behavior Selector */}
+              <div className="oled-card rounded-xl p-2.5">
+                <p className="mb-1.5 text-[11px] font-medium text-white/95">
+                  Maximized Taskbar Mode
+                </p>
+                <div className="grid grid-cols-3 gap-1 rounded-lg border border-white/[0.08] bg-[#0a0a0d] p-0.5">
+                  {MAXIMIZED_BEHAVIOR_OPTIONS.map((opt) => {
+                    const selected = taskbarSettings.maximizedBehavior === opt.value;
+                    return (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        onClick={() =>
+                          onUpdateTaskbarSettings({
+                            ...taskbarSettings,
+                            maximizedBehavior: opt.value as MaximizedDockBehavior,
+                          })
+                        }
+                        className={`cursor-pointer rounded-md px-1.5 py-1 text-[10px] font-medium transition-colors ${
+                          selected
+                            ? "border border-white/15 bg-[#1d1d24] text-white"
+                            : "border border-transparent text-[#8E8E93] hover:text-white/90"
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+                <p className="mt-1.5 text-[10px] leading-snug text-[#8E8E93]">
+                  {describeMaximizedBehavior(taskbarSettings.maximizedBehavior)}
+                </p>
+              </div>
+
+              {/* Custom Keyboard Hook Toggle (Win Search & Alt+Tab) */}
+              <div className="oled-card flex items-center justify-between gap-2.5 rounded-xl p-2.5">
+                <div className="min-w-0">
+                  <p className="text-[11px] font-medium text-white/95">
+                    Custom Win Search &amp; Alt+Tab
+                  </p>
+                  <p className="text-[10px] text-[#8E8E93]">
+                    Global Win &amp; Alt+Tab overlay hooks
+                  </p>
+                </div>
+                <PillSwitch
+                  checked={taskbarSettings.enableCustomHooks}
+                  ariaLabel="Custom Win Search and Alt+Tab"
+                  accent="sky"
+                  onToggle={() =>
+                    onUpdateTaskbarSettings({
+                      ...taskbarSettings,
+                      enableCustomHooks: !taskbarSettings.enableCustomHooks,
+                    })
+                  }
+                />
+              </div>
+
+              {/* Launch at Windows Startup Toggle */}
+              <div className="oled-card flex items-center justify-between gap-2.5 rounded-xl p-2.5">
+                <div className="min-w-0">
+                  <p className="text-[11px] font-medium text-white/95">
+                    Launch at Windows Startup
+                  </p>
+                  <p className="text-[10px] text-[#8E8E93]">
+                    Auto-start LimzShell on sign-in
+                  </p>
+                </div>
+                <PillSwitch
+                  checked={autostartEnabled}
+                  ariaLabel="Launch at Windows Startup"
+                  accent="emerald"
+                  onToggle={handleToggleAutostart}
+                />
+              </div>
+
+              {autostartNotice && (
+                <p className="rounded-lg border border-amber-400/25 bg-[#19140c] px-2 py-1 text-[10px] text-amber-200">
+                  {autostartNotice}
+                </p>
+              )}
+
+              {/* Emergency Shortcut Info */}
+              <div className="flex items-center justify-between rounded-xl border border-white/[0.08] bg-[#0d0d11] px-2.5 py-1.5 text-[10px] text-[#8E8E93]">
+                <span>Emergency Restore</span>
+                <kbd className="rounded border border-white/14 bg-[#18181f] px-1.5 py-0.5 font-mono text-[9px] text-white/85">
+                  Ctrl + Alt + Shift + R
+                </kbd>
+              </div>
+
+              {/* Restore & Quit Button */}
+              <motion.button
+                type="button"
+                onClick={onQuitLimzShell}
+                whileHover={{ scale: 1.015 }}
+                whileTap={{ scale: 0.985 }}
+                transition={ISLAND_MICRO_SPRING}
+                className="flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-rose-400/30 bg-[#1a0f13] px-2.5 py-2 text-[11px] font-medium text-rose-200 transition-colors hover:border-rose-400/50 hover:bg-rose-500/20"
+              >
+                <Power className="h-3.5 w-3.5 text-rose-300" />
+                <span>Restore Taskbar &amp; Quit LimzShell</span>
+              </motion.button>
             </div>
-            <PillSwitch
-              checked={taskbarSettings.enableCustomHooks}
-              ariaLabel="Custom Win Search and Alt+Tab"
-              accent="sky"
-              onToggle={() =>
-                onUpdateTaskbarSettings({
-                  ...taskbarSettings,
-                  enableCustomHooks: !taskbarSettings.enableCustomHooks,
-                })
-              }
-            />
-          </div>
+          ) : (
+            <div className="pill-scroll max-h-[358px] space-y-2.5 overflow-y-auto pr-1">
+              {/* Section 1: Appearance & Sizing */}
+              <div className="oled-card space-y-2 rounded-xl p-2.5">
+                <p className="text-[9.5px] font-semibold uppercase tracking-wider text-emerald-300/90">
+                  Appearance &amp; Sizing
+                </p>
 
-          {/* Native Windows Toast Suppression Toggle */}
-          <div className="oled-card mb-2 flex items-center justify-between gap-2.5 rounded-xl p-2.5">
-            <div className="min-w-0">
-              <p className="text-[11px] font-medium text-white/95">
-                Suppress Windows Toast Popups
-              </p>
-              <p className="text-[10px] text-[#8E8E93]">
-                Route alerts cleanly to Top Pill
-              </p>
-            </div>
-            <PillSwitch
-              checked={taskbarSettings.suppressNativeToasts}
-              ariaLabel="Suppress Windows Toast Popups"
-              accent="sky"
-              onToggle={() =>
-                onUpdateTaskbarSettings({
-                  ...taskbarSettings,
-                  suppressNativeToasts: !taskbarSettings.suppressNativeToasts,
-                })
-              }
-            />
-          </div>
+                <div>
+                  <div className="mb-1 flex items-center justify-between">
+                    <span className="text-[11px] font-medium text-white/92">
+                      Top Pill Size
+                    </span>
+                    <span className="text-[9.5px] text-[#8E8E93] capitalize">
+                      {customization.topPillSize}
+                    </span>
+                  </div>
+                  <SegmentedPills
+                    ariaLabel="Top Pill Size"
+                    options={SIZE_PRESET_OPTIONS}
+                    value={customization.topPillSize}
+                    onChange={(topPillSize) => onUpdateCustomization({ topPillSize })}
+                  />
+                </div>
 
-          {/* Launch at Windows Startup Toggle */}
-          <div className="oled-card mb-2 flex items-center justify-between gap-2.5 rounded-xl p-2.5">
-            <div className="min-w-0">
-              <p className="text-[11px] font-medium text-white/95">
-                Launch at Windows Startup
-              </p>
-              <p className="text-[10px] text-[#8E8E93]">
-                Auto-start LimzShell on sign-in
-              </p>
-            </div>
-            <PillSwitch
-              checked={autostartEnabled}
-              ariaLabel="Launch at Windows Startup"
-              accent="emerald"
-              onToggle={handleToggleAutostart}
-            />
-          </div>
+                <div>
+                  <div className="mb-1 flex items-center justify-between">
+                    <span className="text-[11px] font-medium text-white/92">
+                      Bottom Dock Size
+                    </span>
+                    <span className="text-[9.5px] text-[#8E8E93] capitalize">
+                      {customization.bottomDockSize}
+                    </span>
+                  </div>
+                  <SegmentedPills
+                    ariaLabel="Bottom Dock Size"
+                    options={SIZE_PRESET_OPTIONS}
+                    value={customization.bottomDockSize}
+                    onChange={(bottomDockSize) =>
+                      onUpdateCustomization({ bottomDockSize })
+                    }
+                  />
+                </div>
 
-          {autostartNotice && (
-            <p className="mb-2 rounded-lg border border-amber-400/25 bg-[#19140c] px-2 py-1 text-[10px] text-amber-200">
-              {autostartNotice}
-            </p>
-          )}
-
-          {/* Maximized Behavior Selector */}
-          <div className="oled-card mb-2 rounded-xl p-2.5">
-            <p className="mb-1.5 text-[11px] font-medium text-white/95">
-              Maximized Behavior
-            </p>
-            <div className="grid grid-cols-3 gap-1 rounded-lg border border-white/[0.08] bg-[#0a0a0d] p-0.5">
-              {MAXIMIZED_BEHAVIOR_OPTIONS.map((opt) => {
-                const selected = taskbarSettings.maximizedBehavior === opt.value;
-                return (
-                  <button
-                    key={opt.value}
-                    type="button"
-                    onClick={() =>
-                      onUpdateTaskbarSettings({
-                        ...taskbarSettings,
-                        maximizedBehavior: opt.value as MaximizedDockBehavior,
+                <div className="flex items-center justify-between gap-2 border-t border-white/[0.06] pt-2">
+                  <div className="min-w-0">
+                    <p className="text-[11px] font-medium text-white/92">
+                      Show Battery in Idle Pill
+                    </p>
+                    <p className="text-[9.5px] text-[#8E8E93]">
+                      Display laptop battery next to clock
+                    </p>
+                  </div>
+                  <PillSwitch
+                    checked={customization.showIdleBattery}
+                    ariaLabel="Show Battery in Idle Pill"
+                    accent="emerald"
+                    onToggle={() =>
+                      onUpdateCustomization({
+                        showIdleBattery: !customization.showIdleBattery,
                       })
                     }
-                    className={`cursor-pointer rounded-md px-1.5 py-1 text-[10px] font-medium transition-colors ${
-                      selected
-                        ? "border border-white/15 bg-[#1d1d24] text-white"
-                        : "border border-transparent text-[#8E8E93] hover:text-white/90"
-                    }`}
-                  >
-                    {opt.label}
-                  </button>
-                );
-              })}
+                  />
+                </div>
+              </div>
+
+              {/* Section 2: Fullscreen & Edge Behavior */}
+              <div className="oled-card space-y-2 rounded-xl p-2.5">
+                <p className="text-[9.5px] font-semibold uppercase tracking-wider text-sky-300/90">
+                  Fullscreen &amp; Edge Behavior
+                </p>
+
+                <div>
+                  <p className="mb-1 text-[11px] font-medium text-white/92">
+                    Edge Indicator Line
+                  </p>
+                  <SegmentedPills
+                    ariaLabel="Edge Indicator Mode"
+                    options={EDGE_INDICATOR_OPTIONS}
+                    value={customization.edgeIndicatorMode}
+                    onChange={(edgeIndicatorMode) =>
+                      onUpdateCustomization({ edgeIndicatorMode })
+                    }
+                  />
+                </div>
+
+                <div className="flex items-center justify-between gap-2 border-t border-white/[0.06] pt-2">
+                  <div className="min-w-0">
+                    <p className="text-[11px] font-medium text-white/92">
+                      Auto-Hide Pill in Fullscreen
+                    </p>
+                    <p className="text-[9.5px] text-[#8E8E93]">
+                      Slide Top Pill out on fullscreen video
+                    </p>
+                  </div>
+                  <PillSwitch
+                    checked={customization.autoHidePillInFullscreen}
+                    ariaLabel="Auto-Hide Top Pill in Fullscreen"
+                    accent="sky"
+                    onToggle={() =>
+                      onUpdateCustomization({
+                        autoHidePillInFullscreen:
+                          !customization.autoHidePillInFullscreen,
+                      })
+                    }
+                  />
+                </div>
+
+                <div className="flex items-center justify-between gap-2 border-t border-white/[0.06] pt-2">
+                  <div className="min-w-0">
+                    <p className="text-[11px] font-medium text-white/92">
+                      Cursor Edge Peek
+                    </p>
+                    <p className="text-[9.5px] text-[#8E8E93]">
+                      Reveal hidden bars at screen edge
+                    </p>
+                  </div>
+                  <PillSwitch
+                    checked={customization.cursorEdgePeekEnabled}
+                    ariaLabel="Cursor Edge Peek"
+                    accent="sky"
+                    onToggle={() =>
+                      onUpdateCustomization({
+                        cursorEdgePeekEnabled: !customization.cursorEdgePeekEnabled,
+                      })
+                    }
+                  />
+                </div>
+
+                <div>
+                  <p className="mb-1 text-[10.5px] font-medium text-white/85">
+                    Edge Peek Delay
+                  </p>
+                  <SegmentedPills
+                    ariaLabel="Edge Peek Delay"
+                    options={PEEK_DELAY_OPTIONS}
+                    value={customization.cursorPeekDelayMs}
+                    disabled={!customization.cursorEdgePeekEnabled}
+                    onChange={(cursorPeekDelayMs) =>
+                      onUpdateCustomization({ cursorPeekDelayMs })
+                    }
+                  />
+                </div>
+              </div>
+
+              {/* Section 3: Top Pill Alerts & HUD */}
+              <div className="oled-card space-y-2 rounded-xl p-2.5">
+                <p className="text-[9.5px] font-semibold uppercase tracking-wider text-indigo-300/90">
+                  Top Pill Alerts &amp; HUD
+                </p>
+
+                <div className="flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="text-[11px] font-medium text-white/92">
+                      Expand Incoming Notifications
+                    </p>
+                    <p className="text-[9.5px] text-[#8E8E93]">
+                      Morph Top Pill on new toast alerts
+                    </p>
+                  </div>
+                  <PillSwitch
+                    checked={customization.notificationExpandEnabled}
+                    ariaLabel="Expand Incoming Notifications"
+                    accent="indigo"
+                    onToggle={() =>
+                      onUpdateCustomization({
+                        notificationExpandEnabled:
+                          !customization.notificationExpandEnabled,
+                      })
+                    }
+                  />
+                </div>
+
+                <div>
+                  <p className="mb-1 text-[10.5px] font-medium text-white/85">
+                    Notification Banner Duration
+                  </p>
+                  <SegmentedPills
+                    ariaLabel="Notification Banner Duration"
+                    options={BANNER_DURATION_OPTIONS}
+                    value={customization.notificationBannerDurationMs}
+                    disabled={!customization.notificationExpandEnabled}
+                    onChange={(notificationBannerDurationMs) =>
+                      onUpdateCustomization({ notificationBannerDurationMs })
+                    }
+                  />
+                </div>
+
+                <div className="flex items-center justify-between gap-2 border-t border-white/[0.06] pt-2">
+                  <div className="min-w-0">
+                    <p className="text-[11px] font-medium text-white/92">
+                      Suppress Windows Toast Popups
+                    </p>
+                    <p className="text-[9.5px] text-[#8E8E93]">
+                      Cloak duplicate bottom-right OS toasts
+                    </p>
+                  </div>
+                  <PillSwitch
+                    checked={customization.suppressNativeToasts}
+                    ariaLabel="Suppress Windows Toast Popups"
+                    accent="sky"
+                    onToggle={() =>
+                      onUpdateCustomization({
+                        suppressNativeToasts: !customization.suppressNativeToasts,
+                      })
+                    }
+                  />
+                </div>
+
+                <div className="flex items-center justify-between gap-2 border-t border-white/[0.06] pt-2">
+                  <div className="min-w-0">
+                    <p className="text-[11px] font-medium text-white/92">
+                      Volume &amp; Brightness HUD
+                    </p>
+                    <p className="text-[9.5px] text-[#8E8E93]">
+                      Show hardware media key HUD in Pill
+                    </p>
+                  </div>
+                  <PillSwitch
+                    checked={customization.hardwareHudEnabled}
+                    ariaLabel="Volume and Brightness HUD"
+                    accent="emerald"
+                    onToggle={() =>
+                      onUpdateCustomization({
+                        hardwareHudEnabled: !customization.hardwareHudEnabled,
+                      })
+                    }
+                  />
+                </div>
+              </div>
+
+              {/* Section 4: Pomodoro Chime & Motion Feel */}
+              <div className="oled-card space-y-2 rounded-xl p-2.5">
+                <p className="text-[9.5px] font-semibold uppercase tracking-wider text-amber-300/90">
+                  Pomodoro Chime &amp; Motion
+                </p>
+
+                <div className="flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="text-[11px] font-medium text-white/92">
+                      Pomodoro Completion Chime
+                    </p>
+                    <p className="text-[9.5px] text-[#8E8E93]">
+                      Play harmonic bell when timer ends
+                    </p>
+                  </div>
+                  <PillSwitch
+                    checked={customization.pomodoroChimeEnabled}
+                    ariaLabel="Pomodoro Completion Chime"
+                    accent="emerald"
+                    onToggle={() =>
+                      onUpdateCustomization({
+                        pomodoroChimeEnabled: !customization.pomodoroChimeEnabled,
+                      })
+                    }
+                  />
+                </div>
+
+                <div>
+                  <div className="mb-1 flex items-center justify-between gap-2">
+                    <span className="text-[10.5px] font-medium text-white/85">
+                      Chime Volume
+                    </span>
+                    <motion.button
+                      type="button"
+                      onClick={onTestPomodoroChime}
+                      whileHover={{ scale: 1.03 }}
+                      whileTap={{ scale: 0.95 }}
+                      transition={ISLAND_MICRO_SPRING}
+                      className="oled-interactive flex cursor-pointer items-center gap-1 rounded-full px-2 py-0.5 text-[9.5px] font-semibold text-emerald-200 hover:border-emerald-400/40 hover:text-white"
+                    >
+                      <BellRing className="h-2.5 w-2.5 text-emerald-300" />
+                      <span>Test Chime</span>
+                    </motion.button>
+                  </div>
+                  <SegmentedPills
+                    ariaLabel="Pomodoro Chime Volume"
+                    options={CHIME_VOLUME_OPTIONS}
+                    value={customization.pomodoroChimeVolume}
+                    disabled={!customization.pomodoroChimeEnabled}
+                    onChange={(pomodoroChimeVolume) =>
+                      onUpdateCustomization({ pomodoroChimeVolume })
+                    }
+                  />
+                </div>
+
+                <div className="border-t border-white/[0.06] pt-2">
+                  <p className="mb-1 text-[11px] font-medium text-white/92">
+                    Motion Feel
+                  </p>
+                  <SegmentedPills
+                    ariaLabel="Motion Feel"
+                    options={ANIMATION_STYLE_OPTIONS}
+                    value={customization.animationStyle}
+                    onChange={(animationStyle) =>
+                      onUpdateCustomization({ animationStyle })
+                    }
+                  />
+                </div>
+              </div>
+
+              {/* Reset Customization to Defaults */}
+              <motion.button
+                type="button"
+                onClick={() => {
+                  onResetCustomization();
+                  setResetConfirmed(true);
+                  window.setTimeout(() => setResetConfirmed(false), 1500);
+                }}
+                whileHover={{ scale: 1.01 }}
+                whileTap={{ scale: 0.985 }}
+                transition={ISLAND_MICRO_SPRING}
+                className={`flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl border px-2.5 py-2 text-[10.5px] font-medium transition-colors ${
+                  resetConfirmed
+                    ? "border-emerald-400/40 bg-emerald-500/18 text-emerald-200"
+                    : isDefaultShellCustomization(customization)
+                      ? "border-white/[0.08] bg-[#101014] text-[#8E8E93] hover:border-white/16 hover:text-white/85"
+                      : "border-white/14 bg-[#15151b] text-white/90 hover:border-white/25 hover:bg-[#1c1c24] hover:text-white"
+                }`}
+              >
+                {resetConfirmed ? (
+                  <>
+                    <Check className="h-3.5 w-3.5 text-emerald-300" />
+                    <span>Customization Reset to Defaults</span>
+                  </>
+                ) : (
+                  <>
+                    <RotateCcw className="h-3.5 w-3.5 text-sky-300" />
+                    <span>Reset Customization to Defaults</span>
+                  </>
+                )}
+              </motion.button>
             </div>
-            <p className="mt-1.5 text-[10px] leading-snug text-[#8E8E93]">
-              {describeMaximizedBehavior(taskbarSettings.maximizedBehavior)}
-            </p>
-          </div>
-
-          {/* Emergency Shortcut Info */}
-          <div className="mb-2 flex items-center justify-between rounded-xl border border-white/[0.08] bg-[#0d0d11] px-2.5 py-1.5 text-[10px] text-[#8E8E93]">
-            <span>Emergency Restore</span>
-            <kbd className="rounded border border-white/14 bg-[#18181f] px-1.5 py-0.5 font-mono text-[9px] text-white/85">
-              Ctrl + Alt + Shift + R
-            </kbd>
-          </div>
-
-          {/* Restore & Quit Button */}
-          <motion.button
-            type="button"
-            onClick={onQuitLimzShell}
-            whileHover={{ scale: 1.015 }}
-            whileTap={{ scale: 0.985 }}
-            transition={ISLAND_MICRO_SPRING}
-            className="flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-rose-400/30 bg-[#1a0f13] px-2.5 py-2 text-[11px] font-medium text-rose-200 transition-colors hover:border-rose-400/50 hover:bg-rose-500/20"
-          >
-            <Power className="h-3.5 w-3.5 text-rose-300" />
-            <span>Restore Taskbar &amp; Quit LimzShell</span>
-          </motion.button>
+          )}
         </div>
       )}
     </div>

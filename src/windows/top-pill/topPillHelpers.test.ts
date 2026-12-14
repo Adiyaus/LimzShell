@@ -20,6 +20,7 @@ import {
   PILL_TAB_TITLES,
   PILL_TABS,
   resolveIdleOpenTab,
+  shouldRenderIdleBattery,
   shouldUpdateClockSnapshot,
   stepPillTab,
 } from "./topPillHelpers.ts";
@@ -273,4 +274,74 @@ test("getIdleNotificationBadgeState keeps unread count and pagination dot visibl
     badgeText: "9+",
     showPaginationDot: true,
   });
+});
+
+test("shouldRenderIdleBattery respects showIdleBattery customization toggle and laptop presence", () => {
+  const laptop = makeDevice({ id: "laptop-primary", source: "laptop", percentage: 82 });
+  assert.equal(shouldRenderIdleBattery(true, laptop), true);
+  assert.equal(shouldRenderIdleBattery(false, laptop), false);
+  assert.equal(shouldRenderIdleBattery(true, undefined), false);
+  assert.equal(shouldRenderIdleBattery(false, null), false);
+});
+
+test("computeIdlePillWidth scales compact, default, and large presets within 476px canvas", () => {
+  assert.equal(computeIdlePillWidth(140, false, "compact"), 172);
+  assert.equal(computeIdlePillWidth(140, false, "default"), 188);
+  assert.equal(computeIdlePillWidth(140, false, "large"), 208);
+
+  assert.equal(computeIdlePillWidth(70, true, "compact"), 124);
+  assert.equal(computeIdlePillWidth(70, true, "default"), 136);
+  assert.equal(computeIdlePillWidth(70, true, "large"), 148);
+
+  assert.ok(computeIdlePillWidth(500, false, "compact") < 476);
+  assert.ok(computeIdlePillWidth(500, false, "default") < 476);
+  assert.ok(computeIdlePillWidth(500, false, "large") < 476);
+});
+
+test("computeTopPillVisibility respects autoHidePillInFullscreen and edgeIndicatorMode while keeping exclusiveGame hidden", () => {
+  // autoHidePillInFullscreen=false keeps pill visible during borderless/video fullscreen
+  assert.deepEqual(
+    computeTopPillVisibility({
+      fullscreenHidden: true,
+      fullscreenMode: "borderlessOrVideo",
+      edgePeeking: false,
+      autoHidePillInFullscreen: false,
+      edgeIndicatorMode: "always",
+    }),
+    { isExclusiveGame: false, isPillVisible: true, showEdgeIndicator: false },
+  );
+
+  // Exclusive D3D game always hides pill regardless of autoHidePillInFullscreen
+  assert.deepEqual(
+    computeTopPillVisibility({
+      fullscreenHidden: true,
+      fullscreenMode: "exclusiveGame",
+      edgePeeking: false,
+      autoHidePillInFullscreen: false,
+      edgeIndicatorMode: "always",
+    }),
+    { isExclusiveGame: true, isPillVisible: false, showEdgeIndicator: false },
+  );
+
+  // edgeIndicatorMode="maximize-only" and "off" hide top fullscreen edge line
+  assert.deepEqual(
+    computeTopPillVisibility({
+      fullscreenHidden: true,
+      fullscreenMode: "borderlessOrVideo",
+      edgePeeking: false,
+      autoHidePillInFullscreen: true,
+      edgeIndicatorMode: "maximize-only",
+    }),
+    { isExclusiveGame: false, isPillVisible: false, showEdgeIndicator: false },
+  );
+  assert.deepEqual(
+    computeTopPillVisibility({
+      fullscreenHidden: true,
+      fullscreenMode: "borderlessOrVideo",
+      edgePeeking: false,
+      autoHidePillInFullscreen: true,
+      edgeIndicatorMode: "off",
+    }),
+    { isExclusiveGame: false, isPillVisible: false, showEdgeIndicator: false },
+  );
 });

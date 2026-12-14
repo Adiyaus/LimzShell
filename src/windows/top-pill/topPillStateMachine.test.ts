@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { ShellNotification } from "../../types/ipc.ts";
+import type { ShellNotification, ShellSizePreset } from "../../types/ipc.ts";
+import { computeActivePillInteractiveRect, computeIdlePillWidth } from "./topPillHelpers.ts";
 import {
   INITIAL_TOP_PILL_MACHINE_STATE,
+  TOP_PILL_CANVAS_MAX_HEIGHT,
+  TOP_PILL_CANVAS_MAX_WIDTH,
   TOP_PILL_EXPANDED_MAX_HEIGHT,
   TOP_PILL_EXPANDED_WIDTH,
   TOP_PILL_HUD_HEIGHT,
@@ -11,9 +14,11 @@ import {
   TOP_PILL_POMODORO_ALERT_HEIGHT,
   TOP_PILL_POMODORO_ALERT_WIDTH,
   computeTopPillMorphMetrics,
+  getTopPillSizeMetrics,
   reduceTopPillState,
   resolveTopPillMode,
   shouldAutoOpenOnIdleHover,
+  type TopPillResolvedMode,
 } from "./topPillStateMachine.ts";
 
 function makeNotification(id = "notif-1"): ShellNotification {
@@ -268,4 +273,118 @@ test("computeTopPillMorphMetrics produces strictly numeric dimensions inside 476
     borderRadius: 28,
   });
   assert.ok(expanded.width < 476 && expanded.height < 276);
+});
+
+test("computeTopPillMorphMetrics keeps compact, default, and large presets strictly inside 476x276 across every mode", () => {
+  const presets: ShellSizePreset[] = ["compact", "default", "large"];
+  const modes: TopPillResolvedMode[] = [
+    "idle",
+    "dragDrop",
+    "manualExpanded",
+    "pomodoroAlert",
+    "incomingNotification",
+    "systemToast",
+    "hardwareHud",
+  ];
+  const measuredHeights = [0, 80, 210, 420];
+
+  for (const preset of presets) {
+    const sizeMetrics = getTopPillSizeMetrics(preset);
+    const maxIdleW = computeIdlePillWidth(600, false, preset);
+    assert.ok(maxIdleW <= TOP_PILL_CANVAS_MAX_WIDTH);
+
+    for (const mode of modes) {
+      for (const measured of measuredHeights) {
+        const metrics = computeTopPillMorphMetrics({
+          mode,
+          idleWidth: maxIdleW,
+          measuredExpandedHeight: measured,
+          measuredNotifHeight: measured,
+          measuredToastHeight: measured,
+          sizePreset: preset,
+        });
+
+        assert.equal(typeof metrics.width, "number");
+        assert.equal(typeof metrics.height, "number");
+        assert.equal(typeof metrics.borderRadius, "number");
+        assert.ok(Number.isFinite(metrics.width) && metrics.width > 0);
+        assert.ok(Number.isFinite(metrics.height) && metrics.height > 0);
+        assert.ok(
+          metrics.width <= TOP_PILL_CANVAS_MAX_WIDTH,
+          `${preset}/${mode} width ${metrics.width} exceeded 476`,
+        );
+        assert.ok(
+          metrics.height <= TOP_PILL_CANVAS_MAX_HEIGHT,
+          `${preset}/${mode} height ${metrics.height} exceeded 276`,
+        );
+
+        // Verify hit-tested interactive rect (including padX=4, padTop=2, padBottom=6 & top=4) stays inside 476x276
+        const left = (TOP_PILL_CANVAS_MAX_WIDTH - metrics.width) / 2;
+        const hitRect = computeActivePillInteractiveRect({
+          measuredRect: {
+            left,
+            top: 4,
+            width: metrics.width,
+            height: metrics.height,
+          },
+          viewportWidth: TOP_PILL_CANVAS_MAX_WIDTH,
+          isExpanded: mode === "manualExpanded",
+          expandedWidth: sizeMetrics.expandedWidth,
+          expandedMinHeight: Math.max(sizeMetrics.expandedMinHeight, metrics.height),
+          isDragHovering: mode === "dragDrop",
+          dropZoneWidth: sizeMetrics.dropZoneWidth,
+          dropZoneHeight: sizeMetrics.dropZoneHeight,
+          minWidth: mode !== "idle" ? metrics.width : 0,
+          minHeight: mode !== "idle" ? metrics.height : 0,
+        });
+        assert.ok(
+          hitRect.x >= 0 && hitRect.x + hitRect.width <= TOP_PILL_CANVAS_MAX_WIDTH,
+          `${preset}/${mode} hitRect width ${hitRect.x + hitRect.width} exceeded 476`,
+        );
+        assert.ok(
+          hitRect.y >= 0 && hitRect.y + hitRect.height <= TOP_PILL_CANVAS_MAX_HEIGHT,
+          `${preset}/${mode} hitRect height ${hitRect.y + hitRect.height} exceeded 276`,
+        );
+      }
+    }
+  }
+});
+
+test("reduceTopPillState suppresses banner/HUD expansion when notificationExpandEnabled=false or hardwareHudEnabled=false", () => {
+  // hardwareHudEnabled=false keeps pill idle on volume & brightness keys
+  const hudBlocked = reduceTopPillState(INITIAL_TOP_PILL_MACHINE_STATE, {
+    type: "RECEIVE_HARDWARE_HUD",
+    hud: { kind: "volume", level: 55, muted: false, seq: 1 },
+    dockControlsOpen: false,
+    hardwareHudEnabled: false,
+  });
+  assert.equal(resolveTopPillMode(hudBlocked), "idle");
+  assert.equal(hudBlocked.hardwareHud, null);
+
+  // notificationExpandEnabled=false keeps pill idle (or preserves active HUD) even when DND is off
+  const notifBlockedFromIdle = reduceTopPillState(INITIAL_TOP_PILL_MACHINE_STATE, {
+    type: "RECEIVE_INCOMING_NOTIFICATION",
+    notification: makeNotification("n-no-expand"),
+    pillDndEnabled: false,
+    notificationExpandEnabled: false,
+  });
+  assert.equal(resolveTopPillMode(notifBlockedFromIdle), "idle");
+  assert.equal(notifBlockedFromIdle.incomingNotification, null);
+
+  const activeHud = reduceTopPillState(INITIAL_TOP_PILL_MACHINE_STATE, {
+    type: "RECEIVE_HARDWARE_HUD",
+    hud: { kind: "brightness", level: 72, muted: false, seq: 2 },
+    dockControlsOpen: false,
+    hardwareHudEnabled: true,
+  });
+  assert.equal(resolveTopPillMode(activeHud), "hardwareHud");
+
+  const notifBlockedDuringHud = reduceTopPillState(activeHud, {
+    type: "RECEIVE_INCOMING_NOTIFICATION",
+    notification: makeNotification("n-no-expand-hud"),
+    pillDndEnabled: false,
+    notificationExpandEnabled: false,
+  });
+  assert.equal(resolveTopPillMode(notifBlockedDuringHud), "hardwareHud");
+  assert.equal(notifBlockedDuringHud.incomingNotification, null);
 });

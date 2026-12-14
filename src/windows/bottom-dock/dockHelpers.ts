@@ -1,11 +1,16 @@
 import type {
+  EdgeIndicatorMode,
   FullscreenMode,
   InstalledApp,
   LocationSource,
   MaximizedDockBehavior,
   PinnedAppConfig,
   RunningApp,
+  ShellSizePreset,
 } from "../../types/ipc.ts";
+
+export const BOTTOM_DOCK_CANVAS_MAX_WIDTH = 1380;
+export const BOTTOM_DOCK_CANVAS_MAX_HEIGHT = 560;
 
 export const PINNED_APPS_STORAGE_KEY = "limzshell:pinned-apps:v1";
 const LEGACY_WEATHER_CONFIG_STORAGE_KEY = "limzshell:weather-config:v1";
@@ -221,6 +226,7 @@ export function computeBottomDockVisibility(params: {
   fullscreenMode: FullscreenMode;
   autoHidden: boolean;
   edgePeeking: boolean;
+  edgeIndicatorMode?: EdgeIndicatorMode;
 }): {
   isExclusiveGame: boolean;
   isDockVisible: boolean;
@@ -234,12 +240,17 @@ export function computeBottomDockVisibility(params: {
       showEdgeIndicator: false,
     };
   }
-  const hidden =
-    params.fullscreenHidden ||
-    params.fullscreenMode === "borderlessOrVideo" ||
-    params.autoHidden;
+  const isBorderlessFullscreen =
+    params.fullscreenHidden || params.fullscreenMode === "borderlessOrVideo";
+  const hidden = isBorderlessFullscreen || params.autoHidden;
   const isDockVisible = !hidden || params.edgePeeking;
-  const showEdgeIndicator = hidden && !params.edgePeeking;
+  const indicatorMode = params.edgeIndicatorMode ?? "always";
+  const indicatorAllowed =
+    indicatorMode === "always" ||
+    (indicatorMode === "maximize-only" &&
+      params.autoHidden &&
+      !isBorderlessFullscreen);
+  const showEdgeIndicator = hidden && !params.edgePeeking && indicatorAllowed;
   return {
     isExclusiveGame: false,
     isDockVisible,
@@ -250,6 +261,72 @@ export function computeBottomDockVisibility(params: {
 export const ISLAND_IDLE_HEIGHT = 52;
 export const ISLAND_IDLE_RADIUS = 26;
 export const ISLAND_EXPANDED_RADIUS = 22;
+
+export interface BottomDockSizeMetrics {
+  readonly islandIdleHeight: number;
+  readonly islandIdleRadius: number;
+  readonly islandExpandedRadius: number;
+  readonly dockButtonSizePx: number;
+  readonly dockIconSizePx: number;
+  readonly dockGapPx: number;
+  readonly dockPadXPx: number;
+  readonly sidePillHeightPx: number;
+  readonly sideGearSizePx: number;
+  readonly sideBarPadXPx: number;
+  readonly sideTextPx: number;
+  readonly islandRowGapPx: number;
+}
+
+const BOTTOM_DOCK_SIZE_PRESETS: Record<ShellSizePreset, BottomDockSizeMetrics> = {
+  compact: {
+    islandIdleHeight: 46,
+    islandIdleRadius: 23,
+    islandExpandedRadius: 20,
+    dockButtonSizePx: 30,
+    dockIconSizePx: 18,
+    dockGapPx: 4,
+    dockPadXPx: 8,
+    sidePillHeightPx: 32,
+    sideGearSizePx: 32,
+    sideBarPadXPx: 6,
+    sideTextPx: 10.5,
+    islandRowGapPx: 10,
+  },
+  default: {
+    islandIdleHeight: ISLAND_IDLE_HEIGHT,
+    islandIdleRadius: ISLAND_IDLE_RADIUS,
+    islandExpandedRadius: ISLAND_EXPANDED_RADIUS,
+    dockButtonSizePx: 34,
+    dockIconSizePx: 20,
+    dockGapPx: 6,
+    dockPadXPx: 10,
+    sidePillHeightPx: 36,
+    sideGearSizePx: 36,
+    sideBarPadXPx: 8,
+    sideTextPx: 11,
+    islandRowGapPx: 12,
+  },
+  large: {
+    islandIdleHeight: 58,
+    islandIdleRadius: 29,
+    islandExpandedRadius: 24,
+    dockButtonSizePx: 38,
+    dockIconSizePx: 22,
+    dockGapPx: 8,
+    dockPadXPx: 12,
+    sidePillHeightPx: 40,
+    sideGearSizePx: 40,
+    sideBarPadXPx: 10,
+    sideTextPx: 11.5,
+    islandRowGapPx: 14,
+  },
+};
+
+export function getBottomDockSizeMetrics(
+  preset: ShellSizePreset = "default",
+): BottomDockSizeMetrics {
+  return BOTTOM_DOCK_SIZE_PRESETS[preset] ?? BOTTOM_DOCK_SIZE_PRESETS.default;
+}
 
 export function computeIslandTargetMetrics(params: {
   isExpanded: boolean;

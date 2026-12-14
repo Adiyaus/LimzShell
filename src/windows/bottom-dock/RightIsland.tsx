@@ -11,16 +11,15 @@ import {
   Wifi,
   WifiOff,
 } from "lucide-react";
+import { resolveShellSpringPresets } from "@/stores/shellCustomization";
 import type {
   BatteryDevice,
   QuickControlsState,
+  ShellCustomizationConfig,
   TaskbarSettings,
 } from "@/types/ipc";
-import {
-  ISLAND_MICRO_SPRING,
-  ISLAND_MORPH_SPRING,
-  MorphingIslandShell,
-} from "./MorphingIslandShell";
+import { getBottomDockSizeMetrics } from "./dockHelpers";
+import { MorphingIslandShell } from "./MorphingIslandShell";
 import { QuickControlsPanel, type ControlsSubView } from "./QuickControlsPill";
 
 export type RightIslandMode =
@@ -37,10 +36,14 @@ interface RightIslandProps {
   controls: QuickControlsState;
   laptopBattery: BatteryDevice | null;
   taskbarSettings: TaskbarSettings;
+  customization: ShellCustomizationConfig;
   onSelectMode: (next: RightIslandMode) => void;
   onUpdateControls: (updater: (prev: QuickControlsState) => QuickControlsState) => void;
   onRefreshControls: () => void;
   onUpdateTaskbarSettings: (next: TaskbarSettings) => void;
+  onUpdateCustomization: (patch: Partial<ShellCustomizationConfig>) => void;
+  onResetCustomization: () => void;
+  onTestPomodoroChime: () => void;
   onQuitLimzShell: () => void;
   onBoundsChange: () => void;
   onSettled: () => void;
@@ -64,27 +67,33 @@ export function RightIsland({
   controls,
   laptopBattery,
   taskbarSettings,
+  customization,
   onSelectMode,
   onUpdateControls,
   onRefreshControls,
   onUpdateTaskbarSettings,
+  onUpdateCustomization,
+  onResetCustomization,
+  onTestPomodoroChime,
   onQuitLimzShell,
   onBoundsChange,
   onSettled,
 }: RightIslandProps) {
   const isControlsGroupActive =
     mode === "controls" || mode === "wifi" || mode === "bluetooth" || mode === "sound";
+  const sizeMetrics = getBottomDockSizeMetrics(customization.bottomDockSize);
+  const springs = resolveShellSpringPresets(customization.animationStyle);
 
   const expandedWidth =
-    mode === "sound"
-      ? 340
-      : mode === "shell"
-        ? 332
+    mode === "shell"
+      ? 344
+      : mode === "sound"
+        ? 340
         : 326;
 
   const fallbackExpandedHeight =
     mode === "shell"
-      ? 496
+      ? 444
       : mode === "sound"
         ? 356
         : 292;
@@ -108,6 +117,9 @@ export function RightIsland({
       expandedKey={mode ?? "idle"}
       expandedWidth={expandedWidth}
       fallbackExpandedHeight={fallbackExpandedHeight}
+      sizePreset={customization.bottomDockSize}
+      morphTransition={springs.islandMorph}
+      contentRevealTransition={springs.contentReveal}
       onBoundsChange={onBoundsChange}
       onSettled={onSettled}
       expandedContent={
@@ -115,6 +127,7 @@ export function RightIsland({
           <QuickControlsPanel
             controls={controls}
             taskbarSettings={taskbarSettings}
+            customization={customization}
             subView={resolveControlsSubView(mode)}
             onChangeSubView={(sub) =>
               onSelectMode(sub === "main" ? "controls" : sub)
@@ -122,21 +135,34 @@ export function RightIsland({
             onUpdateControls={onUpdateControls}
             onRefreshControls={onRefreshControls}
             onUpdateTaskbarSettings={onUpdateTaskbarSettings}
+            onUpdateCustomization={onUpdateCustomization}
+            onResetCustomization={onResetCustomization}
+            onTestPomodoroChime={onTestPomodoroChime}
             onQuitLimzShell={onQuitLimzShell}
           />
         ) : null
       }
       bottomBar={
-        <div className="flex items-center gap-1 px-2">
+        <div
+          style={{
+            paddingLeft: sizeMetrics.sideBarPadXPx,
+            paddingRight: sizeMetrics.sideBarPadXPx,
+          }}
+          className="flex items-center gap-1"
+        >
           {/* Quick Controls Trigger */}
           <motion.button
             type="button"
             onClick={handleToggleControlsTrigger}
             whileHover={{ scale: 1.02 }}
             whileTap={{ scale: 0.96 }}
-            transition={ISLAND_MICRO_SPRING}
+            transition={springs.microButton}
             title="Control Center — Wi-Fi, Bluetooth, Display & Sound"
-            className={`relative flex h-9 cursor-pointer items-center gap-2 rounded-full px-2.5 text-[11px] transition-colors outline-none ${
+            style={{
+              height: sizeMetrics.sidePillHeightPx,
+              fontSize: sizeMetrics.sideTextPx,
+            }}
+            className={`relative flex cursor-pointer items-center gap-2 rounded-full px-2.5 transition-colors outline-none ${
               isControlsGroupActive
                 ? "text-white"
                 : "text-white/85 hover:bg-white/[0.05] hover:text-white"
@@ -145,7 +171,7 @@ export function RightIsland({
             {isControlsGroupActive && (
               <motion.span
                 layoutId="right-island-active-pill"
-                transition={ISLAND_MORPH_SPRING}
+                transition={springs.islandMorph}
                 className="absolute inset-0 rounded-full border border-emerald-400/35 bg-white/[0.08]"
               />
             )}
@@ -208,10 +234,14 @@ export function RightIsland({
             onClick={handleToggleShellTrigger}
             whileHover={{ scale: 1.05 }}
             whileTap={{ scale: 0.93 }}
-            transition={ISLAND_MICRO_SPRING}
+            transition={springs.microButton}
             title="Shell & Taskbar Settings"
             aria-label="Shell & Taskbar Settings"
-            className={`relative flex h-9 w-9 cursor-pointer items-center justify-center rounded-full transition-colors outline-none ${
+            style={{
+              width: sizeMetrics.sideGearSizePx,
+              height: sizeMetrics.sideGearSizePx,
+            }}
+            className={`relative flex cursor-pointer items-center justify-center rounded-full transition-colors outline-none ${
               mode === "shell"
                 ? "text-white"
                 : "text-white/80 hover:bg-white/[0.05] hover:text-white"
@@ -220,7 +250,7 @@ export function RightIsland({
             {mode === "shell" && (
               <motion.span
                 layoutId="right-island-active-pill"
-                transition={ISLAND_MORPH_SPRING}
+                transition={springs.islandMorph}
                 className="absolute inset-0 rounded-full border border-emerald-400/35 bg-white/[0.08]"
               />
             )}

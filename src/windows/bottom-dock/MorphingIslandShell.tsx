@@ -7,11 +7,10 @@ import {
   type RefObject,
 } from "react";
 import { AnimatePresence, motion, type Transition } from "framer-motion";
+import type { ShellSizePreset } from "@/types/ipc";
 import {
-  ISLAND_EXPANDED_RADIUS,
-  ISLAND_IDLE_HEIGHT,
-  ISLAND_IDLE_RADIUS,
   computeIslandTargetMetrics,
+  getBottomDockSizeMetrics,
 } from "./dockHelpers";
 
 export const ISLAND_MORPH_SPRING: Transition = {
@@ -41,7 +40,9 @@ interface MorphingIslandShellProps {
   expandedKey: string;
   expandedWidth: number;
   fallbackExpandedHeight?: number;
+  sizePreset?: ShellSizePreset;
   morphTransition?: Transition;
+  contentRevealTransition?: Transition;
   expandedContent: ReactNode;
   bottomBar: ReactNode;
   className?: string;
@@ -58,7 +59,9 @@ export function MorphingIslandShell({
   expandedKey,
   expandedWidth,
   fallbackExpandedHeight = 240,
+  sizePreset = "default",
   morphTransition = ISLAND_MORPH_SPRING,
+  contentRevealTransition = ISLAND_CONTENT_REVEAL_TRANSITION,
   expandedContent,
   bottomBar,
   className = "",
@@ -74,6 +77,7 @@ export function MorphingIslandShell({
   const [expandedContentHeight, setExpandedContentHeight] = useState<number>(
     fallbackExpandedHeight,
   );
+  const sizeMetrics = getBottomDockSizeMetrics(sizePreset);
 
   useLayoutEffect(() => {
     const el = idleMeasureRef.current;
@@ -88,7 +92,7 @@ export function MorphingIslandShell({
     const observer = new ResizeObserver(measure);
     observer.observe(el);
     return () => observer.disconnect();
-  }, []);
+  }, [sizePreset]);
 
   useLayoutEffect(() => {
     if (!isExpanded) return;
@@ -115,11 +119,11 @@ export function MorphingIslandShell({
   const metrics = computeIslandTargetMetrics({
     isExpanded,
     idleWidth,
-    idleHeight: ISLAND_IDLE_HEIGHT,
+    idleHeight: sizeMetrics.islandIdleHeight,
     expandedMinWidth: expandedWidth,
     expandedContentHeight,
-    idleRadius: ISLAND_IDLE_RADIUS,
-    expandedRadius: ISLAND_EXPANDED_RADIUS,
+    idleRadius: sizeMetrics.islandIdleRadius,
+    expandedRadius: sizeMetrics.islandExpandedRadius,
   });
 
   const expandedLayoutWidth = Math.max(idleWidth, Math.ceil(expandedWidth)) - 2;
@@ -158,8 +162,11 @@ export function MorphingIslandShell({
               transition: { duration: 0.13, ease: "easeOut" },
             }}
             ref={expandedMeasureRef}
-            style={{ width: expandedLayoutWidth }}
-            className="pointer-events-auto absolute bottom-[52px] left-1/2 -translate-x-1/2 border-b border-white/[0.06]"
+            style={{
+              width: expandedLayoutWidth,
+              bottom: sizeMetrics.islandIdleHeight,
+            }}
+            className="pointer-events-auto absolute left-1/2 -translate-x-1/2 border-b border-white/[0.06]"
           >
             <AnimatePresence mode="popLayout" initial={false}>
               <motion.div
@@ -172,7 +179,7 @@ export function MorphingIslandShell({
                   filter: "blur(3px)",
                   transition: { duration: 0.11, ease: "easeOut" },
                 }}
-                transition={ISLAND_CONTENT_REVEAL_TRANSITION}
+                transition={contentRevealTransition}
                 style={{ willChange: "transform, opacity, filter" }}
               >
                 {expandedContent}
@@ -183,7 +190,10 @@ export function MorphingIslandShell({
       </AnimatePresence>
 
       {/* Bottom Dock / Trigger Bar (always seated inside the same OLED Black skin) */}
-      <div className="absolute inset-x-0 bottom-0 flex h-[52px] items-center justify-center">
+      <div
+        style={{ height: sizeMetrics.islandIdleHeight }}
+        className="absolute inset-x-0 bottom-0 flex items-center justify-center"
+      >
         <div
           ref={idleMeasureRef}
           className="inline-flex h-full w-max shrink-0 items-center justify-center"

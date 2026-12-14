@@ -6,6 +6,7 @@ import {
   computeProgressRatio,
   computeRemainingFromEnd,
   formatDurationSecs,
+  getPomodoroChimeGainMultiplier,
   resolveNextPomodoroSession,
 } from "./pomodoro.ts";
 
@@ -65,4 +66,13 @@ test("resolveNextPomodoroSession transitions cleanly between focus and break pha
     minutes: 25,
     actionLabel: "Start Focus",
   });
+});
+
+test("getPomodoroChimeGainMultiplier maps low, medium, and high volume presets", () => {
+  const low = getPomodoroChimeGainMultiplier("low");
+  const med = getPomodoroChimeGainMultiplier("medium");
+  const high = getPomodoroChimeGainMultiplier("high");
+  assert.ok(low > 0 && low < med);
+  assert.equal(med, 1.0);
+  assert.ok(high > med && high <= 2.0);
 });

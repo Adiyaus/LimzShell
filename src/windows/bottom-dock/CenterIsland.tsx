@@ -1,41 +1,27 @@
 import { useCallback, useState, type RefObject } from "react";
-import { AnimatePresence, motion, type Transition } from "framer-motion";
+import { AnimatePresence, motion } from "framer-motion";
+import { resolveShellSpringPresets } from "@/stores/shellCustomization";
 import type {
   InstalledApp,
   PinnedAppConfig,
   RunningApp,
+  ShellAnimationStyle,
+  ShellSizePreset,
   WindowPreview,
 } from "@/types/ipc";
 import { CenterDock } from "./CenterDock";
 import { CenterSearchPanel } from "./CenterSearchPanel";
 import { CenterSwitcherPanel } from "./CenterSwitcherPanel";
 import { DockWindowPreviewShelf } from "./DockWindowPreviewCard";
-import {
-  ISLAND_MICRO_SPRING,
-  ISLAND_MORPH_SPRING,
-  MorphingIslandShell,
-} from "./MorphingIslandShell";
+import { MorphingIslandShell } from "./MorphingIslandShell";
 import {
   PREVIEW_MAX_WINDOWS,
   computePreviewCardWidth,
+  getBottomDockSizeMetrics,
   type CenterIslandMode,
   type DockDisplayItem,
 } from "./dockHelpers";
 import { computeSwitcherDeckWidth } from "./switcherHelpers";
-
-const SEARCH_MORPH_SPRING: Transition = {
-  type: "spring",
-  stiffness: 360,
-  damping: 30,
-  mass: 0.85,
-};
-
-const SWITCHER_MORPH_SPRING: Transition = {
-  type: "spring",
-  stiffness: 400,
-  damping: 32,
-  mass: 0.8,
-};
 
 export interface CenterPreviewData {
   item: DockDisplayItem;
@@ -73,6 +59,8 @@ export interface CenterSwitcherData {
 interface CenterIslandProps {
   islandRef: RefObject<HTMLDivElement | null>;
   mode: CenterIslandMode;
+  sizePreset: ShellSizePreset;
+  animationStyle: ShellAnimationStyle;
   maxCenterWidth: number;
   previewData: CenterPreviewData | null;
   searchData: CenterSearchData;
@@ -104,6 +92,8 @@ interface CenterIslandProps {
 export function CenterIsland({
   islandRef,
   mode,
+  sizePreset,
+  animationStyle,
   maxCenterWidth,
   previewData,
   searchData,
@@ -176,12 +166,15 @@ export function CenterIsland({
           ? 204
           : 0;
 
+  const sizeMetrics = getBottomDockSizeMetrics(sizePreset);
+  const springs = resolveShellSpringPresets(animationStyle);
+
   const morphTransition =
     mode === "switcher"
-      ? SWITCHER_MORPH_SPRING
+      ? springs.switcherMorph
       : mode === "search"
-        ? SEARCH_MORPH_SPRING
-        : ISLAND_MORPH_SPRING;
+        ? springs.searchMorph
+        : springs.islandMorph;
 
   const isExpanded =
     (mode === "preview" && previewData !== null) ||
@@ -198,13 +191,14 @@ export function CenterIsland({
             initial={{ opacity: 0, y: 4, scale: 0.94 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: 2, scale: 0.95 }}
-            transition={ISLAND_MICRO_SPRING}
+            transition={springs.microButton}
             style={{
+              bottom: sizeMetrics.islandIdleHeight + 6,
               left: tooltip.localX,
               transform: "translateX(-50%)",
               willChange: "transform, opacity",
             }}
-            className="pointer-events-none absolute bottom-[58px] z-30 max-w-[210px] truncate whitespace-nowrap rounded-lg border border-white/12 bg-[#0a0a0e] px-2.5 py-1 text-[10px] font-medium text-white shadow-[0_8px_22px_rgba(0,0,0,0.88)]"
+            className="pointer-events-none absolute z-30 max-w-[210px] truncate whitespace-nowrap rounded-lg border border-white/12 bg-[#0a0a0e] px-2.5 py-1 text-[10px] font-medium text-white shadow-[0_8px_22px_rgba(0,0,0,0.88)]"
           >
             {tooltip.label}
           </motion.div>
@@ -217,7 +211,9 @@ export function CenterIsland({
         expandedKey={mode}
         expandedWidth={expandedWidth}
         fallbackExpandedHeight={fallbackExpandedHeight}
+        sizePreset={sizePreset}
         morphTransition={morphTransition}
+        contentRevealTransition={springs.contentReveal}
         onMouseLeave={() => {
           setTooltip(null);
           if (mode === "preview") {
@@ -281,6 +277,8 @@ export function CenterIsland({
             importedIcons={importedIcons}
             activePreviewKey={previewData?.item.key ?? null}
             isSearchOpen={mode === "search"}
+            sizePreset={sizePreset}
+            animationStyle={animationStyle}
             onIconHoverStart={onIconHoverStart}
             onIconHoverEnd={onIconHoverEnd}
             onIconAction={onIconAction}

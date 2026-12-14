@@ -30,7 +30,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use windows::core::GUID;
 
-use crate::models::{DockControlsOpenEvent, DockRect, EdgePeekEvent, FullscreenMode};
+use crate::models::{
+    sanitize_cursor_peek_delay_ms, sanitize_notification_banner_duration_ms,
+    DockControlsOpenEvent, DockRect, EdgePeekEvent, FullscreenMode, ShellCustomizationConfig,
+};
 use crate::os::fullscreen::RectBounds;
 
 const GUID_ACDC_POWER_SOURCE: GUID = GUID::from_u128(0x5d3e9a59_e9d5_4b00_a6bd_ff34ff516548);
@@ -74,6 +77,10 @@ const BOTTOM_DOCK_PEEK_BAND_HALF_LOGICAL: f64 = 400.0;
 
 static TOP_PILL_HWND: AtomicIsize = AtomicIsize::new(0);
 static POWER_NOTIFY_HANDLES: OnceLock<Mutex<Vec<isize>>> = OnceLock::new();
+static CURSOR_EDGE_PEEK_ENABLED: AtomicBool = AtomicBool::new(true);
+static CURSOR_PEEK_DELAY_MS: AtomicU64 = AtomicU64::new(EDGE_PEEK_DWELL_MS);
+static NOTIFICATION_EXPAND_ENABLED: AtomicBool = AtomicBool::new(true);
+static NOTIFICATION_BANNER_DURATION_MS: AtomicU64 = AtomicU64::new(4500);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
@@ -261,6 +268,7 @@ pub struct OverlayWindowCore {
     base_ex_style: Mutex<Option<i32>>,
     hide_generation: AtomicU64,
     fullscreen_mode: AtomicU8,
+    hide_in_borderless_fullscreen: AtomicBool,
     auto_hidden: AtomicBool,
     edge_peeking: AtomicBool,
     effective_mode: AtomicU8,
@@ -276,6 +284,7 @@ impl OverlayWindowCore {
             base_ex_style: Mutex::new(None),
             hide_generation: AtomicU64::new(0),
             fullscreen_mode: AtomicU8::new(0),
+            hide_in_borderless_fullscreen: AtomicBool::new(true),
             auto_hidden: AtomicBool::new(false),
             edge_peeking: AtomicBool::new(false),
             effective_mode: AtomicU8::new(OverlayHwndMode::InteractiveVisible as u8),
@@ -288,8 +297,10 @@ impl OverlayWindowCore {
 
     fn can_peek(&self) -> bool {
         let fs = self.fullscreen_mode();
+        let hidden_for_borderless = fs == FullscreenMode::BorderlessOrVideo
+            && self.hide_in_borderless_fullscreen.load(Ordering::Acquire);
         fs != FullscreenMode::ExclusiveGame
-            && (fs == FullscreenMode::BorderlessOrVideo || self.auto_hidden.load(Ordering::Acquire))
+            && (hidden_for_borderless || self.auto_hidden.load(Ordering::Acquire))
     }
 
     fn desired_hwnd_mode(&self) -> OverlayHwndMode {
@@ -297,7 +308,9 @@ impl OverlayWindowCore {
         if fs == FullscreenMode::ExclusiveGame {
             return OverlayHwndMode::ExclusiveHidden;
         }
-        if fs == FullscreenMode::BorderlessOrVideo || self.auto_hidden.load(Ordering::Acquire) {
+        let hidden_for_borderless = fs == FullscreenMode::BorderlessOrVideo
+            && self.hide_in_borderless_fullscreen.load(Ordering::Acquire);
+        if hidden_for_borderless || self.auto_hidden.load(Ordering::Acquire) {
             if self.edge_peeking.load(Ordering::Acquire) {
                 OverlayHwndMode::InteractiveVisible
             } else {
@@ -1232,15 +1245,73 @@ pub fn compute_top_pill_should_ignore(
     true
 }
 
+/// Applies live customization parameters (`cursorEdgePeekEnabled`, `cursorPeekDelayMs`,
+/// `autoHidePillInFullscreen`, `notificationExpandEnabled`, `notificationBannerDurationMs`) at runtime.
+pub fn apply_customization_runtime(app: &AppHandle, config: &ShellCustomizationConfig) {
+    CURSOR_EDGE_PEEK_ENABLED.store(config.cursor_edge_peek_enabled, Ordering::Release);
+    CURSOR_PEEK_DELAY_MS.store(
+        sanitize_cursor_peek_delay_ms(config.cursor_peek_delay_ms),
+        Ordering::Release,
+    );
+    NOTIFICATION_EXPAND_ENABLED.store(config.notification_expand_enabled, Ordering::Release);
+    NOTIFICATION_BANNER_DURATION_MS.store(
+        sanitize_notification_banner_duration_ms(config.notification_banner_duration_ms),
+        Ordering::Release,
+    );
+
+    let mut emit_peek_clear = false;
+    if let Some(state) = app.try_state::<TopPillLayoutState>() {
+        state
+            .core
+            .hide_in_borderless_fullscreen
+            .store(config.auto_hide_pill_in_fullscreen, Ordering::Release);
+        if !config.notification_expand_enabled || !config.auto_hide_pill_in_fullscreen {
+            if let Ok(mut guard) = state.alert_peek_until.lock() {
+                *guard = None;
+            }
+        }
+        if !state.core.can_peek() {
+            emit_peek_clear = state.core.edge_peeking.swap(false, Ordering::AcqRel);
+        }
+    }
+    if emit_peek_clear {
+        let _ = app.emit_to(
+            "top-pill",
+            TOP_PILL_PEEK_CHANGED_EVENT,
+            &EdgePeekEvent { peeking: false },
+        );
+    }
+    let _ = sync_overlay_visibility(app, "top-pill", || {
+        let window = app.get_webview_window("top-pill")?;
+        resolve_top_pill_bounds(app, &window, TOP_PILL_CANVAS_WIDTH, TOP_PILL_CANVAS_HEIGHT)
+            .ok()
+            .map(|b| b.0)
+    });
+}
+
 /// Briefly peeks `top-pill` during `BorderlessOrVideo` fullscreen for incoming notifications.
 /// Strictly suppressed (100% hidden) during `ExclusiveGame` (`QUNS_RUNNING_D3D_FULL_SCREEN`).
-pub fn trigger_top_pill_alert_peek(app: &AppHandle, duration_ms: u64) {
+pub fn trigger_top_pill_alert_peek(app: &AppHandle, fallback_duration_ms: u64) {
+    if !NOTIFICATION_EXPAND_ENABLED.load(Ordering::Acquire) {
+        return;
+    }
     let Some(state) = app.try_state::<TopPillLayoutState>() else {
         return;
     };
-    if state.core.fullscreen_mode() != FullscreenMode::BorderlessOrVideo {
+    if state.core.fullscreen_mode() != FullscreenMode::BorderlessOrVideo
+        || !state
+            .core
+            .hide_in_borderless_fullscreen
+            .load(Ordering::Acquire)
+    {
         return;
     }
+    let banner_ms = NOTIFICATION_BANNER_DURATION_MS.load(Ordering::Acquire);
+    let duration_ms = if banner_ms > 0 {
+        banner_ms.saturating_add(300)
+    } else {
+        fallback_duration_ms
+    };
     let deadline = Instant::now() + Duration::from_millis(duration_ms.max(500));
     if let Ok(mut guard) = state.alert_peek_until.lock() {
         *guard = Some(deadline);
@@ -1654,6 +1725,8 @@ pub fn start_top_pill_hit_tester(app: &AppHandle) {
                         .map(|g| *g)
                         .unwrap_or(1.0);
                     let can_peek = state.core.can_peek();
+                    let peek_enabled = CURSOR_EDGE_PEEK_ENABLED.load(Ordering::Acquire);
+                    let dwell_ms = CURSOR_PEEK_DELAY_MS.load(Ordering::Acquire);
 
                     let mut pt = POINT::default();
                     let has_cursor = unsafe { GetCursorPos(&mut pt).is_ok() };
@@ -1663,6 +1736,7 @@ pub fn start_top_pill_hit_tester(app: &AppHandle) {
                         .map(|g| g.clone())
                         .unwrap_or_default();
 
+                    let mut alert_peeking_active = false;
                     if can_peek {
                         let now = Instant::now();
                         let alert_peeking = state
@@ -1680,7 +1754,9 @@ pub fn start_top_pill_hit_tester(app: &AppHandle) {
                                 }
                             })
                             .unwrap_or(false);
-                        let in_zone = has_cursor
+                        alert_peeking_active = alert_peeking;
+                        let in_zone = peek_enabled
+                            && has_cursor
                             && mon_rect
                                 .map(|m| is_cursor_in_top_pill_peek_zone(pt.x, pt.y, m, scale))
                                 .unwrap_or(false);
@@ -1700,7 +1776,7 @@ pub fn start_top_pill_hit_tester(app: &AppHandle) {
                             in_zone,
                             keep_open,
                             alert_peeking,
-                            EDGE_PEEK_DWELL_MS,
+                            dwell_ms,
                             EDGE_PEEK_HIDE_GRACE_MS,
                         ) {
                             sync_top_pill_peek_state(&app_handle, next_peek);
@@ -1713,7 +1789,7 @@ pub fn start_top_pill_hit_tester(app: &AppHandle) {
                         false,
                         false,
                         false,
-                        EDGE_PEEK_DWELL_MS,
+                        dwell_ms,
                         EDGE_PEEK_HIDE_GRACE_MS,
                     ) {
                         sync_top_pill_peek_state(&app_handle, false);
@@ -1723,7 +1799,7 @@ pub fn start_top_pill_hit_tester(app: &AppHandle) {
                         last_ignore = None;
                         if peek_tracker.is_dwelling() {
                             sleep_ms = PILL_HIT_TEST_ACTIVE_MS;
-                        } else if !can_peek {
+                        } else if !can_peek || (!peek_enabled && !alert_peeking_active) {
                             sleep_ms = 120;
                         }
                         std::thread::sleep(Duration::from_millis(sleep_ms));
@@ -1821,6 +1897,8 @@ pub fn start_bottom_dock_hit_tester(app: &AppHandle) {
                         .unwrap_or(1.0);
                     let has_active_overlay = state.has_active_overlay.load(Ordering::Acquire);
                     let can_peek = state.core.can_peek();
+                    let peek_enabled = CURSOR_EDGE_PEEK_ENABLED.load(Ordering::Acquire);
+                    let dwell_ms = CURSOR_PEEK_DELAY_MS.load(Ordering::Acquire);
                     let hide_taskbar = state.hide_taskbar_active.load(Ordering::Acquire);
 
                     let mut pt = POINT::default();
@@ -1832,7 +1910,8 @@ pub fn start_bottom_dock_hit_tester(app: &AppHandle) {
                         .unwrap_or_default();
 
                     if can_peek {
-                        let in_zone = has_cursor
+                        let in_zone = peek_enabled
+                            && has_cursor
                             && mon_rect
                                 .map(|m| {
                                     is_cursor_in_bottom_dock_peek_zone(
@@ -1860,7 +1939,7 @@ pub fn start_bottom_dock_hit_tester(app: &AppHandle) {
                             true,
                             in_zone,
                             keep_open,
-                            EDGE_PEEK_DWELL_MS,
+                            dwell_ms,
                             EDGE_PEEK_HIDE_GRACE_MS,
                         ) {
                             sync_bottom_dock_peek_state(&app_handle, next_peek);
@@ -1874,7 +1953,7 @@ pub fn start_bottom_dock_hit_tester(app: &AppHandle) {
                         false,
                         false,
                         false,
-                        EDGE_PEEK_DWELL_MS,
+                        dwell_ms,
                         EDGE_PEEK_HIDE_GRACE_MS,
                     ) {
                         sync_bottom_dock_peek_state(&app_handle, false);
@@ -1885,7 +1964,7 @@ pub fn start_bottom_dock_hit_tester(app: &AppHandle) {
                         prev_mouse_down = false;
                         if peek_tracker.is_dwelling() {
                             sleep_ms = HIT_TEST_ACTIVE_MS;
-                        } else if !can_peek {
+                        } else if !can_peek || !peek_enabled {
                             sleep_ms = 120;
                         }
                         std::thread::sleep(Duration::from_millis(sleep_ms));
@@ -2365,5 +2444,42 @@ mod tests {
             Some(false)
         );
         assert!(!tracker.peeking);
+    }
+
+    #[test]
+    fn overlay_window_core_respects_auto_hide_pill_in_fullscreen_and_peek_delay_presets() {
+        let core = OverlayWindowCore::new();
+        core.fullscreen_mode.store(
+            fullscreen_mode_to_u8(FullscreenMode::BorderlessOrVideo),
+            Ordering::Release,
+        );
+
+        // Default (hide_in_borderless_fullscreen = true): click-through edge indicator & peekable
+        assert_eq!(core.desired_hwnd_mode(), OverlayHwndMode::EdgeIndicatorClickThrough);
+        assert!(core.can_peek());
+
+        // When autoHidePillInFullscreen = false: Top Pill stays InteractiveVisible in borderless video
+        core.hide_in_borderless_fullscreen.store(false, Ordering::Release);
+        assert_eq!(core.desired_hwnd_mode(), OverlayHwndMode::InteractiveVisible);
+        assert!(!core.can_peek());
+
+        // Exclusive D3D game always hides completely regardless of autoHidePillInFullscreen
+        core.fullscreen_mode.store(
+            fullscreen_mode_to_u8(FullscreenMode::ExclusiveGame),
+            Ordering::Release,
+        );
+        assert_eq!(core.desired_hwnd_mode(), OverlayHwndMode::ExclusiveHidden);
+        assert!(!core.can_peek());
+
+        // Sanitize peek delay & notification banner presets
+        assert_eq!(sanitize_cursor_peek_delay_ms(150), 150);
+        assert_eq!(sanitize_cursor_peek_delay_ms(280), 280);
+        assert_eq!(sanitize_cursor_peek_delay_ms(450), 450);
+        assert_eq!(sanitize_cursor_peek_delay_ms(90), 280);
+
+        assert_eq!(sanitize_notification_banner_duration_ms(3000), 3000);
+        assert_eq!(sanitize_notification_banner_duration_ms(4500), 4500);
+        assert_eq!(sanitize_notification_banner_duration_ms(7000), 7000);
+        assert_eq!(sanitize_notification_banner_duration_ms(500), 4500);
     }
 }

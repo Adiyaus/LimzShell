@@ -62,6 +62,7 @@ pub fn run() {
         .manage(commands::notifications::NotificationsSharedState::default())
         .manage(commands::system::SystemSharedState::default())
         .manage(commands::system::AppsSharedState::default())
+        .manage(commands::system::ShellCustomizationSharedState::default())
         .manage(commands::search::SearchAppsState::default())
         .manage(commands::preview::WindowPreviewCache::default())
         .setup(move |app| {
@@ -96,6 +97,8 @@ pub fn run() {
             commands::system::launch_app,
             commands::system::get_autostart_enabled,
             commands::system::set_autostart_enabled,
+            commands::system::get_shell_customization,
+            commands::system::set_shell_customization,
             commands::weather::get_accurate_location,
             commands::search::get_installed_apps,
             commands::search::launch_search_app,

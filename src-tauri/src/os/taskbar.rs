@@ -590,6 +590,9 @@ fn apply_settings_to_os(app: &AppHandle, settings: &TaskbarSettings) {
         .unwrap_or(false);
     flyout_cloak::set_emergency_restored(emergency_restored);
     flyout_cloak::set_toast_suppression_enabled(settings.suppress_native_toasts);
+    flyout_cloak::set_hardware_osd_suppression_enabled(
+        !emergency_restored && crate::commands::system::current_hardware_hud_enabled(app),
+    );
 
     sync_work_area_for_settings(app, settings);
     window_pos::set_bottom_dock_taskbar_hidden_flag(app, settings.hide_taskbar);
@@ -621,6 +624,7 @@ pub fn trigger_emergency_restore(app: &AppHandle) -> TaskbarSettings {
 
     flyout_cloak::set_emergency_restored(true);
     flyout_cloak::set_toast_suppression_enabled(false);
+    flyout_cloak::set_hardware_osd_suppression_enabled(false);
     flyout_cloak::restore_all_cloaked_windows();
     let _ = restore_windows_taskbar();
     window_pos::set_bottom_dock_taskbar_hidden_flag(app, false);
@@ -951,6 +955,52 @@ pub fn shutdown_and_restore(_app: Option<&AppHandle>) {
     }
 }
 
+/// Returns whether emergency restore (`Ctrl+Alt+Shift+R`) is active for the current session.
+pub fn is_session_emergency_restored(app: &AppHandle) -> bool {
+    app.try_state::<TaskbarSharedState>()
+        .map(|s| s.session_emergency_restored.load(Ordering::Acquire))
+        .unwrap_or(false)
+}
+
+/// Returns the persisted `suppress_native_toasts` value from `TaskbarSharedState`.
+pub fn current_persisted_suppress_native_toasts(app: &AppHandle) -> bool {
+    app.try_state::<TaskbarSharedState>()
+        .and_then(|s| s.settings.lock().ok().map(|g| g.suppress_native_toasts))
+        .unwrap_or(true)
+}
+
+/// Synchronizes `suppress_native_toasts` into `TaskbarSharedState` + `flyout_cloak` when updated via `ShellCustomizationConfig`.
+pub fn sync_suppress_native_toasts_from_customization(
+    app: &AppHandle,
+    suppress_native_toasts: bool,
+) {
+    let mut changed_effective: Option<TaskbarSettings> = None;
+    if let Some(state) = app.try_state::<TaskbarSharedState>() {
+        let mut persisted_changed = false;
+        if let Ok(mut guard) = state.settings.lock() {
+            if guard.suppress_native_toasts != suppress_native_toasts {
+                guard.suppress_native_toasts = suppress_native_toasts;
+                persisted_changed = true;
+            }
+            if persisted_changed {
+                let path = state.settings_path.lock().ok().and_then(|p| p.clone());
+                save_settings_to_disk(path.as_ref(), &guard);
+            }
+        }
+        let effective = state.effective_settings();
+        flyout_cloak::set_toast_suppression_enabled(effective.suppress_native_toasts);
+        if persisted_changed {
+            changed_effective = Some(effective);
+        }
+    } else {
+        flyout_cloak::set_toast_suppression_enabled(suppress_native_toasts);
+    }
+
+    if let Some(effective) = changed_effective {
+        let _ = app.emit(TASKBAR_SETTINGS_CHANGED_EVENT, &effective);
+    }
+}
+
 /// Returns the current effective Shell & Taskbar state for the active session.
 #[tauri::command]
 pub fn get_taskbar_settings(app: AppHandle) -> TaskbarSettings {
@@ -1004,6 +1054,9 @@ pub fn set_taskbar_settings(
     };
 
     apply_settings_to_os(&app, &effective);
+    if let Some(toast_pref) = suppress_native_toasts {
+        crate::commands::system::sync_customization_suppress_native_toasts(&app, toast_pref);
+    }
     let _ = app.emit(TASKBAR_SETTINGS_CHANGED_EVENT, &effective);
     Ok(effective)
 }

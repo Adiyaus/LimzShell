@@ -1,6 +1,13 @@
-import type { PomodoroPhase, ShellNotification } from "../../types/ipc.ts";
+import type {
+  PomodoroPhase,
+  ShellNotification,
+  ShellSizePreset,
+} from "../../types/ipc.ts";
 
-export const INCOMING_NOTIFICATION_DURATION_MS = 4200;
+export const TOP_PILL_CANVAS_MAX_WIDTH = 476;
+export const TOP_PILL_CANVAS_MAX_HEIGHT = 276;
+
+export const INCOMING_NOTIFICATION_DURATION_MS = 4500;
 export const HARDWARE_HUD_DURATION_MS = 1500;
 export const SYSTEM_TOAST_DURATION_MS = 3500;
 
@@ -20,6 +27,144 @@ export const TOP_PILL_HUD_HEIGHT = 44;
 export const TOP_PILL_DROP_ZONE_WIDTH = 316;
 export const TOP_PILL_DROP_ZONE_HEIGHT = 88;
 export const TOP_PILL_IDLE_HEIGHT = 36;
+
+export interface TopPillSizeMetrics {
+  readonly idleHeight: number;
+  readonly idleRadius: number;
+  readonly standardIdleMinWidth: number;
+  readonly exclusivePomodoroMinWidth: number;
+  readonly maxIdleWidth: number;
+  readonly idleHorizontalChrome: number;
+  readonly expandedWidth: number;
+  readonly expandedMinHeight: number;
+  readonly expandedMaxHeight: number;
+  readonly expandedFallbackHeight: number;
+  readonly expandedRadius: number;
+  readonly pomodoroAlertWidth: number;
+  readonly pomodoroAlertHeight: number;
+  readonly pomodoroAlertRadius: number;
+  readonly incomingNotifWidth: number;
+  readonly incomingNotifMinHeight: number;
+  readonly incomingNotifMaxHeight: number;
+  readonly incomingNotifFallbackHeight: number;
+  readonly incomingNotifRadius: number;
+  readonly systemToastWidth: number;
+  readonly systemToastMinHeight: number;
+  readonly systemToastMaxHeight: number;
+  readonly systemToastFallbackHeight: number;
+  readonly systemToastRadius: number;
+  readonly hudWidth: number;
+  readonly hudHeight: number;
+  readonly hudRadius: number;
+  readonly dropZoneWidth: number;
+  readonly dropZoneHeight: number;
+  readonly dropZoneRadius: number;
+}
+
+const TOP_PILL_SIZE_PRESETS: Record<ShellSizePreset, TopPillSizeMetrics> = {
+  compact: {
+    idleHeight: 32,
+    idleRadius: 16,
+    standardIdleMinWidth: 172,
+    exclusivePomodoroMinWidth: 124,
+    maxIdleWidth: 396,
+    idleHorizontalChrome: 22,
+    expandedWidth: 416,
+    expandedMinHeight: 174,
+    expandedMaxHeight: 248,
+    expandedFallbackHeight: 198,
+    expandedRadius: 24,
+    pomodoroAlertWidth: 322,
+    pomodoroAlertHeight: 80,
+    pomodoroAlertRadius: 22,
+    incomingNotifWidth: 340,
+    incomingNotifMinHeight: 78,
+    incomingNotifMaxHeight: 118,
+    incomingNotifFallbackHeight: 86,
+    incomingNotifRadius: 22,
+    systemToastWidth: 300,
+    systemToastMinHeight: 78,
+    systemToastMaxHeight: 104,
+    systemToastFallbackHeight: 80,
+    systemToastRadius: 20,
+    hudWidth: 244,
+    hudHeight: 40,
+    hudRadius: 20,
+    dropZoneWidth: 296,
+    dropZoneHeight: 82,
+    dropZoneRadius: 22,
+  },
+  default: {
+    idleHeight: TOP_PILL_IDLE_HEIGHT,
+    idleRadius: 18,
+    standardIdleMinWidth: 188,
+    exclusivePomodoroMinWidth: 136,
+    maxIdleWidth: 424,
+    idleHorizontalChrome: 30,
+    expandedWidth: TOP_PILL_EXPANDED_WIDTH,
+    expandedMinHeight: TOP_PILL_EXPANDED_MIN_HEIGHT,
+    expandedMaxHeight: TOP_PILL_EXPANDED_MAX_HEIGHT,
+    expandedFallbackHeight: 212,
+    expandedRadius: 28,
+    pomodoroAlertWidth: TOP_PILL_POMODORO_ALERT_WIDTH,
+    pomodoroAlertHeight: TOP_PILL_POMODORO_ALERT_HEIGHT,
+    pomodoroAlertRadius: 24,
+    incomingNotifWidth: TOP_PILL_INCOMING_NOTIF_WIDTH,
+    incomingNotifMinHeight: TOP_PILL_INCOMING_NOTIF_MIN_HEIGHT,
+    incomingNotifMaxHeight: TOP_PILL_INCOMING_NOTIF_MAX_HEIGHT,
+    incomingNotifFallbackHeight: 92,
+    incomingNotifRadius: 24,
+    systemToastWidth: TOP_PILL_SYSTEM_TOAST_WIDTH,
+    systemToastMinHeight: TOP_PILL_SYSTEM_TOAST_MIN_HEIGHT,
+    systemToastMaxHeight: TOP_PILL_SYSTEM_TOAST_MAX_HEIGHT,
+    systemToastFallbackHeight: 86,
+    systemToastRadius: 22,
+    hudWidth: TOP_PILL_HUD_WIDTH,
+    hudHeight: TOP_PILL_HUD_HEIGHT,
+    hudRadius: 22,
+    dropZoneWidth: TOP_PILL_DROP_ZONE_WIDTH,
+    dropZoneHeight: TOP_PILL_DROP_ZONE_HEIGHT,
+    dropZoneRadius: 24,
+  },
+  large: {
+    idleHeight: 40,
+    idleRadius: 20,
+    standardIdleMinWidth: 208,
+    exclusivePomodoroMinWidth: 148,
+    maxIdleWidth: 452,
+    idleHorizontalChrome: 34,
+    expandedWidth: 462,
+    expandedMinHeight: 194,
+    expandedMaxHeight: 264,
+    expandedFallbackHeight: 220,
+    expandedRadius: 30,
+    pomodoroAlertWidth: 368,
+    pomodoroAlertHeight: 92,
+    pomodoroAlertRadius: 26,
+    incomingNotifWidth: 396,
+    incomingNotifMinHeight: 88,
+    incomingNotifMaxHeight: 136,
+    incomingNotifFallbackHeight: 98,
+    incomingNotifRadius: 26,
+    systemToastWidth: 348,
+    systemToastMinHeight: 88,
+    systemToastMaxHeight: 116,
+    systemToastFallbackHeight: 92,
+    systemToastRadius: 24,
+    hudWidth: 292,
+    hudHeight: 48,
+    hudRadius: 24,
+    dropZoneWidth: 336,
+    dropZoneHeight: 94,
+    dropZoneRadius: 26,
+  },
+};
+
+export function getTopPillSizeMetrics(
+  preset: ShellSizePreset = "default",
+): TopPillSizeMetrics {
+  return TOP_PILL_SIZE_PRESETS[preset] ?? TOP_PILL_SIZE_PRESETS.default;
+}
 
 export interface PillToastPayload {
   kind: "bt-connected" | "low-battery" | "emergency-restore" | "pomodoro";
@@ -79,6 +224,7 @@ export type TopPillMachineAction =
       type: "RECEIVE_INCOMING_NOTIFICATION";
       notification: ShellNotification;
       pillDndEnabled: boolean;
+      notificationExpandEnabled?: boolean;
     }
   | { type: "DISMISS_INCOMING_NOTIFICATION"; id?: string }
   | {
@@ -91,6 +237,7 @@ export type TopPillMachineAction =
       type: "RECEIVE_HARDWARE_HUD";
       hud: HardwareHudState;
       dockControlsOpen: boolean;
+      hardwareHudEnabled?: boolean;
     }
   | { type: "EXPIRE_HARDWARE_HUD"; seq?: number }
   | { type: "FULLSCREEN_HIDDEN" };
@@ -149,7 +296,7 @@ export function reduceTopPillState(
       return state.pomodoroAlert === null ? state : { ...state, pomodoroAlert: null };
 
     case "RECEIVE_INCOMING_NOTIFICATION": {
-      if (action.pillDndEnabled) {
+      if (action.pillDndEnabled || action.notificationExpandEnabled === false) {
         return state;
       }
       // Never disturb ManualExpanded or PomodoroAlert; notification stays in store/unread badge.
@@ -203,7 +350,7 @@ export function reduceTopPillState(
       return state.systemToast === null ? state : { ...state, systemToast: null };
 
     case "RECEIVE_HARDWARE_HUD": {
-      if (action.dockControlsOpen) {
+      if (action.dockControlsOpen || action.hardwareHudEnabled === false) {
         return state;
       }
       // Never overwrite ManualExpanded, PomodoroAlert, or higher-priority notification banners.
@@ -257,64 +404,69 @@ export function computeTopPillMorphMetrics(params: {
   measuredExpandedHeight: number;
   measuredNotifHeight: number;
   measuredToastHeight: number;
+  sizePreset?: ShellSizePreset;
 }): { width: number; height: number; borderRadius: number } {
+  const preset = getTopPillSizeMetrics(params.sizePreset ?? "default");
   switch (params.mode) {
     case "dragDrop":
       return {
-        width: TOP_PILL_DROP_ZONE_WIDTH,
-        height: TOP_PILL_DROP_ZONE_HEIGHT,
-        borderRadius: 24,
+        width: preset.dropZoneWidth,
+        height: preset.dropZoneHeight,
+        borderRadius: preset.dropZoneRadius,
       };
     case "manualExpanded":
       return {
-        width: TOP_PILL_EXPANDED_WIDTH,
+        width: preset.expandedWidth,
         height: clampNumericHeight(
           params.measuredExpandedHeight,
-          TOP_PILL_EXPANDED_MIN_HEIGHT,
-          TOP_PILL_EXPANDED_MAX_HEIGHT,
-          212,
+          preset.expandedMinHeight,
+          preset.expandedMaxHeight,
+          preset.expandedFallbackHeight,
         ),
-        borderRadius: 28,
+        borderRadius: preset.expandedRadius,
       };
     case "pomodoroAlert":
       return {
-        width: TOP_PILL_POMODORO_ALERT_WIDTH,
-        height: TOP_PILL_POMODORO_ALERT_HEIGHT,
-        borderRadius: 24,
+        width: preset.pomodoroAlertWidth,
+        height: preset.pomodoroAlertHeight,
+        borderRadius: preset.pomodoroAlertRadius,
       };
     case "incomingNotification":
       return {
-        width: TOP_PILL_INCOMING_NOTIF_WIDTH,
+        width: preset.incomingNotifWidth,
         height: clampNumericHeight(
           params.measuredNotifHeight,
-          TOP_PILL_INCOMING_NOTIF_MIN_HEIGHT,
-          TOP_PILL_INCOMING_NOTIF_MAX_HEIGHT,
-          92,
+          preset.incomingNotifMinHeight,
+          preset.incomingNotifMaxHeight,
+          preset.incomingNotifFallbackHeight,
         ),
-        borderRadius: 24,
+        borderRadius: preset.incomingNotifRadius,
       };
     case "systemToast":
       return {
-        width: TOP_PILL_SYSTEM_TOAST_WIDTH,
+        width: preset.systemToastWidth,
         height: clampNumericHeight(
           params.measuredToastHeight,
-          TOP_PILL_SYSTEM_TOAST_MIN_HEIGHT,
-          TOP_PILL_SYSTEM_TOAST_MAX_HEIGHT,
-          86,
+          preset.systemToastMinHeight,
+          preset.systemToastMaxHeight,
+          preset.systemToastFallbackHeight,
         ),
-        borderRadius: 22,
+        borderRadius: preset.systemToastRadius,
       };
     case "hardwareHud":
       return {
-        width: TOP_PILL_HUD_WIDTH,
-        height: TOP_PILL_HUD_HEIGHT,
-        borderRadius: 22,
+        width: preset.hudWidth,
+        height: preset.hudHeight,
+        borderRadius: preset.hudRadius,
       };
     case "idle":
       return {
-        width: Number.isFinite(params.idleWidth) && params.idleWidth > 0 ? Math.ceil(params.idleWidth) : 200,
-        height: TOP_PILL_IDLE_HEIGHT,
-        borderRadius: 18,
+        width:
+          Number.isFinite(params.idleWidth) && params.idleWidth > 0
+            ? Math.min(preset.maxIdleWidth, Math.ceil(params.idleWidth))
+            : preset.standardIdleMinWidth + 12,
+        height: preset.idleHeight,
+        borderRadius: preset.idleRadius,
       };
   }
 }

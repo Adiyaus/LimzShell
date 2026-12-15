@@ -31,17 +31,34 @@ Featuring a morphing Top Pill and a seamless 3-island Bottom Dock with native Wi
 
 ## Preview
 
-<p align="center">
-  <img src="docs/screenshots/top-pill-idle.png" alt="LimzShell Top Pill — Idle" />
-</p>
-
-<p align="center">
-  <img src="docs/screenshots/top-pill-media.png" alt="LimzShell Top Pill — Media Controls" width="460" />
-</p>
-
-<p align="center">
-  <img src="docs/screenshots/bottom-dock.png" alt="LimzShell Bottom Dock — 3-Island Layout" width="100%" />
-</p>
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/top-pill-idle.png" alt="LimzShell Top Pill — Idle State" />
+      <br />
+      <strong>Top Pill — Idle State</strong>
+      <br />
+      <sub>Live clock, active media equalizer, and instant AC/battery status in a compact Stealth Matte Obsidian capsule.</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/top-pill-media.png" alt="LimzShell Top Pill — Expanded Hub" />
+      <br />
+      <strong>Top Pill — Expanded 5-Tab Hub</strong>
+      <br />
+      <sub>Zero-resize spring morphing into Media controls, Pomodoro timer, File/Clipboard Stash, Battery details, and Notification Center.</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" colspan="2">
+      <br />
+      <img src="docs/screenshots/bottom-dock.png" alt="LimzShell Bottom Dock — 3-Island Layout" width="100%" />
+      <br />
+      <strong>Bottom Dock — 3-Island Floating Layout</strong>
+      <br />
+      <sub><strong>Left:</strong> Real-time CPU, RAM & Weather telemetry &nbsp;•&nbsp; <strong>Center:</strong> Pinned/running apps, Win Search & Alt+Tab Switcher &nbsp;•&nbsp; <strong>Right:</strong> Control Center, Audio Mixer & Settings.</sub>
+    </td>
+  </tr>
+</table>
 
 ## Overview
 

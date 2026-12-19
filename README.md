@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="LimzShell-Logo.png" alt="LimzShell Logo" width="96" />
+  <img src="LimzShell-Icon.png" alt="LimzShell Logo" width="96" />
 </p>
 
 <h1 align="center">LimzShell</h1>

@@ -1,4 +1,4 @@
-<img src="LimzShell-Logo.png" alt="LimzShell Logo" width="72" />
+<img src="LimzShell-Icon.png" alt="LimzShell Logo" width="72" />
 
 # LimzShell
 

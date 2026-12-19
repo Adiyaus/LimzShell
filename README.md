@@ -1,4 +1,6 @@
-<img src="https://raw.githubusercontent.com/Adiyaus/LimzShell/main/LimzShell-Icon.png" alt="LimzShell Icon" width="72" />
+<div align="center">
+
+<img src="https://raw.githubusercontent.com/Adiyaus/LimzShell/main/LimzShell-Icon.png" alt="LimzShell Icon" width="80" />
 
 # LimzShell
 
@@ -12,6 +14,7 @@ Built with Tauri v2, Rust (Win32 / WinRT), React 19, and Framer Motion.
 
 [Preview](#preview) &bull; [Features](#features) &bull; [Installation](#installation) &bull; [Shortcuts](#shortcuts) &bull; [Privacy & Security](#privacy--security) &bull; [Architecture](#architecture) &bull; [Development](#development)
 
+</div>
 ---
 
 ## Preview

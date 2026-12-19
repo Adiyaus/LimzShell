@@ -451,7 +451,7 @@ pub fn ensure_watchdog_running() -> Result<(), String> {
 pub fn hide_windows_taskbar() -> Result<(), String> {
     capture_original_work_area_once();
     if let Err(err) = ensure_watchdog_running() {
-        eprintln!("[LimzShell] Watchdog warning: {err}");
+        tracing::warn!(target: "limzshell::taskbar", "Watchdog warning: {err}");
         crate::commands::system::log_autostart_error("ensure_watchdog_running", &err);
     }
     HIDE_TASKBAR_ACTIVE.store(true, Ordering::Release);
@@ -751,7 +751,7 @@ fn start_taskbar_win32_thread(app: &AppHandle) {
             )
             .is_ok();
             if !hotkey_ok {
-                eprintln!("[LimzShell] Warning: failed to register Ctrl+Alt+Shift+R hotkey");
+                tracing::warn!(target: "limzshell::taskbar", "Failed to register Ctrl+Alt+Shift+R hotkey");
             }
 
             let hook = SetWinEventHook(

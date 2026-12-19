@@ -6,6 +6,7 @@ import {
   resetShellCustomizationToDefaults,
 } from "@/stores/shellCustomization";
 import { useShellStore } from "@/stores/useShellStore";
+import { recordDiagnosticError } from "@/lib/diagnostics";
 import {
   SHELL_EVENTS,
   type DockRect,
@@ -116,25 +117,25 @@ export function useDockHitTestSync({
         setFullscreenHidden(initial.isFullscreen);
         setFullscreenMode(mode);
       })
-      .catch(() => {});
+      .catch((err) => recordDiagnosticError("dock.get_fullscreen_state", err));
 
     void invoke<DockVisibilityEvent>("get_dock_visibility_state")
       .then((initial) => {
         if (active) setAutoHidden(initial.autoHidden);
       })
-      .catch(() => {});
+      .catch((err) => recordDiagnosticError("dock.get_dock_visibility_state", err));
 
     void invoke<TaskbarSettings>("get_taskbar_settings")
       .then((initial) => {
         if (active) setTaskbarSettings(initial);
       })
-      .catch(() => {});
+      .catch((err) => recordDiagnosticError("dock.get_taskbar_settings", err));
 
     void invoke<ShellCustomizationConfig>("get_shell_customization")
       .then((initial) => {
         if (active) setCustomization(initial);
       })
-      .catch(() => {});
+      .catch((err) => recordDiagnosticError("dock.get_shell_customization", err));
 
     const register = <T,>(eventName: string, handler: (payload: T) => void) => {
       void listen<T>(eventName, (event) => {
@@ -144,7 +145,7 @@ export function useDockHitTestSync({
           if (active) unlisteners.push(unlisten);
           else unlisten();
         })
-        .catch(() => {});
+        .catch((err) => recordDiagnosticError(`dock.listen.${eventName}`, err));
     };
 
     register<EmergencyRestoreEvent>(
@@ -156,7 +157,7 @@ export function useDockHitTestSync({
           title: payload.message || "Windows Taskbar Restored",
           body: "Triggered via Ctrl+Alt+Shift+R failsafe",
           suppressBanner: true,
-        }).catch(() => {});
+        }).catch((err) => recordDiagnosticError("dock.push_shell_notification", err));
       },
     );
     register<TaskbarSettings>(SHELL_EVENTS.TASKBAR_SETTINGS_CHANGED, setTaskbarSettings);
@@ -219,7 +220,7 @@ export function useDockHitTestSync({
           interactiveRects: [],
           hasActiveOverlay: false,
           isControlsOpen: false,
-        }).catch(() => {});
+        }).catch((err) => recordDiagnosticError("dock.set_rects_hidden", err));
       }
       return;
     }
@@ -268,7 +269,7 @@ export function useDockHitTestSync({
       interactiveRects,
       hasActiveOverlay,
       isControlsOpen: isControlsPanelOpen,
-    }).catch(() => {});
+    }).catch((err) => recordDiagnosticError("dock.set_rects", err));
   }, [
     centerIslandRef,
     centerMode,
@@ -346,7 +347,7 @@ export function useDockHitTestSync({
         suppressNativeToasts: next.suppressNativeToasts,
       })
         .then((confirmed) => setTaskbarSettings(confirmed))
-        .catch(() => {});
+        .catch((err) => recordDiagnosticError("dock.set_taskbar_settings", err));
     },
     [setTaskbarSettings],
   );
@@ -365,7 +366,7 @@ export function useDockHitTestSync({
         config: normalized,
       })
         .then((confirmed) => setCustomization(confirmed))
-        .catch(() => {});
+        .catch((err) => recordDiagnosticError("dock.set_shell_customization", err));
     },
     [setCustomization, setTaskbarSettings, taskbarSettings],
   );

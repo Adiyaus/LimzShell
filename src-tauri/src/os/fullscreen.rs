@@ -170,8 +170,14 @@ fn not_fullscreen(foreground_hwnd: Option<isize>) -> FullscreenEvent {
 
 struct FullscreenDetection {
     event: FullscreenEvent,
+    pid: u32,
     is_zoomed: bool,
     style: u32,
+    ex_style: u32,
+    win_rect: Option<RectBounds>,
+    dwm_rect: Option<RectBounds>,
+    monitor_rect: Option<RectBounds>,
+    work_rect: Option<RectBounds>,
     quns_val: Option<i32>,
 }
 
@@ -180,27 +186,40 @@ fn detect_fullscreen_detail() -> FullscreenDetection {
     if hwnd.0.is_null() || !unsafe { IsWindow(hwnd).as_bool() } {
         return FullscreenDetection {
             event: FullscreenEvent::default(),
+            pid: 0,
             is_zoomed: false,
             style: 0,
+            ex_style: 0,
+            win_rect: None,
+            dwm_rect: None,
+            monitor_rect: None,
+            work_rect: None,
             quns_val: None,
         };
     }
     let foreground_hwnd = Some(hwnd.0 as isize);
     let is_zoomed = unsafe { IsZoomed(hwnd).as_bool() };
     let style = unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) as u32 };
-
-    let detail_false = |quns_val: Option<i32>| FullscreenDetection {
-        event: not_fullscreen(foreground_hwnd),
-        is_zoomed,
-        style,
-        quns_val,
-    };
-
-    // Rule 1: Ignore LimzShell's own windows and Windows desktop/taskbar shell classes.
+    let ex_style = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32 };
     let mut pid: u32 = 0;
     unsafe {
         GetWindowThreadProcessId(hwnd, Some(&mut pid));
     }
+
+    let detail_false = |quns_val: Option<i32>| FullscreenDetection {
+        event: not_fullscreen(foreground_hwnd),
+        pid,
+        is_zoomed,
+        style,
+        ex_style,
+        win_rect: None,
+        dwm_rect: None,
+        monitor_rect: None,
+        work_rect: None,
+        quns_val,
+    };
+
+    // Rule 1: Ignore LimzShell's own windows and Windows desktop/taskbar shell classes.
     if pid == 0 || pid == std::process::id() {
         return detail_false(None);
     }
@@ -242,6 +261,12 @@ fn detect_fullscreen_detail() -> FullscreenDetection {
     let quns_raw = unsafe { SHQueryUserNotificationState() }.ok();
     let quns_val = quns_raw.map(|q| q.0);
     if quns_raw == Some(QUNS_RUNNING_D3D_FULL_SCREEN) {
+        let monitor = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
+        let mut monitor_info = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        let has_monitor = unsafe { GetMonitorInfoW(monitor, &mut monitor_info).as_bool() };
         return FullscreenDetection {
             event: FullscreenEvent {
                 is_fullscreen: true,
@@ -250,13 +275,18 @@ fn detect_fullscreen_detail() -> FullscreenDetection {
                 foreground_hwnd,
                 bypass_hooks: true,
             },
+            pid,
             is_zoomed,
             style,
+            ex_style,
+            win_rect: Some(win_rect),
+            dwm_rect: Some(dwm_rect),
+            monitor_rect: has_monitor.then_some(monitor_info.rcMonitor.into()),
+            work_rect: has_monitor.then_some(monitor_info.rcWork.into()),
             quns_val,
         };
     }
 
-    let ex_style = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32 };
     let is_tool_only = (ex_style & WS_EX_TOOLWINDOW.0) != 0 && (ex_style & WS_EX_APPWINDOW.0) == 0;
     if is_tool_only {
         return detail_false(quns_val);
@@ -268,6 +298,9 @@ fn detect_fullscreen_detail() -> FullscreenDetection {
         ..Default::default()
     };
     let has_monitor = unsafe { GetMonitorInfoW(monitor, &mut monitor_info).as_bool() };
+
+    let monitor_rect = has_monitor.then_some(monitor_info.rcMonitor.into());
+    let work_rect = has_monitor.then_some(monitor_info.rcWork.into());
 
     let mode = if has_monitor {
         classify_fullscreen_mode(
@@ -296,8 +329,14 @@ fn detect_fullscreen_detail() -> FullscreenDetection {
             foreground_hwnd,
             bypass_hooks: is_rect_fullscreen,
         },
+        pid,
         is_zoomed,
         style,
+        ex_style,
+        win_rect: Some(win_rect),
+        dwm_rect: Some(dwm_rect),
+        monitor_rect,
+        work_rect,
         quns_val,
     }
 }
@@ -353,30 +392,34 @@ pub fn start_fullscreen_watcher(app: &AppHandle) {
 
             if changed {
                 last_state = Some(next_state);
-                #[cfg(debug_assertions)]
-                {
-                    let title = event
-                        .foreground_hwnd
-                        .map(|raw| {
-                            crate::commands::system::read_window_title(HWND(raw as *mut _))
-                        })
-                        .filter(|t| !t.is_empty())
-                        .unwrap_or_else(|| {
-                            event
-                                .reason
-                                .clone()
-                                .unwrap_or_else(|| String::from("none"))
-                        });
-                    let quns_val = detected.quns_val.unwrap_or_else(|| {
-                        unsafe { SHQueryUserNotificationState() }
-                            .map(|q| q.0)
-                            .unwrap_or(-1)
-                    });
-                    eprintln!(
-                        "[FULLSCREEN] State changed -> {:?} (title: {}, zoomed={}, style=0x{:X}, quns={})",
-                        event.mode, title, detected.is_zoomed, detected.style, quns_val
-                    );
-                }
+                let exe_name = crate::commands::system::resolve_process_exe_path(detected.pid)
+                    .and_then(|p| {
+                        std::path::Path::new(&p)
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .map(str::to_string)
+                    })
+                    .unwrap_or_else(|| String::from("unknown"));
+                let quns_val = detected.quns_val.unwrap_or_else(|| {
+                    unsafe { SHQueryUserNotificationState() }
+                        .map(|q| q.0)
+                        .unwrap_or(-1)
+                });
+                tracing::info!(
+                    target: "limzshell::fullscreen",
+                    "[FULLSCREEN] mode={:?} exe={} zoomed={} style=0x{:X} ex_style=0x{:X} rect={:?} dwm={:?} rcMonitor={:?} rcWork={:?} quns={} reason={:?}",
+                    event.mode,
+                    exe_name,
+                    detected.is_zoomed,
+                    detected.style,
+                    detected.ex_style,
+                    detected.win_rect,
+                    detected.dwm_rect,
+                    detected.monitor_rect,
+                    detected.work_rect,
+                    quns_val,
+                    event.reason
+                );
                 crate::os::flyout_cloak::set_fullscreen_active(event.is_fullscreen);
                 hooks::set_fullscreen_bypass(Some(&app_handle), event.is_fullscreen);
                 let _ = window_pos::set_top_pill_fullscreen_mode(&app_handle, event.mode);

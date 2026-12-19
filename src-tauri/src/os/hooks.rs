@@ -418,11 +418,11 @@ fn replay_win_combo(win_vk: u16, key_vk: u16, scan_code: u16, extended: bool) {
     ];
     #[allow(unused_variables)]
     let sent = unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) };
-    #[cfg(debug_assertions)]
     if sent != inputs.len() as u32 {
         let err = unsafe { windows::Win32::Foundation::GetLastError() };
-        eprintln!(
-            "[HOOK] SendInput(win combo) incomplete: sent={sent}/{} (win_vk=0x{win_vk:X}, key_vk=0x{key_vk:X}, err={err:?})",
+        tracing::warn!(
+            target: "limzshell::hooks",
+            "SendInput(win combo) incomplete: sent={sent}/{} (win_vk=0x{win_vk:X}, key_vk=0x{key_vk:X}, err={err:?})",
             inputs.len()
         );
     }
@@ -446,11 +446,11 @@ fn inject_benign_alt_mask_key() {
     ];
     #[allow(unused_variables)]
     let sent = unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) };
-    #[cfg(debug_assertions)]
     if sent != inputs.len() as u32 {
         let err = unsafe { windows::Win32::Foundation::GetLastError() };
-        eprintln!(
-            "[HOOK] SendInput(alt mask) incomplete: sent={sent}/{} (err={err:?})",
+        tracing::warn!(
+            target: "limzshell::hooks",
+            "SendInput(alt mask) incomplete: sent={sent}/{} (err={err:?})",
             inputs.len()
         );
     }
@@ -626,8 +626,7 @@ fn commit_and_close_switcher(app: &AppHandle, source: &str) {
     inject_benign_alt_mask_key();
     let _ = app.emit_to("bottom-dock", SWITCHER_CANCEL_EVENT, ());
 
-    #[cfg(debug_assertions)]
-    eprintln!("[HOOK] AltTabCommit ({source}) -> target_hwnd={target_hwnd:?}");
+    tracing::debug!(target: "limzshell::hooks", "AltTabCommit ({source}) -> target_hwnd={target_hwnd:?}");
 
     if let Some(hwnd) = target_hwnd {
         let _ = activate_window_hwnd(app, hwnd);
@@ -702,8 +701,7 @@ fn find_visible_native_alt_tab_class() -> Option<&'static str> {
 fn handle_hook_action(app: &AppHandle, action: HookAction) -> bool {
     match action {
         HookAction::OpenSearch => {
-            #[cfg(debug_assertions)]
-            eprintln!("[HOOK] Win solo tap -> open search in bottom-dock (100% pure swallow)");
+            tracing::debug!(target: "limzshell::hooks", "Win solo tap -> open search in bottom-dock");
 
             HOOK_STATE.switcher_active.store(false, Ordering::SeqCst);
             HOOK_STATE.switcher_ui_open.store(false, Ordering::SeqCst);
@@ -727,8 +725,7 @@ fn handle_hook_action(app: &AppHandle, action: HookAction) -> bool {
             true
         }
         HookAction::CloseSearch => {
-            #[cfg(debug_assertions)]
-            eprintln!("[HOOK] Win solo tap -> close search in bottom-dock (100% pure swallow)");
+            tracing::debug!(target: "limzshell::hooks", "Win solo tap -> close search in bottom-dock");
 
             if !HOOK_STATE.search_open.load(Ordering::SeqCst) {
                 HOOK_STATE.search_opened_at_ms.store(0, Ordering::SeqCst);
@@ -748,9 +745,9 @@ fn handle_hook_action(app: &AppHandle, action: HookAction) -> bool {
                 taskbar::sync_overlay_autohide_override(app);
             }
             replay_win_combo(win_vk, key_vk, scan_code, extended);
-            #[cfg(debug_assertions)]
-            eprintln!(
-                "[HOOK] Win combo replayed (win_vk=0x{win_vk:X}, key_vk=0x{key_vk:X}, scan=0x{scan_code:X}, ext={extended})"
+            tracing::debug!(
+                target: "limzshell::hooks",
+                "Win combo replayed (win_vk=0x{win_vk:X}, key_vk=0x{key_vk:X}, scan=0x{scan_code:X}, ext={extended})"
             );
             true
         }
@@ -761,10 +758,7 @@ fn handle_hook_action(app: &AppHandle, action: HookAction) -> bool {
                 taskbar::sync_overlay_autohide_override(app);
             }
             let ok = unsafe { LockWorkStation().as_bool() };
-            #[cfg(debug_assertions)]
-            eprintln!("[HOOK] Win+L -> LockWorkStation() ok={ok}");
-            #[cfg(not(debug_assertions))]
-            let _ = ok;
+            tracing::info!(target: "limzshell::hooks", "Win+L -> LockWorkStation() ok={ok}");
             true
         }
         HookAction::AltTabCycle {
@@ -772,9 +766,9 @@ fn handle_hook_action(app: &AppHandle, action: HookAction) -> bool {
             alt_held,
             switcher_open,
         } => {
-            #[cfg(debug_assertions)]
-            eprintln!(
-                "[HOOK] Alt+Tab intercepted (alt_held={alt_held}, switcher_open={switcher_open}, reverse={reverse}) -> cycle switcher"
+            tracing::debug!(
+                target: "limzshell::hooks",
+                "Alt+Tab intercepted (alt_held={alt_held}, switcher_open={switcher_open}, reverse={reverse})"
             );
 
             let was_open = HOOK_STATE.switcher_ui_open.swap(true, Ordering::SeqCst);
@@ -803,16 +797,18 @@ fn handle_hook_action(app: &AppHandle, action: HookAction) -> bool {
                         }
                     }
                     let fg_elevated = is_pid_restricted_or_elevated(fg_pid);
-                    eprintln!(
-                        "[HOOK] Alt+Tab start: fg_title=\"{fg_title}\", fg_pid={fg_pid}, elevated={fg_elevated}"
+                    tracing::debug!(
+                        target: "limzshell::hooks",
+                        "Alt+Tab start: fg_title=\"{fg_title}\", fg_pid={fg_pid}, elevated={fg_elevated}"
                     );
                     let _ = std::thread::Builder::new()
                         .name(String::from("limzshell-alttab-diag"))
                         .spawn(|| {
                             std::thread::sleep(Duration::from_millis(80));
                             if let Some(cls) = find_visible_native_alt_tab_class() {
-                                eprintln!(
-                                    "[HOOK] WARNING: Native Windows Alt+Tab window detected alongside switcher! (class={cls})"
+                                tracing::warn!(
+                                    target: "limzshell::hooks",
+                                    "Native Windows Alt+Tab window detected alongside switcher (class={cls})"
                                 );
                             }
                         });
@@ -893,13 +889,14 @@ fn handle_hook_action(app: &AppHandle, action: HookAction) -> bool {
             fullscreen,
             enabled,
         } => {
-            eprintln!("[HOOK] Bypassed {key} (fullscreen={fullscreen}, enabled={enabled})");
+            tracing::debug!(target: "limzshell::hooks", "Bypassed {key} (fullscreen={fullscreen}, enabled={enabled})");
             true
         }
         #[cfg(debug_assertions)]
         HookAction::SlowCallbackWarning { elapsed_ms, vk } => {
-            eprintln!(
-                "[HOOK] WARNING: WH_KEYBOARD_LL callback took {elapsed_ms}ms (> 50ms) for vk=0x{vk:X}"
+            tracing::warn!(
+                target: "limzshell::hooks",
+                "WH_KEYBOARD_LL callback took {elapsed_ms}ms (> 50ms) for vk=0x{vk:X}"
             );
             true
         }
@@ -1182,18 +1179,17 @@ pub fn install_keyboard_hook(app: &AppHandle) -> Result<(), String> {
                 0,
             ) {
                 Ok(h) if !h.is_invalid() => {
-                    #[cfg(debug_assertions)]
-                    eprintln!("[HOOK] Hook installed successfully");
+                    tracing::info!(target: "limzshell::hooks", "WH_KEYBOARD_LL hook installed");
                     h
                 }
                 Ok(_) => {
-                    eprintln!("[HOOK] Failed to install WH_KEYBOARD_LL: null HHOOK");
+                    tracing::error!(target: "limzshell::hooks", "Failed to install WH_KEYBOARD_LL: null HHOOK");
                     HOOK_THREAD_ID.store(0, Ordering::SeqCst);
                     HOOK_STARTED.store(false, Ordering::SeqCst);
                     return;
                 }
                 Err(err) => {
-                    eprintln!("[HOOK] Failed to install WH_KEYBOARD_LL: {err}");
+                    tracing::error!(target: "limzshell::hooks", "Failed to install WH_KEYBOARD_LL: {err}");
                     HOOK_THREAD_ID.store(0, Ordering::SeqCst);
                     HOOK_STARTED.store(false, Ordering::SeqCst);
                     return;

@@ -1,7 +1,8 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { motion, type Transition } from "framer-motion";
-import { IconPower } from "@/components/icons/ShellIcons";
+import { IconCheck, IconCopy, IconPower } from "@/components/icons/ShellIcons";
+import { formatCombinedDiagnostics, recordDiagnosticError } from "@/lib/diagnostics";
 import type {
   MaximizedDockBehavior,
   ShellCustomizationConfig,
@@ -51,6 +52,7 @@ export function SettingsGeneralTab({
   const [autostartNotice, setAutostartNotice] = useState<string | null>(null);
   const [manualCityDraft, setManualCityDraft] = useState(customization.weatherManualCity);
   const [savingWeatherCity, setSavingWeatherCity] = useState(false);
+  const [diagStatus, setDiagStatus] = useState<"idle" | "loading" | "copied" | "error">("idle");
   const [weatherCityNotice, setWeatherCityNotice] = useState<{
     tone: "ok" | "error";
     text: string;
@@ -132,6 +134,26 @@ export function SettingsGeneralTab({
       setWeatherCityNotice({ tone: "ok", text: `Pinned to ${loc.city}` });
     } finally {
       setSavingWeatherCity(false);
+    }
+  };
+
+  const handleCopyDiagnostics = async () => {
+    if (diagStatus === "loading") return;
+    setDiagStatus("loading");
+    try {
+      const backendReport = await invoke<string>("get_diagnostics_report");
+      const combined = formatCombinedDiagnostics(backendReport);
+      try {
+        await navigator.clipboard.writeText(combined);
+      } catch {
+        await invoke("copy_search_result", { text: combined });
+      }
+      setDiagStatus("copied");
+      window.setTimeout(() => setDiagStatus("idle"), 2000);
+    } catch (err) {
+      recordDiagnosticError("settings.copy_diagnostics", err);
+      setDiagStatus("error");
+      window.setTimeout(() => setDiagStatus("idle"), 2500);
     }
   };
 
@@ -313,6 +335,40 @@ export function SettingsGeneralTab({
             Ctrl + Alt + Shift + R
           </kbd>
         </div>
+
+        <motion.button
+          type="button"
+          whileTap={{ scale: 0.96 }}
+          disabled={diagStatus === "loading"}
+          onClick={() => {
+            void handleCopyDiagnostics();
+          }}
+          className={`oled-interactive flex w-full items-center justify-center gap-2 rounded-[10px] px-3 py-2 text-[13px] font-medium disabled:opacity-50 ${
+            diagStatus === "copied"
+              ? "text-[#34D399]"
+              : diagStatus === "error"
+                ? "text-[#F87171]"
+                : "text-[#CBD5E1] hover:text-[#F8FAFC]"
+          }`}
+        >
+          {diagStatus === "copied" ? (
+            <>
+              <IconCheck className="h-4 w-4" />
+              <span>Copied!</span>
+            </>
+          ) : (
+            <>
+              <IconCopy className="h-4 w-4" />
+              <span>
+                {diagStatus === "loading"
+                  ? "Collecting Diagnostics..."
+                  : diagStatus === "error"
+                    ? "Failed to Copy Diagnostics"
+                    : "Copy Diagnostics"}
+              </span>
+            </>
+          )}
+        </motion.button>
 
         <motion.button
           type="button"

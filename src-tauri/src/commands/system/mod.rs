@@ -19,8 +19,8 @@ pub mod stats;
 
 pub use apps::*;
 pub(crate) use apps::{
-    extract_shell_item_image_base64, parse_taskbar_lnk_pin, resolve_app_icon_for_exe,
-    update_installed_apps_allowlist,
+    extract_icon_from_location, extract_shell_item_image_base64, get_or_extract_icon,
+    parse_taskbar_lnk_pin, resolve_app_icon_for_exe, update_installed_apps_allowlist,
 };
 
 pub use autostart::*;
@@ -78,12 +78,12 @@ impl Drop for OwnedBitmapGuard {
     }
 }
 
-pub(super) fn wide_buf_to_string(buf: &[u16]) -> String {
+pub(crate) fn wide_buf_to_string(buf: &[u16]) -> String {
     let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
     String::from_utf16_lossy(&buf[..len]).trim().to_string()
 }
 
-pub(super) fn expand_windows_env_vars(raw: &str) -> String {
+pub(crate) fn expand_windows_env_vars(raw: &str) -> String {
     let trimmed = raw.trim();
     if trimmed.is_empty() || !trimmed.contains('%') {
         return trimmed.to_string();

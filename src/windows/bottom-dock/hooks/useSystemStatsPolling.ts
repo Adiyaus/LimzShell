@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useShellStore } from "@/stores/useShellStore";
+import { recordDiagnosticError } from "@/lib/diagnostics";
 import {
   SHELL_EVENTS,
   type BatteryDevice,
@@ -51,7 +52,7 @@ export function useSystemStatsPolling(includeProcesses: boolean, paused = false)
         .then((next) => {
           if (active) setStats(next);
         })
-        .catch(() => {});
+        .catch((err) => recordDiagnosticError("stats.get_system_stats", err));
     };
     poll();
     const timer = window.setInterval(poll, includeProcesses ? 2000 : 6000);
@@ -130,7 +131,7 @@ export function useDockTelemetryAndPins() {
             title: `${newBt.name} Connected`,
             body: `${newBt.percentage}% battery`,
             suppressBanner: true,
-          }).catch(() => {});
+          }).catch((err) => recordDiagnosticError("stats.push_bt_notif", err));
         }
 
         const prevLaptop = prevBatterySnapshotRef.current.find(
@@ -149,7 +150,7 @@ export function useDockTelemetryAndPins() {
             title: "Low Battery",
             body: `${nextLaptop.percentage}% remaining · connect charger`,
             suppressBanner: true,
-          }).catch(() => {});
+          }).catch((err) => recordDiagnosticError("stats.push_battery_notif", err));
         }
       }
       prevBatterySnapshotRef.current = devices;
@@ -169,7 +170,7 @@ export function useDockTelemetryAndPins() {
         ...(p.args ? { args: p.args } : {}),
         iconBase64: null,
       })),
-    }).catch(() => {});
+    }).catch((err) => recordDiagnosticError("dock.sync_pinned_apps_allowlist", err));
   }, [pinnedApps]);
 
   useEffect(() => {
@@ -180,19 +181,19 @@ export function useDockTelemetryAndPins() {
       .then((apps) => {
         if (active) setRunningApps(apps);
       })
-      .catch(() => {});
+      .catch((err) => recordDiagnosticError("dock.get_running_apps", err));
 
     void invoke<BatteryDevice[]>("get_battery_devices")
       .then((devices) => {
         if (active) processBatterySnapshot(devices);
       })
-      .catch(() => {});
+      .catch((err) => recordDiagnosticError("dock.get_battery_devices", err));
 
     void invoke<NotificationsState>("get_notifications_state")
       .then((state) => {
         if (active) setDndEnabled(state.dndEnabled);
       })
-      .catch(() => {});
+      .catch((err) => recordDiagnosticError("dock.get_notifications_state", err));
 
     void invoke<PinnedAppConfig[]>("get_windows_taskbar_pins")
       .then((winPins) => {
@@ -207,7 +208,7 @@ export function useDockTelemetryAndPins() {
           });
         }
       })
-      .catch(() => {});
+      .catch((err) => recordDiagnosticError("dock.get_windows_taskbar_pins", err));
 
     const register = <T,>(eventName: string, handler: (payload: T) => void) => {
       void listen<T>(eventName, (event) => {
@@ -217,7 +218,7 @@ export function useDockTelemetryAndPins() {
           if (active) unlisteners.push(unlisten);
           else unlisten();
         })
-        .catch(() => {});
+        .catch((err) => recordDiagnosticError(`stats.listen.${eventName}`, err));
     };
 
     register<RunningApp[]>(SHELL_EVENTS.RUNNING_APPS_CHANGED, setRunningApps);
@@ -239,7 +240,7 @@ export function useDockTelemetryAndPins() {
     setDndEnabled(next);
     void invoke<NotificationsState>("set_dnd_enabled", { enabled: next })
       .then((fresh) => setDndEnabled(fresh.dndEnabled))
-      .catch(() => {});
+      .catch((err) => recordDiagnosticError("dock.set_dnd_enabled", err));
   }, [dndEnabled]);
 
   const handleWeatherConfigChange = useCallback((next: WeatherConfig) => {
@@ -259,7 +260,7 @@ export function useDockTelemetryAndPins() {
             return next;
           });
         })
-        .catch(() => {})
+        .catch((err) => recordDiagnosticError("dock.sync_windows_pins", err))
         .finally(() => {
           setSyncingPins(false);
           onDone?.();

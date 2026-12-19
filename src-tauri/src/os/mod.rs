@@ -2,6 +2,7 @@ use tauri::{AppHandle, Manager, WindowEvent};
 
 use crate::commands::{battery, controls, media, notifications, search, stash, system};
 
+pub mod diagnostics;
 pub mod flyout_cloak;
 pub mod fullscreen;
 pub mod hooks;
@@ -11,12 +12,18 @@ pub mod window_pos;
 
 /// Initializes native Windows OS integration subsystems for Phase 1 & Phase 2.
 pub fn init_os_subsystems(app: &AppHandle, launched_via_autostart: bool) {
+    diagnostics::log_boot_step("init_os_subsystems_start");
     system::auto_heal_autostart_on_launch();
     window_pos::enforce_window_frameless_sync(app, "top-pill");
     window_pos::enforce_window_frameless_sync(app, "bottom-dock");
     window_pos::register_top_pill_power_notifications(app);
-    let _ = window_pos::position_top_pill(app);
-    let _ = window_pos::position_bottom_dock(app);
+    if let Err(err) = window_pos::position_top_pill(app) {
+        tracing::warn!(target: "limzshell::window_pos", "position_top_pill failed: {err}");
+    }
+    if let Err(err) = window_pos::position_bottom_dock(app) {
+        tracing::warn!(target: "limzshell::window_pos", "position_bottom_dock failed: {err}");
+    }
+    diagnostics::log_boot_step("windows_positioned");
 
     if let Some(top_pill) = app.get_webview_window("top-pill") {
         let app_handle = app.clone();
@@ -58,16 +65,19 @@ pub fn init_os_subsystems(app: &AppHandle, launched_via_autostart: bool) {
     fullscreen::start_fullscreen_watcher(app);
     flyout_cloak::start_flyout_cloak_watcher();
     system::start_running_apps_watcher(app);
+    diagnostics::log_boot_step("watchers_started");
     window_pos::start_top_pill_hit_tester(app);
     window_pos::start_bottom_dock_hit_tester(app);
     taskbar::init_taskbar_subsystem(app, launched_via_autostart);
+    diagnostics::log_boot_step("taskbar_initialized");
     system::init_shell_customization(app);
     system::init_launch_allowlist(app);
     search::start_installed_apps_prewarm(app);
     if let Err(err) = hooks::install_keyboard_hook(app) {
-        eprintln!("[LimzShell] Keyboard hook warning: {err}");
+        tracing::warn!(target: "limzshell::hooks", "Keyboard hook warning: {err}");
         if launched_via_autostart {
             system::log_autostart_error("install_keyboard_hook", &err);
         }
     }
+    diagnostics::log_boot_step("init_os_subsystems_done");
 }

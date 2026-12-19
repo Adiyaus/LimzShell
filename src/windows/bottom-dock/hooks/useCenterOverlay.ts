@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useShellStore } from "@/stores/useShellStore";
+import { recordDiagnosticError } from "@/lib/diagnostics";
 import {
   SHELL_EVENTS,
   type InstalledApp,
@@ -61,14 +62,18 @@ export function useCenterOverlay({
 
     if (current === "search") {
       if (notifyBackend) {
-        void invoke("hide_search_panel").catch(() => {});
+        void invoke("hide_search_panel").catch((err) =>
+          recordDiagnosticError("search.hide", err),
+        );
       }
       return;
     }
 
     resetSwitcherRef.current();
     if (notifyBackend) {
-      void invoke("hide_window_switcher").catch(() => {});
+      void invoke("hide_window_switcher").catch((err) =>
+        recordDiagnosticError("switcher.hide", err),
+      );
     }
   }, []);
 
@@ -99,7 +104,7 @@ export function useCenterOverlay({
     }
     void invoke<InstalledApp[]>("get_installed_apps", { forceRefresh })
       .then((list) => setInstalledApps(list))
-      .catch(() => {})
+      .catch((err) => recordDiagnosticError("search.get_installed_apps", err))
       .finally(() => {
         setLoadingApps(false);
         setRefreshingApps(false);
@@ -118,8 +123,16 @@ export function useCenterOverlay({
           if (active) unlisteners.push(unlisten);
           else unlisten();
         })
-        .catch(() => {});
+        .catch((err) =>
+          recordDiagnosticError(`overlay.listen.${eventName}`, err),
+        );
     };
+
+    register<InstalledApp[]>(SHELL_EVENTS.INSTALLED_APPS_UPDATED, (list) => {
+      if (Array.isArray(list)) {
+        setInstalledApps(list);
+      }
+    });
 
     register<void>(SHELL_EVENTS.SEARCH_OPEN, () => {
       const transition = resolveOverlayEventTransition(
@@ -139,9 +152,8 @@ export function useCenterOverlay({
       centerOverlayModeRef.current = transition.nextMode;
       setCenterOverlayMode(transition.nextMode);
       setSearchOpenSeq((seq) => seq + 1);
-      if (installedAppsCountRef.current === 0) {
-        loadInstalledApps(false);
-      }
+      // Always ping backend so cached list returns immediately and stale TTL triggers background refresh.
+      loadInstalledApps(false);
     });
 
     register<void>(SHELL_EVENTS.SEARCH_CLOSE, () => {
@@ -235,9 +247,13 @@ export function useCenterOverlay({
         switcherGraceMs: SWITCHER_BLUR_GRACE_MS,
       });
       if (command === "hide-search") {
-        void invoke("hide_search_panel", { fromBlur: true }).catch(() => {});
+        void invoke("hide_search_panel", { fromBlur: true }).catch((err) =>
+          recordDiagnosticError("search.hide_blur", err),
+        );
       } else if (command === "hide-switcher") {
-        void invoke("hide_window_switcher", { fromBlur: true }).catch(() => {});
+        void invoke("hide_window_switcher", { fromBlur: true }).catch((err) =>
+          recordDiagnosticError("switcher.hide_blur", err),
+        );
       } else if (command === "close-all") {
         onCloseAllIslandsRef.current();
       }

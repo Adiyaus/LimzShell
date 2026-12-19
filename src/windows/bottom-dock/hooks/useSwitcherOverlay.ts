@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type { RunningApp, WindowPreview } from "@/types/ipc";
+import { recordDiagnosticError } from "@/lib/diagnostics";
 import { clampSwitcherIndex } from "../centerOverlayState";
 import { filterSwitcherWindows, stepSelectionIndex } from "../switcherHelpers";
 
@@ -66,7 +67,7 @@ export function useSwitcherOverlay({
       void invoke("sync_switcher_selection", {
         hwnd: hwnd ?? null,
         customFiltered: filtered,
-      }).catch(() => {});
+      }).catch((err) => recordDiagnosticError("switcher.sync_selection", err));
     },
     [],
   );
@@ -157,7 +158,9 @@ export function useSwitcherOverlay({
       }
       onClearOverlayModeRef.current();
       resetSwitcherUiState();
-      void invoke("commit_switcher_window", { hwnd }).catch(() => {});
+      void invoke("commit_switcher_window", { hwnd }).catch((err) =>
+        recordDiagnosticError("switcher.commit_window", err),
+      );
     },
     [resetSwitcherUiState],
   );
@@ -260,7 +263,9 @@ export function useSwitcherOverlay({
         if (!switcherStickyRef.current) {
           switcherStickyRef.current = true;
           setSwitcherStickyMode(true);
-          void invoke("set_switcher_sticky_mode", { sticky: true }).catch(() => {});
+          void invoke("set_switcher_sticky_mode", { sticky: true }).catch((err) =>
+            recordDiagnosticError("switcher.set_sticky", err),
+          );
         }
         syncSwitcherSelectionToBackend(
           nextFiltered[0]?.hwnd,
@@ -287,7 +292,9 @@ export function useSwitcherOverlay({
 
   const handleCloseSwitcherWindowItem = useCallback(
     (hwnd: number) => {
-      void invoke("close_window", { hwnd }).catch(() => {});
+      void invoke("close_window", { hwnd }).catch((err) =>
+        recordDiagnosticError("switcher.close_window", err),
+      );
       setSwitcherWindows((prev) => {
         const next = prev.filter((w) => w.hwnd !== hwnd);
         switcherWindowsRef.current = next;
@@ -323,7 +330,9 @@ export function useSwitcherOverlay({
     const next = !switcherStickyRef.current;
     switcherStickyRef.current = next;
     setSwitcherStickyMode(next);
-    void invoke("set_switcher_sticky_mode", { sticky: next }).catch(() => {});
+    void invoke("set_switcher_sticky_mode", { sticky: next }).catch((err) =>
+      recordDiagnosticError("switcher.set_sticky", err),
+    );
   }, []);
 
   const safeSelectedIndex = clampSwitcherIndex(

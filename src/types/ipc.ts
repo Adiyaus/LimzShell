@@ -24,6 +24,7 @@ export const SHELL_EVENTS = {
   SWITCHER_COMMIT: "switcher-commit",
   SWITCHER_CANCEL: "switcher-cancel",
   START_POMODORO: "start-pomodoro",
+  INSTALLED_APPS_UPDATED: "installed-apps-updated",
 } as const;
 
 export interface MediaState {
@@ -274,6 +275,8 @@ export interface InstalledApp {
   iconBase64: string | null;
   source: string;
 }
+
+export type PowerActionCommand = "lock" | "sleep" | "restart" | "shutdown";
 
 export interface SystemCommandResult {
   kind: string;

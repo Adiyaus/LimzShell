@@ -37,6 +37,7 @@ impl Drop for RegKeyGuard {
 }
 
 pub(crate) fn log_autostart_error(context: &str, detail: &str) {
+    tracing::warn!(target: "limzshell::autostart", context, "{detail}");
     let Some(local_app) = env::var_os("LOCALAPPDATA") else {
         return;
     };

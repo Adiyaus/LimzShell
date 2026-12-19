@@ -31,9 +31,15 @@ import {
 import type {
   InstalledApp,
   PinnedAppConfig,
+  PowerActionCommand,
   SystemCommandResult,
 } from "@/types/ipc";
+import { recordDiagnosticError } from "@/lib/diagnostics";
 import { ISLAND_MICRO_SPRING } from "./MorphingIslandShell";
+import {
+  SearchPowerButton,
+  SearchPowerDropdown,
+} from "./components/SearchPowerMenu";
 import { isInstalledAppPinned } from "./dockHelpers";
 import {
   buildSearchResults,
@@ -118,6 +124,7 @@ export function CenterSearchPanel({
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [confirmCommandId, setConfirmCommandId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
+  const [powerMenuOpen, setPowerMenuOpen] = useState(false);
   const [rowMenu, setRowMenu] = useState<{
     app: InstalledApp;
     left: number;
@@ -144,6 +151,7 @@ export function CenterSearchPanel({
     setSelectedIndex(0);
     setConfirmCommandId(null);
     setFeedback(null);
+    setPowerMenuOpen(false);
     setRowMenu(null);
 
     focusInputSafely();
@@ -193,11 +201,25 @@ export function CenterSearchPanel({
   const launchInstalledApp = useCallback(
     (app: InstalledApp) => {
       setRowMenu(null);
+      setPowerMenuOpen(false);
       onItemExecuted();
       void invoke("launch_search_app", {
         path: app.launchPath,
         args: app.args ?? null,
-      }).catch(() => {});
+      }).catch((err) => recordDiagnosticError("search.launch_app", err));
+    },
+    [onItemExecuted],
+  );
+
+  const handlePowerAction = useCallback(
+    (cmd: PowerActionCommand) => {
+      setPowerMenuOpen(false);
+      setRowMenu(null);
+      setConfirmCommandId(null);
+      onItemExecuted();
+      void invoke<SystemCommandResult>("execute_system_command", { cmd }).catch(
+        (err) => recordDiagnosticError(`search.power.${cmd}`, err),
+      );
     },
     [onItemExecuted],
   );
@@ -239,7 +261,9 @@ export function CenterSearchPanel({
         onItemExecuted();
         void invoke<SystemCommandResult>("execute_system_command", {
           cmd: item.commandText,
-        }).catch(() => {});
+        }).catch((err) =>
+          recordDiagnosticError(`search.cmd.${item.commandText}`, err),
+        );
         return;
       }
 
@@ -250,6 +274,7 @@ export function CenterSearchPanel({
 
   const handleToggleAllView = useCallback(() => {
     setRowMenu(null);
+    setPowerMenuOpen(false);
     setConfirmCommandId(null);
     setViewMode((prev) => {
       const next = prev === "all" ? "search" : "all";
@@ -265,6 +290,10 @@ export function CenterSearchPanel({
     if (e.key === "Escape") {
       e.preventDefault();
       e.stopPropagation();
+      if (powerMenuOpen) {
+        setPowerMenuOpen(false);
+        return;
+      }
       if (rowMenu) {
         setRowMenu(null);
         return;
@@ -305,7 +334,10 @@ export function CenterSearchPanel({
   return (
     <div
       ref={panelRef}
-      onClick={() => setRowMenu(null)}
+      onClick={() => {
+        setRowMenu(null);
+        setPowerMenuOpen(false);
+      }}
       className="relative flex w-full flex-col"
     >
       {/* Top-Anchored Recessed Pill Command Input */}
@@ -325,6 +357,7 @@ export function CenterSearchPanel({
               const nextVal = e.target.value;
               setQuery(nextVal);
               setRowMenu(null);
+              setPowerMenuOpen(false);
               if (viewMode === "all" && nextVal.trim().length > 0) {
                 setViewMode("search");
               }
@@ -390,6 +423,7 @@ export function CenterSearchPanel({
           type="button"
           whileTap={{ scale: 0.95 }}
           onClick={() => {
+            setPowerMenuOpen(false);
             onRefreshApps();
             focusInputSafely();
           }}
@@ -401,12 +435,35 @@ export function CenterSearchPanel({
             className={`h-4 w-4 ${refreshingApps ? "animate-spin" : ""}`}
           />
         </motion.button>
+
+        <SearchPowerButton
+          open={powerMenuOpen}
+          onToggle={() => {
+            setRowMenu(null);
+            setConfirmCommandId(null);
+            setPowerMenuOpen((prev) => !prev);
+          }}
+        />
       </div>
+
+      <SearchPowerDropdown
+        open={powerMenuOpen}
+        onClose={(restoreFocus) => {
+          setPowerMenuOpen(false);
+          if (restoreFocus) {
+            focusInputSafely();
+          }
+        }}
+        onSelect={handlePowerAction}
+      />
 
       {/* Single-Column Quiet Results / A-Z List */}
       {viewMode === "all" ? (
         <div
-          onScroll={() => setRowMenu(null)}
+          onScroll={() => {
+            setRowMenu(null);
+            setPowerMenuOpen(false);
+          }}
           onWheel={(e) => e.stopPropagation()}
           className="pill-scroll h-[304px] overflow-y-auto px-2.5 py-2"
         >
@@ -515,7 +572,10 @@ export function CenterSearchPanel({
         </div>
       ) : (
         <div
-          onScroll={() => setRowMenu(null)}
+          onScroll={() => {
+            setRowMenu(null);
+            setPowerMenuOpen(false);
+          }}
           onWheel={(e) => e.stopPropagation()}
           className="pill-scroll min-h-[220px] max-h-[296px] overflow-y-auto px-2.5 py-2"
         >

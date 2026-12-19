@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { resolveShellSpringPresets } from "@/stores/shellCustomization";
+import { recordDiagnosticError } from "@/lib/diagnostics";
 import {
   SHELL_EVENTS,
   type QuickControlsState,
@@ -37,7 +38,7 @@ export function useQuickControlsState(isOpen: boolean, paused = false) {
   const refresh = useCallback(() => {
     void invoke<QuickControlsState>("get_quick_controls_state")
       .then((next) => setControls(next))
-      .catch(() => {});
+      .catch((err) => recordDiagnosticError("controls.get_state", err));
   }, []);
 
   useEffect(() => {
@@ -61,7 +62,7 @@ export function useQuickControlsState(isOpen: boolean, paused = false) {
       }));
     })
       .then((u) => (active ? unlisteners.push(u) : u()))
-      .catch(() => {});
+      .catch((err) => recordDiagnosticError("controls.listen.volume", err));
 
     void listen<SystemBrightnessEvent>(SHELL_EVENTS.SYSTEM_BRIGHTNESS_CHANGED, (event) => {
       if (!active) return;
@@ -72,7 +73,7 @@ export function useQuickControlsState(isOpen: boolean, paused = false) {
       }));
     })
       .then((u) => (active ? unlisteners.push(u) : u()))
-      .catch(() => {});
+      .catch((err) => recordDiagnosticError("controls.listen.brightness", err));
 
     return () => {
       active = false;
@@ -127,21 +128,29 @@ export function QuickControlsPanel({
       volumePercent: nextPct,
       isMuted: nextPct === 0 ? prev.isMuted : false,
     }));
-    void invoke<number>("set_master_volume", { percent: nextPct }).catch(() => {});
+    void invoke<number>("set_master_volume", { percent: nextPct }).catch((err) =>
+      recordDiagnosticError("controls.set_master_volume", err),
+    );
     if (controls.isMuted && nextPct > 0) {
-      void invoke<boolean>("set_master_mute", { muted: false }).catch(() => {});
+      void invoke<boolean>("set_master_mute", { muted: false }).catch((err) =>
+        recordDiagnosticError("controls.set_master_mute", err),
+      );
     }
   };
 
   const handleToggleMute = () => {
     const nextMuted = !controls.isMuted;
     onUpdateControls((prev) => ({ ...prev, isMuted: nextMuted }));
-    void invoke<boolean>("set_master_mute", { muted: nextMuted }).catch(() => {});
+    void invoke<boolean>("set_master_mute", { muted: nextMuted }).catch((err) =>
+      recordDiagnosticError("controls.set_master_mute", err),
+    );
   };
 
   const handleBrightnessChange = (nextPct: number) => {
     onUpdateControls((prev) => ({ ...prev, brightnessPercent: nextPct }));
-    void invoke<number>("set_brightness", { percent: nextPct }).catch(() => {});
+    void invoke<number>("set_brightness", { percent: nextPct }).catch((err) =>
+      recordDiagnosticError("controls.set_brightness", err),
+    );
   };
 
   const handleToggleWifi = (onEnabledScan?: () => void) => {
@@ -184,7 +193,9 @@ export function QuickControlsPanel({
   };
 
   const openSettings = (uri: string) => {
-    void invoke("open_windows_settings", { uri }).catch(() => {});
+    void invoke("open_windows_settings", { uri }).catch((err) =>
+      recordDiagnosticError("controls.open_windows_settings", err),
+    );
   };
 
   return (

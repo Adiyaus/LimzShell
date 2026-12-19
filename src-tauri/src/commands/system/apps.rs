@@ -44,6 +44,7 @@ const PKEY_APP_USER_MODEL_ID: PROPERTYKEY = PROPERTYKEY {
 };
 const ICON_CACHE_LIMIT: usize = 512;
 const DEFAULT_PINNED_BARE_EXES: &[&str] = &["explorer.exe", "powershell.exe", "notepad.exe"];
+const SAFE_LAUNCHER_URI_SCHEMES: &[&str] = &["steam://", "com.epicgames.launcher://"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuthorizedLaunchEntry {
@@ -56,6 +57,10 @@ enum NormalizedLaunchTarget {
     AppsFolder {
         canonical_key: String,
         aumid: String,
+    },
+    LauncherUri {
+        canonical_key: String,
+        uri: String,
     },
     FileSystem {
         lexical_key: String,
@@ -95,6 +100,29 @@ fn has_non_drive_uri_scheme(raw: &str) -> bool {
         return !is_drive_root;
     }
     false
+}
+
+/// Validates safe game-launcher URIs parsed from trusted Start Menu `.url` files.
+pub fn is_safe_launcher_uri(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    let Some(scheme) = SAFE_LAUNCHER_URI_SCHEMES
+        .iter()
+        .find(|s| lower.starts_with(**s))
+    else {
+        return false;
+    };
+    let rest = &trimmed[scheme.len()..];
+    if rest.is_empty() || rest.contains("..") {
+        return false;
+    }
+    rest.bytes().all(|b| {
+        b.is_ascii_alphanumeric()
+            || matches!(
+                b,
+                b'.' | b'_' | b'~' | b':' | b'/' | b'?' | b'=' | b'%' | b'&' | b'+' | b'-'
+            )
+    })
 }
 
 fn is_allowed_launch_extension(path: &str) -> bool {
@@ -158,6 +186,13 @@ fn normalize_launch_target(raw_path: &str) -> Result<NormalizedLaunchTarget, Str
         return Ok(NormalizedLaunchTarget::AppsFolder {
             canonical_key: format!("shell:appsfolder\\{}", aumid.to_ascii_lowercase()),
             aumid: aumid.to_string(),
+        });
+    }
+
+    if is_safe_launcher_uri(trimmed) {
+        return Ok(NormalizedLaunchTarget::LauncherUri {
+            canonical_key: trimmed.to_ascii_lowercase(),
+            uri: trimmed.to_string(),
         });
     }
 
@@ -259,6 +294,17 @@ fn register_validated_entry(
             let entry = AuthorizedLaunchEntry {
                 launch_path: format!("shell:AppsFolder\\{aumid}"),
                 args: norm_args,
+            };
+            insert_allowlist_entry(map, canonical_key, &entry);
+            Some(entry)
+        }
+        NormalizedLaunchTarget::LauncherUri { canonical_key, uri } => {
+            if norm_args.is_some() {
+                return None;
+            }
+            let entry = AuthorizedLaunchEntry {
+                launch_path: uri,
+                args: None,
             };
             insert_allowlist_entry(map, canonical_key, &entry);
             Some(entry)
@@ -406,6 +452,12 @@ impl LaunchAllowlist {
 
         let lookup_keys: Vec<String> = match &norm_target {
             NormalizedLaunchTarget::AppsFolder { canonical_key, .. } => vec![canonical_key.clone()],
+            NormalizedLaunchTarget::LauncherUri { canonical_key, .. } => {
+                if req_args.is_some() {
+                    return Err(String::from("Launcher URIs do not accept extra arguments"));
+                }
+                vec![canonical_key.clone()]
+            }
             NormalizedLaunchTarget::FileSystem {
                 lexical_key,
                 canonical_key,
@@ -671,7 +723,7 @@ fn extract_hwnd_borrowed_icon_base64(hwnd: HWND) -> Option<String> {
     None
 }
 
-pub(super) fn get_or_extract_icon(
+pub(crate) fn get_or_extract_icon(
     cache_opt: Option<&Mutex<HashMap<String, Option<String>>>>,
     hwnd: Option<HWND>,
     exe_path: Option<&str>,
@@ -712,7 +764,7 @@ pub(crate) fn resolve_app_icon_for_exe(app: &AppHandle, exe_path: &str) -> Optio
     get_or_extract_icon(cache, None, Some(exe_path))
 }
 
-fn extract_icon_from_location(icon_path: &str, icon_index: i32) -> Option<String> {
+pub(crate) fn extract_icon_from_location(icon_path: &str, icon_index: i32) -> Option<String> {
     let expanded = expand_windows_env_vars(icon_path);
     if expanded.is_empty() {
         return None;
@@ -1143,10 +1195,17 @@ pub async fn launch_app(
             })
             .await;
 
-            try_authorize().map_err(|_| first_err)?
+            match try_authorize() {
+                Ok(entry) => entry,
+                Err(_) => {
+                    tracing::warn!(target: "limzshell::apps", path = %trimmed, "launch_app rejected by allowlist: {first_err}");
+                    return Err(first_err);
+                }
+            }
         }
     };
 
+    let launch_target = authorized.launch_path.clone();
     tokio::task::spawn_blocking(move || {
         let args_ref = authorized
             .args
@@ -1161,7 +1220,11 @@ pub async fn launch_app(
         shell_execute_open(&authorized.launch_path, args_ref)
     })
     .await
-    .map_err(|e| format!("Launch task failed: {e}"))??;
+    .map_err(|e| format!("Launch task failed: {e}"))?
+    .map_err(|err| {
+        tracing::warn!(target: "limzshell::apps", path = %launch_target, "launch_app failed: {err}");
+        err
+    })?;
 
     trigger_apps_refresh(&app);
     Ok(())
@@ -1446,5 +1509,71 @@ mod tests {
         assert_eq!(synced.len(), 2);
         assert!(allowlist.authorize("explorer.exe", None).is_ok());
         assert!(allowlist.authorize(r"C:\Windows\System32\cmd.exe", Some("/c calc")).is_err());
+    }
+
+    #[test]
+    fn launch_allowlist_supports_legit_apps_and_indexed_launcher_uris() {
+        let mut allowlist = LaunchAllowlist::default();
+        allowlist.replace_installed_apps(&[
+            InstalledApp {
+                id: "app-revo".into(),
+                name: "Revo Uninstaller".into(),
+                launch_path: r"C:\Program Files\VS Revo Group\Revo Uninstaller\RevoUnin.exe".into(),
+                args: None,
+                icon_base64: None,
+                source: "startMenu".into(),
+            },
+            InstalledApp {
+                id: "app-dell".into(),
+                name: "Dell SupportAssist".into(),
+                launch_path: r"C:\Program Files\Dell\SupportAssistAgent\SupportAssist.exe".into(),
+                args: None,
+                icon_base64: None,
+                source: "appPaths".into(),
+            },
+            InstalledApp {
+                id: "app-steam".into(),
+                name: "Counter-Strike 2".into(),
+                launch_path: "steam://rungameid/730".into(),
+                args: None,
+                icon_base64: None,
+                source: "startMenuUrl".into(),
+            },
+            InstalledApp {
+                id: "app-epic".into(),
+                name: "Fortnite".into(),
+                launch_path: "com.epicgames.launcher://apps/fn?action=launch&silent=true".into(),
+                args: None,
+                icon_base64: None,
+                source: "startMenuUrl".into(),
+            },
+        ]);
+
+        assert!(allowlist
+            .authorize(
+                r"C:\Program Files\VS Revo Group\Revo Uninstaller\RevoUnin.exe",
+                None
+            )
+            .is_ok());
+        assert!(allowlist
+            .authorize(
+                r"C:\Program Files\Dell\SupportAssistAgent\SupportAssist.exe",
+                None
+            )
+            .is_ok());
+        assert!(allowlist.authorize("steam://rungameid/730", None).is_ok());
+        assert!(allowlist.authorize("STEAM://RUNGAMEID/730", None).is_ok());
+        assert!(allowlist
+            .authorize("com.epicgames.launcher://apps/fn?action=launch&silent=true", None)
+            .is_ok());
+
+        // Reject unindexed launcher URIs, extra args on launcher URIs, and unsafe schemes.
+        assert!(allowlist.authorize("steam://rungameid/999", None).is_err());
+        assert!(allowlist
+            .authorize("steam://rungameid/730", Some("--override"))
+            .is_err());
+        assert!(allowlist.authorize("steam://rungameid/730;calc", None).is_err());
+        assert!(allowlist.authorize("javascript:alert(1)", None).is_err());
+        assert!(allowlist.authorize(r"C:\Temp\random.exe", None).is_err());
     }
 }

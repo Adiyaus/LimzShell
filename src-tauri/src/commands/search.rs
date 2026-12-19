@@ -6,32 +6,41 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tauri::{AppHandle, Emitter, Manager};
-use windows::Win32::Foundation::HANDLE;
+use windows::Win32::Foundation::{ERROR_NO_MORE_ITEMS, ERROR_SUCCESS, HANDLE};
 use windows::Win32::System::Com::{CoInitializeEx, CoTaskMemFree, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::Power::SetSuspendState;
+use windows::Win32::System::Registry::{
+    RegCloseKey, RegEnumKeyExW, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER,
+    HKEY_LOCAL_MACHINE, KEY_READ, REG_EXPAND_SZ, REG_SZ, REG_VALUE_TYPE,
+};
 use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 use windows::Win32::UI::Shell::PropertiesSystem::PROPERTYKEY;
 use windows::Win32::UI::Shell::{
     BHID_EnumItems, FOLDERID_AppsFolder, IEnumShellItems, IShellItem, IShellItem2,
     SHGetKnownFolderItem, KF_FLAG_DEFAULT, SIGDN_DESKTOPABSOLUTEPARSING, SIGDN_NORMALDISPLAY,
 };
-use windows::core::{BSTR, GUID, Interface, PWSTR};
+use windows::core::{w, BSTR, GUID, Interface, PCWSTR, PWSTR};
 
 use crate::commands::stash::copy_unicode_text_to_clipboard;
 use crate::commands::system::{
-    activate_window_hwnd, collect_running_apps_ordered, extract_shell_item_image_base64,
-    launch_app, parse_taskbar_lnk_pin, strip_apps_folder_prefix, update_installed_apps_allowlist,
+    activate_window_hwnd, collect_running_apps_ordered, expand_windows_env_vars,
+    extract_icon_from_location, extract_shell_item_image_base64, get_or_extract_icon,
+    is_safe_launcher_uri, launch_app, parse_taskbar_lnk_pin, strip_apps_folder_prefix,
+    strip_windows_verbatim_prefix, update_installed_apps_allowlist, wide_buf_to_string,
     AppsSharedState,
 };
 use crate::models::{InstalledApp, RunningApp, StartPomodoroEvent, SystemCommandResult};
 use crate::os::{fullscreen, hooks, taskbar, wic, window_pos};
 
 pub const START_POMODORO_EVENT: &str = "start-pomodoro";
+pub const INSTALLED_APPS_UPDATED_EVENT: &str = "installed-apps-updated";
 const MAX_START_MENU_DEPTH: usize = 6;
 const ICON_CACHE_LIMIT: usize = 512;
+const APP_INDEX_TTL: Duration = Duration::from_secs(5 * 60);
+const APP_PATHS_SUBKEY: PCWSTR = w!("SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths");
 
 const PKEY_APP_USER_MODEL_ID: PROPERTYKEY = PROPERTYKEY {
     fmtid: GUID::from_u128(0x9f4c2855_9f79_4b39_a8d0_e1d42de1d5f3),
@@ -61,7 +70,28 @@ const BILINGUAL_ALIAS_GROUPS: &[&[&str]] = &[
 pub struct SearchAppsState {
     apps: Mutex<Vec<InstalledApp>>,
     loaded: AtomicBool,
+    refreshing: AtomicBool,
+    last_indexed_at: Mutex<Option<Instant>>,
     scan_lock: tokio::sync::Mutex<()>,
+}
+
+struct SearchRegKeyGuard(HKEY);
+
+impl Drop for SearchRegKeyGuard {
+    fn drop(&mut self) {
+        if !self.0.is_invalid() {
+            unsafe {
+                let _ = RegCloseKey(self.0);
+            }
+        }
+    }
+}
+
+pub fn is_app_index_stale(last_indexed_at: Option<Instant>, now: Instant, ttl: Duration) -> bool {
+    match last_indexed_at {
+        None => true,
+        Some(ts) => now.saturating_duration_since(ts) >= ttl,
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -73,46 +103,105 @@ pub enum ParsedSystemCommand {
     Shutdown,
 }
 
-/// Filters out uninstallers, documentation, help links, and LimzShell itself from Start Menu results.
+/// Filters out uninstaller entries, documentation/help links, and LimzShell itself
+/// without blocking legitimate apps like Revo Uninstaller or Dell SupportAssist.
 pub fn is_noise_shortcut_name(name: &str) -> bool {
     let lower = name.trim().to_ascii_lowercase();
-    if lower.is_empty() {
+    if lower.is_empty() || lower.contains("limzshell") {
         return true;
     }
-    const IGNORED_KEYWORDS: &[&str] = &[
+
+    const EXACT_NOISE: &[&str] = &[
         "uninstall",
-        "unins0",
+        "remove",
+        "hapus",
+        "repair",
         "readme",
         "read me",
-        "release notes",
-        "changelog",
-        "documentation",
+        "help",
         "manual",
-        "license",
+        "manuals",
+        "documentation",
         "website",
-        "visit ",
-        "support",
-        "repair",
-        "modify",
-        "limzshell",
+        "changelog",
+        "release notes",
+        "license",
     ];
-    if IGNORED_KEYWORDS.iter().any(|kw| lower.contains(kw)) {
+    if EXACT_NOISE.contains(&lower.as_str()) {
         return true;
     }
-    lower == "help"
-        || lower.starts_with("help ")
-        || lower.ends_with(" help")
-        || lower.contains(" help ")
+
+    const PREFIX_NOISE: &[&str] = &[
+        "uninstall ",
+        "remove ",
+        "hapus ",
+        "repair ",
+        "visit ",
+        "help ",
+    ];
+    if PREFIX_NOISE.iter().any(|prefix| lower.starts_with(prefix)) {
+        return true;
+    }
+
+    const PHRASE_NOISE: &[&str] = &["release notes", "read me", "changelog"];
+    if PHRASE_NOISE.iter().any(|p| lower.contains(p)) {
+        return true;
+    }
+
+    lower.split(|c: char| !c.is_ascii_alphanumeric()).any(|word| {
+        matches!(
+            word,
+            "readme" | "documentation" | "website" | "help" | "manuals" | "license"
+        )
+    })
 }
 
-/// Rejects document/installer targets that should not surface as launchable apps.
-pub fn is_valid_launch_target(launch_path: &str) -> bool {
+/// Filters real uninstaller stub executables while allowing apps like `RevoUnin.exe` or `SupportAssist.exe`.
+pub fn is_noise_executable_target(launch_path: &str, args: Option<&str>) -> bool {
     let lower = launch_path.trim().to_ascii_lowercase();
+    let basename = Path::new(&lower)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(&lower);
+
+    if matches!(basename, "uninst.exe" | "uninstall.exe") {
+        return true;
+    }
+    if let Some(mid) = basename
+        .strip_prefix("unins")
+        .and_then(|s| s.strip_suffix(".exe"))
+    {
+        if !mid.is_empty() && mid.bytes().all(|b| b.is_ascii_digit()) {
+            return true;
+        }
+    }
+    if basename == "msiexec.exe" {
+        if let Some(arg_str) = args {
+            let arg_lower = arg_str.to_ascii_lowercase();
+            return arg_lower
+                .split_whitespace()
+                .any(|tok| tok == "/x" || tok.starts_with("/x{") || tok == "-x");
+        }
+        return true;
+    }
+    false
+}
+
+/// Rejects document, script, and installer targets while allowing `.exe`/`.msc`, `shell:AppsFolder\`, and safe launcher URIs.
+pub fn is_valid_launch_target(launch_path: &str) -> bool {
+    let trimmed = launch_path.trim();
+    let lower = trimmed.to_ascii_lowercase();
     if lower.is_empty() {
         return false;
     }
-    if lower.starts_with("shell:appsfolder\\") {
+    if lower.starts_with("shell:appsfolder\\") || is_safe_launcher_uri(trimmed) {
         return true;
+    }
+    if lower.contains("://")
+        || lower.starts_with("javascript:")
+        || lower.starts_with("file:")
+    {
+        return false;
     }
     if lower.ends_with("msiexec.exe") || lower.contains("\\msiexec.exe") {
         return false;
@@ -123,6 +212,83 @@ pub fn is_valid_launch_target(launch_path: &str) -> bool {
         ".hta", ".scr", ".pif", ".reg", ".com", ".cpl", ".msp", ".lnk",
     ];
     !DOC_EXTS.iter().any(|ext| lower.ends_with(ext))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParsedUrlShortcut {
+    pub url: String,
+    pub icon_file: Option<String>,
+    pub icon_index: i32,
+}
+
+/// Parses a trusted Start Menu `.url` shortcut (`[InternetShortcut]`) and accepts only safe launcher URIs.
+pub fn parse_start_menu_url_shortcut(contents: &str) -> Option<ParsedUrlShortcut> {
+    let mut in_section = false;
+    let mut url: Option<String> = None;
+    let mut icon_file: Option<String> = None;
+    let mut icon_index = 0i32;
+
+    for raw_line in contents.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with(';') || line.starts_with('#') {
+            continue;
+        }
+        if line.starts_with('[') && line.ends_with(']') {
+            in_section = line.eq_ignore_ascii_case("[InternetShortcut]");
+            continue;
+        }
+        if !in_section {
+            continue;
+        }
+        let Some((key, val)) = line.split_once('=') else {
+            continue;
+        };
+        let key_trimmed = key.trim();
+        let val_trimmed = val.trim();
+        if key_trimmed.eq_ignore_ascii_case("URL") {
+            url = Some(val_trimmed.to_string());
+        } else if key_trimmed.eq_ignore_ascii_case("IconFile") && !val_trimmed.is_empty() {
+            icon_file = Some(val_trimmed.to_string());
+        } else if key_trimmed.eq_ignore_ascii_case("IconIndex") {
+            icon_index = val_trimmed.parse::<i32>().unwrap_or(0);
+        }
+    }
+
+    let candidate_url = url?;
+    if !is_safe_launcher_uri(&candidate_url) {
+        return None;
+    }
+    Some(ParsedUrlShortcut {
+        url: candidate_url,
+        icon_file,
+        icon_index,
+    })
+}
+
+pub fn should_skip_app_path_exe(exe_path: &str) -> bool {
+    let lower = exe_path.trim().to_ascii_lowercase();
+    let basename = Path::new(&lower)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(&lower);
+    matches!(
+        basename,
+        "cmd.exe"
+            | "cscript.exe"
+            | "wscript.exe"
+            | "mshta.exe"
+            | "msiexec.exe"
+            | "rundll32.exe"
+            | "regsvr32.exe"
+            | "dllhost.exe"
+            | "conhost.exe"
+            | "iediagcmd.exe"
+            | "ieinstal.exe"
+            | "setup.exe"
+            | "install.exe"
+            | "limzshell.exe"
+            | "limzshell-watchdog.exe"
+    )
 }
 
 /// Parses quick command input (`pomo 25`, `timer 10`, `lock`, `sleep`, `restart`, `shutdown`).
@@ -150,7 +316,12 @@ pub fn parse_system_command(raw: &str) -> Option<ParsedSystemCommand> {
     }
 }
 
-fn collect_lnk_files_recursive(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+fn collect_start_menu_shortcuts_recursive(
+    dir: &Path,
+    depth: usize,
+    lnk_out: &mut Vec<PathBuf>,
+    url_out: &mut Vec<PathBuf>,
+) {
     if depth > MAX_START_MENU_DEPTH {
         return;
     }
@@ -160,15 +331,173 @@ fn collect_lnk_files_recursive(dir: &Path, depth: usize, out: &mut Vec<PathBuf>)
     for entry in entries.flatten() {
         let path = entry.path();
         if path.is_dir() {
-            collect_lnk_files_recursive(&path, depth + 1, out);
-        } else if path
-            .extension()
-            .and_then(|e| e.to_str())
-            .is_some_and(|e| e.eq_ignore_ascii_case("lnk"))
-        {
-            out.push(path);
+            collect_start_menu_shortcuts_recursive(&path, depth + 1, lnk_out, url_out);
+        } else if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+            if ext.eq_ignore_ascii_case("lnk") {
+                lnk_out.push(path);
+            } else if ext.eq_ignore_ascii_case("url") {
+                url_out.push(path);
+            }
         }
     }
+}
+
+fn read_registry_default_string(subkey: HKEY) -> Option<String> {
+    let mut val_type = REG_VALUE_TYPE::default();
+    let mut byte_len: u32 = 0;
+    let query_err = unsafe {
+        RegQueryValueExW(
+            subkey,
+            PCWSTR::null(),
+            None,
+            Some(&mut val_type),
+            None,
+            Some(&mut byte_len),
+        )
+    };
+    if query_err != ERROR_SUCCESS || byte_len < 2 || (val_type != REG_SZ && val_type != REG_EXPAND_SZ)
+    {
+        return None;
+    }
+
+    let mut buf = vec![0u16; (byte_len as usize).div_ceil(2)];
+    let mut read_bytes = byte_len;
+    let read_err = unsafe {
+        RegQueryValueExW(
+            subkey,
+            PCWSTR::null(),
+            None,
+            Some(&mut val_type),
+            Some(buf.as_mut_ptr().cast::<u8>()),
+            Some(&mut read_bytes),
+        )
+    };
+    if read_err != ERROR_SUCCESS {
+        return None;
+    }
+    let raw = wide_buf_to_string(&buf);
+    if raw.is_empty() {
+        return None;
+    }
+    let expanded = if val_type == REG_EXPAND_SZ {
+        expand_windows_env_vars(&raw)
+    } else {
+        raw
+    };
+    let cleaned = expanded.trim().trim_matches('"').trim();
+    (!cleaned.is_empty()).then(|| cleaned.to_string())
+}
+
+fn format_app_path_display_name(subkey_name: &str, exe_path: &str) -> String {
+    let raw_stem = Path::new(subkey_name)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .or_else(|| Path::new(exe_path).file_stem().and_then(|s| s.to_str()))
+        .unwrap_or("App")
+        .trim();
+    let cleaned = raw_stem.replace(['_', '-'], " ");
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+        String::from("App")
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn collect_registry_app_paths_candidates(
+    icon_cache: Option<&Mutex<HashMap<String, Option<String>>>>,
+    pre_indexed_exes: &HashSet<String>,
+) -> Vec<AppIndexCandidate> {
+    let mut out = Vec::new();
+    let mut seen_exes = HashSet::new();
+
+    for hive in [HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER] {
+        let mut root_key = HKEY::default();
+        let open_err = unsafe { RegOpenKeyExW(hive, APP_PATHS_SUBKEY, 0, KEY_READ, &mut root_key) };
+        if open_err != ERROR_SUCCESS {
+            continue;
+        }
+        let root_guard = SearchRegKeyGuard(root_key);
+
+        let mut index = 0u32;
+        loop {
+            let mut name_buf = [0u16; 256];
+            let mut name_len = name_buf.len() as u32;
+            let enum_err = unsafe {
+                RegEnumKeyExW(
+                    root_guard.0,
+                    index,
+                    PWSTR(name_buf.as_mut_ptr()),
+                    &mut name_len,
+                    None,
+                    PWSTR::null(),
+                    None,
+                    None,
+                )
+            };
+            if enum_err == ERROR_NO_MORE_ITEMS {
+                break;
+            }
+            index += 1;
+            if enum_err != ERROR_SUCCESS || name_len == 0 {
+                continue;
+            }
+
+            let subkey_name = String::from_utf16_lossy(&name_buf[..name_len as usize]);
+            let mut wide_name: Vec<u16> = subkey_name.encode_utf16().collect();
+            wide_name.push(0);
+            let mut subkey = HKEY::default();
+            let sub_err = unsafe {
+                RegOpenKeyExW(
+                    root_guard.0,
+                    PCWSTR(wide_name.as_ptr()),
+                    0,
+                    KEY_READ,
+                    &mut subkey,
+                )
+            };
+            if sub_err != ERROR_SUCCESS {
+                continue;
+            }
+            let sub_guard = SearchRegKeyGuard(subkey);
+            let Some(raw_exe) = read_registry_default_string(sub_guard.0) else {
+                continue;
+            };
+            let clean_exe = strip_windows_verbatim_prefix(&raw_exe);
+            if clean_exe.starts_with(r"\\")
+                || clean_exe.contains("..")
+                || !clean_exe.to_ascii_lowercase().ends_with(".exe")
+                || !is_valid_launch_target(&clean_exe)
+                || is_noise_executable_target(&clean_exe, None)
+                || should_skip_app_path_exe(&clean_exe)
+            {
+                continue;
+            }
+            if !Path::new(&clean_exe).is_file() {
+                continue;
+            }
+            let display_name = format_app_path_display_name(&subkey_name, &clean_exe);
+            if is_noise_shortcut_name(&display_name) {
+                continue;
+            }
+
+            let exe_key = clean_exe.to_ascii_lowercase();
+            if pre_indexed_exes.contains(&exe_key) || !seen_exes.insert(exe_key) {
+                continue;
+            }
+            let icon_base64 = get_or_extract_icon(icon_cache, None, Some(&clean_exe));
+            out.push(AppIndexCandidate {
+                name: display_name,
+                launch_path: clean_exe,
+                args: None,
+                icon_base64,
+                source: "appPaths",
+                dedup_target_hint: None,
+            });
+        }
+    }
+
+    out
 }
 
 fn start_menu_directories() -> Vec<PathBuf> {
@@ -566,14 +895,28 @@ pub fn filter_installed_apps_by_query<'a>(
 }
 
 fn collect_installed_apps(app: &AppHandle) -> Vec<InstalledApp> {
+    let started = Instant::now();
     let mut lnk_paths = Vec::new();
+    let mut url_paths = Vec::new();
     for dir in start_menu_directories() {
         if dir.is_dir() {
-            collect_lnk_files_recursive(&dir, 0, &mut lnk_paths);
+            collect_start_menu_shortcuts_recursive(&dir, 0, &mut lnk_paths, &mut url_paths);
         }
     }
 
     lnk_paths.sort_by(|a, b| {
+        a.file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase()
+            .cmp(
+                &b.file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("")
+                    .to_ascii_lowercase(),
+            )
+    });
+    url_paths.sort_by(|a, b| {
         a.file_stem()
             .and_then(|s| s.to_str())
             .unwrap_or("")
@@ -590,6 +933,7 @@ fn collect_installed_apps(app: &AppHandle) -> Vec<InstalledApp> {
     let icon_cache = apps_state.as_ref().map(|s| &s.icon_cache);
 
     let mut candidates = Vec::new();
+    let mut lnk_count = 0usize;
     for lnk in lnk_paths {
         let stem = lnk.file_stem().and_then(|s| s.to_str()).unwrap_or("");
         if is_noise_shortcut_name(stem) {
@@ -598,6 +942,10 @@ fn collect_installed_apps(app: &AppHandle) -> Vec<InstalledApp> {
         let Some(parsed) = parse_taskbar_lnk_pin(&lnk, icon_cache) else {
             continue;
         };
+        if is_noise_executable_target(&parsed.launch_path, parsed.args.as_deref()) {
+            continue;
+        }
+        lnk_count += 1;
         candidates.push(AppIndexCandidate {
             name: parsed.name,
             launch_path: parsed.launch_path,
@@ -608,16 +956,105 @@ fn collect_installed_apps(app: &AppHandle) -> Vec<InstalledApp> {
         });
     }
 
+    let mut url_count = 0usize;
+    for url_file in url_paths {
+        let stem = url_file.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+        if is_noise_shortcut_name(stem) {
+            continue;
+        }
+        let Ok(contents) = fs::read_to_string(&url_file) else {
+            continue;
+        };
+        let Some(parsed) = parse_start_menu_url_shortcut(&contents) else {
+            continue;
+        };
+        let icon_base64 = parsed
+            .icon_file
+            .as_deref()
+            .and_then(|icon_path| extract_icon_from_location(icon_path, parsed.icon_index));
+        url_count += 1;
+        candidates.push(AppIndexCandidate {
+            name: stem.trim().to_string(),
+            launch_path: parsed.url,
+            args: None,
+            icon_base64,
+            source: "startMenuUrl",
+            dedup_target_hint: None,
+        });
+    }
+
     let pre_indexed = PreIndexedIconKeys::from_candidates(&candidates);
-    candidates.extend(collect_apps_folder_candidates(
-        icon_cache,
-        Some(&pre_indexed),
-        None,
-    ));
-    merge_and_deduplicate_apps(candidates)
+    let apps_folder = collect_apps_folder_candidates(icon_cache, Some(&pre_indexed), None);
+    let apps_folder_count = apps_folder.len();
+    candidates.extend(apps_folder);
+
+    let mut indexed_exes = HashSet::new();
+    for c in &candidates {
+        if strip_apps_folder_prefix(&c.launch_path).is_none() && !is_safe_launcher_uri(&c.launch_path)
+        {
+            indexed_exes.insert(c.launch_path.trim().to_ascii_lowercase());
+        }
+        if let Some(hint) = c.dedup_target_hint.as_deref() {
+            indexed_exes.insert(hint.trim().to_ascii_lowercase());
+        }
+    }
+    let app_paths = collect_registry_app_paths_candidates(icon_cache, &indexed_exes);
+    let app_paths_count = app_paths.len();
+    candidates.extend(app_paths);
+
+    let merged = merge_and_deduplicate_apps(candidates);
+    tracing::info!(
+        target: "limzshell::search",
+        "Indexed {} apps in {}ms (lnk={}, url={}, apps_folder={}, app_paths={})",
+        merged.len(),
+        started.elapsed().as_millis(),
+        lnk_count,
+        url_count,
+        apps_folder_count,
+        app_paths_count
+    );
+    merged
 }
 
-/// Pre-warms the Start Menu + AppsFolder app index asynchronously shortly after startup.
+fn store_indexed_apps(app: &AppHandle, apps: Vec<InstalledApp>) {
+    update_installed_apps_allowlist(app, &apps);
+    if let Some(state) = app.try_state::<SearchAppsState>() {
+        if let Ok(mut guard) = state.apps.lock() {
+            *guard = apps;
+        }
+        if let Ok(mut ts_guard) = state.last_indexed_at.lock() {
+            *ts_guard = Some(Instant::now());
+        }
+        state.loaded.store(true, Ordering::Release);
+    }
+}
+
+fn spawn_background_apps_refresh(app: AppHandle) {
+    let Some(state) = app.try_state::<SearchAppsState>() else {
+        return;
+    };
+    if state.refreshing.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    tauri::async_runtime::spawn(async move {
+        let state_opt = app.try_state::<SearchAppsState>();
+        let _scan_guard = match state_opt.as_ref() {
+            Some(state) => Some(state.scan_lock.lock().await),
+            None => None,
+        };
+        let scan_app = app.clone();
+        if let Ok(apps) = tokio::task::spawn_blocking(move || collect_installed_apps(&scan_app)).await
+        {
+            store_indexed_apps(&app, apps.clone());
+            let _ = app.emit_to("bottom-dock", INSTALLED_APPS_UPDATED_EVENT, &apps);
+        }
+        if let Some(state) = state_opt.as_ref() {
+            state.refreshing.store(false, Ordering::Release);
+        }
+    });
+}
+
+/// Pre-warms the Start Menu, `.url`, AppsFolder, and Registry App Paths index asynchronously after startup.
 pub fn start_installed_apps_prewarm(app: &AppHandle) {
     let app_handle = app.clone();
     tauri::async_runtime::spawn(async move {
@@ -635,18 +1072,12 @@ pub fn start_installed_apps_prewarm(app: &AppHandle) {
         let scan_app = app_handle.clone();
         if let Ok(apps) = tokio::task::spawn_blocking(move || collect_installed_apps(&scan_app)).await
         {
-            update_installed_apps_allowlist(&app_handle, &apps);
-            if let Some(state) = state_opt.as_ref() {
-                if let Ok(mut guard) = state.apps.lock() {
-                    *guard = apps;
-                }
-                state.loaded.store(true, Ordering::Release);
-            }
+            store_indexed_apps(&app_handle, apps);
         }
     });
 }
 
-/// Returns cached installed Start Menu + AppsFolder applications (single-flight with startup prewarm).
+/// Returns cached installed apps immediately and triggers a non-blocking TTL refresh when stale.
 #[tauri::command]
 pub async fn get_installed_apps(
     app: AppHandle,
@@ -657,8 +1088,18 @@ pub async fn get_installed_apps(
     if !refresh {
         if let Some(state) = state_opt.as_ref() {
             if state.loaded.load(Ordering::Acquire) {
-                if let Ok(guard) = state.apps.lock() {
-                    return Ok(guard.clone());
+                let stale = state
+                    .last_indexed_at
+                    .lock()
+                    .ok()
+                    .map(|ts| is_app_index_stale(*ts, Instant::now(), APP_INDEX_TTL))
+                    .unwrap_or(true);
+                let cached = state.apps.lock().ok().map(|guard| guard.clone());
+                if let Some(list) = cached {
+                    if stale {
+                        spawn_background_apps_refresh(app.clone());
+                    }
+                    return Ok(list);
                 }
             }
         }
@@ -684,13 +1125,7 @@ pub async fn get_installed_apps(
         .await
         .map_err(|e| format!("Failed to index Start Menu apps: {e}"))?;
 
-    update_installed_apps_allowlist(&app, &apps);
-    if let Some(state) = state_opt.as_ref() {
-        if let Ok(mut guard) = state.apps.lock() {
-            *guard = apps.clone();
-        }
-        state.loaded.store(true, Ordering::Release);
-    }
+    store_indexed_apps(&app, apps.clone());
 
     Ok(apps)
 }
@@ -877,23 +1312,96 @@ mod tests {
     use super::*;
 
     #[test]
-    fn noise_filter_rejects_uninstall_help_readme_and_self() {
+    fn noise_filter_accepts_revo_and_dell_support_while_filtering_real_uninstallers() {
+        assert!(!is_noise_shortcut_name("Revo Uninstaller"));
+        assert!(!is_noise_shortcut_name("Dell SupportAssist"));
+        assert!(!is_noise_shortcut_name("Visual Studio Code"));
+        assert!(!is_noise_shortcut_name("Helper Tool"));
+        assert!(!is_noise_shortcut_name("Windows Terminal"));
+
         assert!(is_noise_shortcut_name("Uninstall Visual Studio Code"));
+        assert!(is_noise_shortcut_name("Uninstall MyApp"));
+        assert!(is_noise_shortcut_name("Remove MyApp"));
+        assert!(is_noise_shortcut_name("Hapus Aplikasi"));
+        assert!(is_noise_shortcut_name("Repair Tool"));
         assert!(is_noise_shortcut_name("Git Release Notes"));
         assert!(is_noise_shortcut_name("Python 3.12 Manuals (64-bit)"));
         assert!(is_noise_shortcut_name("LimzShell"));
         assert!(is_noise_shortcut_name("App Help"));
-        assert!(!is_noise_shortcut_name("Visual Studio Code"));
-        assert!(!is_noise_shortcut_name("Helper Tool"));
-        assert!(!is_noise_shortcut_name("Windows Terminal"));
+
+        assert!(!is_noise_executable_target(
+            r"C:\Program Files\VS Revo Group\Revo Uninstaller\RevoUnin.exe",
+            None
+        ));
+        assert!(!is_noise_executable_target(
+            r"C:\Program Files\Dell\SupportAssistAgent\SupportAssist.exe",
+            None
+        ));
+        assert!(is_noise_executable_target(
+            r"C:\Apps\Demo\unins000.exe",
+            None
+        ));
+        assert!(is_noise_executable_target(r"C:\Apps\Demo\uninst.exe", None));
+        assert!(is_noise_executable_target(
+            r"C:\Apps\Demo\uninstall.exe",
+            None
+        ));
+        assert!(is_noise_executable_target(
+            r"C:\Windows\System32\msiexec.exe",
+            Some("/x {12345678-1234-1234-1234-1234567890AB}")
+        ));
     }
 
     #[test]
-    fn valid_launch_target_accepts_exe_and_uwp_and_skips_docs_or_msiexec() {
+    fn start_menu_url_parser_and_app_paths_filter_enforce_safe_targets() {
+        let steam = parse_start_menu_url_shortcut(
+            "[InternetShortcut]\r\nURL=steam://rungameid/730\r\nIconFile=C:\\Games\\cs2.ico\r\nIconIndex=0\r\n",
+        )
+        .unwrap();
+        assert_eq!(steam.url, "steam://rungameid/730");
+        assert_eq!(steam.icon_file.as_deref(), Some("C:\\Games\\cs2.ico"));
+        assert_eq!(steam.icon_index, 0);
+
+        let epic = parse_start_menu_url_shortcut(
+            "[InternetShortcut]\nURL=com.epicgames.launcher://apps/fn?action=launch&silent=true\n",
+        )
+        .unwrap();
+        assert_eq!(
+            epic.url,
+            "com.epicgames.launcher://apps/fn?action=launch&silent=true"
+        );
+
+        assert!(parse_start_menu_url_shortcut("[InternetShortcut]\nURL=https://evil.example\n").is_none());
+        assert!(parse_start_menu_url_shortcut("[InternetShortcut]\nURL=file:///C:/cmd.exe\n").is_none());
+        assert!(parse_start_menu_url_shortcut("[InternetShortcut]\nURL=steam://rungameid/1;calc\n").is_none());
+
+        assert!(should_skip_app_path_exe(r"C:\Windows\System32\cmd.exe"));
+        assert!(should_skip_app_path_exe(r"C:\Windows\System32\msiexec.exe"));
+        assert!(should_skip_app_path_exe(r"C:\Apps\limzshell.exe"));
+        assert!(!should_skip_app_path_exe(r"C:\Program Files\Notepad++\notepad++.exe"));
+    }
+
+    #[test]
+    fn app_index_ttl_detects_staleness() {
+        let now = Instant::now();
+        assert!(is_app_index_stale(None, now, APP_INDEX_TTL));
+        assert!(!is_app_index_stale(Some(now), now + Duration::from_secs(60), APP_INDEX_TTL));
+        assert!(is_app_index_stale(
+            Some(now),
+            now + APP_INDEX_TTL + Duration::from_secs(1),
+            APP_INDEX_TTL
+        ));
+    }
+
+    #[test]
+    fn valid_launch_target_accepts_exe_uwp_and_launcher_uri_and_skips_docs_or_msiexec() {
         assert!(is_valid_launch_target("C:\\Program Files\\Code\\Code.exe"));
         assert!(is_valid_launch_target(
             "shell:AppsFolder\\Microsoft.WindowsTerminal_8wekyb3d8bbwe!App"
         ));
+        assert!(is_valid_launch_target("steam://rungameid/730"));
+        assert!(!is_valid_launch_target("https://evil.example"));
+        assert!(!is_valid_launch_target("C:\\Games\\cs2.url"));
         assert!(!is_valid_launch_target("C:\\Windows\\System32\\msiexec.exe"));
         assert!(!is_valid_launch_target("C:\\Docs\\readme.html"));
         assert!(!is_valid_launch_target("C:\\Docs\\manual.pdf"));

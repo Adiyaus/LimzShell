@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { useShellStore } from "@/stores/useShellStore";
+import { recordDiagnosticError } from "@/lib/diagnostics";
 import {
   SHELL_EVENTS,
   type BatteryDevice,
@@ -191,7 +192,9 @@ export function useTopPillEvents({
     if (!customization.notificationExpandEnabled && incomingNotification !== null) {
       clearIncomingNotifTimer();
       dispatch({ type: "DISMISS_INCOMING_NOTIFICATION" });
-      void invoke("clear_top_pill_alert_peek").catch(() => {});
+      void invoke("clear_top_pill_alert_peek").catch((err) =>
+        recordDiagnosticError("pill.clear_alert_peek", err),
+      );
     }
   }, [clearIncomingNotifTimer, customization.notificationExpandEnabled, dispatch, incomingNotification]);
 
@@ -201,7 +204,9 @@ export function useTopPillEvents({
       activePillTab === "notifications" &&
       notificationsState.unreadCount > 0
     ) {
-      void invoke<NotificationsState>("mark_notifications_read").then(setNotificationsState).catch(() => {});
+      void invoke<NotificationsState>("mark_notifications_read")
+        .then(setNotificationsState)
+        .catch((err) => recordDiagnosticError("pill.mark_notifications_read", err));
     }
   }, [activePillTab, isManualExpanded, notificationsState.unreadCount]);
 
@@ -209,34 +214,42 @@ export function useTopPillEvents({
     let active = true;
     const unlisteners: Array<() => void> = [];
 
-    void invoke<MediaState>("get_current_media").then((v) => active && setMedia(v)).catch(() => {});
+    void invoke<MediaState>("get_current_media")
+      .then((v) => active && setMedia(v))
+      .catch((err) => recordDiagnosticError("pill.get_current_media", err));
     void invoke<FullscreenEvent>("get_fullscreen_state")
       .then((initial) => {
         if (!active) return;
         setFullscreenHidden(initial.isFullscreen);
         setFullscreenMode(initial.mode ?? (initial.isFullscreen ? "borderlessOrVideo" : "none"));
       })
-      .catch(() => {});
-    void invoke<StashItem[]>("get_stash_items").then((v) => active && setStashItems(v)).catch(() => {});
-    void invoke<ClipboardItem[]>("get_clipboard_history").then((v) => active && setClipboardItems(v)).catch(() => {});
-    void invoke<BatteryDevice[]>("get_battery_devices").then((v) => active && applyBatterySnapshot(v)).catch(() => {});
+      .catch((err) => recordDiagnosticError("pill.get_fullscreen_state", err));
+    void invoke<StashItem[]>("get_stash_items")
+      .then((v) => active && setStashItems(v))
+      .catch((err) => recordDiagnosticError("pill.get_stash_items", err));
+    void invoke<ClipboardItem[]>("get_clipboard_history")
+      .then((v) => active && setClipboardItems(v))
+      .catch((err) => recordDiagnosticError("pill.get_clipboard_history", err));
+    void invoke<BatteryDevice[]>("get_battery_devices")
+      .then((v) => active && applyBatterySnapshot(v))
+      .catch((err) => recordDiagnosticError("pill.get_battery_devices", err));
     void invoke<NotificationsState>("get_notifications_state")
       .then((initial) => {
         if (!active) return;
         pillDndEnabledRef.current = initial.dndEnabled;
         setNotificationsState(initial);
       })
-      .catch(() => {});
+      .catch((err) => recordDiagnosticError("pill.get_notifications_state", err));
     void invoke<ShellCustomizationConfig>("get_shell_customization")
       .then((v) => active && setCustomization(v))
-      .catch(() => {});
+      .catch((err) => recordDiagnosticError("pill.get_shell_customization", err));
 
     const register = <T,>(eventName: string, handler: (payload: T) => void) => {
       void listen<T>(eventName, (event) => {
         if (active) handler(event.payload);
       })
         .then((unlisten) => (active ? unlisteners.push(unlisten) : unlisten()))
-        .catch(() => {});
+        .catch((err) => recordDiagnosticError(`pill.listen.${eventName}`, err));
     };
 
     register<MediaState>(SHELL_EVENTS.MEDIA_CHANGED, setMedia);
@@ -331,12 +344,12 @@ export function useTopPillEvents({
                 selectTab("stash");
                 dispatch({ type: "OPEN_MANUAL" });
               })
-              .catch(() => {});
+              .catch((err) => recordDiagnosticError("pill.stash_drop", err));
           }
         }
       })
       .then((unlisten) => (active ? unlisteners.push(unlisten) : unlisten()))
-      .catch(() => {});
+      .catch((err) => recordDiagnosticError("pill.drag_drop_listen", err));
 
     return () => {
       active = false;
@@ -360,8 +373,12 @@ export function useTopPillEvents({
     (id: string) => {
       clearIncomingNotifTimer();
       dispatch({ type: "DISMISS_INCOMING_NOTIFICATION", id });
-      void invoke("clear_top_pill_alert_peek").catch(() => {});
-      void invoke<NotificationsState>("dismiss_notification", { id }).then(setNotificationsState).catch(() => {});
+      void invoke("clear_top_pill_alert_peek").catch((err) =>
+        recordDiagnosticError("pill.clear_alert_peek", err),
+      );
+      void invoke<NotificationsState>("dismiss_notification", { id })
+        .then(setNotificationsState)
+        .catch((err) => recordDiagnosticError("pill.dismiss_notification", err));
     },
     [clearIncomingNotifTimer, dispatch],
   );
@@ -375,31 +392,37 @@ export function useTopPillEvents({
         pillDndEnabledRef.current = fresh.dndEnabled;
         setNotificationsState(fresh);
       })
-      .catch(() => {});
+      .catch((err) => recordDiagnosticError("pill.set_dnd_enabled", err));
   }, [notificationsState.dndEnabled]);
 
   const handleDismissNotification = useCallback((id: string) => {
     setNotificationsState((prev) => ({ ...prev, items: prev.items.filter((item) => item.id !== id) }));
-    void invoke<NotificationsState>("dismiss_notification", { id }).then(setNotificationsState).catch(() => {});
+    void invoke<NotificationsState>("dismiss_notification", { id })
+      .then(setNotificationsState)
+      .catch((err) => recordDiagnosticError("pill.dismiss_notification", err));
   }, []);
 
   const handleClearAllNotifications = useCallback(() => {
     setNotificationsState((prev) => ({ ...prev, items: [], unreadCount: 0 }));
-    void invoke<NotificationsState>("clear_all_notifications").then(setNotificationsState).catch(() => {});
+    void invoke<NotificationsState>("clear_all_notifications")
+      .then(setNotificationsState)
+      .catch((err) => recordDiagnosticError("pill.clear_all_notifications", err));
   }, []);
 
   const handleStartDragOut = useCallback((path: string) => {
     isDraggingOutRef.current = true;
     onClearPendingCloseRef.current();
     void invoke<string>("start_stash_drag", { paths: [path] })
-      .catch(() => {})
+      .catch((err) => recordDiagnosticError("pill.start_stash_drag", err))
       .finally(() => {
         isDraggingOutRef.current = false;
       });
   }, []);
 
   const handleRefreshBatteries = useCallback(() => {
-    void invoke<BatteryDevice[]>("get_battery_devices").then(applyBatterySnapshot).catch(() => {});
+    void invoke<BatteryDevice[]>("get_battery_devices")
+      .then(applyBatterySnapshot)
+      .catch((err) => recordDiagnosticError("pill.get_battery_devices", err));
   }, [applyBatterySnapshot]);
 
   return {

@@ -20,6 +20,7 @@ Standard verification & build commands:
 npx tsc --noEmit
 npm run build
 node --experimental-strip-types --test src/windows/top-pill/*.test.ts src/windows/bottom-dock/*.test.ts
+cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets
 cargo test --manifest-path src-tauri/Cargo.toml
 cargo check --manifest-path src-tauri/Cargo.toml --bins
 npm run tauri build
@@ -45,6 +46,7 @@ npm run tauri build
 ### Directory & File Map
 
 * **Frontend (`src/`):**
+  * `src/lib/` -> `diagnostics.ts`
   * `src/stores/` -> `useShellStore.ts`, `shellCustomization.ts`
   * `src/components/` -> `glass/GlassSurface.tsx`, `icons/ShellIcons.tsx`
   * `src/types/ipc.ts` & `src/styles/globals.css`
@@ -55,9 +57,9 @@ npm run tauri build
     * `components/` -> `TopPillIdleView.tsx`, `TopPillHudBanner.tsx`, `TopPillExpandedPanel.tsx`, `MediaView.tsx`, `PomodoroView.tsx`, `StashView.tsx`, `StashClipboardTab.tsx`, `BatteryView.tsx`, `NotificationsView.tsx`
   * `src/windows/bottom-dock/`:
     * `BottomDockApp.tsx` (orchestrator), `main.tsx`, `MorphingIslandShell.tsx`, `LeftIsland.tsx`, `CenterIsland.tsx`, `CenterDock.tsx`, `DockWindowPreviewCard.tsx`, `CenterSearchPanel.tsx`, `CenterSwitcherPanel.tsx`, `RightIsland.tsx`, `QuickControlsPill.tsx`, `SystemMonitorPill.tsx`, `WeatherMiniPill.tsx`
-    * `dockHelpers.ts`, `searchHelpers.ts`, `switcherHelpers.ts` (+ `*.test.ts`)
+    * `dockHelpers.ts`, `searchHelpers.ts`, `switcherHelpers.ts`, `diagnostics.test.ts` (+ `*.test.ts`)
     * `hooks/` -> `useSystemStatsPolling.ts`, `useDockHitTestSync.ts`, `useHoverPreview.ts`, `useCenterOverlay.ts`, `useSwitcherOverlay.ts`
-    * `components/DockContextMenu.tsx`
+    * `components/` -> `DockContextMenu.tsx`, `SearchPowerMenu.tsx`
     * `components/right-island/` -> `ControlCenterPanel.tsx`, `AudioMixerPanel.tsx`, `WifiPanel.tsx`, `BluetoothPanel.tsx`, `ShellSettingsPanel.tsx`, `SettingsGeneralTab.tsx`, `SettingsCustomizationTab.tsx`, `SegmentedPills.tsx`
 * **Rust Backend (`src-tauri/src/`):**
   * `main.rs`, `lib.rs` (Tauri builder, single-instance mutex, IPC handler registry)
@@ -66,7 +68,7 @@ npm run tauri build
   * `commands/` -> `battery.rs`, `media.rs`, `notifications.rs`, `preview.rs`, `search.rs`, `stash.rs`, `weather.rs`
     * `commands/controls/` -> `mod.rs`, `audio.rs`, `brightness.rs`, `connectivity.rs`
     * `commands/system/` -> `mod.rs`, `apps.rs`, `autostart.rs`, `customization.rs`, `stats.rs`
-  * `os/` -> `mod.rs`, `flyout_cloak.rs`, `fullscreen.rs`, `hooks.rs`, `taskbar.rs`, `wic.rs`
+  * `os/` -> `mod.rs`, `diagnostics.rs`, `flyout_cloak.rs`, `fullscreen.rs`, `hooks.rs`, `taskbar.rs`, `wic.rs`
     * `os/window_pos/` -> `mod.rs`, `hit_test.rs`, `positioning.rs`, `subclass.rs`
 * **Toolchain & CI/CD (root & `.github/`):**
   * `rust-toolchain.toml` (pins `stable` channel with `rustfmt` and `clippy`)
@@ -79,13 +81,13 @@ npm run tauri build
 * **Strict CSP (`src-tauri/tauri.conf.json`):** Maintain a restrictive `csp` (and `devCsp` for Vite HMR) permitting only `'self'`, Tauri IPC (`ipc:`, `http://ipc.localhost`, `https://ipc.localhost`), data/blob/asset images, inline styles for Tailwind/Framer Motion, and Open-Meteo APIs (`api.open-meteo.com`, `geocoding-api.open-meteo.com`). **NEVER** revert `"csp"` to `null`.
 * **Least-Privilege Capabilities (`src-tauri/capabilities/default.json`):** Register ONLY `"top-pill"` and `"bottom-dock"` with minimal required permissions (`core:event:allow-listen`, `core:event:allow-unlisten`).
 * **Allowlist Enforcement (`launch_app`, `open_stash_item`):**
-  * `launch_app` (`commands/system/apps.rs`) MUST validate normalized paths/AUMIDs and exact argument pairs against `LaunchAllowlist` (Start Menu `.lnk` + `AppsFolder`, Windows Taskbar pins, validated `pinnedApps`, and running desktop window executables with `args: None`). Reject unindexed paths, scripts, UNC shares, and injected arguments.
+  * `launch_app` (`commands/system/apps.rs`) MUST validate normalized paths/AUMIDs, exact argument pairs, and safe launcher URIs (`steam://`, `com.epicgames.launcher://` with `args: None` parsed from trusted Start Menu `.url` files) against `LaunchAllowlist` (Start Menu `.lnk`/`.url`, `AppsFolder`, Registry App Paths, Windows Taskbar pins, validated `pinnedApps`, and running desktop window executables with `args: None`). Reject unindexed paths, scripts, UNC shares, and injected arguments.
   * `open_stash_item` (`commands/stash.rs`) MUST verify the target exists in `StashSharedState`, reject non-`http(s)` URI schemes, reject UNC/traversal paths, and block direct shell execution of dangerous executable/script extensions.
 * **Privacy-Respecting Weather Location (`commands/weather.rs`):** When `weatherLocationMode` is `"manual"`, `get_accurate_location` and `WeatherMiniPill.tsx` MUST query only Open-Meteo city geocoding and skip WinRT geolocation, reverse-geocoding (`bigdatacloud` / `nominatim`), and IP fallback endpoints.
 
 ---
 
-## 3. Keyboard Hook & Raw Input Guardrails (CRITICAL)
+## 4. Keyboard Hook & Raw Input Guardrails (CRITICAL)
 
 * **Raw Input Filter (`src-tauri/src/lib.rs`):**
   * **MUST** keep `.device_event_filter(tauri::DeviceEventFilter::Always)` on `tauri::Builder::default()`. This disables `tao` Raw Input registration so Windows continues delivering `WH_KEYBOARD_LL` events when `top-pill` or `bottom-dock` holds focus.
@@ -96,7 +98,7 @@ npm run tauri build
 
 ---
 
-## 4. Fullscreen Detection Guardrail
+## 5. Fullscreen Detection Guardrail
 
 In `src-tauri/src/os/fullscreen.rs` (`detect_fullscreen_detail()`):
 
@@ -107,7 +109,7 @@ In `src-tauri/src/os/fullscreen.rs` (`detect_fullscreen_detail()`):
 
 ---
 
-## 5. Zero-Resize Morphing, Frameless & Work Area Guardrails
+## 6. Zero-Resize Morphing, Frameless & Work Area Guardrails
 
 * **Zero-Resize Bounding Box + Precision Click-Through (`src-tauri/src/os/window_pos/`):**
   * **NEVER** call `window.set_size()` during expand/collapse transitions. Keep fixed native HWND canvas bounds (`476x276` for `top-pill`, `1380x560` for `bottom-dock`) and push DOM interactive bounds via `set_top_pill_interactive_rects` / `set_bottom_dock_interactive_rects`.
@@ -125,7 +127,11 @@ In `src-tauri/src/os/fullscreen.rs` (`detect_fullscreen_detail()`):
 
 ---
 
-## 6. Production Failsafe & Performance Guardrails
+## 7. Production Failsafe, Logging & Performance Guardrails
+
+* **Structured Diagnostics Logging (`src-tauri/src/os/diagnostics.rs` & `src/lib/diagnostics.ts`):**
+  * Daily rolling non-blocking `tracing` file logs write to `%LOCALAPPDATA%\LimzShell\logs` (max 5 files); keep the `WorkerGuard` alive for the full `app.run(...)` lifetime.
+  * `get_diagnostics_report` redacts `%USERPROFILE%`, omits clipboard contents, and combines with the frontend in-memory error ring buffer (max 50 entries) via Settings -> General -> `Copy Diagnostics`.
 
 * **Release Panic Unwinding (`src-tauri/Cargo.toml`):** Keep `panic = "unwind"` in `[profile.release]` so `install_panic_restore_hook()` (`std::panic::set_hook` in `os/taskbar.rs`) runs on panic and restores `Shell_TrayWnd`, `Shell_SecondaryTrayWnd`, and `SPI_SETWORKAREA`.
 * **Watchdog, Single-Instance, Emergency & Autostart:**
@@ -138,7 +144,7 @@ In `src-tauri/src/os/fullscreen.rs` (`detect_fullscreen_detail()`):
 
 ---
 
-## 7. Version Update & Release Workflow
+## 8. Version Update & Release Workflow
 
 1. Bump the version consistently in `src-tauri/tauri.conf.json` (`version` controls the NSIS installer), `package.json`, and `src-tauri/Cargo.toml`.
 2. Close all running `limzshell.exe` and `limzshell-watchdog.exe` instances (via Dock Settings -> Quit, `Ctrl+Alt+Shift+R`, or Task Manager) before starting `npm run tauri dev` or installing an updated build.

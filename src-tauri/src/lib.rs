@@ -39,12 +39,17 @@ fn try_acquire_named_mutex(name: windows::core::PCWSTR) -> Option<SingleInstance
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let _log_guard = os::diagnostics::init_logging();
+    os::diagnostics::log_boot_step("logging_ready");
+
     let launched_via_autostart = std::env::args().any(|arg| arg == "--autostart");
     let Some(_instance_guard) =
         try_acquire_named_mutex(windows::core::w!("Local\\LimzShell_SingleInstance_Mutex"))
     else {
+        tracing::info!(target: "limzshell::boot", "Another instance holds the single-instance mutex; exiting");
         return;
     };
+    os::diagnostics::log_boot_step("single_instance_acquired");
 
     os::taskbar::install_panic_restore_hook();
 
@@ -79,6 +84,7 @@ pub fn run() {
             os::window_pos::set_top_pill_interactive_rects,
             os::window_pos::clear_top_pill_alert_peek,
             os::window_pos::set_bottom_dock_interactive_rects,
+            os::diagnostics::get_diagnostics_report,
             os::fullscreen::get_fullscreen_state,
             os::taskbar::get_taskbar_settings,
             os::taskbar::set_taskbar_settings,
@@ -152,9 +158,11 @@ pub fn run() {
         ])
         .build(tauri::generate_context!())
         .unwrap_or_else(|err| {
+            tracing::error!(target: "limzshell::boot", "tauri_build failed: {err}");
             commands::system::log_autostart_error("tauri_build", &format!("{err}"));
             panic!("error while building LimzShell application: {err}");
         });
+    os::diagnostics::log_boot_step("tauri_built");
 
     app.run(|app_handle, event| {
         if matches!(

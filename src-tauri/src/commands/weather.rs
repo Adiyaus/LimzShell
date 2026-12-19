@@ -346,8 +346,10 @@ pub async fn get_accurate_location(
         WeatherLocationPlan::Auto => {
             if let Some((lat, lon)) = try_windows_geolocation() {
                 let city = reverse_geocode_city(lat, lon);
-                #[cfg(debug_assertions)]
-                eprintln!("[WEATHER] Accurate location via WinRT Geolocator -> {city} ({lat:.4}, {lon:.4})");
+                tracing::debug!(
+                    target: "limzshell::weather",
+                    "Accurate location via WinRT Geolocator -> {city} ({lat:.4}, {lon:.4})"
+                );
                 return Ok(AccurateLocation {
                     city,
                     latitude: lat,
@@ -357,10 +359,12 @@ pub async fn get_accurate_location(
             }
 
             if let Some(ip_loc) = detect_ip_location() {
-                #[cfg(debug_assertions)]
-                eprintln!(
-                    "[WEATHER] Accurate location via IP fallback -> {} ({:.4}, {:.4})",
-                    ip_loc.city, ip_loc.latitude, ip_loc.longitude
+                tracing::debug!(
+                    target: "limzshell::weather",
+                    "Accurate location via IP fallback -> {} ({:.4}, {:.4})",
+                    ip_loc.city,
+                    ip_loc.latitude,
+                    ip_loc.longitude
                 );
                 return Ok(ip_loc);
             }

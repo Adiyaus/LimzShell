@@ -1,37 +1,16 @@
-<p align="center">
-  <img src="LimzShell-Icon.png" alt="LimzShell Logo" width="96" />
-</p>
+<img src="LimzShell-Logo.png" alt="LimzShell Logo" width="72" />
 
-<h1 align="center">LimzShell</h1>
+# LimzShell
 
-<p align="center">
-  <strong>A fast, Stealth Matte Obsidian desktop shell replacement for Windows 11.</strong>
-  <br />
-  Built with Tauri v2, Rust (Win32 / WinRT), React 19, and Framer Motion.
-</p>
+**A fast, Stealth Matte Obsidian desktop shell replacement for Windows 11.**  
+Built with Tauri v2, Rust (Win32 / WinRT), React 19, and Framer Motion.
 
-<p align="center">
-  <a href="https://github.com/Adiyaus/LimzShell/releases/latest">
-    <img src="https://img.shields.io/github/v/release/Adiyaus/LimzShell?style=flat-square&color=10b981&label=Release" alt="Latest Release" />
-  </a>
-  <a href="https://github.com/Adiyaus/LimzShell/actions/workflows/ci.yml">
-    <img src="https://github.com/Adiyaus/LimzShell/actions/workflows/ci.yml/badge.svg" alt="CI Status" />
-  </a>
-  <a href="LICENSE">
-    <img src="https://img.shields.io/badge/License-MIT-6366f1?style=flat-square" alt="MIT License" />
-  </a>
-  <img src="https://img.shields.io/badge/Platform-Windows%2011%20x64-0ea5e9?style=flat-square" alt="Windows 11 x64" />
-</p>
+[![Latest Release](https://img.shields.io/github/v/release/Adiyaus/LimzShell?style=flat-square&color=10b981&label=Release)](https://github.com/Adiyaus/LimzShell/releases/latest)
+[![CI Status](https://github.com/Adiyaus/LimzShell/actions/workflows/ci.yml/badge.svg)](https://github.com/Adiyaus/LimzShell/actions/workflows/ci.yml)
+[![MIT License](https://img.shields.io/badge/License-MIT-6366f1?style=flat-square)](LICENSE)
+![Windows 11 x64](https://img.shields.io/badge/Platform-Windows%2011%20x64-0ea5e9?style=flat-square)
 
-<p align="center">
-  <a href="#preview">Preview</a> &bull;
-  <a href="#features">Features</a> &bull;
-  <a href="#installation">Installation</a> &bull;
-  <a href="#shortcuts">Shortcuts</a> &bull;
-  <a href="#privacy--security">Privacy &amp; Security</a> &bull;
-  <a href="#architecture">Architecture</a> &bull;
-  <a href="#development">Development</a>
-</p>
+[Preview](#preview) &bull; [Features](#features) &bull; [Installation](#installation) &bull; [Shortcuts](#shortcuts) &bull; [Privacy & Security](#privacy--security) &bull; [Architecture](#architecture) &bull; [Development](#development)
 
 ---
 
@@ -39,14 +18,14 @@
 
 <table>
   <tr>
-    <td align="center" width="50%">
+    <td width="50%">
       <img src="docs/screenshots/top-pill-idle.png" alt="LimzShell Top Pill — Idle State" />
       <br />
       <strong>Top Pill — Idle State</strong>
       <br />
       <sub>Live clock, active media equalizer, and instant AC/battery status in a compact Stealth Matte Obsidian capsule.</sub>
     </td>
-    <td align="center" width="50%">
+    <td width="50%">
       <img src="docs/screenshots/top-pill-media.png" alt="LimzShell Top Pill — Expanded Hub" />
       <br />
       <strong>Top Pill — Expanded 5-Tab Hub</strong>
@@ -55,7 +34,7 @@
     </td>
   </tr>
   <tr>
-    <td align="center" colspan="2">
+    <td colspan="2">
       <br />
       <img src="docs/screenshots/bottom-dock.png" alt="LimzShell Bottom Dock — 3-Island Layout" width="100%" />
       <br />

@@ -49,6 +49,12 @@ pub fn current_hardware_hud_enabled(app: &AppHandle) -> bool {
         .unwrap_or(true)
 }
 
+pub fn current_bottom_dock_idle_auto_hide(app: &AppHandle) -> bool {
+    app.try_state::<ShellCustomizationSharedState>()
+        .and_then(|s| s.config.lock().ok().map(|g| g.bottom_dock_idle_auto_hide))
+        .unwrap_or(false)
+}
+
 pub fn current_weather_location_settings(app: &AppHandle) -> (WeatherLocationMode, String) {
     app.try_state::<ShellCustomizationSharedState>()
         .and_then(|s| {

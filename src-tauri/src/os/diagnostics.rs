@@ -337,6 +337,8 @@ pub fn get_diagnostics_report(app: AppHandle) -> Result<String, String> {
             "autoHidePillInFullscreen={}",
             cfg.auto_hide_pill_in_fullscreen
         ),
+        format!("topPillIdleAutoHide={}", cfg.top_pill_idle_auto_hide),
+        format!("bottomDockIdleAutoHide={}", cfg.bottom_dock_idle_auto_hide),
         format!("cursorEdgePeekEnabled={}", cfg.cursor_edge_peek_enabled),
         format!("cursorPeekDelayMs={}", cfg.cursor_peek_delay_ms),
         format!("notificationExpandEnabled={}", cfg.notification_expand_enabled),

@@ -198,7 +198,27 @@ test("computeTopPillVisibility handles normal, borderless peek/indicator, and ex
       fullscreenMode: "borderlessOrVideo",
       edgePeeking: false,
     }),
+    { isExclusiveGame: false, isPillVisible: false, showEdgeIndicator: false },
+  );
+  assert.deepEqual(
+    computeTopPillVisibility({
+      fullscreenHidden: false,
+      fullscreenMode: "none",
+      edgePeeking: false,
+      idleAutoHide: true,
+      edgeIndicatorMode: "always",
+    }),
     { isExclusiveGame: false, isPillVisible: false, showEdgeIndicator: true },
+  );
+  assert.deepEqual(
+    computeTopPillVisibility({
+      fullscreenHidden: false,
+      fullscreenMode: "none",
+      edgePeeking: true,
+      idleAutoHide: true,
+      edgeIndicatorMode: "always",
+    }),
+    { isExclusiveGame: false, isPillVisible: true, showEdgeIndicator: false },
   );
   assert.deepEqual(
     computeTopPillVisibility({
@@ -323,7 +343,18 @@ test("computeTopPillVisibility respects autoHidePillInFullscreen and edgeIndicat
     { isExclusiveGame: true, isPillVisible: false, showEdgeIndicator: false },
   );
 
-  // edgeIndicatorMode="maximize-only" and "off" hide top fullscreen edge line
+  // Idle auto-hide with edgeIndicatorMode="off" leaves no top indicator line.
+  assert.deepEqual(
+    computeTopPillVisibility({
+      fullscreenHidden: false,
+      fullscreenMode: "none",
+      edgePeeking: false,
+      idleAutoHide: true,
+      edgeIndicatorMode: "off",
+    }),
+    { isExclusiveGame: false, isPillVisible: false, showEdgeIndicator: false },
+  );
+  // edgeIndicatorMode="maximize-only" and "off" hide top fullscreen edge line.
   assert.deepEqual(
     computeTopPillVisibility({
       fullscreenHidden: true,

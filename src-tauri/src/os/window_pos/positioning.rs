@@ -137,11 +137,11 @@ pub fn focus_bottom_dock(app: &AppHandle) -> Result<(), String> {
     let win = window.clone();
 
     app.run_on_main_thread(move || {
-        let is_fullscreen_hidden = with_overlay_core(&app_handle, "bottom-dock", |core| {
-            core.fullscreen_mode() != FullscreenMode::None
+        let is_exclusive_hidden = with_overlay_core(&app_handle, "bottom-dock", |core| {
+            core.fullscreen_mode() == FullscreenMode::ExclusiveGame
         })
         .unwrap_or(false);
-        if is_fullscreen_hidden || !crate::os::hooks::is_center_overlay_active() {
+        if is_exclusive_hidden || !crate::os::hooks::is_center_overlay_active() {
             return;
         }
         apply_frameless_win32_style(&win, false, true);
@@ -576,7 +576,8 @@ pub fn position_top_pill(app: &AppHandle) -> Result<(), String> {
 }
 
 /// Applies live customization parameters (`cursorEdgePeekEnabled`, `cursorPeekDelayMs`,
-/// `autoHidePillInFullscreen`, `notificationExpandEnabled`, `notificationBannerDurationMs`) at runtime.
+/// `autoHidePillInFullscreen`, `topPillIdleAutoHide`, `bottomDockIdleAutoHide`, `notificationExpandEnabled`,
+/// `notificationBannerDurationMs`) at runtime.
 pub fn apply_customization_runtime(app: &AppHandle, config: &ShellCustomizationConfig) {
     CURSOR_EDGE_PEEK_ENABLED.store(config.cursor_edge_peek_enabled, Ordering::Release);
     CURSOR_PEEK_DELAY_MS.store(
@@ -595,7 +596,13 @@ pub fn apply_customization_runtime(app: &AppHandle, config: &ShellCustomizationC
             .core
             .hide_in_borderless_fullscreen
             .store(config.auto_hide_pill_in_fullscreen, Ordering::Release);
-        if !config.notification_expand_enabled || !config.auto_hide_pill_in_fullscreen {
+        state
+            .core
+            .auto_hidden
+            .store(config.top_pill_idle_auto_hide, Ordering::Release);
+        if !config.notification_expand_enabled
+            || (!config.top_pill_idle_auto_hide && !config.auto_hide_pill_in_fullscreen)
+        {
             if let Ok(mut guard) = state.alert_peek_until.lock() {
                 *guard = None;
             }
@@ -617,10 +624,10 @@ pub fn apply_customization_runtime(app: &AppHandle, config: &ShellCustomizationC
             .ok()
             .map(|b| b.0)
     });
+    crate::os::taskbar::sync_idle_autohide_from_customization(app, config.bottom_dock_idle_auto_hide);
 }
 
-/// Briefly peeks `top-pill` during `BorderlessOrVideo` fullscreen for incoming notifications.
-/// Strictly suppressed (100% hidden) during `ExclusiveGame` (`QUNS_RUNNING_D3D_FULL_SCREEN`).
+/// Briefly peeks `top-pill` for incoming notifications only during idle auto-hide (never during fullscreen).
 pub fn trigger_top_pill_alert_peek(app: &AppHandle, fallback_duration_ms: u64) {
     if !NOTIFICATION_EXPAND_ENABLED.load(Ordering::Acquire) {
         return;
@@ -628,11 +635,8 @@ pub fn trigger_top_pill_alert_peek(app: &AppHandle, fallback_duration_ms: u64) {
     let Some(state) = app.try_state::<TopPillLayoutState>() else {
         return;
     };
-    if state.core.fullscreen_mode() != FullscreenMode::BorderlessOrVideo
-        || !state
-            .core
-            .hide_in_borderless_fullscreen
-            .load(Ordering::Acquire)
+    if state.core.fullscreen_mode() != FullscreenMode::None
+        || !state.core.auto_hidden.load(Ordering::Acquire)
     {
         return;
     }
@@ -667,10 +671,12 @@ pub fn set_top_pill_fullscreen_mode(app: &AppHandle, mode: FullscreenMode) -> Re
             .core
             .fullscreen_mode
             .store(fullscreen_mode_to_u8(mode), Ordering::Release);
-        if mode != FullscreenMode::BorderlessOrVideo {
+        if mode != FullscreenMode::None {
             if let Ok(mut guard) = state.alert_peek_until.lock() {
                 *guard = None;
             }
+        }
+        if mode != FullscreenMode::BorderlessOrVideo {
             emit_peek_clear = state.core.edge_peeking.swap(false, Ordering::AcqRel);
         }
     }
@@ -749,7 +755,15 @@ pub fn set_bottom_dock_fullscreen_mode(app: &AppHandle, mode: FullscreenMode) ->
     sync_overlay_visibility(app, "bottom-dock", || current_bottom_dock_bounds(app))
 }
 
-/// Hides/restores `bottom-dock` for maximized-window auto-hide without overriding fullscreen priority.
+/// Temporarily forces `bottom-dock` visible while Search or Switcher is open (except in `ExclusiveGame`).
+pub fn set_bottom_dock_overlay_active(app: &AppHandle, active: bool) -> Result<(), String> {
+    if let Some(state) = app.try_state::<BottomDockLayoutState>() {
+        state.core.overlay_active.store(active, Ordering::Release);
+    }
+    sync_overlay_visibility(app, "bottom-dock", || current_bottom_dock_bounds(app))
+}
+
+/// Hides/restores `bottom-dock` for maximized-window or idle auto-hide without overriding fullscreen priority.
 pub fn set_bottom_dock_auto_hidden(app: &AppHandle, hidden: bool) -> Result<(), String> {
     let mut emit_peek_clear = false;
     if let Some(state) = app.try_state::<BottomDockLayoutState>() {

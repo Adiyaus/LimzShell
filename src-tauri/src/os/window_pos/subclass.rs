@@ -1,9 +1,9 @@
 use std::mem::size_of;
-use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use tauri::{AppHandle, Manager, WebviewWindow};
-use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{BOOL, HANDLE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute, DWMNCRP_DISABLED, DWMWCP_DONOTROUND, DWMWA_BORDER_COLOR,
     DWMWA_COLOR_NONE, DWMWA_NCRENDERING_POLICY, DWMWA_WINDOW_CORNER_PREFERENCE,
@@ -28,8 +28,20 @@ const GUID_ACDC_POWER_SOURCE: GUID = GUID::from_u128(0x5d3e9a59_e9d5_4b00_a6bd_f
 const GUID_BATTERY_PERCENTAGE_REMAINING: GUID =
     GUID::from_u128(0xa7ad8041_b45a_4cae_87a3_eecbb468a9e1);
 const FRAMELESS_SUBCLASS_ID: usize = 0x4C49_4D5A;
+const PBT_APMRESUMESUSPEND: u32 = 0x0007;
+const PBT_APMRESUMEAUTOMATIC: u32 = 0x0012;
+const WM_WTSSESSION_CHANGE: u32 = 0x02B1;
+const WTS_SESSION_UNLOCK: u32 = 0x0008;
+const NOTIFY_FOR_THIS_SESSION: u32 = 0;
+
+#[link(name = "wtsapi32")]
+extern "system" {
+    fn WTSRegisterSessionNotification(hwnd: HWND, dw_flags: u32) -> BOOL;
+    fn WTSUnRegisterSessionNotification(hwnd: HWND) -> BOOL;
+}
 
 static TOP_PILL_HWND: AtomicIsize = AtomicIsize::new(0);
+static SESSION_NOTIFY_REGISTERED: AtomicBool = AtomicBool::new(false);
 static POWER_NOTIFY_HANDLES: OnceLock<Mutex<Vec<isize>>> = OnceLock::new();
 
 pub fn enforce_frameless_style_bits(style: isize, ensure_visible: bool) -> isize {
@@ -99,6 +111,18 @@ pub fn register_top_pill_power_notifications(app: &AppHandle) {
             }
         }
     }
+    if !SESSION_NOTIFY_REGISTERED.load(Ordering::Acquire) {
+        let ok = unsafe { WTSRegisterSessionNotification(HWND(raw_hwnd.0), NOTIFY_FOR_THIS_SESSION) }
+            .as_bool();
+        if ok {
+            SESSION_NOTIFY_REGISTERED.store(true, Ordering::Release);
+        } else {
+            tracing::warn!(
+                target: "limzshell::hooks",
+                "WTSRegisterSessionNotification failed; unlock recovery unavailable"
+            );
+        }
+    }
 }
 
 /// Intercepts Windows non-client messages, style mutations, and instant `WM_POWERBROADCAST` events.
@@ -123,10 +147,22 @@ unsafe extern "system" fn frameless_subclass_proc(
         WM_MENUCHAR => LRESULT((1 << 16) as isize),
         WM_POWERBROADCAST => {
             let wp = wparam.0 as u32;
+            if hwnd.0 as isize == TOP_PILL_HWND.load(Ordering::Acquire) {
+                if wp == PBT_APMPOWERSTATUSCHANGE || wp == PBT_POWERSETTINGCHANGE {
+                    crate::commands::battery::notify_power_status_changed();
+                } else if wp == PBT_APMRESUMEAUTOMATIC || wp == PBT_APMRESUMESUSPEND {
+                    crate::os::hooks::request_keyboard_rehook(
+                        crate::os::hooks::REHOOK_REASON_RESUME,
+                    );
+                }
+            }
+            DefSubclassProc(hwnd, umsg, wparam, lparam)
+        }
+        WM_WTSSESSION_CHANGE => {
             if hwnd.0 as isize == TOP_PILL_HWND.load(Ordering::Acquire)
-                && (wp == PBT_APMPOWERSTATUSCHANGE || wp == PBT_POWERSETTINGCHANGE)
+                && wparam.0 as u32 == WTS_SESSION_UNLOCK
             {
-                crate::commands::battery::notify_power_status_changed();
+                crate::os::hooks::request_keyboard_rehook(crate::os::hooks::REHOOK_REASON_UNLOCK);
             }
             DefSubclassProc(hwnd, umsg, wparam, lparam)
         }
@@ -145,6 +181,9 @@ unsafe extern "system" fn frameless_subclass_proc(
         WM_NCDESTROY => {
             if hwnd.0 as isize == TOP_PILL_HWND.swap(0, Ordering::AcqRel) {
                 unregister_power_notifications();
+                if SESSION_NOTIFY_REGISTERED.swap(false, Ordering::AcqRel) {
+                    let _ = WTSUnRegisterSessionNotification(hwnd);
+                }
             }
             let _ = RemoveWindowSubclass(hwnd, Some(frameless_subclass_proc), uid_subclass);
             DefSubclassProc(hwnd, umsg, wparam, lparam)

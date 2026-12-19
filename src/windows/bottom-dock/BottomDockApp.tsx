@@ -52,22 +52,21 @@ export function BottomDockApp() {
   const dockSizeMetrics = getBottomDockSizeMetrics(customization.bottomDockSize);
   const springPresets = resolveShellSpringPresets(customization.animationStyle);
 
-  const { isDockVisible, showEdgeIndicator } = computeBottomDockVisibility({
+  const telemetry = useDockTelemetryAndPins();
+  const isDockVisibleForPoll = computeBottomDockVisibility({
     fullscreenHidden: isFullscreenHidden,
     fullscreenMode,
     autoHidden: isAutoHidden,
     edgePeeking: isEdgePeeking,
     edgeIndicatorMode: customization.edgeIndicatorMode,
-  });
-
-  const telemetry = useDockTelemetryAndPins();
-  const systemStats = useSystemStatsPolling(leftMode === "system", !isDockVisible);
+  }).isDockVisible;
+  const systemStats = useSystemStatsPolling(leftMode === "system", !isDockVisibleForPoll);
   const { controls, setControls, refresh: refreshControls } = useQuickControlsState(
     rightMode === "controls" ||
       rightMode === "wifi" ||
       rightMode === "bluetooth" ||
       rightMode === "sound",
-    !isDockVisible,
+    !isDockVisibleForPoll,
   );
 
   const closeHoverPreviewRef = useRef<() => void>(() => {});
@@ -88,12 +87,22 @@ export function BottomDockApp() {
     closeHoverPreviewRef.current();
   }, []);
 
+  const isExclusiveGame = fullscreenMode === "exclusiveGame";
   const overlay = useCenterOverlay({
-    isFullscreenHidden,
+    isFullscreenHidden: isExclusiveGame,
     onBeforeOverlayOpen: handleBeforeOverlayOpen,
     onCloseAllIslands: closeAllIslands,
   });
   closeOverlayRef.current = overlay.closeCenterOverlay;
+
+  const { isDockVisible, showEdgeIndicator } = computeBottomDockVisibility({
+    fullscreenHidden: isFullscreenHidden,
+    fullscreenMode,
+    autoHidden: isAutoHidden,
+    edgePeeking: isEdgePeeking,
+    overlayOpen: overlay.centerOverlayMode !== null,
+    edgeIndicatorMode: customization.edgeIndicatorMode,
+  });
 
   const hasSideIslandOpen = leftMode !== null || rightMode !== null;
   const canShowPreview =

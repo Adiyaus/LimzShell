@@ -17,6 +17,8 @@ export const DEFAULT_SHELL_CUSTOMIZATION_CONFIG: Readonly<ShellCustomizationConf
     bottomDockSize: "default",
     edgeIndicatorMode: "always",
     autoHidePillInFullscreen: true,
+    topPillIdleAutoHide: false,
+    bottomDockIdleAutoHide: false,
     cursorEdgePeekEnabled: true,
     cursorPeekDelayMs: 280,
     showIdleBattery: true,
@@ -97,6 +99,14 @@ export function normalizeShellCustomizationConfig(
       typeof obj.autoHidePillInFullscreen === "boolean"
         ? obj.autoHidePillInFullscreen
         : fallback.autoHidePillInFullscreen,
+    topPillIdleAutoHide:
+      typeof obj.topPillIdleAutoHide === "boolean"
+        ? obj.topPillIdleAutoHide
+        : fallback.topPillIdleAutoHide,
+    bottomDockIdleAutoHide:
+      typeof obj.bottomDockIdleAutoHide === "boolean"
+        ? obj.bottomDockIdleAutoHide
+        : fallback.bottomDockIdleAutoHide,
     cursorEdgePeekEnabled:
       typeof obj.cursorEdgePeekEnabled === "boolean"
         ? obj.cursorEdgePeekEnabled
@@ -158,6 +168,8 @@ export function isDefaultShellCustomization(
     config.bottomDockSize === d.bottomDockSize &&
     config.edgeIndicatorMode === d.edgeIndicatorMode &&
     config.autoHidePillInFullscreen === d.autoHidePillInFullscreen &&
+    config.topPillIdleAutoHide === d.topPillIdleAutoHide &&
+    config.bottomDockIdleAutoHide === d.bottomDockIdleAutoHide &&
     config.cursorEdgePeekEnabled === d.cursorEdgePeekEnabled &&
     config.cursorPeekDelayMs === d.cursorPeekDelayMs &&
     config.showIdleBattery === d.showIdleBattery &&

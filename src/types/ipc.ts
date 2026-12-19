@@ -253,6 +253,8 @@ export interface ShellCustomizationConfig {
   bottomDockSize: ShellSizePreset;
   edgeIndicatorMode: EdgeIndicatorMode;
   autoHidePillInFullscreen: boolean;
+  topPillIdleAutoHide: boolean;
+  bottomDockIdleAutoHide: boolean;
   cursorEdgePeekEnabled: boolean;
   cursorPeekDelayMs: CursorPeekDelayMs;
   showIdleBattery: boolean;

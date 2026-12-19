@@ -396,6 +396,27 @@ test("computeBottomDockVisibility handles desktop, maximized autohide, borderles
     }),
     { isExclusiveGame: false, isDockVisible: false, showEdgeIndicator: true },
   );
+  // Search/Switcher overlay reveals dock during borderless fullscreen or idle auto-hide, never during exclusiveGame.
+  assert.deepEqual(
+    computeBottomDockVisibility({
+      fullscreenHidden: true,
+      fullscreenMode: "borderlessOrVideo",
+      autoHidden: true,
+      edgePeeking: false,
+      overlayOpen: true,
+    }),
+    { isExclusiveGame: false, isDockVisible: true, showEdgeIndicator: false },
+  );
+  assert.deepEqual(
+    computeBottomDockVisibility({
+      fullscreenHidden: true,
+      fullscreenMode: "exclusiveGame",
+      autoHidden: true,
+      edgePeeking: true,
+      overlayOpen: true,
+    }),
+    { isExclusiveGame: true, isDockVisible: false, showEdgeIndicator: false },
+  );
   assert.deepEqual(
     computeBottomDockVisibility({
       fullscreenHidden: true,
@@ -601,6 +622,8 @@ test("normalizeShellCustomizationConfig validates partial/corrupt payloads and r
   assert.equal(normalized.bottomDockSize, "default");
   assert.equal(normalized.edgeIndicatorMode, "maximize-only");
   assert.equal(normalized.autoHidePillInFullscreen, false);
+  assert.equal(normalized.topPillIdleAutoHide, false);
+  assert.equal(normalized.bottomDockIdleAutoHide, false);
   assert.equal(normalized.cursorPeekDelayMs, 150);
   assert.equal(normalized.showIdleBattery, false);
   assert.equal(normalized.notificationExpandEnabled, false);

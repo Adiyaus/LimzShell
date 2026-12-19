@@ -254,6 +254,7 @@ export function computeTopPillVisibility(params: {
   fullscreenMode: FullscreenMode;
   edgePeeking: boolean;
   autoHidePillInFullscreen?: boolean;
+  idleAutoHide?: boolean;
   edgeIndicatorMode?: EdgeIndicatorMode;
 }): {
   isExclusiveGame: boolean;
@@ -268,14 +269,20 @@ export function computeTopPillVisibility(params: {
       showEdgeIndicator: false,
     };
   }
-  const autoHide = params.autoHidePillInFullscreen ?? true;
+  const autoHideFs = params.autoHidePillInFullscreen ?? true;
   const indicatorMode = params.edgeIndicatorMode ?? "always";
-  const hidden =
-    autoHide &&
+  const hiddenByFullscreen =
+    autoHideFs &&
     (params.fullscreenHidden || params.fullscreenMode === "borderlessOrVideo");
+  const hiddenByIdle = Boolean(params.idleAutoHide);
+  const hidden = hiddenByFullscreen || hiddenByIdle;
   const isPillVisible = !hidden || params.edgePeeking;
+  // Never leave a top edge indicator strip over fullscreen games or videos.
   const showEdgeIndicator =
-    hidden && !params.edgePeeking && indicatorMode === "always";
+    !hiddenByFullscreen &&
+    hiddenByIdle &&
+    !params.edgePeeking &&
+    indicatorMode === "always";
   return {
     isExclusiveGame: false,
     isPillVisible,

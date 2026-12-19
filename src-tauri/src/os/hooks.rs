@@ -17,10 +17,11 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_RSHIFT, VK_RWIN, VK_SHIFT, VK_TAB, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, DispatchMessageW, GetForegroundWindow, GetMessageW, PostThreadMessageW,
-    SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, HHOOK, KBDLLHOOKSTRUCT,
-    LLKHF_ALTDOWN, LLKHF_EXTENDED, LLKHF_INJECTED, MSG, WH_KEYBOARD_LL, WM_KEYDOWN, WM_KEYUP,
-    WM_QUIT, WM_SYSKEYDOWN, WM_SYSKEYUP,
+    CallNextHookEx, DispatchMessageW, EnumWindows, GetClassNameW, GetForegroundWindow,
+    GetMessageW, IsWindowVisible, PostMessageW, PostThreadMessageW, SetWindowsHookExW,
+    ShowWindowAsync, TranslateMessage, UnhookWindowsHookEx, HHOOK, KBDLLHOOKSTRUCT,
+    LLKHF_ALTDOWN, LLKHF_EXTENDED, MSG, SW_HIDE, WH_KEYBOARD_LL, WM_APP, WM_CLOSE, WM_KEYDOWN,
+    WM_KEYUP, WM_QUIT, WM_SYSKEYDOWN, WM_SYSKEYUP,
 };
 
 #[link(name = "user32")]
@@ -41,6 +42,13 @@ pub const SWITCHER_CANCEL_EVENT: &str = "switcher-cancel";
 
 /// Benign unassigned virtual key (`0xE8`) used only to suppress Alt menu-bar focus without touching modifiers.
 const MASK_VK_BENIGN: u16 = 0xE8;
+/// Reserved unassigned virtual key (`0xFF`) sent on solo Win tap so Windows clears its Start Menu gesture latch.
+const MASK_VK_WIN_DUMMY: u16 = 0xFF;
+/// Magic `dwExtraInfo` tag identifying synthetic inputs emitted by LimzShell itself (prevents hook recursion without blocking third-party remappers).
+pub const LIMZSHELL_INJECTED_EXTRA_INFO: usize = 0x4C5A_4B42;
+const WM_APP_REHOOK: u32 = WM_APP + 10;
+pub const REHOOK_REASON_RESUME: usize = 1;
+pub const REHOOK_REASON_UNLOCK: usize = 2;
 const VK_L_KEY: u32 = 0x4C;
 const HOOK_CHANNEL_CAPACITY: usize = 128;
 const ALT_RELEASE_POLL_INTERVAL_MS: u64 = 40;
@@ -264,6 +272,10 @@ pub fn process_key_event(
         if is_down {
             state.alt_down.store(true, Ordering::SeqCst);
         } else if is_up {
+            // Keep Alt tracked if the opposite physical Alt key is still held down.
+            if llkhf_altdown {
+                return (HookKeyDecision::PassThrough, None);
+            }
             state.alt_down.store(false, Ordering::SeqCst);
             if state.switcher_active.load(Ordering::SeqCst) {
                 if !state.switcher_sticky.load(Ordering::SeqCst) {
@@ -386,6 +398,10 @@ fn emit_hook_action(action: HookAction) {
     }
 }
 
+pub fn should_ignore_injected_event(dw_extra_info: usize) -> bool {
+    dw_extra_info == LIMZSHELL_INJECTED_EXTRA_INFO
+}
+
 #[inline]
 fn build_key_input_with_scan(vk: u16, scan_code: u16, flags: KEYBD_EVENT_FLAGS) -> INPUT {
     // Zero entire INPUT (including alignment padding and MOUSEINPUT union tail) before writing ki.
@@ -396,7 +412,7 @@ fn build_key_input_with_scan(vk: u16, scan_code: u16, flags: KEYBD_EVENT_FLAGS) 
         wScan: scan_code,
         dwFlags: flags,
         time: 0,
-        dwExtraInfo: 0,
+        dwExtraInfo: LIMZSHELL_INJECTED_EXTRA_INFO,
     };
     input
 }
@@ -456,6 +472,22 @@ fn inject_benign_alt_mask_key() {
     }
 }
 
+fn inject_dummy_win_mask_key() {
+    let inputs = [
+        build_key_input(MASK_VK_WIN_DUMMY, KEYBD_EVENT_FLAGS(0)),
+        build_key_input(MASK_VK_WIN_DUMMY, KEYEVENTF_KEYUP),
+    ];
+    let sent = unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) };
+    if sent != inputs.len() as u32 {
+        let err = unsafe { windows::Win32::Foundation::GetLastError() };
+        tracing::warn!(
+            target: "limzshell::hooks",
+            "SendInput(win dummy mask) incomplete: sent={sent}/{} (err={err:?})",
+            inputs.len()
+        );
+    }
+}
+
 #[inline]
 fn is_vk_pressed(vk: VIRTUAL_KEY) -> bool {
     unsafe { (GetAsyncKeyState(vk.0 as i32) as u16 & 0x8000) != 0 }
@@ -476,7 +508,8 @@ unsafe extern "system" fn low_level_keyboard_proc(
     }
 
     let kbd = &*(l_param.0 as *const KBDLLHOOKSTRUCT);
-    if (kbd.flags.0 & LLKHF_INJECTED.0) != 0 {
+    // Ignore only LimzShell-tagged SendInput events so third-party remappers and on-screen keyboards still work.
+    if should_ignore_injected_event(kbd.dwExtraInfo) {
         return CallNextHookEx(HHOOK::default(), n_code, w_param, l_param);
     }
 
@@ -654,10 +687,22 @@ fn is_pid_restricted_or_elevated(pid: u32) -> bool {
     }
 }
 
-#[cfg(debug_assertions)]
-fn find_visible_native_alt_tab_class() -> Option<&'static str> {
+pub fn is_native_task_switching_window(class_name: &str, title: &str) -> bool {
+    if class_name == "MultitaskingViewFrame" {
+        return true;
+    }
+    class_name == "XamlExplorerHostIslandWindow"
+        && title.to_ascii_lowercase().contains("task switching")
+}
+
+/// Dismisses any leaked native Windows Task Switching overlay without touching Start, Search, or Task View.
+fn dismiss_native_task_switching_if_visible() -> Option<&'static str> {
     use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
-    use windows::Win32::UI::WindowsAndMessaging::{EnumWindows, GetClassNameW, IsWindowVisible};
+
+    struct Found {
+        hwnd: HWND,
+        class_name: &'static str,
+    }
 
     unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
         if !IsWindowVisible(hwnd).as_bool() {
@@ -669,39 +714,57 @@ fn find_visible_native_alt_tab_class() -> Option<&'static str> {
             return BOOL(1);
         }
         let class_name = String::from_utf16_lossy(&buf[..len as usize]);
-        let matched = match class_name.as_str() {
-            "XamlExplorerHostIslandWindow" => Some("XamlExplorerHostIslandWindow"),
-            "MultitaskingViewFrame" => Some("MultitaskingViewFrame"),
-            _ => None,
+        let static_cls = match class_name.as_str() {
+            "MultitaskingViewFrame" => "MultitaskingViewFrame",
+            "XamlExplorerHostIslandWindow" => "XamlExplorerHostIslandWindow",
+            _ => return BOOL(1),
         };
-        if let Some(name) = matched {
-            let mut cloaked = 0u32;
-            let _ = DwmGetWindowAttribute(
+        let title = crate::commands::system::read_window_title(hwnd);
+        if !is_native_task_switching_window(static_cls, &title) {
+            return BOOL(1);
+        }
+        let mut cloaked = 0u32;
+        let _ = DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_CLOAKED,
+            &mut cloaked as *mut u32 as *mut _,
+            size_of::<u32>() as u32,
+        );
+        if cloaked == 0 {
+            let out = &mut *(lparam.0 as *mut Option<Found>);
+            *out = Some(Found {
                 hwnd,
-                DWMWA_CLOAKED,
-                &mut cloaked as *mut u32 as *mut _,
-                size_of::<u32>() as u32,
-            );
-            if cloaked == 0 {
-                let out = &mut *(lparam.0 as *mut Option<&'static str>);
-                *out = Some(name);
-                return BOOL(0);
-            }
+                class_name: static_cls,
+            });
+            return BOOL(0);
         }
         BOOL(1)
     }
 
-    let mut found: Option<&'static str> = None;
+    let mut found: Option<Found> = None;
     unsafe {
         let _ = EnumWindows(Some(enum_proc), LPARAM(&mut found as *mut _ as isize));
     }
-    found
+    if let Some(hit) = found {
+        unsafe {
+            let _ = PostMessageW(hit.hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
+            let _ = ShowWindowAsync(hit.hwnd, SW_HIDE);
+        }
+        tracing::info!(
+            target: "limzshell::hooks",
+            "Self-healed leaked native Task Switching window (class={})",
+            hit.class_name
+        );
+        return Some(hit.class_name);
+    }
+    None
 }
 
 fn handle_hook_action(app: &AppHandle, action: HookAction) -> bool {
     match action {
         HookAction::OpenSearch => {
             tracing::debug!(target: "limzshell::hooks", "Win solo tap -> open search in bottom-dock");
+            inject_dummy_win_mask_key();
 
             HOOK_STATE.switcher_active.store(false, Ordering::SeqCst);
             HOOK_STATE.switcher_ui_open.store(false, Ordering::SeqCst);
@@ -726,6 +789,7 @@ fn handle_hook_action(app: &AppHandle, action: HookAction) -> bool {
         }
         HookAction::CloseSearch => {
             tracing::debug!(target: "limzshell::hooks", "Win solo tap -> close search in bottom-dock");
+            inject_dummy_win_mask_key();
 
             if !HOOK_STATE.search_open.load(Ordering::SeqCst) {
                 HOOK_STATE.search_opened_at_ms.store(0, Ordering::SeqCst);
@@ -801,18 +865,16 @@ fn handle_hook_action(app: &AppHandle, action: HookAction) -> bool {
                         target: "limzshell::hooks",
                         "Alt+Tab start: fg_title=\"{fg_title}\", fg_pid={fg_pid}, elevated={fg_elevated}"
                     );
-                    let _ = std::thread::Builder::new()
-                        .name(String::from("limzshell-alttab-diag"))
-                        .spawn(|| {
-                            std::thread::sleep(Duration::from_millis(80));
-                            if let Some(cls) = find_visible_native_alt_tab_class() {
-                                tracing::warn!(
-                                    target: "limzshell::hooks",
-                                    "Native Windows Alt+Tab window detected alongside switcher (class={cls})"
-                                );
-                            }
-                        });
                 }
+                let _ = dismiss_native_task_switching_if_visible();
+                let _ = std::thread::Builder::new()
+                    .name(String::from("limzshell-alttab-heal"))
+                    .spawn(|| {
+                        std::thread::sleep(Duration::from_millis(80));
+                        if HOOK_STATE.switcher_ui_open.load(Ordering::SeqCst) {
+                            let _ = dismiss_native_task_switching_if_visible();
+                        }
+                    });
 
                 let fg_raw = fg_hwnd.0 as isize;
                 let preferred_fg = if fg_raw != 0 { Some(fg_raw) } else { None };
@@ -1172,7 +1234,7 @@ pub fn install_keyboard_hook(app: &AppHandle) -> Result<(), String> {
             let h_mod = GetModuleHandleW(None)
                 .map(|m| HINSTANCE(m.0))
                 .unwrap_or_default();
-            let hook = match SetWindowsHookExW(
+            let mut hook = match SetWindowsHookExW(
                 WH_KEYBOARD_LL,
                 Some(low_level_keyboard_proc),
                 h_mod,
@@ -1202,6 +1264,47 @@ pub fn install_keyboard_hook(app: &AppHandle) -> Result<(), String> {
                 if ret.0 <= 0 {
                     break;
                 }
+                if msg.message == WM_APP_REHOOK {
+                    HOOK_STATE.reset_all();
+                    clear_switcher_backend_state();
+                    if !hook.is_invalid() {
+                        let _ = UnhookWindowsHookEx(hook);
+                    }
+                    let reason = match msg.wParam.0 {
+                        REHOOK_REASON_RESUME => "power_resume",
+                        REHOOK_REASON_UNLOCK => "session_unlock",
+                        _ => "manual",
+                    };
+                    match SetWindowsHookExW(
+                        WH_KEYBOARD_LL,
+                        Some(low_level_keyboard_proc),
+                        h_mod,
+                        0,
+                    ) {
+                        Ok(next) if !next.is_invalid() => {
+                            hook = next;
+                            tracing::info!(
+                                target: "limzshell::hooks",
+                                "WH_KEYBOARD_LL rehooked (reason={reason}, ok=true)"
+                            );
+                        }
+                        Ok(_) => {
+                            hook = HHOOK::default();
+                            tracing::error!(
+                                target: "limzshell::hooks",
+                                "WH_KEYBOARD_LL rehook failed (reason={reason}, null HHOOK)"
+                            );
+                        }
+                        Err(err) => {
+                            hook = HHOOK::default();
+                            tracing::error!(
+                                target: "limzshell::hooks",
+                                "WH_KEYBOARD_LL rehook failed (reason={reason}): {err}"
+                            );
+                        }
+                    }
+                    continue;
+                }
                 let _ = TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
@@ -1218,6 +1321,16 @@ pub fn install_keyboard_hook(app: &AppHandle) -> Result<(), String> {
         })?;
 
     Ok(())
+}
+
+/// Requests a clean modifier reset and `WH_KEYBOARD_LL` reinstall on the hook thread (resume/unlock recovery).
+pub fn request_keyboard_rehook(reason: usize) {
+    let tid = HOOK_THREAD_ID.load(Ordering::Acquire);
+    if tid != 0 {
+        unsafe {
+            let _ = PostThreadMessageW(tid, WM_APP_REHOOK, WPARAM(reason), LPARAM(0));
+        }
+    }
 }
 
 /// Removes the `WH_KEYBOARD_LL` hook cleanly by posting `WM_QUIT` to the dedicated hook thread.
@@ -1735,7 +1848,7 @@ mod tests {
                 KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP
             );
             assert_eq!(input.Anonymous.ki.time, 0);
-            assert_eq!(input.Anonymous.ki.dwExtraInfo, 0);
+            assert_eq!(input.Anonymous.ki.dwExtraInfo, LIMZSHELL_INJECTED_EXTRA_INFO);
 
             // Alignment padding [4..8] and union tail past KEYBDINPUT [32..40] must be zeroed.
             let bytes = std::slice::from_raw_parts(
@@ -1780,5 +1893,57 @@ mod tests {
         st.alt_down.store(true, Ordering::SeqCst);
         assert!(reset_switcher_atomics_for_commit(&st, false));
         assert!(!st.alt_down.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn dw_extra_info_filters_only_limzshell_inputs_and_preserves_alt_up_with_opposite_alt() {
+        assert!(should_ignore_injected_event(LIMZSHELL_INJECTED_EXTRA_INFO));
+        assert!(!should_ignore_injected_event(0));
+        assert!(!should_ignore_injected_event(0xDEAD_BEEF));
+        assert_eq!(MASK_VK_WIN_DUMMY, 0xFF);
+
+        // Post-UAC recovery: Tab with LLKHF_ALTDOWN activates switcher even if Alt Down was dropped.
+        let st = HookAtomics::new();
+        assert_eq!(
+            process_key_event(&st, false, true, false, VK_TAB_U32, 0x0F, false, true),
+            (
+                HookKeyDecision::Swallow,
+                Some(HookAction::AltTabCycle {
+                    reverse: false,
+                    alt_held: true,
+                    switcher_open: false,
+                })
+            )
+        );
+        // Releasing Left Alt while Right Alt stays held (llkhf_altdown=true) must not commit early.
+        assert_eq!(
+            process_key_event(&st, false, false, true, VK_LMENU_U32, 0x38, false, true),
+            (HookKeyDecision::PassThrough, None)
+        );
+        assert!(st.alt_down.load(Ordering::SeqCst));
+        assert!(st.switcher_active.load(Ordering::SeqCst));
+        // Releasing the last Alt (llkhf_altdown=false) commits cleanly.
+        assert_eq!(
+            process_key_event(&st, false, false, true, VK_LMENU_U32, 0x38, false, false),
+            (HookKeyDecision::PassThrough, Some(HookAction::AltTabCommit))
+        );
+    }
+
+    #[test]
+    fn native_task_switching_matcher_targets_only_switcher_overlays() {
+        assert!(is_native_task_switching_window("MultitaskingViewFrame", ""));
+        assert!(is_native_task_switching_window(
+            "XamlExplorerHostIslandWindow",
+            "Task Switching"
+        ));
+        assert!(!is_native_task_switching_window(
+            "XamlExplorerHostIslandWindow",
+            "Start"
+        ));
+        assert!(!is_native_task_switching_window(
+            "XamlExplorerHostIslandWindow",
+            "Search"
+        ));
+        assert!(!is_native_task_switching_window("Chrome_WidgetWin_1", "Task Switching"));
     }
 }

@@ -34,7 +34,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{w, PCWSTR};
 
 use crate::models::{
-    DockVisibilityEvent, EmergencyRestoreEvent, MaximizedDockBehavior, TaskbarSettings,
+    DockVisibilityEvent, EmergencyRestoreEvent, FullscreenMode, MaximizedDockBehavior,
+    TaskbarSettings,
 };
 use crate::os::{
     flyout_cloak,
@@ -163,11 +164,37 @@ pub fn compute_target_work_area(
     hide_taskbar: bool,
     behavior: MaximizedDockBehavior,
 ) -> RectBounds {
+    compute_target_work_area_with_idle_hide(
+        monitor,
+        original_work,
+        scale_factor,
+        hide_taskbar,
+        behavior,
+        false,
+    )
+}
+
+pub fn compute_target_work_area_with_idle_hide(
+    monitor: RectBounds,
+    original_work: RectBounds,
+    scale_factor: f64,
+    hide_taskbar: bool,
+    behavior: MaximizedDockBehavior,
+    bottom_dock_idle_auto_hide: bool,
+) -> RectBounds {
     if !hide_taskbar || behavior == MaximizedDockBehavior::Float {
         return original_work;
     }
 
-    match behavior {
+    // Idle auto-hide releases Reserve Space so maximized apps fill down to the monitor edge.
+    let effective_behavior =
+        if bottom_dock_idle_auto_hide && behavior == MaximizedDockBehavior::WorkArea {
+            MaximizedDockBehavior::AutoHide
+        } else {
+            behavior
+        };
+
+    match effective_behavior {
         MaximizedDockBehavior::Float => original_work,
         MaximizedDockBehavior::AutoHide => RectBounds {
             left: original_work.left,
@@ -498,15 +525,32 @@ fn sync_work_area_for_settings(app: &AppHandle, settings: &TaskbarSettings) {
         .map(|m| m.scale_factor())
         .unwrap_or(1.0);
 
-    let target = compute_target_work_area(
+    let idle_auto_hide = crate::commands::system::current_bottom_dock_idle_auto_hide(app);
+    let target = compute_target_work_area_with_idle_hide(
         monitor_rect,
         orig,
         scale,
         settings.hide_taskbar,
         settings.maximized_behavior,
+        idle_auto_hide,
     );
     if get_current_work_area() != Some(target) {
         let _ = apply_work_area_rect(target);
+    }
+}
+
+/// Releases or restores bottom work-area reservation and re-evaluates dock visibility when idle auto-hide changes.
+pub fn sync_idle_autohide_from_customization(app: &AppHandle, idle_auto_hide: bool) {
+    let settings = app
+        .try_state::<TaskbarSharedState>()
+        .map(|s| s.effective_settings())
+        .unwrap_or_default();
+    sync_work_area_for_settings(app, &settings);
+    if !idle_auto_hide && settings.maximized_behavior != MaximizedDockBehavior::AutoHide {
+        set_dock_auto_hidden(app, false, None);
+    }
+    if let Some(state) = app.try_state::<TaskbarSharedState>() {
+        state.watcher_notify.notify_one();
     }
 }
 
@@ -559,11 +603,11 @@ fn set_dock_auto_hidden(app: &AppHandle, hidden: bool, reason: Option<&str>) {
     );
 }
 
-/// Temporarily overrides maximized-window auto-hide while Search or Switcher is open in `bottom-dock`.
+/// Temporarily overrides auto-hide and fullscreen dock hide while Search or Switcher is open (except `ExclusiveGame`).
 pub fn sync_overlay_autohide_override(app: &AppHandle) {
     let overlay_active = hooks::is_center_overlay_active();
-    let is_fullscreen = fullscreen::is_fullscreen_active(app);
-    let hold = should_hold_autohide_for_overlay(is_fullscreen, overlay_active);
+    let is_exclusive_game = fullscreen::current_fullscreen_mode(app) == FullscreenMode::ExclusiveGame;
+    let hold = should_hold_autohide_for_overlay(is_exclusive_game, overlay_active);
 
     if let Some(state) = app.try_state::<TaskbarSharedState>() {
         state
@@ -575,6 +619,7 @@ pub fn sync_overlay_autohide_override(app: &AppHandle) {
             state.watcher_notify.notify_one();
         }
     }
+    let _ = window_pos::set_bottom_dock_overlay_active(app, hold);
 }
 
 fn apply_settings_to_os(app: &AppHandle, settings: &TaskbarSettings) {
@@ -598,7 +643,9 @@ fn apply_settings_to_os(app: &AppHandle, settings: &TaskbarSettings) {
     window_pos::set_bottom_dock_taskbar_hidden_flag(app, settings.hide_taskbar);
     hooks::set_hooks_enabled(Some(app), settings.enable_custom_hooks);
 
-    if settings.maximized_behavior != MaximizedDockBehavior::AutoHide {
+    if settings.maximized_behavior != MaximizedDockBehavior::AutoHide
+        && !crate::commands::system::current_bottom_dock_idle_auto_hide(app)
+    {
         set_dock_auto_hidden(app, false, None);
     }
 
@@ -812,10 +859,26 @@ fn start_taskbar_and_autohide_watcher(app: &AppHandle) {
                 hide_visible_taskbar_windows();
             }
 
-            let is_fullscreen = fullscreen::is_fullscreen_active(&app_handle);
+            let fs_mode = fullscreen::current_fullscreen_mode(&app_handle);
+            let is_fullscreen = fs_mode != FullscreenMode::None;
+            let is_exclusive_game = fs_mode == FullscreenMode::ExclusiveGame;
+            let idle_autohide = crate::commands::system::current_bottom_dock_idle_auto_hide(&app_handle);
             let is_autohide_mode = settings.maximized_behavior == MaximizedDockBehavior::AutoHide;
+            let overlay_hold = app_handle
+                .try_state::<TaskbarSharedState>()
+                .map(|state| {
+                    should_hold_autohide_for_overlay(
+                        is_exclusive_game,
+                        state.overlay_autohide_override.load(Ordering::Acquire)
+                            || hooks::is_center_overlay_active(),
+                    )
+                })
+                .unwrap_or(false);
 
-            if is_autohide_mode {
+            if idle_autohide {
+                let hide_dock = !overlay_hold;
+                set_dock_auto_hidden(&app_handle, hide_dock, hide_dock.then_some("idle"));
+            } else if is_autohide_mode {
                 if let (Some(state), Some((primary_hmon, _monitor_rect, _))) = (
                     app_handle.try_state::<TaskbarSharedState>(),
                     read_primary_monitor_rect(),
@@ -825,12 +888,6 @@ fn start_taskbar_and_autohide_watcher(app: &AppHandle) {
                     } else {
                         detect_primary_foreground_maximized(&state, primary_hmon)
                     };
-
-                    let overlay_hold = should_hold_autohide_for_overlay(
-                        is_fullscreen,
-                        state.overlay_autohide_override.load(Ordering::Acquire)
-                            || hooks::is_center_overlay_active(),
-                    );
 
                     if overlay_hold || is_fullscreen {
                         set_dock_auto_hidden(&app_handle, false, None);
@@ -1185,6 +1242,46 @@ mod tests {
                 right: 3840,
                 bottom: 2064,
             }
+        );
+
+        // Idle auto-hide releases Reserve Space -> 0 when taskbar is hidden, and restores when turned off.
+        assert_eq!(
+            compute_target_work_area_with_idle_hide(
+                MON_1080,
+                ORIG_WORK_1080,
+                1.0,
+                true,
+                MaximizedDockBehavior::WorkArea,
+                true,
+            ),
+            MON_1080
+        );
+        assert_eq!(
+            compute_target_work_area_with_idle_hide(
+                MON_1080,
+                ORIG_WORK_1080,
+                1.0,
+                true,
+                MaximizedDockBehavior::WorkArea,
+                false,
+            ),
+            RectBounds {
+                left: 0,
+                top: 0,
+                right: 1920,
+                bottom: 1016,
+            }
+        );
+        assert_eq!(
+            compute_target_work_area_with_idle_hide(
+                MON_1080,
+                ORIG_WORK_1080,
+                1.0,
+                false,
+                MaximizedDockBehavior::WorkArea,
+                true,
+            ),
+            ORIG_WORK_1080
         );
     }
 

@@ -84,13 +84,15 @@ pub struct OverlayWindowCore {
     pub(super) hide_generation: AtomicU64,
     pub(super) fullscreen_mode: AtomicU8,
     pub(super) hide_in_borderless_fullscreen: AtomicBool,
+    pub(super) total_hide_in_fullscreen: bool,
+    pub(super) overlay_active: AtomicBool,
     pub(super) auto_hidden: AtomicBool,
     pub(super) edge_peeking: AtomicBool,
     pub(super) effective_mode: AtomicU8,
 }
 
 impl OverlayWindowCore {
-    fn new() -> Self {
+    fn new(total_hide_in_fullscreen: bool) -> Self {
         Self {
             last_bounds: Mutex::new(None),
             monitor_rect: Mutex::new(None),
@@ -100,6 +102,8 @@ impl OverlayWindowCore {
             hide_generation: AtomicU64::new(0),
             fullscreen_mode: AtomicU8::new(0),
             hide_in_borderless_fullscreen: AtomicBool::new(true),
+            total_hide_in_fullscreen,
+            overlay_active: AtomicBool::new(false),
             auto_hidden: AtomicBool::new(false),
             edge_peeking: AtomicBool::new(false),
             effective_mode: AtomicU8::new(OverlayHwndMode::InteractiveVisible as u8),
@@ -123,9 +127,20 @@ impl OverlayWindowCore {
         if fs == FullscreenMode::ExclusiveGame {
             return OverlayHwndMode::ExclusiveHidden;
         }
+        if self.overlay_active.load(Ordering::Acquire) {
+            return OverlayHwndMode::InteractiveVisible;
+        }
         let hidden_for_borderless = fs == FullscreenMode::BorderlessOrVideo
             && self.hide_in_borderless_fullscreen.load(Ordering::Acquire);
-        if hidden_for_borderless || self.auto_hidden.load(Ordering::Acquire) {
+        if hidden_for_borderless {
+            if self.edge_peeking.load(Ordering::Acquire) {
+                OverlayHwndMode::InteractiveVisible
+            } else if self.total_hide_in_fullscreen {
+                OverlayHwndMode::ExclusiveHidden
+            } else {
+                OverlayHwndMode::EdgeIndicatorClickThrough
+            }
+        } else if self.auto_hidden.load(Ordering::Acquire) {
             if self.edge_peeking.load(Ordering::Acquire) {
                 OverlayHwndMode::InteractiveVisible
             } else {
@@ -152,7 +167,7 @@ pub struct TopPillLayoutState {
 impl Default for TopPillLayoutState {
     fn default() -> Self {
         Self {
-            core: OverlayWindowCore::new(),
+            core: OverlayWindowCore::new(true),
             interactive_rects: Mutex::new(Vec::new()),
             alert_peek_until: Mutex::new(None),
             is_dragging_out: AtomicBool::new(false),
@@ -172,7 +187,7 @@ pub struct BottomDockLayoutState {
 impl Default for BottomDockLayoutState {
     fn default() -> Self {
         Self {
-            core: OverlayWindowCore::new(),
+            core: OverlayWindowCore::new(false),
             interactive_rects: Mutex::new(Vec::new()),
             has_active_overlay: AtomicBool::new(false),
             controls_open: AtomicBool::new(false),
@@ -212,30 +227,49 @@ mod tests {
 
     #[test]
     fn overlay_window_core_respects_auto_hide_pill_in_fullscreen_and_peek_delay_presets() {
-        let core = OverlayWindowCore::new();
-        core.fullscreen_mode.store(
+        let pill_core = OverlayWindowCore::new(true);
+        pill_core.fullscreen_mode.store(
             fullscreen_mode_to_u8(FullscreenMode::BorderlessOrVideo),
             Ordering::Release,
         );
 
-        // Default (hide_in_borderless_fullscreen = true): click-through edge indicator & peekable
-        assert_eq!(core.desired_hwnd_mode(), OverlayHwndMode::EdgeIndicatorClickThrough);
-        assert!(core.can_peek());
+        // Top Pill hides completely (no edge indicator / no TOPMOST loop) during BorderlessOrVideo while staying peekable.
+        assert_eq!(pill_core.desired_hwnd_mode(), OverlayHwndMode::ExclusiveHidden);
+        assert!(pill_core.can_peek());
+        pill_core.edge_peeking.store(true, Ordering::Release);
+        assert_eq!(pill_core.desired_hwnd_mode(), OverlayHwndMode::InteractiveVisible);
+        pill_core.edge_peeking.store(false, Ordering::Release);
 
-        // When autoHidePillInFullscreen = false: Top Pill stays InteractiveVisible in borderless video
-        core.hide_in_borderless_fullscreen.store(false, Ordering::Release);
-        assert_eq!(core.desired_hwnd_mode(), OverlayHwndMode::InteractiveVisible);
-        assert!(!core.can_peek());
+        // When autoHidePillInFullscreen = false: Top Pill stays InteractiveVisible in borderless video.
+        pill_core.hide_in_borderless_fullscreen.store(false, Ordering::Release);
+        assert_eq!(pill_core.desired_hwnd_mode(), OverlayHwndMode::InteractiveVisible);
+        assert!(!pill_core.can_peek());
 
-        // Exclusive D3D game always hides completely regardless of autoHidePillInFullscreen
-        core.fullscreen_mode.store(
+        // Exclusive D3D game always hides completely regardless of autoHidePillInFullscreen.
+        pill_core.fullscreen_mode.store(
             fullscreen_mode_to_u8(FullscreenMode::ExclusiveGame),
             Ordering::Release,
         );
-        assert_eq!(core.desired_hwnd_mode(), OverlayHwndMode::ExclusiveHidden);
-        assert!(!core.can_peek());
+        assert_eq!(pill_core.desired_hwnd_mode(), OverlayHwndMode::ExclusiveHidden);
+        assert!(!pill_core.can_peek());
 
-        // Sanitize peek delay & notification banner presets
+        // Bottom Dock in BorderlessOrVideo reveals immediately when Search/Switcher overlay opens.
+        let dock_core = OverlayWindowCore::new(false);
+        dock_core.fullscreen_mode.store(
+            fullscreen_mode_to_u8(FullscreenMode::BorderlessOrVideo),
+            Ordering::Release,
+        );
+        assert_eq!(dock_core.desired_hwnd_mode(), OverlayHwndMode::EdgeIndicatorClickThrough);
+        dock_core.overlay_active.store(true, Ordering::Release);
+        assert_eq!(dock_core.desired_hwnd_mode(), OverlayHwndMode::InteractiveVisible);
+
+        // Idle auto-hide on Top Pill uses click-through peekable mode when not fullscreen.
+        pill_core.fullscreen_mode.store(fullscreen_mode_to_u8(FullscreenMode::None), Ordering::Release);
+        pill_core.auto_hidden.store(true, Ordering::Release);
+        assert_eq!(pill_core.desired_hwnd_mode(), OverlayHwndMode::EdgeIndicatorClickThrough);
+        assert!(pill_core.can_peek());
+
+        // Sanitize peek delay & notification banner presets.
         assert_eq!(sanitize_cursor_peek_delay_ms(150), 150);
         assert_eq!(sanitize_cursor_peek_delay_ms(280), 280);
         assert_eq!(sanitize_cursor_peek_delay_ms(450), 450);

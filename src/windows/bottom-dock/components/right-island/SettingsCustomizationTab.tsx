@@ -192,6 +192,36 @@ export function SettingsCustomizationTab({
 
         <div className="flex items-center justify-between gap-2">
           <span className="text-[13.5px] font-medium text-[#CBD5E1]">
+            Auto-Hide Top Pill When Idle
+          </span>
+          <PillSwitch
+            checked={customization.topPillIdleAutoHide}
+            ariaLabel="Auto-Hide Top Pill When Idle"
+            onToggle={() =>
+              onUpdateCustomization({
+                topPillIdleAutoHide: !customization.topPillIdleAutoHide,
+              })
+            }
+          />
+        </div>
+
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-[13.5px] font-medium text-[#CBD5E1]">
+            Auto-Hide Bottom Dock When Idle
+          </span>
+          <PillSwitch
+            checked={customization.bottomDockIdleAutoHide}
+            ariaLabel="Auto-Hide Bottom Dock When Idle"
+            onToggle={() =>
+              onUpdateCustomization({
+                bottomDockIdleAutoHide: !customization.bottomDockIdleAutoHide,
+              })
+            }
+          />
+        </div>
+
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-[13.5px] font-medium text-[#CBD5E1]">
             Cursor Edge Peek
           </span>
           <PillSwitch

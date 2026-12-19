@@ -67,7 +67,7 @@ npm run tauri build
   * `models/mod.rs` (shared serde IPC structs & sanitization helpers)
   * `commands/` -> `battery.rs`, `media.rs`, `notifications.rs`, `preview.rs`, `search.rs`, `stash.rs`, `weather.rs`
     * `commands/controls/` -> `mod.rs`, `audio.rs`, `brightness.rs`, `connectivity.rs`
-    * `commands/system/` -> `mod.rs`, `apps.rs`, `autostart.rs`, `customization.rs`, `stats.rs`
+    * `commands/system/` -> `mod.rs`, `apps.rs`, `autostart.rs`, `autostart_task.rs`, `customization.rs`, `stats.rs`
   * `os/` -> `mod.rs`, `diagnostics.rs`, `flyout_cloak.rs`, `fullscreen.rs`, `hooks.rs`, `taskbar.rs`, `wic.rs`
     * `os/window_pos/` -> `mod.rs`, `hit_test.rs`, `positioning.rs`, `subclass.rs`
 * **Toolchain & CI/CD (root & `.github/`):**
@@ -93,18 +93,20 @@ npm run tauri build
   * **MUST** keep `.device_event_filter(tauri::DeviceEventFilter::Always)` on `tauri::Builder::default()`. This disables `tao` Raw Input registration so Windows continues delivering `WH_KEYBOARD_LL` events when `top-pill` or `bottom-dock` holds focus.
 * **Lock-Free Hook Callback (`src-tauri/src/os/hooks.rs`):**
   * `low_level_keyboard_proc` MUST stay strictly lock-free: read/write only `HookAtomics` (`AtomicBool`/`AtomicU16`/`AtomicU64`) and dispatch side effects via non-blocking `HOOK_ACTION_TX.try_send()` to `limzshell-hook-worker`. **NEVER** perform blocking work, IPC, file/registry I/O, sleep, or `Mutex::lock()` inside `low_level_keyboard_proc`.
-  * **Pure-Swallow `Win` + Deferred Replay:** Solo `Win` tap strictly swallows both down and up (`HookKeyDecision::Swallow`) to toggle Search without leaking to the Start Menu. `Win+L` invokes `LockWorkStation()` directly; other `Win+<key>` combos replay atomically via `HookAction::ReplayWinCombo` (`SendInput`).
-  * **Strict `Alt+Tab` Swallow + `FailsafePoller`:** Strictly swallow `Tab` (down/repeat/up), `Arrow` keys while `Alt`+switcher is active, and `Esc` cancel; emit `MASK_VK_BENIGN` (`0xE8`) on commit/sticky release so WebView2/OS menus never steal focus. Keep `FailsafePoller` (`ALT_RELEASE_POLL_INTERVAL_MS = 40ms`, `ALT_RELEASE_CONFIRM_DELAY_MS = 15ms`, `GetAsyncKeyState`) in `limzshell-hook-worker` to commit/close cleanly if an elevated/UIPI window drops `Alt Up`.
+  * **Pure-Swallow `Win` + Dummy Mask & `dwExtraInfo` Tagging:** Solo `Win` tap strictly swallows both down and up (`HookKeyDecision::Swallow`) and emits a reserved dummy key (`0xFF`) tagged with `LIMZSHELL_INJECTED_EXTRA_INFO` (`0x4C5A_4B42`) on the worker thread so Windows never leaks Start Menu. All LimzShell `SendInput` calls carry `LIMZSHELL_INJECTED_EXTRA_INFO`, and `low_level_keyboard_proc` ignores only that tag (never blanket-skipping `LLKHF_INJECTED`), preserving remapper compatibility. `Win+L` invokes `LockWorkStation()` directly; other `Win+<key>` combos replay atomically via `HookAction::ReplayWinCombo`.
+  * **Strict `Alt+Tab` Swallow, Self-Heal & Resume Recovery:** Strictly swallow `Tab` (down/repeat/up), `Arrow` keys while `Alt`+switcher is active, and `Esc` cancel; honor `LLKHF_ALTDOWN` on `Alt Up` so releasing one Alt while the other stays held never commits early; emit `MASK_VK_BENIGN` (`0xE8`) on commit/sticky release. Bypass custom hooks only when disabled or in `ExclusiveGame` (`QUNS_RUNNING_D3D_FULL_SCREEN`), never in `BorderlessOrVideo`. Dismiss leaked native `"Task Switching"` overlays (`MultitaskingViewFrame` / titled `XamlExplorerHostIslandWindow`) on the worker thread, keep `FailsafePoller` (`40ms`/`15ms`), and re-install `WH_KEYBOARD_LL` + reset modifiers on `WM_POWERBROADCAST` resume (`PBT_APMRESUMEAUTOMATIC` / `PBT_APMRESUMESUSPEND`) and `WTS_SESSION_UNLOCK`.
 
 ---
 
 ## 5. Fullscreen Detection Guardrail
 
-In `src-tauri/src/os/fullscreen.rs` (`detect_fullscreen_detail()`):
+In `src-tauri/src/os/fullscreen.rs` (`detect_fullscreen_detail()` / `classify_fullscreen_mode_for_monitor()`):
 
-* Only `QUNS_RUNNING_D3D_FULL_SCREEN` from `SHQueryUserNotificationState()` triggers immediate exclusive-fullscreen bypass.
-* **NEVER** treat `QUNS_BUSY` as fullscreen (Windows 11 reports `QUNS_BUSY` for maximized frameless browsers whenever the native taskbar is hidden).
-* **NEVER** treat maximized desktop windows (`IsZoomed(hwnd) == true`) or windows retaining `WS_CAPTION` / `WS_THICKFRAME` (`is_normal_or_maximized_window_style`) as fullscreen. Borderless fullscreen requires `!is_zoomed`, no `WS_CAPTION`/`WS_THICKFRAME`, and full monitor coverage (`MONITORINFO.rcMonitor`), preventing false-positive hook bypass on Zephium, Chrome, Electron, or snapped apps.
+* Evaluate ONLY windows on the **primary monitor** (`MONITORINFOF_PRIMARY`). Fullscreen games/videos on secondary monitors never hide primary-monitor `top-pill` or `bottom-dock`.
+* Only `QUNS_RUNNING_D3D_FULL_SCREEN` on the primary monitor triggers `ExclusiveGame` hook bypass. **NEVER** treat `QUNS_BUSY` as fullscreen.
+* Framed windows (`WS_CAPTION`, `WS_DLGFRAME`, `WS_THICKFRAME`) and DWM maximized overhang (`win_rect` overhanging `rcMonitor` by > 1px on all 4 edges) always classify as `None`. Borderless `WS_POPUP` (including `WS_POPUP | WS_MAXIMIZE`) covering `rcMonitor` on the primary monitor classifies as `BorderlessOrVideo`.
+* Track the last primary-monitor fullscreen HWND while `limzshell.exe` temporarily holds focus, and apply `FullscreenHysteresis` (`300ms` exit delay) to eliminate single-poll flicker.
+* When `autoHidePillInFullscreen` is active and primary is fullscreen (`BorderlessOrVideo` or `ExclusiveGame`), `top-pill` hides completely (`OverlayHwndMode::ExclusiveHidden`, zero edge indicator, zero `HWND_TOPMOST` re-assert, non-critical toasts/HUD suppressed) and reveals only via Cursor Edge Peek (`BorderlessOrVideo`) or after exiting fullscreen.
 * Keep filtering self PID (`std::process::id()`) and shell classes (`Progman`, `WorkerW`, `Shell_TrayWnd`, `Shell_SecondaryTrayWnd`).
 
 ---
@@ -118,6 +120,7 @@ In `src-tauri/src/os/fullscreen.rs` (`detect_fullscreen_detail()`):
   * Framer Motion morph animations (`TopPillApp.tsx`, `MorphingIslandShell.tsx`) MUST animate **numeric-to-numeric** `width`, `height`, and `borderRadius` values computed from `ResizeObserver` / `computeIslandTargetMetrics`. **NEVER** animate between numeric pixels and `"auto"`.
 * **Work Area Reservation (`src-tauri/src/os/taskbar.rs`):**
   * `SPI_SETWORKAREA` in `MaximizedDockBehavior::WorkArea` ("Reserve Space") **MUST** reserve only the idle dock bar height (`DOCK_RESERVED_BOTTOM_LOGICAL = 64.0`, ~64-70px logical * DPI scale factor); **NEVER** the `560px` transparent canvas height.
+  * When `bottomDockIdleAutoHide` is enabled (`ShellCustomizationConfig`, default `false`), the dock hides while idle, releases `Reserve Space` -> `0` so maximized windows fill to the monitor edge, reveals on bottom-edge hover or Search/Switcher open, and restores `maximizedBehavior` work-area reservation when turned off. `topPillIdleAutoHide` (default `false`) independently hides Top Pill while idle with hover-to-reveal and incoming notification peeks outside fullscreen.
 * **3-Layer Win32 Frameless Defense (`apply_frameless_win32_style` in `os/window_pos/positioning.rs` & `frameless_subclass_proc` in `os/window_pos/subclass.rs`):**
   1. Force `WS_POPUP` and strip `WS_CAPTION` / `WS_THICKFRAME` / frame bits; enforce `WS_EX_TOOLWINDOW`.
   2. Disable DWM non-client artifacts via `DwmSetWindowAttribute` (`DWMNCRP_DISABLED`, `DWMWCP_DONOTROUND`, `DWMWA_COLOR_NONE`).
@@ -136,7 +139,7 @@ In `src-tauri/src/os/fullscreen.rs` (`detect_fullscreen_detail()`):
 * **Release Panic Unwinding (`src-tauri/Cargo.toml`):** Keep `panic = "unwind"` in `[profile.release]` so `install_panic_restore_hook()` (`std::panic::set_hook` in `os/taskbar.rs`) runs on panic and restores `Shell_TrayWnd`, `Shell_SecondaryTrayWnd`, and `SPI_SETWORKAREA`.
 * **Watchdog, Single-Instance, Emergency & Autostart:**
   * Keep `limzshell-watchdog.exe` (`src-tauri/src/bin/limzshell-watchdog.rs`) compiled into `src-tauri/bundle-bin/` and bundled via `tauri.conf.json` `bundle.resources`, spawned detached (`CREATE_BREAKAWAY_FROM_JOB | CREATE_NO_WINDOW | DETACHED_PROCESS` with non-breakaway fallback).
-  * Keep Single-Instance Win32 Named Mutex (`Local\LimzShell_SingleInstance_Mutex` in `lib.rs`), global emergency restore hotkey `Ctrl+Alt+Shift+R`, and HKCU Startup Registry (`Software\Microsoft\Windows\CurrentVersion\Run`, value `"LimzShell"` in `commands/system/autostart.rs`).
+  * Keep Single-Instance Win32 Named Mutex (`Local\LimzShell_SingleInstance_Mutex` in `lib.rs`), global emergency restore hotkey `Ctrl+Alt+Shift+R`, and instant per-user Task Scheduler startup (`LimzShellAutoStart`, `LeastPrivilege`, `<Delay>PT0S</Delay>`, `CREATE_NO_WINDOW` in `commands/system/autostart.rs` + `autostart_task.rs`) with automatic one-time migration and cleanup of legacy `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` (falling back safely to `HKCU\Run` if Group Policy blocks Task Scheduler).
 * **Lean WebView2 & Idle Discipline:**
   * Keep lean `additionalBrowserArgs` in `tauri.conf.json`. **DO NOT** add flags disabling GPU hardware acceleration (`--disable-gpu`) and **DO NOT** call Win32 `EmptyWorkingSet`.
   * Preserve preview memory cleanup when idle (`setSwitcherPreviewsByHwnd({})` and `closeHoverPreviewImmediately()` on `centerMode === "idle"` in `BottomDockApp.tsx`) and bounded Rust `WindowPreviewCache` (`PREVIEW_CACHE_LIMIT = 16`, `PREVIEW_CACHE_TTL = 1800ms` in `commands/preview.rs`).

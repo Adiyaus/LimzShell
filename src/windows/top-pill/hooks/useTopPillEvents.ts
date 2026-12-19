@@ -127,8 +127,21 @@ export function useTopPillEvents({
     [clearIncomingNotifTimer, dispatch],
   );
 
+  const isSuppressedByFullscreenNow = useCallback(() => {
+    const snap = useShellStore.getState();
+    const isFs =
+      snap.fullscreenMode === "exclusiveGame" ||
+      ((snap.isFullscreenHidden || snap.fullscreenMode === "borderlessOrVideo") &&
+        snap.customization.autoHidePillInFullscreen);
+    return isFs && !snap.isEdgePeeking;
+  }, []);
+
   const showLiveToast = useCallback(
     (payload: PillToastPayload) => {
+      // Do not surface non-critical toasts over a fullscreen game/video.
+      if (payload.kind !== "emergency-restore" && isSuppressedByFullscreenNow()) {
+        return;
+      }
       dispatch({
         type: "RECEIVE_SYSTEM_TOAST",
         toast: payload,
@@ -140,11 +153,12 @@ export function useTopPillEvents({
         dispatch({ type: "EXPIRE_SYSTEM_TOAST" });
       }, SYSTEM_TOAST_DURATION_MS);
     },
-    [dispatch],
+    [dispatch, isSuppressedByFullscreenNow],
   );
 
   const triggerHardwareHud = useCallback(
     (kind: "volume" | "brightness", level: number, muted: boolean) => {
+      if (isSuppressedByFullscreenNow()) return;
       const hudEnabled = customizationRef.current.hardwareHudEnabled;
       const seq = ++hudSeqRef.current;
       dispatch({
@@ -160,7 +174,7 @@ export function useTopPillEvents({
         dispatch({ type: "EXPIRE_HARDWARE_HUD", seq });
       }, HARDWARE_HUD_DURATION_MS);
     },
-    [dispatch],
+    [dispatch, isSuppressedByFullscreenNow],
   );
 
   const applyBatterySnapshot = useCallback(
@@ -262,6 +276,9 @@ export function useTopPillEvents({
       setNotificationsState(payload);
     });
     register<ShellNotification>(SHELL_EVENTS.NOTIFICATION_ARRIVED, (notif) => {
+      if (isSuppressedByFullscreenNow()) {
+        return;
+      }
       const currentMode = resolvedModeRef.current;
       const expandEnabled = customizationRef.current.notificationExpandEnabled;
       dispatch({
@@ -318,6 +335,7 @@ export function useTopPillEvents({
           fullscreenMode: snap.fullscreenMode,
           edgePeeking: snap.isEdgePeeking,
           autoHidePillInFullscreen: snap.customization.autoHidePillInFullscreen,
+          idleAutoHide: snap.customization.topPillIdleAutoHide,
           edgeIndicatorMode: snap.customization.edgeIndicatorMode,
         }).isPillVisible;
         if (!active || !visibleNow) return;
@@ -356,7 +374,7 @@ export function useTopPillEvents({
       for (const unlisten of unlisteners) unlisten();
     };
   }, [
-    applyBatterySnapshot, dispatch, scheduleIncomingNotifExpiry, selectTab,
+    applyBatterySnapshot, dispatch, isSuppressedByFullscreenNow, scheduleIncomingNotifExpiry, selectTab,
     setClipboardItems, setCustomization, setEdgePeeking, setFullscreenHidden,
     setFullscreenMode, setMedia, setStashItems, setStashSubTab, showLiveToast, triggerHardwareHud,
   ]);

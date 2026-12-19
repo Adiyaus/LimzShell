@@ -399,6 +399,8 @@ pub struct ShellCustomizationConfig {
     pub bottom_dock_size: ShellSizePreset,
     pub edge_indicator_mode: EdgeIndicatorMode,
     pub auto_hide_pill_in_fullscreen: bool,
+    pub top_pill_idle_auto_hide: bool,
+    pub bottom_dock_idle_auto_hide: bool,
     pub cursor_edge_peek_enabled: bool,
     pub cursor_peek_delay_ms: u64,
     pub show_idle_battery: bool,
@@ -420,6 +422,8 @@ impl Default for ShellCustomizationConfig {
             bottom_dock_size: ShellSizePreset::Default,
             edge_indicator_mode: EdgeIndicatorMode::Always,
             auto_hide_pill_in_fullscreen: true,
+            top_pill_idle_auto_hide: false,
+            bottom_dock_idle_auto_hide: false,
             cursor_edge_peek_enabled: true,
             cursor_peek_delay_ms: 280,
             show_idle_battery: true,
@@ -808,6 +812,8 @@ mod tests {
         assert_eq!(custom["bottomDockSize"], "default");
         assert_eq!(custom["edgeIndicatorMode"], "always");
         assert_eq!(custom["autoHidePillInFullscreen"], true);
+        assert_eq!(custom["topPillIdleAutoHide"], false);
+        assert_eq!(custom["bottomDockIdleAutoHide"], false);
         assert_eq!(custom["cursorEdgePeekEnabled"], true);
         assert_eq!(custom["cursorPeekDelayMs"], 280);
         assert_eq!(custom["showIdleBattery"], true);
@@ -828,6 +834,8 @@ mod tests {
         let sanitized = partial.sanitized();
         assert_eq!(sanitized.top_pill_size, ShellSizePreset::Large);
         assert_eq!(sanitized.bottom_dock_size, ShellSizePreset::Default);
+        assert!(!sanitized.top_pill_idle_auto_hide);
+        assert!(!sanitized.bottom_dock_idle_auto_hide);
         assert_eq!(sanitized.edge_indicator_mode, EdgeIndicatorMode::MaximizeOnly);
         assert_eq!(sanitized.cursor_peek_delay_ms, 280);
         assert_eq!(sanitized.notification_banner_duration_ms, 4500);

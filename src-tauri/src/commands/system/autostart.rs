@@ -12,6 +12,7 @@ use windows::core::{w, PCWSTR};
 
 use crate::os::wic::to_wide_null;
 
+use super::autostart_task;
 use super::{
     expand_windows_env_vars, strip_windows_verbatim_prefix, wide_buf_to_string,
 };
@@ -345,77 +346,7 @@ fn set_startup_approved_enabled(enabled: bool) -> Result<(), String> {
     }
 }
 
-/// Auto-heals stale Run path or missing `--autostart` arg on production startup (without overriding user disable).
-pub(crate) fn auto_heal_autostart_on_launch() {
-    if cfg!(debug_assertions) {
-        return;
-    }
-    let existing = match read_run_autostart_command() {
-        Ok(Some(cmd)) => cmd,
-        Ok(None) => return,
-        Err(err) => {
-            log_autostart_error("read_run_entry", &err);
-            return;
-        }
-    };
-    match is_autostart_approved_in_registry() {
-        Ok(true) => {}
-        Ok(false) => return,
-        Err(err) => {
-            log_autostart_error("read_startup_approved", &err);
-            return;
-        }
-    }
-    let Ok(exe_path) = std::env::current_exe() else {
-        return;
-    };
-    let clean_exe = clean_executable_path(&exe_path);
-    if !clean_exe.is_file() {
-        return;
-    }
-    let expected = format_autostart_command(&clean_exe);
-    if existing != expected {
-        if let Err(err) = write_run_autostart_command(&expected) {
-            log_autostart_error("auto_heal_run_entry", &err);
-        }
-    }
-}
-
-/// Checks whether LimzShell is configured AND approved to launch on Windows sign-in (`HKCU\...\Run`).
-#[tauri::command]
-pub fn get_autostart_enabled() -> Result<bool, String> {
-    let Some(command) = read_run_autostart_command()? else {
-        return Ok(false);
-    };
-    let Some(exe_path) = parse_autostart_exe_path(&command) else {
-        return Ok(false);
-    };
-    if !exe_path.is_file() {
-        return Ok(false);
-    }
-    is_autostart_approved_in_registry()
-}
-
-/// Enables or disables LimzShell startup via `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`
-/// and keeps `StartupApproved\Run` synchronized without requiring admin elevation.
-#[tauri::command]
-pub fn set_autostart_enabled(enabled: bool) -> Result<bool, String> {
-    if enabled {
-        let exe_path = std::env::current_exe()
-            .map_err(|e| format!("Failed to resolve current executable: {e}"))?;
-        let clean_exe = clean_executable_path(&exe_path);
-        if !clean_exe.is_file() {
-            return Err(format!(
-                "Resolved executable does not exist: {}",
-                clean_exe.display()
-            ));
-        }
-        let command = format_autostart_command(&clean_exe);
-        write_run_autostart_command(&command)?;
-        set_startup_approved_enabled(true)?;
-        return Ok(true);
-    }
-
+fn delete_legacy_run_entry() -> Result<(), String> {
     let mut hkey = HKEY::default();
     let open_err = unsafe {
         RegOpenKeyExW(
@@ -436,8 +367,142 @@ pub fn set_autostart_enabled(enabled: bool) -> Result<bool, String> {
             return Err(format!("Failed to delete LimzShell Run entry: {del_err:?}"));
         }
     }
-
     let _ = set_startup_approved_enabled(false);
+    Ok(())
+}
+
+fn try_migrate_legacy_run_to_task_scheduler(clean_exe: &Path, existing_cmd: &str) {
+    match autostart_task::register_autostart_task(clean_exe) {
+        Ok(()) => {
+            let _ = delete_legacy_run_entry();
+            tracing::info!(
+                target: "limzshell::autostart",
+                "Migrated autostart from HKCU\\Run to Task Scheduler ({}, LeastPrivilege, PT0S)",
+                autostart_task::AUTOSTART_TASK_NAME
+            );
+        }
+        Err(err) => {
+            log_autostart_error("migrate_run_to_task_scheduler", &err);
+            let expected = format_autostart_command(clean_exe);
+            if existing_cmd != expected {
+                if let Err(write_err) = write_run_autostart_command(&expected) {
+                    log_autostart_error("auto_heal_run_entry", &write_err);
+                }
+            }
+        }
+    }
+}
+
+/// Auto-heals or migrates legacy `HKCU\Run` startup entries to `LimzShellAutoStart` on production launch.
+pub(crate) fn auto_heal_autostart_on_launch() {
+    if cfg!(debug_assertions) {
+        return;
+    }
+    let Ok(exe_path) = std::env::current_exe() else {
+        return;
+    };
+    let clean_exe = clean_executable_path(&exe_path);
+    if !clean_exe.is_file() {
+        return;
+    }
+
+    if let Ok(Some((task_exe, enabled))) = autostart_task::query_autostart_task() {
+        if enabled && task_exe != clean_exe {
+            if let Err(err) = autostart_task::register_autostart_task(&clean_exe) {
+                log_autostart_error("auto_heal_task_scheduler", &err);
+            }
+        }
+        if read_run_autostart_command().ok().flatten().is_some() {
+            let _ = delete_legacy_run_entry();
+        }
+        return;
+    }
+
+    let existing = match read_run_autostart_command() {
+        Ok(Some(cmd)) => cmd,
+        Ok(None) => return,
+        Err(err) => {
+            log_autostart_error("read_run_entry", &err);
+            return;
+        }
+    };
+    match is_autostart_approved_in_registry() {
+        Ok(true) => {}
+        Ok(false) => return,
+        Err(err) => {
+            log_autostart_error("read_startup_approved", &err);
+            return;
+        }
+    }
+    try_migrate_legacy_run_to_task_scheduler(&clean_exe, &existing);
+}
+
+/// Checks whether LimzShell is configured to launch on Windows sign-in (Task Scheduler or legacy `HKCU\Run`).
+#[tauri::command]
+pub fn get_autostart_enabled() -> Result<bool, String> {
+    if let Ok(Some((task_exe, enabled))) = autostart_task::query_autostart_task() {
+        return Ok(enabled && task_exe.is_file());
+    }
+
+    let Some(command) = read_run_autostart_command()? else {
+        return Ok(false);
+    };
+    let Some(exe_path) = parse_autostart_exe_path(&command) else {
+        return Ok(false);
+    };
+    if !exe_path.is_file() {
+        return Ok(false);
+    }
+    let approved = is_autostart_approved_in_registry()?;
+    if approved && !cfg!(debug_assertions) {
+        if let Ok(current_exe) = std::env::current_exe() {
+            let clean_exe = clean_executable_path(&current_exe);
+            if clean_exe.is_file() {
+                try_migrate_legacy_run_to_task_scheduler(&clean_exe, &command);
+            }
+        }
+    }
+    Ok(approved)
+}
+
+/// Enables or disables instant startup via per-user `LeastPrivilege` Task Scheduler (`PT0S`),
+/// cleaning legacy `HKCU\Run` entries to prevent double-launch and falling back to `HKCU\Run` if blocked.
+#[tauri::command]
+pub fn set_autostart_enabled(enabled: bool) -> Result<bool, String> {
+    if enabled {
+        let exe_path = std::env::current_exe()
+            .map_err(|e| format!("Failed to resolve current executable: {e}"))?;
+        let clean_exe = clean_executable_path(&exe_path);
+        if !clean_exe.is_file() {
+            return Err(format!(
+                "Resolved executable does not exist: {}",
+                clean_exe.display()
+            ));
+        }
+        match autostart_task::register_autostart_task(&clean_exe) {
+            Ok(()) => {
+                let _ = delete_legacy_run_entry();
+                tracing::info!(
+                    target: "limzshell::autostart",
+                    "Registered Task Scheduler startup ({}, LeastPrivilege, PT0S)",
+                    autostart_task::AUTOSTART_TASK_NAME
+                );
+                return Ok(true);
+            }
+            Err(task_err) => {
+                log_autostart_error("register_task_scheduler_fallback", &task_err);
+                let command = format_autostart_command(&clean_exe);
+                write_run_autostart_command(&command)?;
+                set_startup_approved_enabled(true)?;
+                return Ok(true);
+            }
+        }
+    }
+
+    if let Err(err) = autostart_task::delete_autostart_task() {
+        log_autostart_error("delete_task_scheduler", &err);
+    }
+    delete_legacy_run_entry()?;
     Ok(false)
 }
 

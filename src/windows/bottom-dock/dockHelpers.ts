@@ -226,6 +226,7 @@ export function computeBottomDockVisibility(params: {
   fullscreenMode: FullscreenMode;
   autoHidden: boolean;
   edgePeeking: boolean;
+  overlayOpen?: boolean;
   edgeIndicatorMode?: EdgeIndicatorMode;
 }): {
   isExclusiveGame: boolean;
@@ -243,14 +244,15 @@ export function computeBottomDockVisibility(params: {
   const isBorderlessFullscreen =
     params.fullscreenHidden || params.fullscreenMode === "borderlessOrVideo";
   const hidden = isBorderlessFullscreen || params.autoHidden;
-  const isDockVisible = !hidden || params.edgePeeking;
+  const isDockVisible = !hidden || params.edgePeeking || Boolean(params.overlayOpen);
   const indicatorMode = params.edgeIndicatorMode ?? "always";
   const indicatorAllowed =
     indicatorMode === "always" ||
     (indicatorMode === "maximize-only" &&
       params.autoHidden &&
       !isBorderlessFullscreen);
-  const showEdgeIndicator = hidden && !params.edgePeeking && indicatorAllowed;
+  const showEdgeIndicator =
+    hidden && !params.edgePeeking && !params.overlayOpen && indicatorAllowed;
   return {
     isExclusiveGame: false,
     isDockVisible,

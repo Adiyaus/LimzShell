@@ -500,7 +500,11 @@ pub fn start_top_pill_hit_tester(app: &AppHandle) {
                         .map(|g| *g)
                         .unwrap_or(1.0);
                     let can_peek = state.core.can_peek();
-                    let peek_enabled = CURSOR_EDGE_PEEK_ENABLED.load(Ordering::Acquire);
+                    let is_idle_auto_hide = fs_mode == FullscreenMode::None
+                        && state.core.auto_hidden.load(Ordering::Acquire);
+                    // Always allow hover-to-reveal during idle auto-hide even if fullscreen edge peek is off.
+                    let peek_enabled =
+                        is_idle_auto_hide || CURSOR_EDGE_PEEK_ENABLED.load(Ordering::Acquire);
                     let dwell_ms = CURSOR_PEEK_DELAY_MS.load(Ordering::Acquire);
 
                     let mut pt = POINT::default();
@@ -672,7 +676,10 @@ pub fn start_bottom_dock_hit_tester(app: &AppHandle) {
                         .unwrap_or(1.0);
                     let has_active_overlay = state.has_active_overlay.load(Ordering::Acquire);
                     let can_peek = state.core.can_peek();
-                    let peek_enabled = CURSOR_EDGE_PEEK_ENABLED.load(Ordering::Acquire);
+                    let is_idle_auto_hide = fs_mode == FullscreenMode::None
+                        && state.core.auto_hidden.load(Ordering::Acquire);
+                    let peek_enabled =
+                        is_idle_auto_hide || CURSOR_EDGE_PEEK_ENABLED.load(Ordering::Acquire);
                     let dwell_ms = CURSOR_PEEK_DELAY_MS.load(Ordering::Acquire);
                     let hide_taskbar = state.hide_taskbar_active.load(Ordering::Acquire);
 

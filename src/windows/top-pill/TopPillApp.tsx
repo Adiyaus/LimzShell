@@ -60,6 +60,7 @@ export function TopPillApp() {
     fullscreenMode,
     edgePeeking: isEdgePeeking,
     autoHidePillInFullscreen: customization.autoHidePillInFullscreen,
+    idleAutoHide: customization.topPillIdleAutoHide,
     edgeIndicatorMode: customization.edgeIndicatorMode,
   });
 

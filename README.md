@@ -84,11 +84,11 @@ Featuring a morphing Top Pill and a seamless 3-island Bottom Dock with native Wi
 - **Right Island:** **Control Center** (Wi-Fi, Bluetooth, DND, Display Brightness, Master Volume & Per-App Sound Mixer) and **Shell & Taskbar Settings** including **Weather Location Mode** (`Auto` / `Manual` city) and a **Customization** tab (Top Pill & Bottom Dock size presets, Edge Indicator style, Cursor Edge Peek dwell delay, notification banner duration, Pomodoro chime volume, and spring animation presets).
 
 ### Native Windows 11 Integration & Crash Safety
-- **Pure-Swallow Keyboard Hooks (`WH_KEYBOARD_LL`):** Intercepts solo `Win` tap without Start Menu leaks while preserving native system shortcuts (`Win+E`, `Win+D`, `Win+Shift+S`, `Win+L` via `LockWorkStation`).
-- **Smart Fullscreen Bypass & Edge Peek:** Automatically hides the shell and yields hooks during exclusive D3D games, borderless fullscreen videos, and **HTML5/YouTube & `F11` fullscreen** without false positives on maximized frameless browsers, complete with **Cursor Edge Peek** (dwell delay) and a **Translucent Click-Through Edge Indicator** while hidden.
-- **Flexible Dock Modes:** Supports Float, Reserve Work Area (`SPI_SETWORKAREA` reserving only the idle bar height), and Auto-Hide on Maximize.
+- **Pure-Swallow Keyboard Hooks (`WH_KEYBOARD_LL`):** Intercepts solo `Win` tap (with reserved `0xFF` dummy mask) and `Alt+Tab` without Start Menu or native `"Task Switching"` leaks, tagging only LimzShell inputs via `dwExtraInfo` so third-party remappers keep working, self-healing leaked native switchers, and auto-rehooking after sleep/resume or session unlock while preserving `Win+E`, `Win+D`, `Win+Shift+S`, and `Win+L`.
+- **Smart Fullscreen Total Hide & Multi-Monitor Isolation:** Evaluates only the primary monitor so fullscreen apps on secondary displays never hide primary overlays. Hides `top-pill` completely (zero edge indicator, zero `HWND_TOPMOST` loop, non-critical toasts suppressed) during `BorderlessOrVideo` and `ExclusiveGame`, while keeping `Alt+Tab` and `Win` responsive in borderless games.
+- **Idle Auto-Hide & Flexible Dock Modes:** Supports Float, Reserve Work Area (`SPI_SETWORKAREA` reserving only the idle bar height), Auto-Hide on Maximize, plus independent **Idle Auto-Hide** toggles for Top Pill and Bottom Dock (hover-to-reveal, releasing bottom `Reserve Space` -> `0` when enabled).
 - **Dual-Layer Taskbar Failsafe:** Combines Rust panic unwinding (`std::panic::set_hook`) with a detached bundled **`limzshell-watchdog.exe`** that restores the native Windows taskbar automatically if the shell exits unexpectedly.
-- **Daily-Driver Ready:** Single-instance Win32 Named Mutex guard and optional **Launch at Windows Startup** (HKCU Registry, no Administrator privileges required).
+- **Daily-Driver Ready:** Single-instance Win32 Named Mutex guard and optional **Launch at Windows Startup** via per-user non-admin Task Scheduler (`LimzShellAutoStart`, `LeastPrivilege`, `PT0S` zero delay) with automatic legacy `HKCU\Run` migration and fallback.
 
 ---
 

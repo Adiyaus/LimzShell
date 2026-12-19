@@ -14,6 +14,7 @@ use crate::os::wic::to_wide_null;
 
 pub mod apps;
 pub mod autostart;
+mod autostart_task;
 pub mod customization;
 pub mod stats;
 

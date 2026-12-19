@@ -67,6 +67,7 @@ export function useDockHitTestSync({
 }: UseDockHitTestSyncParams) {
   const {
     isFullscreenHidden,
+    isAutoHidden,
     isEdgePeeking,
     taskbarSettings,
     customization,
@@ -86,6 +87,8 @@ export function useDockHitTestSync({
   const hitSyncRafRef = useRef<number | null>(null);
   const isFullscreenHiddenRef = useRef(isFullscreenHidden);
   isFullscreenHiddenRef.current = isFullscreenHidden;
+  const isAutoHiddenRef = useRef(isAutoHidden);
+  isAutoHiddenRef.current = isAutoHidden;
   const isEdgePeekingRef = useRef(isEdgePeeking);
   isEdgePeekingRef.current = isEdgePeeking;
   const onCloseAllIslandsRef = useRef(onCloseAllIslands);
@@ -189,7 +192,8 @@ export function useDockHitTestSync({
     });
     register<EdgePeekEvent>(SHELL_EVENTS.BOTTOM_DOCK_PEEK_CHANGED, (payload) => {
       setEdgePeeking(payload.peeking);
-      if (!payload.peeking) {
+      // Do not close open Settings when peek clears solely because auto-hide was turned off.
+      if (!payload.peeking && (isAutoHiddenRef.current || isFullscreenHiddenRef.current)) {
         onCloseAllIslandsRef.current();
       }
     });

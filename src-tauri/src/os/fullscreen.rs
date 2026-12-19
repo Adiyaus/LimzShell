@@ -1,6 +1,6 @@
 use std::mem::size_of;
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tauri::{AppHandle, Emitter, Manager};
 use windows::Win32::Foundation::{HWND, RECT};
@@ -14,7 +14,7 @@ use windows::Win32::UI::Shell::{SHQueryUserNotificationState, QUNS_RUNNING_D3D_F
 use windows::Win32::UI::WindowsAndMessaging::{
     GetClassNameW, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId,
     IsIconic, IsWindow, IsWindowVisible, IsZoomed, GWL_EXSTYLE, GWL_STYLE, WS_CAPTION,
-    WS_DLGFRAME, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW, WS_POPUP, WS_THICKFRAME,
+    WS_DLGFRAME, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW, WS_THICKFRAME,
 };
 
 use crate::models::{FullscreenEvent, FullscreenMode};
@@ -22,6 +22,8 @@ use crate::os::{hooks, window_pos};
 
 pub const FULLSCREEN_CHANGED_EVENT: &str = "fullscreen-changed";
 const FULLSCREEN_POLL_INTERVAL_MS: u64 = 350;
+const FULLSCREEN_EXIT_HYSTERESIS_MS: u64 = 300;
+const MONITORINFOF_PRIMARY: u32 = 0x1;
 
 #[derive(Default)]
 pub struct FullscreenSharedState {
@@ -54,14 +56,11 @@ pub fn is_ignored_shell_class(class_name: &str) -> bool {
     )
 }
 
-pub fn is_normal_or_maximized_window_style(style: u32, is_zoomed: bool) -> bool {
+pub fn is_normal_or_maximized_window_style(style: u32, _is_zoomed: bool) -> bool {
     let has_caption = (style & WS_CAPTION.0) == WS_CAPTION.0 || (style & WS_DLGFRAME.0) != 0;
     let has_thickframe = (style & WS_THICKFRAME.0) != 0;
-    let is_popup = (style & WS_POPUP.0) != 0;
-    // Windows retaining caption/dlgframe/thickframe are framed desktop windows.
-    // Maximized WS_POPUP frameless windows are also excluded; browsers like tao/Chromium that strip
-    // frame styles while leaving WS_MAXIMIZE set are allowed only when exact monitor bounds match without overhang.
-    has_caption || has_thickframe || (is_zoomed && is_popup)
+    // Allow frameless WS_POPUP (including WS_POPUP | WS_MAXIMIZE) when monitor bounds match without overhang.
+    has_caption || has_thickframe
 }
 
 fn has_valid_bounds(rect: RectBounds) -> bool {
@@ -110,6 +109,66 @@ pub fn classify_fullscreen_mode(
         FullscreenMode::BorderlessOrVideo
     } else {
         FullscreenMode::None
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn classify_fullscreen_mode_for_monitor(
+    quns_d3d_exclusive: bool,
+    style: u32,
+    is_zoomed: bool,
+    win_rect: RectBounds,
+    dwm_rect: RectBounds,
+    monitor_rect: RectBounds,
+    work_rect: RectBounds,
+    is_primary_monitor: bool,
+) -> FullscreenMode {
+    // Only fullscreen windows on the primary monitor hide the primary-monitor overlays.
+    if !is_primary_monitor {
+        return FullscreenMode::None;
+    }
+    classify_fullscreen_mode(
+        quns_d3d_exclusive,
+        style,
+        is_zoomed,
+        win_rect,
+        dwm_rect,
+        monitor_rect,
+        work_rect,
+    )
+}
+
+#[derive(Debug, Clone)]
+pub struct FullscreenHysteresis {
+    active_mode: FullscreenMode,
+    exit_started_at: Option<Instant>,
+    exit_delay_ms: u64,
+}
+
+impl FullscreenHysteresis {
+    pub fn new(exit_delay_ms: u64) -> Self {
+        Self {
+            active_mode: FullscreenMode::None,
+            exit_started_at: None,
+            exit_delay_ms,
+        }
+    }
+
+    pub fn step(&mut self, now: Instant, raw_mode: FullscreenMode) -> FullscreenMode {
+        if raw_mode != FullscreenMode::None {
+            self.exit_started_at = None;
+            self.active_mode = raw_mode;
+            return raw_mode;
+        }
+        if self.active_mode == FullscreenMode::None {
+            return FullscreenMode::None;
+        }
+        let started = *self.exit_started_at.get_or_insert(now);
+        if now.saturating_duration_since(started).as_millis() >= self.exit_delay_ms as u128 {
+            self.exit_started_at = None;
+            self.active_mode = FullscreenMode::None;
+        }
+        self.active_mode
     }
 }
 
@@ -178,24 +237,31 @@ struct FullscreenDetection {
     dwm_rect: Option<RectBounds>,
     monitor_rect: Option<RectBounds>,
     work_rect: Option<RectBounds>,
+    is_primary: bool,
     quns_val: Option<i32>,
+    evaluated_hwnd: Option<isize>,
 }
 
-fn detect_fullscreen_detail() -> FullscreenDetection {
-    let hwnd = unsafe { GetForegroundWindow() };
+fn empty_detection() -> FullscreenDetection {
+    FullscreenDetection {
+        event: FullscreenEvent::default(),
+        pid: 0,
+        is_zoomed: false,
+        style: 0,
+        ex_style: 0,
+        win_rect: None,
+        dwm_rect: None,
+        monitor_rect: None,
+        work_rect: None,
+        is_primary: false,
+        quns_val: None,
+        evaluated_hwnd: None,
+    }
+}
+
+fn detect_fullscreen_for_hwnd(hwnd: HWND) -> FullscreenDetection {
     if hwnd.0.is_null() || !unsafe { IsWindow(hwnd).as_bool() } {
-        return FullscreenDetection {
-            event: FullscreenEvent::default(),
-            pid: 0,
-            is_zoomed: false,
-            style: 0,
-            ex_style: 0,
-            win_rect: None,
-            dwm_rect: None,
-            monitor_rect: None,
-            work_rect: None,
-            quns_val: None,
-        };
+        return empty_detection();
     }
     let foreground_hwnd = Some(hwnd.0 as isize);
     let is_zoomed = unsafe { IsZoomed(hwnd).as_bool() };
@@ -216,10 +282,11 @@ fn detect_fullscreen_detail() -> FullscreenDetection {
         dwm_rect: None,
         monitor_rect: None,
         work_rect: None,
+        is_primary: false,
         quns_val,
+        evaluated_hwnd: foreground_hwnd,
     };
 
-    // Rule 1: Ignore LimzShell's own windows and Windows desktop/taskbar shell classes.
     if pid == 0 || pid == std::process::id() {
         return detail_false(None);
     }
@@ -256,24 +323,44 @@ fn detect_fullscreen_detail() -> FullscreenDetection {
         return detail_false(None);
     }
 
-    // Only exclusive Direct3D fullscreen (`QUNS_RUNNING_D3D_FULL_SCREEN`) bypasses style/zoom checks.
-    // Never treat `QUNS_BUSY` as fullscreen: Win11 reports `QUNS_BUSY` for maximized frameless browsers when taskbar is hidden.
+    let is_tool_only = (ex_style & WS_EX_TOOLWINDOW.0) != 0 && (ex_style & WS_EX_APPWINDOW.0) == 0;
+    let monitor = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
+    let mut monitor_info = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    let has_monitor = unsafe { GetMonitorInfoW(monitor, &mut monitor_info).as_bool() };
+    let is_primary = has_monitor && (monitor_info.dwFlags & MONITORINFOF_PRIMARY) != 0;
+    let monitor_rect = has_monitor.then_some(monitor_info.rcMonitor.into());
+    let work_rect = has_monitor.then_some(monitor_info.rcWork.into());
+
+    // Only exclusive Direct3D fullscreen (`QUNS_RUNNING_D3D_FULL_SCREEN`) on the primary monitor bypasses hooks.
+    // Never treat `QUNS_BUSY` as fullscreen: Win11 reports it whenever the native taskbar is hidden.
     let quns_raw = unsafe { SHQueryUserNotificationState() }.ok();
     let quns_val = quns_raw.map(|q| q.0);
     if quns_raw == Some(QUNS_RUNNING_D3D_FULL_SCREEN) {
-        let monitor = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
-        let mut monitor_info = MONITORINFO {
-            cbSize: size_of::<MONITORINFO>() as u32,
-            ..Default::default()
+        let mode = if has_monitor {
+            classify_fullscreen_mode_for_monitor(
+                true,
+                style,
+                is_zoomed,
+                win_rect,
+                dwm_rect,
+                monitor_info.rcMonitor.into(),
+                monitor_info.rcWork.into(),
+                is_primary,
+            )
+        } else {
+            FullscreenMode::None
         };
-        let has_monitor = unsafe { GetMonitorInfoW(monitor, &mut monitor_info).as_bool() };
+        let is_fs = mode != FullscreenMode::None;
         return FullscreenDetection {
             event: FullscreenEvent {
-                is_fullscreen: true,
-                mode: FullscreenMode::ExclusiveGame,
-                reason: Some(String::from("QUNS_RUNNING_D3D_FULL_SCREEN")),
+                is_fullscreen: is_fs,
+                mode,
+                reason: is_fs.then(|| String::from("QUNS_RUNNING_D3D_FULL_SCREEN")),
                 foreground_hwnd,
-                bypass_hooks: true,
+                bypass_hooks: mode == FullscreenMode::ExclusiveGame,
             },
             pid,
             is_zoomed,
@@ -281,29 +368,20 @@ fn detect_fullscreen_detail() -> FullscreenDetection {
             ex_style,
             win_rect: Some(win_rect),
             dwm_rect: Some(dwm_rect),
-            monitor_rect: has_monitor.then_some(monitor_info.rcMonitor.into()),
-            work_rect: has_monitor.then_some(monitor_info.rcWork.into()),
+            monitor_rect,
+            work_rect,
+            is_primary,
             quns_val,
+            evaluated_hwnd: foreground_hwnd,
         };
     }
 
-    let is_tool_only = (ex_style & WS_EX_TOOLWINDOW.0) != 0 && (ex_style & WS_EX_APPWINDOW.0) == 0;
     if is_tool_only {
         return detail_false(quns_val);
     }
 
-    let monitor = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
-    let mut monitor_info = MONITORINFO {
-        cbSize: size_of::<MONITORINFO>() as u32,
-        ..Default::default()
-    };
-    let has_monitor = unsafe { GetMonitorInfoW(monitor, &mut monitor_info).as_bool() };
-
-    let monitor_rect = has_monitor.then_some(monitor_info.rcMonitor.into());
-    let work_rect = has_monitor.then_some(monitor_info.rcWork.into());
-
     let mode = if has_monitor {
-        classify_fullscreen_mode(
+        classify_fullscreen_mode_for_monitor(
             false,
             style,
             is_zoomed,
@@ -311,6 +389,7 @@ fn detect_fullscreen_detail() -> FullscreenDetection {
             dwm_rect,
             monitor_info.rcMonitor.into(),
             monitor_info.rcWork.into(),
+            is_primary,
         )
     } else {
         FullscreenMode::None
@@ -321,13 +400,9 @@ fn detect_fullscreen_detail() -> FullscreenDetection {
         event: FullscreenEvent {
             is_fullscreen: is_rect_fullscreen,
             mode,
-            reason: if is_rect_fullscreen {
-                Some(String::from("FOREGROUND_MONITOR_RECT"))
-            } else {
-                None
-            },
+            reason: is_rect_fullscreen.then(|| String::from("FOREGROUND_MONITOR_RECT")),
             foreground_hwnd,
-            bypass_hooks: is_rect_fullscreen,
+            bypass_hooks: mode == FullscreenMode::ExclusiveGame,
         },
         pid,
         is_zoomed,
@@ -337,13 +412,38 @@ fn detect_fullscreen_detail() -> FullscreenDetection {
         dwm_rect: Some(dwm_rect),
         monitor_rect,
         work_rect,
+        is_primary,
         quns_val,
+        evaluated_hwnd: foreground_hwnd,
     }
 }
 
-/// Inspects `SHQueryUserNotificationState`, window zoom/style flags, and monitor bounds.
+fn detect_fullscreen_detail(last_fullscreen_hwnd: Option<isize>) -> FullscreenDetection {
+    let fg = unsafe { GetForegroundWindow() };
+    if !fg.0.is_null() && unsafe { IsWindow(fg).as_bool() } {
+        let mut pid: u32 = 0;
+        unsafe {
+            GetWindowThreadProcessId(fg, Some(&mut pid));
+        }
+        // Keep the last primary-monitor fullscreen window active while our own overlay briefly holds focus.
+        if pid == std::process::id() {
+            if let Some(prev_raw) = last_fullscreen_hwnd {
+                let prev = HWND(prev_raw as *mut std::ffi::c_void);
+                let prev_det = detect_fullscreen_for_hwnd(prev);
+                if prev_det.event.is_fullscreen {
+                    return prev_det;
+                }
+            }
+            return empty_detection();
+        }
+        return detect_fullscreen_for_hwnd(fg);
+    }
+    empty_detection()
+}
+
+/// Inspects `SHQueryUserNotificationState`, window zoom/style flags, and primary monitor bounds.
 pub fn detect_fullscreen_state() -> FullscreenEvent {
-    detect_fullscreen_detail().event
+    detect_fullscreen_detail(None).event
 }
 
 /// Returns the latest detected fullscreen state so the frontend can sync on mount.
@@ -373,10 +473,24 @@ pub fn start_fullscreen_watcher(app: &AppHandle) {
     let app_handle = app.clone();
     tauri::async_runtime::spawn(async move {
         let mut last_state: Option<(bool, FullscreenMode)> = None;
+        let mut last_emitted_event = FullscreenEvent::default();
+        let mut last_fullscreen_hwnd: Option<isize> = None;
+        let mut hysteresis = FullscreenHysteresis::new(FULLSCREEN_EXIT_HYSTERESIS_MS);
 
         loop {
-            let detected = detect_fullscreen_detail();
-            let event = detected.event;
+            let detected = detect_fullscreen_detail(last_fullscreen_hwnd);
+            if detected.event.is_fullscreen {
+                last_fullscreen_hwnd = detected.evaluated_hwnd;
+            }
+            let effective_mode = hysteresis.step(Instant::now(), detected.event.mode);
+            let event = if effective_mode == detected.event.mode {
+                if effective_mode == FullscreenMode::None {
+                    last_fullscreen_hwnd = None;
+                }
+                detected.event
+            } else {
+                last_emitted_event.clone()
+            };
 
             if let Some(state) = app_handle.try_state::<FullscreenSharedState>() {
                 if let Ok(mut guard) = state.last_event.lock() {
@@ -392,6 +506,7 @@ pub fn start_fullscreen_watcher(app: &AppHandle) {
 
             if changed {
                 last_state = Some(next_state);
+                last_emitted_event = event.clone();
                 let exe_name = crate::commands::system::resolve_process_exe_path(detected.pid)
                     .and_then(|p| {
                         std::path::Path::new(&p)
@@ -407,9 +522,10 @@ pub fn start_fullscreen_watcher(app: &AppHandle) {
                 });
                 tracing::info!(
                     target: "limzshell::fullscreen",
-                    "[FULLSCREEN] mode={:?} exe={} zoomed={} style=0x{:X} ex_style=0x{:X} rect={:?} dwm={:?} rcMonitor={:?} rcWork={:?} quns={} reason={:?}",
+                    "[FULLSCREEN] mode={:?} exe={} primary={} zoomed={} style=0x{:X} ex_style=0x{:X} rect={:?} dwm={:?} rcMonitor={:?} rcWork={:?} quns={} reason={:?}",
                     event.mode,
                     exe_name,
+                    detected.is_primary,
                     detected.is_zoomed,
                     detected.style,
                     detected.ex_style,
@@ -421,7 +537,11 @@ pub fn start_fullscreen_watcher(app: &AppHandle) {
                     event.reason
                 );
                 crate::os::flyout_cloak::set_fullscreen_active(event.is_fullscreen);
-                hooks::set_fullscreen_bypass(Some(&app_handle), event.is_fullscreen);
+                // Only bypass custom keyboard hooks for exclusive D3D fullscreen; borderless games keep Alt+Tab/Win alive.
+                hooks::set_fullscreen_bypass(
+                    Some(&app_handle),
+                    event.mode == FullscreenMode::ExclusiveGame,
+                );
                 let _ = window_pos::set_top_pill_fullscreen_mode(&app_handle, event.mode);
                 let _ = window_pos::set_bottom_dock_fullscreen_mode(&app_handle, event.mode);
                 let _ = app_handle.emit(FULLSCREEN_CHANGED_EVENT, &event);
@@ -496,32 +616,32 @@ mod tests {
     }
 
     #[test]
-    fn normal_or_maximized_styles_reject_false_positive_fullscreen() {
-        // Standard maximized window (WS_CAPTION | WS_THICKFRAME, IsZoomed)
+    fn normal_or_maximized_styles_reject_framed_windows_and_allow_borderless_popup() {
         assert!(is_normal_or_maximized_window_style(
             WS_CAPTION.0 | WS_THICKFRAME.0,
             true
         ));
-        // Maximized custom-frameless browser (no WS_CAPTION, no WS_THICKFRAME, IsZoomed)
-        assert!(is_normal_or_maximized_window_style(0x9400_0000, true));
-        // Window with WS_CAPTION only (e.g. non-resizable or snapped to full monitor)
         assert!(is_normal_or_maximized_window_style(WS_CAPTION.0, false));
-        // Custom-chrome maximized window with WS_THICKFRAME without WS_CAPTION
         assert!(is_normal_or_maximized_window_style(WS_THICKFRAME.0, true));
-        // Non-maximized window retaining WS_THICKFRAME is still framed, not fullscreen
         assert!(is_normal_or_maximized_window_style(WS_THICKFRAME.0, false));
-        // True borderless fullscreen (video / F11 / borderless game): no WS_CAPTION, no WS_THICKFRAME, not zoomed
+        // Borderless WS_POPUP games/videos (including WS_POPUP | WS_MAXIMIZE) pass style check; overhang/rect still guard normal windows.
         assert!(!is_normal_or_maximized_window_style(0x9400_0000, false));
-        // Browser/Tauri (e.g. Zephium/tao/Chromium) entering fullscreen while maximized keeps WS_MAXIMIZE without WS_POPUP or frame bits
+        assert!(!is_normal_or_maximized_window_style(0x9500_0000, true));
         assert!(!is_normal_or_maximized_window_style(0x1500_0000, true));
     }
 
     #[test]
-    fn classify_fullscreen_mode_distinguishes_maximized_html5_f11_and_d3d() {
-        let mon = RectBounds {
+    fn classify_fullscreen_mode_matches_magic_chess_popup_maximize_and_multi_monitor() {
+        let primary = RectBounds {
             left: 0,
             top: 0,
             right: 1920,
+            bottom: 1080,
+        };
+        let secondary = RectBounds {
+            left: 1920,
+            top: 0,
+            right: 3840,
             bottom: 1080,
         };
         let work = RectBounds {
@@ -537,35 +657,155 @@ mod tests {
             bottom: 1088,
         };
 
-        // 1) Normal maximized Chromium/Edge/Zephium with taskbar hidden (dwm_rect == mon, overhang win_rect, WS_CAPTION|WS_THICKFRAME) -> None
+        // Real target diagnostic fixture: MagicChessGoGo.exe (style=0x94000000, zoomed=false, quns=2, primary).
         assert_eq!(
-            classify_fullscreen_mode(false, 0x15C7_0000, true, overhang, mon, mon, mon),
-            FullscreenMode::None
-        );
-        // 2) Maximized WS_POPUP custom-frameless browser -> None (QUNS_BUSY must never bypass hooks)
-        assert_eq!(
-            classify_fullscreen_mode(false, 0x9500_0000, true, mon, mon, mon, mon),
-            FullscreenMode::None
-        );
-        // 3) Normal unzoomed window with WS_THICKFRAME covering monitor -> None
-        assert_eq!(
-            classify_fullscreen_mode(false, 0x1404_0000, false, mon, mon, mon, work),
-            FullscreenMode::None
-        );
-        // 4) Chrome/Edge F11 / YouTube HTML5 fullscreen (unzoomed, no WS_CAPTION/WS_THICKFRAME, exact monitor rect) -> BorderlessOrVideo
-        assert_eq!(
-            classify_fullscreen_mode(false, 0x1400_0000, false, mon, mon, mon, mon),
+            classify_fullscreen_mode_for_monitor(
+                false,
+                0x9400_0000,
+                false,
+                primary,
+                primary,
+                primary,
+                primary,
+                true,
+            ),
             FullscreenMode::BorderlessOrVideo
         );
-        // 5) Zephium/tao/Chromium entering HTML5/F11 fullscreen from maximized (WS_MAXIMIZE retained, !WS_POPUP, frame stripped, exact monitor rect) -> BorderlessOrVideo
+        // Borderless WS_POPUP | WS_MAXIMIZE covering primary rcMonitor.
         assert_eq!(
-            classify_fullscreen_mode(false, 0x1500_0000, true, mon, mon, mon, mon),
+            classify_fullscreen_mode_for_monitor(
+                false,
+                0x9500_0000,
+                true,
+                primary,
+                primary,
+                primary,
+                primary,
+                true,
+            ),
             FullscreenMode::BorderlessOrVideo
         );
-        // 6) Exclusive D3D game (QUNS_RUNNING_D3D_FULL_SCREEN) -> ExclusiveGame
+        // Fullscreen video/game on secondary monitor (primary=false) must never hide primary overlays.
         assert_eq!(
-            classify_fullscreen_mode(true, 0x15C7_0000, true, overhang, mon, mon, work),
+            classify_fullscreen_mode_for_monitor(
+                false,
+                0x9400_0000,
+                false,
+                secondary,
+                secondary,
+                secondary,
+                secondary,
+                false,
+            ),
+            FullscreenMode::None
+        );
+        assert_eq!(
+            classify_fullscreen_mode_for_monitor(
+                true,
+                0x9400_0000,
+                false,
+                secondary,
+                secondary,
+                secondary,
+                secondary,
+                false,
+            ),
+            FullscreenMode::None
+        );
+        // Normal maximized Chrome/IDE with WS_CAPTION|WS_THICKFRAME, overhang, or rcWork bounds -> None.
+        assert_eq!(
+            classify_fullscreen_mode_for_monitor(
+                false,
+                0x15C7_0000,
+                true,
+                overhang,
+                primary,
+                primary,
+                primary,
+                true,
+            ),
+            FullscreenMode::None
+        );
+        assert_eq!(
+            classify_fullscreen_mode_for_monitor(
+                false,
+                0x15C7_0000,
+                true,
+                work,
+                work,
+                primary,
+                work,
+                true,
+            ),
+            FullscreenMode::None
+        );
+        assert_eq!(
+            classify_fullscreen_mode_for_monitor(
+                false,
+                0x1404_0000,
+                false,
+                primary,
+                primary,
+                primary,
+                work,
+                true,
+            ),
+            FullscreenMode::None
+        );
+        // Browser F11 / HTML5 fullscreen and Exclusive D3D on primary monitor.
+        assert_eq!(
+            classify_fullscreen_mode_for_monitor(
+                false,
+                0x1400_0000,
+                false,
+                primary,
+                primary,
+                primary,
+                primary,
+                true,
+            ),
+            FullscreenMode::BorderlessOrVideo
+        );
+        assert_eq!(
+            classify_fullscreen_mode_for_monitor(
+                true,
+                0x15C7_0000,
+                true,
+                overhang,
+                primary,
+                primary,
+                work,
+                true,
+            ),
             FullscreenMode::ExclusiveGame
+        );
+    }
+
+    #[test]
+    fn fullscreen_hysteresis_enters_immediately_and_debounces_brief_exit_flicker() {
+        let mut h = FullscreenHysteresis::new(300);
+        let t0 = Instant::now();
+        assert_eq!(
+            h.step(t0, FullscreenMode::BorderlessOrVideo),
+            FullscreenMode::BorderlessOrVideo
+        );
+        // Brief None dip holds BorderlessOrVideo until exit delay elapses.
+        assert_eq!(
+            h.step(t0 + Duration::from_millis(50), FullscreenMode::None),
+            FullscreenMode::BorderlessOrVideo
+        );
+        assert_eq!(
+            h.step(t0 + Duration::from_millis(200), FullscreenMode::BorderlessOrVideo),
+            FullscreenMode::BorderlessOrVideo
+        );
+        // Sustained None past 300ms exits cleanly.
+        assert_eq!(
+            h.step(t0 + Duration::from_millis(250), FullscreenMode::None),
+            FullscreenMode::BorderlessOrVideo
+        );
+        assert_eq!(
+            h.step(t0 + Duration::from_millis(560), FullscreenMode::None),
+            FullscreenMode::None
         );
     }
 }

@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { ShellErrorBoundary } from "@/components/ShellErrorBoundary";
-import { resolveShellSpringPresets } from "@/stores/shellCustomization";
+import {
+  applyAccentColorToDocument,
+  resolveShellSpringPresets,
+} from "@/stores/shellCustomization";
 import { useShellStore } from "@/stores/useShellStore";
 import type { StartPomodoroEvent } from "@/types/ipc";
 import type { StashSubTab } from "./components/StashView";
@@ -48,6 +51,7 @@ export function TopPillApp() {
     stashItems,
     clipboardItems,
     batteryDevices,
+    caffeineStatus,
     setPillExpanded,
     setActivePillTab,
   } = useShellStore();
@@ -68,6 +72,10 @@ export function TopPillApp() {
   const laptopBat = batteryDevices.find((d) => d.source === "laptop");
   const startPomodoroHandlerRef = useRef<(payload: StartPomodoroEvent) => void>(() => {});
   const clearPendingCloseRef = useRef<() => void>(() => {});
+
+  useEffect(() => {
+    applyAccentColorToDocument(customization.accentColor);
+  }, [customization.accentColor]);
 
   useEffect(() => {
     setPillExpanded(isManualExpanded);
@@ -126,6 +134,7 @@ export function TopPillApp() {
     clipboardCount: clipboardItems.length,
     batteryDevices,
     laptopBat,
+    caffeineActive: caffeineStatus.active,
     notificationsState: events.notificationsState,
     incomingNotification: machineState.incomingNotification,
     systemToast: machineState.systemToast,
@@ -208,7 +217,7 @@ export function TopPillApp() {
                 animate={{ opacity: 1, scale: 1, y: 0 }}
                 transition={springPresets.contentTransition}
                 style={{ willChange: "transform, opacity" }}
-                className="recessed-well flex h-full items-center justify-center gap-3 rounded-[14px] border border-dashed border-[#8B9DFF]/55 px-4 py-2.5"
+                className="recessed-well flex h-full items-center justify-center gap-3 rounded-[14px] border border-dashed border-[var(--accent-border)] px-4 py-2.5"
               >
                 <TopPillDragDropContent dragHoverCount={events.dragHoverCount} />
               </motion.div>
@@ -344,6 +353,7 @@ export function TopPillApp() {
                         pomodoro={pomodoro}
                         stashCount={stashItems.length}
                         laptopBattery={laptopBat}
+                        caffeineActive={caffeineStatus.active}
                         unreadCount={events.notificationsState.unreadCount}
                         pillDndEnabled={events.notificationsState.dndEnabled}
                         systemToast={systemToast}

@@ -104,7 +104,7 @@ export function RightIsland({
       ? 446
       : mode === "sound"
         ? 364
-        : 238;
+        : 304;
 
   const handleToggleControlsTrigger = () => {
     if (mode === "controls") {
@@ -203,7 +203,7 @@ export function RightIsland({
               )}
 
               {dndEnabled && (
-                <IconMoon active className="h-[16px] w-[16px] text-[#8B9DFF]" />
+                <IconMoon active className="h-[16px] w-[16px] text-[var(--accent-primary)]" />
               )}
 
               <span className="h-3.5 w-px bg-white/[0.09]" aria-hidden="true" />

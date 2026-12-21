@@ -206,6 +206,7 @@ export function QuickControlsPanel({
           dndEnabled={dndEnabled}
           wifiNotice={wifiNotice}
           btNotice={btNotice}
+          indicatorTransition={springs.indicatorTransition}
           onOpenSubView={onChangeSubView}
           onToggleWifi={() => handleToggleWifi()}
           onToggleBluetooth={() => handleToggleBluetooth()}

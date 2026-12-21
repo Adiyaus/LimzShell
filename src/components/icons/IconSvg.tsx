@@ -8,7 +8,7 @@ export interface ShellIconProps {
   style?: CSSProperties;
 }
 
-const DEFAULT_ACTIVE_GLOW = "rgba(139, 157, 255, 0.48)";
+const DEFAULT_ACTIVE_GLOW = "var(--accent-drop-shadow)";
 
 export function IconSvg({
   className = "h-4 w-4",

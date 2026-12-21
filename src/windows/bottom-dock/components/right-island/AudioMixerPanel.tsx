@@ -195,7 +195,7 @@ export function AudioMixerPanel({
                   <span className="truncate text-[13.5px] font-medium">{dev.name}</span>
                 </div>
                 {dev.isDefault && (
-                  <IconCheck className="h-4 w-4 shrink-0 text-[#8B9DFF]" />
+                  <IconCheck className="h-4 w-4 shrink-0 text-[var(--accent-primary)]" />
                 )}
               </motion.button>
             ))}
@@ -263,7 +263,7 @@ export function AudioMixerPanel({
                   value={sess.isMuted ? 0 : sess.volumePercent}
                   onChange={(next) => handleSessionVolumeChange(sess.sessionId, next)}
                   ariaLabel={`${sess.name} Volume`}
-                  accentClass={sess.isMuted ? "bg-[#646B78]" : "bg-[#8B9DFF]"}
+                  accentClass={sess.isMuted ? "bg-[#646B78]" : "bg-[var(--accent-primary)]"}
                 />
               </div>
             ))}

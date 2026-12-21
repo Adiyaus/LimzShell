@@ -2,6 +2,7 @@ use tauri::{AppHandle, Manager, WindowEvent};
 
 use crate::commands::{battery, controls, media, notifications, search, stash, system};
 
+pub mod caffeine;
 pub mod diagnostics;
 pub mod flyout_cloak;
 pub mod fullscreen;
@@ -58,6 +59,7 @@ pub fn init_os_subsystems(app: &AppHandle, launched_via_autostart: bool) {
     }
 
     media::start_media_watcher(app);
+    caffeine::init_caffeine_subsystem(app);
     battery::start_battery_watcher(app);
     controls::start_controls_watchers(app);
     notifications::start_notification_watcher(app);

@@ -7,6 +7,7 @@ import { recordDiagnosticError } from "@/lib/diagnostics";
 import {
   SHELL_EVENTS,
   type BatteryDevice,
+  type CaffeineStatus,
   type ClipboardItem,
   type DockControlsOpenEvent,
   type EdgePeekEvent,
@@ -84,6 +85,7 @@ export function useTopPillEvents({
     setStashItems,
     setClipboardItems,
     setBatteryDevices,
+    setCaffeineStatus,
   } = useShellStore();
 
   const incomingNotifTimerRef = useRef<number | null>(null);
@@ -257,6 +259,9 @@ export function useTopPillEvents({
     void invoke<ShellCustomizationConfig>("get_shell_customization")
       .then((v) => active && setCustomization(v))
       .catch((err) => recordDiagnosticError("pill.get_shell_customization", err));
+    void invoke<CaffeineStatus>("get_caffeine_status")
+      .then((v) => active && setCaffeineStatus(v))
+      .catch((err) => recordDiagnosticError("pill.get_caffeine_status", err));
 
     const register = <T,>(eventName: string, handler: (payload: T) => void) => {
       void listen<T>(eventName, (event) => {
@@ -271,6 +276,7 @@ export function useTopPillEvents({
     register<ClipboardItem[]>(SHELL_EVENTS.CLIPBOARD_UPDATED, setClipboardItems);
     register<BatteryDevice[]>(SHELL_EVENTS.BATTERY_UPDATED, applyBatterySnapshot);
     register<ShellCustomizationConfig>(SHELL_EVENTS.SHELL_CUSTOMIZATION_UPDATED, setCustomization);
+    register<CaffeineStatus>(SHELL_EVENTS.CAFFEINE_STATUS_CHANGED, setCaffeineStatus);
     register<NotificationsState>(SHELL_EVENTS.NOTIFICATIONS_UPDATED, (payload) => {
       pillDndEnabledRef.current = payload.dndEnabled;
       setNotificationsState(payload);
@@ -375,7 +381,7 @@ export function useTopPillEvents({
     };
   }, [
     applyBatterySnapshot, dispatch, isSuppressedByFullscreenNow, scheduleIncomingNotifExpiry, selectTab,
-    setClipboardItems, setCustomization, setEdgePeeking, setFullscreenHidden,
+    setCaffeineStatus, setClipboardItems, setCustomization, setEdgePeeking, setFullscreenHidden,
     setFullscreenMode, setMedia, setStashItems, setStashSubTab, showLiveToast, triggerHardwareHud,
   ]);
 

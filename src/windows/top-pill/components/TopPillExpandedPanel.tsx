@@ -10,6 +10,7 @@ import {
   copyStashItemToClipboard,
   deleteClipboardHistoryItem,
   invokeMediaAction,
+  invokeSeekMediaPosition,
   openStashItemInOs,
   removeStashItemById,
   togglePinClipboardHistoryItem,
@@ -269,7 +270,7 @@ export function TopPillExpandedPanel({
                 {hasUnreadDot && (
                   <span
                     aria-hidden="true"
-                    className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#8B9DFF]"
+                    className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--accent-primary)]"
                   />
                 )}
                 {isActive && (
@@ -305,6 +306,7 @@ export function TopPillExpandedPanel({
                   onPlayPause={() => invokeMediaAction("media_play_pause", setMedia)}
                   onNext={() => invokeMediaAction("media_next", setMedia)}
                   onPrevious={() => invokeMediaAction("media_previous", setMedia)}
+                  onSeek={invokeSeekMediaPosition}
                 />
               </ShellErrorBoundary>
             )}

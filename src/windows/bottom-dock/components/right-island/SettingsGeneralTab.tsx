@@ -436,7 +436,7 @@ export function SettingsGeneralTab({
                   if (weatherCityNotice) setWeatherCityNotice(null);
                 }}
                 placeholder="Enter city (e.g. Bandung)"
-                className="recessed-well h-8 min-w-0 flex-1 rounded-full px-3 text-[13px] font-medium text-[#F8FAFC] outline-none placeholder:text-[#646B78] focus-visible:ring-1 focus-visible:ring-[#8B9DFF]/70"
+                className="recessed-well h-8 min-w-0 flex-1 rounded-full px-3 text-[13px] font-medium text-[#F8FAFC] outline-none placeholder:text-[#646B78] focus-visible:ring-1 focus-visible:ring-[var(--accent-ring)]"
               />
               <motion.button
                 type="submit"
@@ -493,7 +493,7 @@ export function SettingsGeneralTab({
         {updatePhase === "available" && updateInfo && (
           <div className="space-y-1.5">
             <div className="flex items-center justify-between gap-2 text-[12px]">
-              <span className="font-medium text-[#8B9DFF] tabular-nums">
+              <span className="font-medium text-[var(--accent-primary)] tabular-nums">
                 {formatVersionTag(updateInfo.latestVersion, appVersion)} available
               </span>
               {formatReleaseDate(updateInfo.releaseDate) && (
@@ -523,7 +523,7 @@ export function SettingsGeneralTab({
               </span>
               {updatePhase === "downloading" &&
                 clampUpdatePercent(updateProgress?.percent) !== null && (
-                  <span className="tabular-nums font-medium text-[#8B9DFF]">
+                  <span className="tabular-nums font-medium text-[var(--accent-primary)]">
                     {clampUpdatePercent(updateProgress?.percent)}%
                   </span>
                 )}
@@ -541,7 +541,7 @@ export function SettingsGeneralTab({
               }
             >
               <div
-                className="h-full rounded-full bg-[#8B9DFF] transition-[width] duration-150 ease-out"
+                className="h-full rounded-full bg-[var(--accent-primary)] transition-[width] duration-150 ease-out"
                 style={{
                   width: `${
                     updatePhase === "verifying" || updatePhase === "installing"
@@ -573,7 +573,7 @@ export function SettingsGeneralTab({
                 onClick={() => {
                   void handleInstallUpdate();
                 }}
-                className="ui-transition flex flex-1 cursor-pointer items-center justify-center rounded-[10px] border border-[#8B9DFF]/35 bg-[#8B9DFF]/16 px-3 py-1.5 text-[12.5px] font-medium text-[#F8FAFC] hover:bg-[#8B9DFF]/24 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#8B9DFF]/80 disabled:cursor-not-allowed disabled:opacity-45"
+                className="ui-transition flex flex-1 cursor-pointer items-center justify-center rounded-[10px] border border-[var(--accent-border)] bg-[var(--accent-soft)] px-3 py-1.5 text-[12.5px] font-medium text-[#F8FAFC] hover:brightness-110 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent-ring)] disabled:cursor-not-allowed disabled:opacity-45"
               >
                 Download &amp; Install
               </motion.button>

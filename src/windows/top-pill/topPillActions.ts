@@ -11,6 +11,12 @@ export function invokeMediaAction(
     .catch(() => {});
 }
 
+export function invokeSeekMediaPosition(positionMs: number): void {
+  void invoke<void>("seek_media_position", { positionMs: Math.max(0, Math.round(positionMs)) }).catch(
+    () => {},
+  );
+}
+
 export function openStashItemInOs(path: string): void {
   void invoke("open_stash_item", { path }).catch(() => {});
 }

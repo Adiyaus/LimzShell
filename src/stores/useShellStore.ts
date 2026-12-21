@@ -2,6 +2,7 @@ import { create } from "zustand";
 import type {
   AppUpdateInfo,
   BatteryDevice,
+  CaffeineStatus,
   ClipboardItem,
   FullscreenMode,
   MediaState,
@@ -12,6 +13,7 @@ import type {
   TaskbarSettings,
 } from "@/types/ipc";
 import {
+  applyAccentColorToDocument,
   loadShellCustomizationFromStorage,
   saveShellCustomizationToStorage,
 } from "./shellCustomization";
@@ -35,6 +37,9 @@ export const DEFAULT_MEDIA_STATE: MediaState = {
   thumbnailBase64: null,
   positionSecs: 0,
   durationSecs: 0,
+  positionMs: 0,
+  durationMs: 0,
+  canSeek: false,
   sourceApp: null,
 };
 
@@ -44,6 +49,12 @@ export const DEFAULT_POMODORO_STATE: PomodoroState = {
   remainingSecs: 25 * 60,
   totalSecs: 25 * 60,
   completedSessions: 0,
+};
+
+export const DEFAULT_CAFFEINE_STATUS: CaffeineStatus = {
+  active: false,
+  preset: "off",
+  expiresAtMs: null,
 };
 
 interface ShellState {
@@ -61,6 +72,7 @@ interface ShellState {
   stashItems: StashItem[];
   clipboardItems: ClipboardItem[];
   batteryDevices: BatteryDevice[];
+  caffeineStatus: CaffeineStatus;
   availableUpdate: AppUpdateInfo | null;
   setFullscreenHidden: (hidden: boolean) => void;
   setFullscreenMode: (mode: FullscreenMode) => void;
@@ -76,6 +88,7 @@ interface ShellState {
   setStashItems: (items: StashItem[]) => void;
   setClipboardItems: (items: ClipboardItem[]) => void;
   setBatteryDevices: (devices: BatteryDevice[]) => void;
+  setCaffeineStatus: (status: CaffeineStatus) => void;
   setAvailableUpdate: (info: AppUpdateInfo | null) => void;
   setPomodoro: (
     updater: PomodoroState | ((prev: PomodoroState) => PomodoroState),
@@ -98,6 +111,7 @@ export const useShellStore = create<ShellState>((set) => ({
   stashItems: [],
   clipboardItems: [],
   batteryDevices: [],
+  caffeineStatus: DEFAULT_CAFFEINE_STATUS,
   availableUpdate: null,
   setFullscreenHidden: (hidden) => set({ isFullscreenHidden: hidden }),
   setFullscreenMode: (fullscreenMode) => set({ fullscreenMode }),
@@ -106,6 +120,7 @@ export const useShellStore = create<ShellState>((set) => ({
   setTaskbarSettings: (taskbarSettings) => set({ taskbarSettings }),
   setCustomization: (config) => {
     const normalized = saveShellCustomizationToStorage(config);
+    applyAccentColorToDocument(normalized.accentColor);
     set({ customization: normalized });
   },
   setActiveTheme: (theme) => set({ activeTheme: theme }),
@@ -120,6 +135,7 @@ export const useShellStore = create<ShellState>((set) => ({
   setStashItems: (stashItems) => set({ stashItems }),
   setClipboardItems: (clipboardItems) => set({ clipboardItems }),
   setBatteryDevices: (batteryDevices) => set({ batteryDevices }),
+  setCaffeineStatus: (caffeineStatus) => set({ caffeineStatus }),
   setAvailableUpdate: (availableUpdate) => set({ availableUpdate }),
   setPomodoro: (updater) =>
     set((state) => ({

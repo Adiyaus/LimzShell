@@ -60,7 +60,7 @@ export function NotificationsView({
           >
             <IconMoon
               active={state.dndEnabled}
-              className={`h-3.5 w-3.5 ${state.dndEnabled ? "text-[#8B9DFF]" : ""}`}
+              className={`h-3.5 w-3.5 ${state.dndEnabled ? "text-[var(--accent-primary)]" : ""}`}
             />
             <span>DND</span>
           </motion.button>

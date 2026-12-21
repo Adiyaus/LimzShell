@@ -85,7 +85,7 @@ export class ShellErrorBoundary extends Component<
           <button
             type="button"
             onClick={this.handleReload}
-            className="tactile-press ui-transition shrink-0 rounded-[7px] border border-[#8B9DFF]/40 bg-[#8B9DFF]/18 px-2 py-0.5 text-[11px] font-medium text-[#F8FAFC] hover:bg-[#8B9DFF]/28"
+            className="tactile-press ui-transition shrink-0 rounded-[7px] border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2 py-0.5 text-[11px] font-medium text-[#F8FAFC] hover:brightness-110"
           >
             Reload
           </button>
@@ -132,7 +132,7 @@ export class ShellErrorBoundary extends Component<
           <button
             type="button"
             onClick={this.handleReload}
-            className="tactile-press ui-transition rounded-[8px] border border-[#8B9DFF]/40 bg-[#8B9DFF]/18 px-2.5 py-1 text-[11.5px] font-medium text-[#F8FAFC] hover:bg-[#8B9DFF]/28"
+            className="tactile-press ui-transition rounded-[8px] border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2.5 py-1 text-[11.5px] font-medium text-[#F8FAFC] hover:brightness-110"
           >
             Reload
           </button>

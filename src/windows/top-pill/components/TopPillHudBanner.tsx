@@ -68,7 +68,7 @@ export function TopPillDragDropContent({
 }) {
   return (
     <>
-      <IconUploadCloud active className="h-5 w-5 shrink-0 text-[#8B9DFF]" />
+      <IconUploadCloud active className="h-5 w-5 shrink-0 text-[var(--accent-primary)]" />
       <div className="text-left">
         <p className="text-[14px] font-semibold tracking-[-0.015em] text-[#F8FAFC]">
           Drop to File Stash
@@ -166,7 +166,7 @@ export function TopPillIncomingNotificationContent({
         <IconBell
           active={notification.source === "internal"}
           className={`mt-1 h-5 w-5 shrink-0 ${
-            notification.source === "internal" ? "text-[#8B9DFF]" : "text-[#F8FAFC]"
+            notification.source === "internal" ? "text-[var(--accent-primary)]" : "text-[#F8FAFC]"
           }`}
         />
         <div className="min-w-0 flex-1">
@@ -227,7 +227,7 @@ export function TopPillHardwareHudContent({
               ? "bg-[#F8FAFC]"
               : hud.muted
                 ? "bg-[#F87171]"
-                : "bg-[#8B9DFF]"
+                : "bg-[var(--accent-primary)]"
           }`}
           style={{ willChange: "transform" }}
         />
@@ -270,7 +270,7 @@ export function TopPillSystemToastStrip({
             className="h-5 w-5 shrink-0 text-[#34D399]"
           />
         ) : (
-          <IconBluetooth active className="h-5 w-5 shrink-0 text-[#8B9DFF]" />
+          <IconBluetooth active className="h-5 w-5 shrink-0 text-[var(--accent-primary)]" />
         )}
         <div className="min-w-0">
           <p className="truncate text-[14px] font-medium tracking-[-0.015em] text-[#F8FAFC]">

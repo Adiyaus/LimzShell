@@ -5,6 +5,7 @@ import type {
 } from "./ipc.generated.ts";
 
 export type {
+  AccentColorPreset,
   AccurateLocation,
   AppResourceUsage,
   AppUpdateInfo,
@@ -14,6 +15,8 @@ export type {
   BatteryDevice,
   BatterySourceKind,
   BluetoothDeviceInfo,
+  CaffeinePreset,
+  CaffeineStatus,
   ClipboardItem,
   ClipboardItemKind,
   DockControlsOpenEvent,
@@ -84,6 +87,7 @@ export const SHELL_EVENTS = {
   START_POMODORO: "start-pomodoro",
   INSTALLED_APPS_UPDATED: "installed-apps-updated",
   APP_UPDATE_PROGRESS: "app-update-progress",
+  CAFFEINE_STATUS_CHANGED: "caffeine-status-changed",
 } as const;
 
 export interface PinnedAppConfig {

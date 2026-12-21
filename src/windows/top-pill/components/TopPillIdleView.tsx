@@ -3,6 +3,7 @@ import { AnimatePresence, motion, type Transition } from "framer-motion";
 import {
   IconBell,
   IconBellOff,
+  IconCoffee,
   IconFolderArchive,
   IconMediaDisc,
   IconTimer,
@@ -41,7 +42,7 @@ export function AudioVisualizerBars({ active }: { active: boolean }) {
         active ? (
           <motion.span
             key={idx}
-            className="h-4 w-[2.5px] origin-bottom rounded-full bg-[#8B9DFF]"
+            className="h-4 w-[2.5px] origin-bottom rounded-full bg-[var(--accent-primary)]"
             style={{ willChange: "transform" }}
             animate={{ scaleY: [0.3, base, 0.42, 1, 0.3] }}
             transition={{
@@ -203,6 +204,7 @@ interface TopPillIdleViewProps {
   pomodoro: PomodoroState;
   stashCount: number;
   laptopBattery: BatteryDevice | undefined;
+  caffeineActive: boolean;
   unreadCount: number;
   pillDndEnabled: boolean;
   systemToast: PillToastPayload | null;
@@ -223,6 +225,7 @@ export function TopPillIdleView({
   pomodoro,
   stashCount,
   laptopBattery,
+  caffeineActive,
   unreadCount,
   pillDndEnabled,
   systemToast,
@@ -263,7 +266,11 @@ export function TopPillIdleView({
   const pomodoroRatio = computeProgressRatio(pomodoro.remainingSecs, pomodoro.totalSecs);
   const idleNotifBadge = getIdleNotificationBadgeState(pillDndEnabled, unreadCount);
   const hasIdleMiddleZone =
-    showIdleMedia || showIdlePomodoro || stashCount > 0 || idleNotifBadge.showBadge;
+    showIdleMedia ||
+    showIdlePomodoro ||
+    stashCount > 0 ||
+    caffeineActive ||
+    idleNotifBadge.showBadge;
   const hasIdleBatteryZone = showIdleBatteryGlyph && Boolean(laptopBattery);
 
   return (
@@ -331,7 +338,7 @@ export function TopPillIdleView({
                               draggable={false}
                             />
                           ) : (
-                            <div className="flex h-full w-full items-center justify-center text-[#8B9DFF]">
+                            <div className="flex h-full w-full items-center justify-center text-[var(--accent-primary)]">
                               <IconMediaDisc active className="h-4 w-4" />
                             </div>
                           )}
@@ -356,6 +363,16 @@ export function TopPillIdleView({
                       </span>
                     )}
 
+                    {caffeineActive && (
+                      <span
+                        title="Keep Awake Active"
+                        aria-label="Keep Awake Active"
+                        className="flex items-center text-[var(--accent-primary)]"
+                      >
+                        <IconCoffee active className="h-3.5 w-3.5" />
+                      </span>
+                    )}
+
                     {idleNotifBadge.showBadge && (
                       <motion.button
                         type="button"
@@ -372,7 +389,7 @@ export function TopPillIdleView({
                             : `${unreadCount} unread notifications`
                         }
                         aria-label="Open Notifications"
-                        className="ui-transition flex items-center gap-1 text-[12.5px] font-medium text-[#F8FAFC] tabular-nums hover:text-[#8B9DFF]"
+                        className="ui-transition flex items-center gap-1 text-[12.5px] font-medium text-[#F8FAFC] tabular-nums hover:text-[var(--accent-primary)]"
                       >
                         {pillDndEnabled ? (
                           <IconBellOff
@@ -381,7 +398,7 @@ export function TopPillIdleView({
                             className="h-4 w-4 text-[#FBBF24]"
                           />
                         ) : (
-                          <IconBell active className="h-4 w-4 text-[#8B9DFF]" />
+                          <IconBell active className="h-4 w-4 text-[var(--accent-primary)]" />
                         )}
                         {idleNotifBadge.showUnreadCount && (
                           <span>{idleNotifBadge.badgeText}</span>

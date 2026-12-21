@@ -58,7 +58,7 @@ export function SearchPowerButton({
       aria-haspopup="menu"
       className={`ui-transition flex h-9 w-9 shrink-0 items-center justify-center rounded-full ${
         open
-          ? "surface-selected text-[#F8FAFC] ring-1 ring-[#8B9DFF]/40"
+          ? "surface-selected text-[#F8FAFC] ring-1 ring-[var(--accent-border)]"
           : "text-[#949BA8] hover:bg-white/[0.06] hover:text-[#F8FAFC]"
       }`}
     >
@@ -148,7 +148,7 @@ export function SearchPowerDropdown({
                 className={`group ui-transition flex w-full items-center gap-2.5 rounded-[8px] px-2.5 py-2 text-left text-[13px] font-medium focus-visible:outline-none focus-visible:ring-1 ${
                   option.danger
                     ? "text-[#CBD5E1] hover:bg-[#F87171]/14 hover:text-[#F87171] focus-visible:bg-[#F87171]/14 focus-visible:text-[#F87171] focus-visible:ring-[#F87171]/60"
-                    : "text-[#CBD5E1] hover:bg-white/[0.06] hover:text-[#F8FAFC] focus-visible:bg-white/[0.06] focus-visible:text-[#F8FAFC] focus-visible:ring-[#8B9DFF]/70"
+                    : "text-[#CBD5E1] hover:bg-white/[0.06] hover:text-[#F8FAFC] focus-visible:bg-white/[0.06] focus-visible:text-[#F8FAFC] focus-visible:ring-[var(--accent-ring)]"
                 }`}
               >
                 <PowerOptionIcon cmd={option.cmd} danger={option.danger} />

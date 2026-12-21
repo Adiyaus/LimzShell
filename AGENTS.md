@@ -56,12 +56,12 @@ npm run tauri build
   * `src/types/ipc.ts` (entry point re-exporting `src/types/ipc.generated.ts`) & `src/styles/globals.css`
   * `src/windows/top-pill/`:
     * `TopPillApp.tsx` (orchestrator), `main.tsx`, `topPillActions.ts`
-    * `pomodoro.ts`, `topPillHelpers.ts`, `topPillStateMachine.ts` (+ `*.test.ts`)
+    * `pomodoro.ts`, `mediaSeekHelpers.ts`, `topPillHelpers.ts`, `topPillStateMachine.ts` (+ `*.test.ts`)
     * `hooks/` -> `useTopPillEvents.ts`, `useTopPillLayout.ts`, `usePomodoroTimer.ts`
     * `components/` -> `TopPillIdleView.tsx`, `TopPillHudBanner.tsx`, `TopPillExpandedPanel.tsx`, `MediaView.tsx`, `PomodoroView.tsx`, `StashView.tsx`, `StashClipboardTab.tsx`, `BatteryView.tsx`, `NotificationsView.tsx`
   * `src/windows/bottom-dock/`:
     * `BottomDockApp.tsx` (orchestrator), `main.tsx`, `MorphingIslandShell.tsx`, `LeftIsland.tsx`, `CenterIsland.tsx`, `CenterDock.tsx`, `DockWindowPreviewCard.tsx`, `CenterSearchPanel.tsx`, `CenterSwitcherPanel.tsx`, `RightIsland.tsx`, `QuickControlsPill.tsx`, `SystemMonitorPill.tsx`, `WeatherMiniPill.tsx`
-    * `dockHelpers.ts`, `iconCache.ts`, `searchHelpers.ts`, `switcherHelpers.ts`, `updaterHelpers.ts`, `diagnostics.test.ts` (+ `*.test.ts`)
+    * `dockHelpers.ts`, `caffeineHelpers.ts`, `iconCache.ts`, `searchHelpers.ts`, `switcherHelpers.ts`, `updaterHelpers.ts`, `diagnostics.test.ts` (+ `*.test.ts`)
     * `hooks/` -> `useSystemStatsPolling.ts`, `useDockHitTestSync.ts`, `useHoverPreview.ts`, `useCenterOverlay.ts`, `useSwitcherOverlay.ts`
     * `components/` -> `DockContextMenu.tsx`, `SearchPowerMenu.tsx`
     * `components/right-island/` -> `ControlCenterPanel.tsx`, `AudioMixerPanel.tsx`, `WifiPanel.tsx`, `BluetoothPanel.tsx`, `ShellSettingsPanel.tsx`, `SettingsGeneralTab.tsx`, `SettingsCustomizationTab.tsx`, `SegmentedPills.tsx`
@@ -73,7 +73,7 @@ npm run tauri build
     * `commands/controls/` -> `mod.rs`, `audio.rs`, `brightness.rs`, `connectivity.rs`
     * `commands/search/` -> `mod.rs`, `indexer.rs`, `system_commands.rs`, `switcher.rs`
     * `commands/system/` -> `mod.rs`, `apps.rs`, `autostart.rs`, `autostart_task.rs`, `customization.rs`, `stats.rs`
-  * `os/` -> `mod.rs`, `diagnostics.rs`, `flyout_cloak.rs`, `fullscreen.rs`, `taskbar.rs`, `wic.rs`
+  * `os/` -> `mod.rs`, `caffeine.rs`, `diagnostics.rs`, `flyout_cloak.rs`, `fullscreen.rs`, `taskbar.rs`, `wic.rs`
     * `os/hooks/` -> `mod.rs`, `state.rs`, `keyboard.rs`, `worker.rs`
     * `os/window_pos/` -> `mod.rs`, `hit_test.rs`, `positioning.rs`, `subclass.rs`
 * **Toolchain & CI/CD (root & `.github/`):**

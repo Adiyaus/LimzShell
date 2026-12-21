@@ -515,7 +515,7 @@ export function WeatherPanel({
               }}
               placeholder="City name..."
               aria-label="Manual city name"
-              className="recessed-well h-7.5 min-w-0 flex-1 rounded-full px-3 text-[13px] font-medium text-[#F8FAFC] outline-none placeholder:text-[#949BA8] focus-visible:ring-1 focus-visible:ring-[#8B9DFF]/70"
+              className="recessed-well h-7.5 min-w-0 flex-1 rounded-full px-3 text-[13px] font-medium text-[#F8FAFC] outline-none placeholder:text-[#949BA8] focus-visible:ring-1 focus-visible:ring-[var(--accent-ring)]"
             />
             <motion.button
               type="submit"
@@ -632,7 +632,7 @@ export function WeatherPanel({
                     <span className="text-[13px] font-semibold text-[#F8FAFC] tabular-nums">
                       {slot.temperatureC}°
                     </span>
-                    <span className="mt-0.5 flex h-3.5 items-center justify-center gap-0.5 text-[10.5px] text-[#8B9DFF] tabular-nums">
+                    <span className="mt-0.5 flex h-3.5 items-center justify-center gap-0.5 text-[10.5px] text-[var(--accent-primary)] tabular-nums">
                       {slot.precipitationProbability > 0 ? (
                         <>
                           <IconDroplets className="h-2.5 w-2.5" />

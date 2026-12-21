@@ -7,7 +7,10 @@ import {
   IconRefresh,
   IconReset,
 } from "@/components/icons/ShellIcons";
-import { isDefaultShellCustomization } from "@/stores/shellCustomization";
+import {
+  ACCENT_COLOR_PRESETS,
+  isDefaultShellCustomization,
+} from "@/stores/shellCustomization";
 import type {
   CursorPeekDelayMs,
   EdgeIndicatorMode,
@@ -143,6 +146,53 @@ export function SettingsCustomizationTab({
     >
       <div className="space-y-2.5 pb-3">
         <p className="section-label">Appearance &amp; sizing</p>
+
+        <div>
+          <div className="mb-1.5 flex items-center justify-between">
+            <span className="text-[13.5px] font-medium text-[#CBD5E1]">
+              Accent Color
+            </span>
+            <span className="text-[12px] text-[#949BA8] capitalize">
+              {customization.accentColor}
+            </span>
+          </div>
+          <div
+            role="group"
+            aria-label="Accent Color Presets"
+            className="grid grid-cols-5 gap-1.5"
+          >
+            {ACCENT_COLOR_PRESETS.map((preset) => {
+              const selected = customization.accentColor === preset.id;
+              return (
+                <motion.button
+                  key={preset.id}
+                  type="button"
+                  whileTap={{ scale: 0.95 }}
+                  aria-pressed={selected}
+                  aria-label={`${preset.label} accent color`}
+                  title={preset.label}
+                  onClick={() =>
+                    onUpdateCustomization({ accentColor: preset.id })
+                  }
+                  className={`ui-transition flex flex-col items-center justify-center gap-1 rounded-[10px] py-1.5 text-[11px] font-medium ${
+                    selected
+                      ? "bg-white/[0.08] text-[#F8FAFC] ring-1 ring-[var(--accent-primary)]"
+                      : "text-[#949BA8] hover:bg-white/[0.05] hover:text-[#CBD5E1]"
+                  }`}
+                >
+                  <span
+                    aria-hidden="true"
+                    className={`h-3.5 w-3.5 rounded-full transition-transform duration-150 ${
+                      selected ? "scale-110 ring-2 ring-white/80 ring-offset-1 ring-offset-[#07080B]" : ""
+                    }`}
+                    style={{ backgroundColor: preset.swatchHex }}
+                  />
+                  <span>{preset.label}</span>
+                </motion.button>
+              );
+            })}
+          </div>
+        </div>
 
         <div>
           <div className="mb-1.5 flex items-center justify-between gap-2">

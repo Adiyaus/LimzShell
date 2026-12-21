@@ -549,7 +549,7 @@ export function CenterSearchPanel({
           <IconSearch
             active={query.length > 0}
             className={`h-[18px] w-[18px] shrink-0 ${
-              query.length > 0 ? "text-[#8B9DFF]" : "text-[#949BA8]"
+              query.length > 0 ? "text-[var(--accent-primary)]" : "text-[#949BA8]"
             }`}
           />
           <input

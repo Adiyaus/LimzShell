@@ -1,8 +1,11 @@
-import { motion } from "framer-motion";
+import { useEffect, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import { motion, type Transition } from "framer-motion";
 import {
   IconBluetooth,
   IconBluetoothOff,
   IconChevronRight,
+  IconCoffee,
   IconMoon,
   IconSettings,
   IconSun,
@@ -11,15 +14,23 @@ import {
   IconWifi,
   IconWifiOff,
 } from "@/components/icons/ShellIcons";
-import type { QuickControlsState } from "@/types/ipc";
+import { recordDiagnosticError } from "@/lib/diagnostics";
+import { useShellStore } from "@/stores/useShellStore";
+import type { CaffeinePreset, CaffeineStatus, QuickControlsState } from "@/types/ipc";
 import { OledSlider } from "../../MorphingIslandShell";
 import type { ControlsSubView } from "../../QuickControlsPill";
+import {
+  CAFFEINE_PRESET_OPTIONS,
+  formatCaffeineCountdown,
+} from "../../caffeineHelpers";
+import { SegmentedPills } from "./SegmentedPills";
 
 interface ControlCenterPanelProps {
   controls: QuickControlsState;
   dndEnabled: boolean;
   wifiNotice: string | null;
   btNotice: string | null;
+  indicatorTransition: Transition;
   onOpenSubView: (view: Exclude<ControlsSubView, "main">) => void;
   onToggleWifi: () => void;
   onToggleBluetooth: () => void;
@@ -34,6 +45,7 @@ export function ControlCenterPanel({
   dndEnabled,
   wifiNotice,
   btNotice,
+  indicatorTransition,
   onOpenSubView,
   onToggleWifi,
   onToggleBluetooth,
@@ -42,6 +54,29 @@ export function ControlCenterPanel({
   onVolumeChange,
   onToggleMute,
 }: ControlCenterPanelProps) {
+  const caffeineStatus = useShellStore((s) => s.caffeineStatus);
+  const setCaffeineStatus = useShellStore((s) => s.setCaffeineStatus);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    if (!caffeineStatus.active || caffeineStatus.expiresAtMs === null) {
+      return;
+    }
+    setNowMs(Date.now());
+    const timer = window.setInterval(() => setNowMs(Date.now()), 15_000);
+    return () => window.clearInterval(timer);
+  }, [caffeineStatus.active, caffeineStatus.expiresAtMs]);
+
+  const caffeineCountdown = formatCaffeineCountdown(caffeineStatus, nowMs);
+
+  const handleSelectCaffeinePreset = (preset: CaffeinePreset) => {
+    void invoke<CaffeineStatus>("set_caffeine_preset", { preset })
+      .then((next) => {
+        setCaffeineStatus(next);
+        setNowMs(Date.now());
+      })
+      .catch((err) => recordDiagnosticError("controls.set_caffeine_preset", err));
+  };
   return (
     <div>
       <div className="mb-2.5 flex items-center justify-between">
@@ -244,7 +279,7 @@ export function ControlCenterPanel({
             {controls.isMuted ? (
               <IconVolumeMute active className="h-[18px] w-[18px] shrink-0 text-[#F87171]" />
             ) : (
-              <IconVolumeHigh active className="h-[18px] w-[18px] shrink-0 text-[#8B9DFF]" />
+              <IconVolumeHigh active className="h-[18px] w-[18px] shrink-0 text-[var(--accent-primary)]" />
             )}
             <span>Sound</span>
           </motion.button>
@@ -254,7 +289,7 @@ export function ControlCenterPanel({
               value={controls.isMuted ? 0 : controls.volumePercent}
               onChange={onVolumeChange}
               ariaLabel="Master Volume"
-              accentClass={controls.isMuted ? "bg-[#646B78]" : "bg-[#8B9DFF]"}
+              accentClass={controls.isMuted ? "bg-[#646B78]" : "bg-[var(--accent-primary)]"}
             />
           </div>
 
@@ -274,6 +309,41 @@ export function ControlCenterPanel({
             </motion.button>
           </div>
         </div>
+      </div>
+
+      {/* Zone 3: Keep Awake (Caffeine) */}
+      <div className="mt-3 border-t border-white/[0.065] pt-2.5">
+        <div className="mb-1.5 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 text-[13px] font-medium text-[#CBD5E1]">
+            <IconCoffee
+              active={caffeineStatus.active}
+              className={`h-[17px] w-[17px] shrink-0 ${
+                caffeineStatus.active
+                  ? "text-[var(--accent-primary)]"
+                  : "text-[#949BA8]"
+              }`}
+            />
+            <span className={caffeineStatus.active ? "text-[#F8FAFC]" : ""}>
+              Keep Awake
+            </span>
+          </div>
+          <span
+            className={`text-[12px] font-medium tabular-nums ${
+              caffeineStatus.active
+                ? "text-[var(--accent-primary)]"
+                : "text-[#949BA8]"
+            }`}
+          >
+            {caffeineCountdown ?? "Off"}
+          </span>
+        </div>
+        <SegmentedPills
+          ariaLabel="Keep Awake Duration"
+          indicatorTransition={indicatorTransition}
+          options={CAFFEINE_PRESET_OPTIONS}
+          value={caffeineStatus.preset}
+          onChange={handleSelectCaffeinePreset}
+        />
       </div>
 
       {(wifiNotice || btNotice) && (

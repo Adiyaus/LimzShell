@@ -219,7 +219,7 @@ export function PillSwitch({
       onClick={onToggle}
       className={`ui-transition relative flex h-[20px] w-[36px] shrink-0 items-center rounded-full p-[2px] ${
         checked
-          ? "bg-[#8B9DFF]"
+          ? "bg-[var(--accent-primary)]"
           : "recessed-well ring-1 ring-white/[0.08]"
       }`}
     >
@@ -259,7 +259,7 @@ export function OledSlider({
         compact ? "h-[7px]" : "h-[8px]"
       } ${
         dragging
-          ? "ring-1 ring-[#8B9DFF]/45"
+          ? "ring-1 ring-[var(--accent-border)]"
           : "hover:ring-1 hover:ring-white/[0.10]"
       } ${disabled ? "opacity-40" : ""}`}
     >

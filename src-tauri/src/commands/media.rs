@@ -24,6 +24,7 @@ pub const MEDIA_THUMBNAIL_MAX_DIM: u32 = 160;
 pub const MAX_THUMBNAIL_FALLBACK_BYTES: usize = 256 * 1024;
 const MAX_THUMBNAIL_BYTES: u64 = 4 * 1024 * 1024;
 const TICKS_PER_SECOND: f64 = 10_000_000.0;
+const TICKS_PER_MILLISECOND: u64 = 10_000;
 const UNIX_EPOCH_FILETIME_100NS: i64 = 116_444_736_000_000_000;
 const SMTC_DEBOUNCE_MS: u64 = 45;
 
@@ -169,12 +170,56 @@ where
     ))
 }
 
-/// Ensures inactive media sessions never retain album art payloads.
+/// Ensures inactive media sessions never retain album art payloads or stale seek state.
 pub fn sanitize_media_state(mut state: MediaState) -> MediaState {
     if !state.has_session {
         state.thumbnail_base64 = None;
+        state.can_seek = false;
+        state.position_ms = 0;
+        state.duration_ms = 0;
     }
     state
+}
+
+fn secs_to_ms(secs: f64) -> u64 {
+    if !secs.is_finite() || secs <= 0.0 {
+        return 0;
+    }
+    let ms = (secs * 1000.0).round();
+    if ms >= u64::MAX as f64 {
+        u64::MAX
+    } else {
+        ms as u64
+    }
+}
+
+pub fn clamp_seek_position_ms(position_ms: u64, duration_ms: u64) -> u64 {
+    if duration_ms > 0 {
+        position_ms.min(duration_ms)
+    } else {
+        position_ms
+    }
+}
+
+pub fn ms_to_windows_ticks(position_ms: u64) -> Result<i64, String> {
+    let ticks_u64 = position_ms.saturating_mul(TICKS_PER_MILLISECOND);
+    if position_ms > 0 && ticks_u64 / TICKS_PER_MILLISECOND != position_ms {
+        return Err(String::from("seek position exceeds 64-bit ticks range"));
+    }
+    i64::try_from(ticks_u64).map_err(|_| String::from("seek position exceeds 64-bit ticks range"))
+}
+
+pub fn compute_seek_target_ticks(
+    position_ms: u64,
+    duration_ms: u64,
+    start_100ns: i64,
+) -> Result<i64, String> {
+    let clamped_ms = clamp_seek_position_ms(position_ms, duration_ms);
+    let offset_ticks = ms_to_windows_ticks(clamped_ms)?;
+    start_100ns
+        .max(0)
+        .checked_add(offset_ticks)
+        .ok_or_else(|| String::from("seek target ticks overflow"))
 }
 
 pub fn compute_timeline_secs(
@@ -330,11 +375,16 @@ fn read_session_snapshot(
         .ok()
         .and_then(|s| format_source_app_name(&s.to_string()));
 
-    let is_playing = session
-        .GetPlaybackInfo()
-        .ok()
+    let playback_info = session.GetPlaybackInfo().ok();
+    let is_playing = playback_info
+        .as_ref()
         .and_then(|info| info.PlaybackStatus().ok())
         .map(|status| status == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing)
+        .unwrap_or(false);
+    let controls_can_seek = playback_info
+        .as_ref()
+        .and_then(|info| info.Controls().ok())
+        .and_then(|controls| controls.IsPlaybackPositionEnabled().ok())
         .unwrap_or(false);
 
     let props = session
@@ -418,6 +468,10 @@ fn read_session_snapshot(
         })
         .unwrap_or((0.0, 0.0));
 
+    let duration_ms = secs_to_ms(duration_secs);
+    let position_ms = clamp_seek_position_ms(secs_to_ms(position_secs), duration_ms);
+    let can_seek = controls_can_seek && duration_ms > 0;
+
     let state = MediaState {
         has_session: true,
         is_playing,
@@ -427,6 +481,9 @@ fn read_session_snapshot(
         thumbnail_base64,
         position_secs,
         duration_secs,
+        position_ms,
+        duration_ms,
+        can_seek,
         source_app,
     };
 
@@ -642,6 +699,51 @@ fn perform_transport_command(action: &str) -> Result<bool, String> {
     Ok(executed)
 }
 
+fn perform_seek_position(position_ms: u64) -> Result<Option<(u64, i64)>, String> {
+    ensure_com_mta();
+    let manager = GlobalSystemMediaTransportControlsSessionManager::RequestAsync()
+        .and_then(|op| op.get())
+        .map_err(|e| format!("failed to access SMTC session manager: {e}"))?;
+
+    let Some(session) = resolve_active_session(&manager) else {
+        return Ok(None);
+    };
+
+    let controls_can_seek = session
+        .GetPlaybackInfo()
+        .ok()
+        .and_then(|info| info.Controls().ok())
+        .and_then(|controls| controls.IsPlaybackPositionEnabled().ok())
+        .unwrap_or(false);
+    if !controls_can_seek {
+        return Ok(None);
+    }
+
+    let Ok(tl) = session.GetTimelineProperties() else {
+        return Ok(None);
+    };
+    let start_100ns = tl.StartTime().ok().map(|t| t.Duration).unwrap_or(0);
+    let end_100ns = tl.EndTime().ok().map(|t| t.Duration).unwrap_or(0);
+    let duration_secs = ((end_100ns - start_100ns).max(0) as f64) / TICKS_PER_SECOND;
+    let duration_ms = secs_to_ms(duration_secs);
+    if duration_ms == 0 {
+        return Ok(None);
+    }
+
+    let clamped_ms = clamp_seek_position_ms(position_ms, duration_ms);
+    let target_ticks = compute_seek_target_ticks(clamped_ms, duration_ms, start_100ns)?;
+    let changed = session
+        .TryChangePlaybackPositionAsync(target_ticks)
+        .and_then(|op| op.get())
+        .map_err(|e| format!("SMTC seek failed: {e}"))?;
+
+    if changed {
+        Ok(Some((clamped_ms, target_ticks)))
+    } else {
+        Ok(None)
+    }
+}
+
 /// Retrieves the active WinRT SMTC media session state.
 #[tauri::command]
 pub async fn get_current_media(app: AppHandle) -> Result<MediaState, String> {
@@ -660,6 +762,8 @@ pub async fn get_current_media(app: AppHandle) -> Result<MediaState, String> {
                     );
                     state.position_secs = pos;
                     state.duration_secs = dur;
+                    state.duration_ms = secs_to_ms(dur);
+                    state.position_ms = clamp_seek_position_ms(secs_to_ms(pos), state.duration_ms);
                 }
                 return Ok(state);
             }
@@ -669,6 +773,34 @@ pub async fn get_current_media(app: AppHandle) -> Result<MediaState, String> {
     tokio::task::spawn_blocking(read_live_snapshot_from_smtc)
         .await
         .map_err(|e| format!("media snapshot task failed: {e}"))
+}
+
+/// Seeks the active SMTC media session to `position_ms` (clamped to `[0, duration_ms]`).
+#[tauri::command]
+pub async fn seek_media_position(app: AppHandle, position_ms: u64) -> Result<(), String> {
+    let applied = tokio::task::spawn_blocking(move || perform_seek_position(position_ms))
+        .await
+        .map_err(|e| format!("media seek task failed: {e}"))??;
+
+    if let Some((clamped_ms, target_ticks)) = applied {
+        if let Some(shared) = app.try_state::<Arc<MediaSharedState>>() {
+            let mut next_state: Option<MediaState> = None;
+            if let Ok(mut guard) = shared.snapshot.lock() {
+                guard.state.position_ms = clamped_ms;
+                guard.state.position_secs = (clamped_ms as f64) / 1000.0;
+                if let Some(ref mut anchor) = guard.timeline {
+                    anchor.pos_100ns = target_ticks;
+                    anchor.last_updated_100ns = now_filetime_100ns();
+                }
+                next_state = Some(guard.state.clone());
+            }
+            if let Some(state) = next_state {
+                let _ = app.emit(MEDIA_CHANGED_EVENT, &state);
+            }
+        }
+    }
+
+    Ok(())
 }
 
 /// Toggles play/pause on the active Windows SMTC media session.
@@ -829,6 +961,9 @@ mod tests {
             thumbnail_base64: Some(String::from("data:image/png;base64,stale")),
             position_secs: 10.0,
             duration_secs: 100.0,
+            position_ms: 10_000,
+            duration_ms: 100_000,
+            can_seek: true,
             source_app: Some(String::from("Spotify")),
         };
         let cleaned = sanitize_media_state(stale);
@@ -843,6 +978,26 @@ mod tests {
         assert_eq!(
             sanitize_media_state(active).thumbnail_base64.as_deref(),
             Some("data:image/png;base64,live")
+        );
+    }
+
+    #[test]
+    fn seek_position_clamping_and_100ns_tick_conversion_are_overflow_safe() {
+        assert_eq!(clamp_seek_position_ms(45_000, 180_000), 45_000);
+        assert_eq!(clamp_seek_position_ms(250_000, 180_000), 180_000);
+        assert_eq!(clamp_seek_position_ms(45_000, 0), 45_000);
+
+        assert_eq!(ms_to_windows_ticks(0), Ok(0));
+        assert_eq!(ms_to_windows_ticks(1_500), Ok(15_000_000));
+        assert!(ms_to_windows_ticks(u64::MAX).is_err());
+
+        assert_eq!(
+            compute_seek_target_ticks(20_000, 120_000, 5_000 * 10_000),
+            Ok((20_000 + 5_000) * 10_000)
+        );
+        assert_eq!(
+            compute_seek_target_ticks(999_000, 120_000, 0),
+            Ok(120_000 * 10_000)
         );
     }
 }

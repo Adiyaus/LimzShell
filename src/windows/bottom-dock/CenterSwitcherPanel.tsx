@@ -59,7 +59,7 @@ export function CenterSwitcherPanel({
     <div className="flex w-full flex-col px-3.5 pt-3 pb-2.5">
       <div className="mb-2.5 flex items-center justify-between gap-2.5 border-b border-white/[0.065] pb-2">
         <div className="flex shrink-0 items-center gap-2 text-[13.5px] font-semibold tracking-[-0.015em] text-[#F8FAFC]">
-          <IconLayers active className="h-[18px] w-[18px] text-[#8B9DFF]" />
+          <IconLayers active className="h-[18px] w-[18px] text-[var(--accent-primary)]" />
           <span>Window Switcher</span>
           <span className="text-[12px] font-normal text-[#949BA8] tabular-nums">
             {windows.length}
@@ -113,7 +113,7 @@ export function CenterSwitcherPanel({
             }`}
           >
             {stickyMode ? (
-              <IconPinOff active className="h-3.5 w-3.5 text-[#8B9DFF]" />
+              <IconPinOff active className="h-3.5 w-3.5 text-[var(--accent-primary)]" />
             ) : (
               <IconPin className="h-3.5 w-3.5" />
             )}
@@ -260,7 +260,7 @@ export function CenterSwitcherPanel({
                 <div className="relative z-20 mt-1.5 flex items-center justify-between px-1 pb-0.5 text-[11.5px] text-[#949BA8]">
                   <span className="truncate">{cleanProcessLabel(win.processName)}</span>
                   {win.isFocused && (
-                    <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#8B9DFF]" aria-label="Focused window" />
+                    <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--accent-primary)]" aria-label="Focused window" />
                   )}
                 </div>
               </div>

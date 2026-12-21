@@ -1,4 +1,5 @@
 import type {
+  AccentColorPreset,
   CursorPeekDelayMs,
   EdgeIndicatorMode,
   NotificationBannerDurationMs,
@@ -8,6 +9,20 @@ import type {
   ShellSizePreset,
   WeatherLocationMode,
 } from "../types/ipc.ts";
+
+export interface AccentColorPresetMeta {
+  readonly id: AccentColorPreset;
+  readonly label: string;
+  readonly swatchHex: string;
+}
+
+export const ACCENT_COLOR_PRESETS: ReadonlyArray<AccentColorPresetMeta> = Object.freeze([
+  { id: "indigo", label: "Indigo", swatchHex: "#8B9DFF" },
+  { id: "emerald", label: "Emerald", swatchHex: "#34D399" },
+  { id: "amber", label: "Amber", swatchHex: "#FBBF24" },
+  { id: "rose", label: "Rose", swatchHex: "#FB7185" },
+  { id: "ice", label: "Ice", swatchHex: "#38BDF8" },
+]);
 
 export const SHELL_CUSTOMIZATION_STORAGE_KEY = "limzshell:shell-customization:v1";
 
@@ -32,6 +47,7 @@ export const DEFAULT_SHELL_CUSTOMIZATION_CONFIG: Readonly<ShellCustomizationConf
     weatherLocationMode: "auto",
     weatherManualCity: "",
     targetMonitorId: "primary",
+    accentColor: "indigo",
   });
 
 export function createDefaultShellCustomizationConfig(): ShellCustomizationConfig {
@@ -66,6 +82,32 @@ function isShellAnimationStyle(val: unknown): val is ShellAnimationStyle {
 
 function isWeatherLocationMode(val: unknown): val is WeatherLocationMode {
   return val === "auto" || val === "manual";
+}
+
+export function resolveAccentColorPreset(val: unknown): AccentColorPreset {
+  if (
+    val === "indigo" ||
+    val === "emerald" ||
+    val === "amber" ||
+    val === "rose" ||
+    val === "ice"
+  ) {
+    return val;
+  }
+  return "indigo";
+}
+
+export function applyAccentColorToDocument(
+  preset: AccentColorPreset,
+  root?: Pick<HTMLElement, "setAttribute"> | null,
+): void {
+  const target =
+    root !== undefined
+      ? root
+      : typeof document !== "undefined"
+        ? document.documentElement
+        : null;
+  target?.setAttribute("data-accent", resolveAccentColorPreset(preset));
 }
 
 export function sanitizeTargetMonitorId(raw: unknown): string {
@@ -169,6 +211,10 @@ export function normalizeShellCustomizationConfig(
       typeof obj.targetMonitorId === "string"
         ? sanitizeTargetMonitorId(obj.targetMonitorId)
         : fallback.targetMonitorId,
+    accentColor:
+      obj.accentColor !== undefined
+        ? resolveAccentColorPreset(obj.accentColor)
+        : fallback.accentColor,
   };
 }
 
@@ -199,7 +245,8 @@ export function isDefaultShellCustomization(
     config.animationStyle === d.animationStyle &&
     config.weatherLocationMode === d.weatherLocationMode &&
     config.weatherManualCity === d.weatherManualCity &&
-    config.targetMonitorId === d.targetMonitorId
+    config.targetMonitorId === d.targetMonitorId &&
+    config.accentColor === d.accentColor
   );
 }
 

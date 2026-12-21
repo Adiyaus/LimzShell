@@ -52,6 +52,7 @@ interface UseTopPillLayoutParams {
   clipboardCount: number;
   batteryDevices: BatteryDevice[];
   laptopBat: BatteryDevice | undefined;
+  caffeineActive: boolean;
   notificationsState: NotificationsState;
   incomingNotification: ShellNotification | null;
   systemToast: PillToastPayload | null;
@@ -76,6 +77,7 @@ export function useTopPillLayout({
   clipboardCount,
   batteryDevices,
   laptopBat,
+  caffeineActive,
   notificationsState,
   incomingNotification,
   systemToast,
@@ -236,7 +238,7 @@ export function useTopPillLayout({
   }, [
     isPillVisible, resolvedMode, customization.topPillSize, customization.showIdleBattery,
     pomodoro.isRunning, media.hasSession, media.isPlaying, pomodoro.phase, stashCount,
-    batteryDevices.length, laptopBat?.percentage, laptopBat?.isCharging,
+    batteryDevices.length, laptopBat?.percentage, laptopBat?.isCharging, caffeineActive,
     notificationsState.unreadCount, notificationsState.dndEnabled,
   ]);
 

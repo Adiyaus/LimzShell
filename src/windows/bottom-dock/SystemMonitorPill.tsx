@@ -17,7 +17,7 @@ import {
 function getLoadFillClass(percent: number): string {
   if (percent >= 88) return "bg-[#F87171]";
   if (percent >= 70) return "bg-[#FBBF24]";
-  return "bg-[#8B9DFF]";
+  return "bg-[var(--accent-primary)]";
 }
 
 export function SystemMonitorPanel({ stats }: { stats: SystemStats }) {
@@ -57,7 +57,7 @@ export function SystemMonitorPanel({ stats }: { stats: SystemStats }) {
         <div className="pr-3">
           <div className="flex items-center justify-between gap-1">
             <span className="section-label flex items-center gap-1.5">
-              <IconCpu active className="h-[18px] w-[18px] text-[#8B9DFF]" />
+              <IconCpu active className="h-[18px] w-[18px] text-[var(--accent-primary)]" />
               <span>CPU</span>
             </span>
             <span className="text-[12px] text-[#949BA8]">Load</span>
@@ -80,7 +80,7 @@ export function SystemMonitorPanel({ stats }: { stats: SystemStats }) {
         <div className="pl-3">
           <div className="flex items-center justify-between gap-1">
             <span className="section-label flex items-center gap-1.5">
-              <IconMemory active className="h-[18px] w-[18px] text-[#8B9DFF]" />
+              <IconMemory active className="h-[18px] w-[18px] text-[var(--accent-primary)]" />
               <span>Memory</span>
             </span>
             <span className="text-[12px] text-[#949BA8] tabular-nums">
@@ -166,7 +166,7 @@ export function SystemMonitorPanel({ stats }: { stats: SystemStats }) {
                     <motion.div
                       animate={{ scaleX: barRatio }}
                       transition={{ type: "spring", stiffness: 280, damping: 30, mass: 0.8 }}
-                      className="h-full w-full origin-left rounded-full bg-[#8B9DFF]/80"
+                      className="h-full w-full origin-left rounded-full bg-[var(--accent-primary)]/80"
                       style={{ willChange: "transform" }}
                     />
                   </div>

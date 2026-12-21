@@ -15,6 +15,14 @@ pub struct MediaState {
     pub thumbnail_base64: Option<String>,
     pub position_secs: f64,
     pub duration_secs: f64,
+    #[serde(default)]
+    #[ts(type = "number")]
+    pub position_ms: u64,
+    #[serde(default)]
+    #[ts(type = "number")]
+    pub duration_ms: u64,
+    #[serde(default)]
+    pub can_seek: bool,
     pub source_app: Option<String>,
 }
 
@@ -387,6 +395,37 @@ pub enum WeatherLocationMode {
     Manual,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default, TS)]
+#[serde(rename_all = "lowercase")]
+pub enum AccentColorPreset {
+    #[default]
+    Indigo,
+    Emerald,
+    Amber,
+    Rose,
+    Ice,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default, TS)]
+#[serde(rename_all = "lowercase")]
+pub enum CaffeinePreset {
+    #[default]
+    Off,
+    M30,
+    H1,
+    H2,
+    Indefinite,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct CaffeineStatus {
+    pub active: bool,
+    pub preset: CaffeinePreset,
+    #[ts(type = "number | null")]
+    pub expires_at_ms: Option<u64>,
+}
+
 pub const TARGET_MONITOR_PRIMARY: &str = "primary";
 
 pub fn sanitize_target_monitor_id(raw: &str) -> String {
@@ -467,6 +506,7 @@ pub struct ShellCustomizationConfig {
     pub weather_location_mode: WeatherLocationMode,
     pub weather_manual_city: String,
     pub target_monitor_id: String,
+    pub accent_color: AccentColorPreset,
 }
 
 impl Default for ShellCustomizationConfig {
@@ -491,6 +531,7 @@ impl Default for ShellCustomizationConfig {
             weather_location_mode: WeatherLocationMode::Auto,
             weather_manual_city: String::new(),
             target_monitor_id: String::from(TARGET_MONITOR_PRIMARY),
+            accent_color: AccentColorPreset::Indigo,
         }
     }
 }
@@ -909,6 +950,7 @@ mod tests {
         assert_eq!(custom["weatherLocationMode"], "auto");
         assert_eq!(custom["weatherManualCity"], "");
         assert_eq!(custom["targetMonitorId"], "primary");
+        assert_eq!(custom["accentColor"], "indigo");
 
         let mon = serde_json::to_value(MonitorInfo {
             id: r"\\.\DISPLAY2@1920,0:1920x1080".into(),
@@ -946,6 +988,20 @@ mod tests {
             sanitized.target_monitor_id,
             r"\\.\DISPLAY2@1920,0:1920x1080"
         );
+        // Legacy JSON omitting accentColor must default cleanly to Indigo.
+        assert_eq!(sanitized.accent_color, AccentColorPreset::Indigo);
+
+        for (raw, expected) in [
+            ("\"indigo\"", AccentColorPreset::Indigo),
+            ("\"emerald\"", AccentColorPreset::Emerald),
+            ("\"amber\"", AccentColorPreset::Amber),
+            ("\"rose\"", AccentColorPreset::Rose),
+            ("\"ice\"", AccentColorPreset::Ice),
+        ] {
+            let parsed: AccentColorPreset = serde_json::from_str(raw).unwrap();
+            assert_eq!(parsed, expected);
+            assert_eq!(serde_json::to_string(&parsed).unwrap(), raw);
+        }
     }
 
     #[test]

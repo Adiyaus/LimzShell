@@ -86,7 +86,7 @@ function WindowsLauncherGlyph({
       style={{
         width: glyphSize,
         height: glyphSize,
-        ...(active ? { filter: "drop-shadow(0 0 6px rgba(139, 157, 255, 0.45))" } : {}),
+        ...(active ? { filter: "drop-shadow(0 0 6px var(--accent-drop-shadow))" } : {}),
       }}
       className={`transition-colors ${
         active
@@ -259,7 +259,7 @@ function DockAppButton({
       }}
       className={`ui-transition relative flex items-center justify-center rounded-[14px] ${
         isDragging
-          ? "cursor-grabbing bg-white/[0.10] ring-1 ring-[#8B9DFF]/45"
+          ? "cursor-grabbing bg-white/[0.10] ring-1 ring-[var(--accent-border)]"
           : item.isFocused
             ? "surface-selected cursor-pointer"
             : item.isRunning
@@ -273,7 +273,7 @@ function DockAppButton({
           style={{ willChange: "transform, opacity" }}
           className={`mt-0.5 origin-center rounded-full transition-all duration-150 ${
             item.isFocused
-              ? "h-[3px] w-3 bg-[#8B9DFF] opacity-100 shadow-[0_0_10px_rgba(139,157,255,0.65)]"
+              ? "h-[3px] w-3 bg-[var(--accent-primary)] opacity-100 shadow-[var(--accent-glow)]"
               : item.isRunning
                 ? item.isMinimized
                   ? "h-[3.5px] w-[3.5px] bg-[#949BA8] opacity-85"
@@ -547,7 +547,7 @@ export function CenterDock({
             style={{ willChange: "transform, opacity" }}
             className={`mt-0.5 h-[3px] w-3 origin-center rounded-full transition-[transform,opacity] duration-150 ${
               isSearchOpen
-                ? "scale-x-100 bg-[#8B9DFF] opacity-100 shadow-[0_0_10px_rgba(139,157,255,0.65)]"
+                ? "scale-x-100 bg-[var(--accent-primary)] opacity-100 shadow-[var(--accent-glow)]"
                 : "scale-x-0 bg-transparent opacity-0"
             }`}
           />
@@ -601,7 +601,7 @@ export function CenterDock({
                   width: sizeMetrics.dockButtonSizePx,
                   height: sizeMetrics.dockButtonSizePx,
                 }}
-                className="recessed-well pointer-events-none absolute top-0 left-0 rounded-[14px] border border-dashed border-[#8B9DFF]/45"
+                className="recessed-well pointer-events-none absolute top-0 left-0 rounded-[14px] border border-dashed border-[var(--accent-border)]"
               />
             )}
             <motion.div

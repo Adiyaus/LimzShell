@@ -9,6 +9,7 @@ import { useShellStore } from "@/stores/useShellStore";
 import { recordDiagnosticError } from "@/lib/diagnostics";
 import {
   SHELL_EVENTS,
+  type CaffeineStatus,
   type DockRect,
   type DockVisibilityEvent,
   type EdgePeekEvent,
@@ -77,6 +78,7 @@ export function useDockHitTestSync({
     setEdgePeeking,
     setTaskbarSettings,
     setCustomization,
+    setCaffeineStatus,
   } = useShellStore();
 
   const [viewportWidth, setViewportWidth] = useState<number>(() =>
@@ -134,6 +136,12 @@ export function useDockHitTestSync({
       })
       .catch((err) => recordDiagnosticError("dock.get_shell_customization", err));
 
+    void invoke<CaffeineStatus>("get_caffeine_status")
+      .then((initial) => {
+        if (active) setCaffeineStatus(initial);
+      })
+      .catch((err) => recordDiagnosticError("dock.get_caffeine_status", err));
+
     const register = <T,>(eventName: string, handler: (payload: T) => void) => {
       void listen<T>(eventName, (event) => {
         if (active) handler(event.payload);
@@ -161,6 +169,10 @@ export function useDockHitTestSync({
     register<ShellCustomizationConfig>(
       SHELL_EVENTS.SHELL_CUSTOMIZATION_UPDATED,
       setCustomization,
+    );
+    register<CaffeineStatus>(
+      SHELL_EVENTS.CAFFEINE_STATUS_CHANGED,
+      setCaffeineStatus,
     );
     register<DockVisibilityEvent>(SHELL_EVENTS.DOCK_VISIBILITY_CHANGED, (payload) => {
       setAutoHidden(payload.autoHidden);
@@ -203,6 +215,7 @@ export function useDockHitTestSync({
     };
   }, [
     setAutoHidden,
+    setCaffeineStatus,
     setCustomization,
     setEdgePeeking,
     setFullscreenHidden,

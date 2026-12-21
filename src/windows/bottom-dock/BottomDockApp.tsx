@@ -2,7 +2,10 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { AnimatePresence, motion } from "framer-motion";
 import { ShellErrorBoundary } from "@/components/ShellErrorBoundary";
-import { resolveShellSpringPresets } from "@/stores/shellCustomization";
+import {
+  applyAccentColorToDocument,
+  resolveShellSpringPresets,
+} from "@/stores/shellCustomization";
 import { useShellStore } from "@/stores/useShellStore";
 import type { AppUpdateInfo } from "@/types/ipc";
 import { CenterIsland } from "./CenterIsland";
@@ -54,6 +57,10 @@ export function BottomDockApp() {
 
   const dockSizeMetrics = getBottomDockSizeMetrics(customization.bottomDockSize);
   const springPresets = resolveShellSpringPresets(customization.animationStyle);
+
+  useEffect(() => {
+    applyAccentColorToDocument(customization.accentColor);
+  }, [customization.accentColor]);
 
   const telemetry = useDockTelemetryAndPins();
   const isDockVisibleForPoll = computeBottomDockVisibility({

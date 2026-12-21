@@ -105,6 +105,7 @@ pub fn run() {
             commands::system::set_autostart_enabled,
             commands::system::get_shell_customization,
             commands::system::set_shell_customization,
+            commands::system::list_available_monitors,
             commands::weather::get_accurate_location,
             commands::search::get_installed_apps,
             commands::search::launch_search_app,

@@ -1,10 +1,17 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import { motion, type Transition } from "framer-motion";
-import { IconBellRing, IconCheck, IconReset } from "@/components/icons/ShellIcons";
+import {
+  IconBellRing,
+  IconCheck,
+  IconRefresh,
+  IconReset,
+} from "@/components/icons/ShellIcons";
 import { isDefaultShellCustomization } from "@/stores/shellCustomization";
 import type {
   CursorPeekDelayMs,
   EdgeIndicatorMode,
+  MonitorInfo,
   NotificationBannerDurationMs,
   PomodoroChimeVolume,
   ShellAnimationStyle,
@@ -83,15 +90,47 @@ export function SettingsCustomizationTab({
   onTestPomodoroChime,
 }: SettingsCustomizationTabProps) {
   const [resetConfirmed, setResetConfirmed] = useState(false);
+  const [monitors, setMonitors] = useState<MonitorInfo[]>([]);
+  const [monitorsLoading, setMonitorsLoading] = useState(true);
+  const [monitorsError, setMonitorsError] = useState(false);
   const resetTimerRef = useRef<number | null>(null);
+  const mountedRef = useRef(true);
+
+  const loadMonitors = useCallback(async () => {
+    setMonitorsLoading(true);
+    setMonitorsError(false);
+    try {
+      const list = await invoke<MonitorInfo[]>("list_available_monitors");
+      if (mountedRef.current) {
+        setMonitors(Array.isArray(list) ? list : []);
+      }
+    } catch {
+      if (mountedRef.current) {
+        setMonitorsError(true);
+      }
+    } finally {
+      if (mountedRef.current) {
+        setMonitorsLoading(false);
+      }
+    }
+  }, []);
 
   useEffect(() => {
+    mountedRef.current = true;
+    void loadMonitors();
     return () => {
+      mountedRef.current = false;
       if (resetTimerRef.current !== null) {
         window.clearTimeout(resetTimerRef.current);
       }
     };
-  }, []);
+  }, [loadMonitors]);
+
+  const savedTargetDisconnected =
+    !monitorsLoading &&
+    !monitorsError &&
+    customization.targetMonitorId !== "primary" &&
+    !monitors.some((m) => m.id === customization.targetMonitorId);
 
   return (
     <motion.div
@@ -104,6 +143,74 @@ export function SettingsCustomizationTab({
     >
       <div className="space-y-2.5 pb-3">
         <p className="section-label">Appearance &amp; sizing</p>
+
+        <div>
+          <div className="mb-1.5 flex items-center justify-between gap-2">
+            <label
+              htmlFor="target-display-select"
+              className="text-[13.5px] font-medium text-[#CBD5E1]"
+            >
+              Target Display
+            </label>
+            <motion.button
+              type="button"
+              whileTap={{ scale: 0.95 }}
+              disabled={monitorsLoading}
+              onClick={() => {
+                void loadMonitors();
+              }}
+              aria-label="Refresh displays"
+              title="Refresh displays"
+              className="ui-transition flex h-6 w-6 items-center justify-center rounded-[7px] text-[#949BA8] hover:bg-white/[0.06] hover:text-[#F8FAFC] disabled:opacity-45"
+            >
+              <IconRefresh
+                aria-hidden="true"
+                className={`h-3.5 w-3.5 ${monitorsLoading ? "animate-spin" : ""}`}
+              />
+            </motion.button>
+          </div>
+          <select
+            id="target-display-select"
+            aria-label="Target Display"
+            value={customization.targetMonitorId}
+            onChange={(event) =>
+              onUpdateCustomization({ targetMonitorId: event.target.value })
+            }
+            className="recessed-well ui-transition w-full min-w-0 truncate rounded-[10px] border border-white/[0.08] px-2.5 py-1.5 text-[12.5px] font-medium text-[#F8FAFC] hover:border-white/[0.15]"
+          >
+            <option value="primary" className="bg-[#07080B] text-[#F8FAFC]">
+              Primary (Auto)
+            </option>
+            {savedTargetDisconnected && (
+              <option
+                value={customization.targetMonitorId}
+                className="bg-[#07080B] text-[#FBBF24]"
+              >
+                Saved Display (Disconnected)
+              </option>
+            )}
+            {monitors.map((monitor) => (
+              <option
+                key={monitor.id}
+                value={monitor.id}
+                className="bg-[#07080B] text-[#F8FAFC]"
+              >
+                {monitor.name} · {monitor.width}x{monitor.height}
+                {monitor.isPrimary ? " (Primary)" : ""}
+              </option>
+            ))}
+          </select>
+          {savedTargetDisconnected && (
+            <p className="mt-1 text-[11.5px] font-medium text-[#FBBF24]">
+              Disconnected (using Primary)
+            </p>
+          )}
+          {monitorsError && (
+            <p className="mt-1 text-[11.5px] text-[#949BA8]">
+              Could not read displays. Click refresh to retry.
+            </p>
+          )}
+        </div>
 
         <div>
           <div className="mb-1.5 flex items-center justify-between">

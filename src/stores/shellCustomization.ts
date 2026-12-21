@@ -31,6 +31,7 @@ export const DEFAULT_SHELL_CUSTOMIZATION_CONFIG: Readonly<ShellCustomizationConf
     animationStyle: "smooth",
     weatherLocationMode: "auto",
     weatherManualCity: "",
+    targetMonitorId: "primary",
   });
 
 export function createDefaultShellCustomizationConfig(): ShellCustomizationConfig {
@@ -65,6 +66,18 @@ function isShellAnimationStyle(val: unknown): val is ShellAnimationStyle {
 
 function isWeatherLocationMode(val: unknown): val is WeatherLocationMode {
   return val === "auto" || val === "manual";
+}
+
+export function sanitizeTargetMonitorId(raw: unknown): string {
+  if (typeof raw !== "string") return "primary";
+  const cleaned = raw
+    .replace(/[\u0000-\u001F\u007F]/g, "")
+    .trim()
+    .slice(0, 128);
+  if (!cleaned || cleaned.toLowerCase() === "primary") {
+    return "primary";
+  }
+  return cleaned;
 }
 
 export function sanitizeWeatherManualCity(raw: unknown): string {
@@ -152,6 +165,10 @@ export function normalizeShellCustomizationConfig(
       typeof obj.weatherManualCity === "string"
         ? sanitizeWeatherManualCity(obj.weatherManualCity)
         : fallback.weatherManualCity,
+    targetMonitorId:
+      typeof obj.targetMonitorId === "string"
+        ? sanitizeTargetMonitorId(obj.targetMonitorId)
+        : fallback.targetMonitorId,
   };
 }
 
@@ -181,7 +198,8 @@ export function isDefaultShellCustomization(
     config.pomodoroChimeVolume === d.pomodoroChimeVolume &&
     config.animationStyle === d.animationStyle &&
     config.weatherLocationMode === d.weatherLocationMode &&
-    config.weatherManualCity === d.weatherManualCity
+    config.weatherManualCity === d.weatherManualCity &&
+    config.targetMonitorId === d.targetMonitorId
   );
 }
 

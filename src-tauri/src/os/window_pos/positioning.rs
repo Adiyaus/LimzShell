@@ -1,21 +1,27 @@
 use std::sync::atomic::Ordering;
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
-use windows::Win32::Foundation::HWND;
+use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, BringWindowToTop, GetForegroundWindow, GetWindowLongPtrW,
-    GetWindowThreadProcessId, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow,
-    ASFW_ANY, GWL_EXSTYLE, HWND_TOPMOST, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_SHOW, SW_SHOWNOACTIVATE, WS_EX_LAYERED,
+    GetWindowRect, GetWindowThreadProcessId, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos,
+    ShowWindow, ASFW_ANY, GWL_EXSTYLE, HWND_TOPMOST, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_SHOW, SW_SHOWNOACTIVATE, WS_EX_LAYERED,
     WS_EX_NOACTIVATE, WS_EX_TRANSPARENT,
 };
 
+#[link(name = "user32")]
+extern "system" {
+    fn GetDpiForWindow(hwnd: HWND) -> u32;
+}
+
 use crate::models::{
     sanitize_cursor_peek_delay_ms, sanitize_notification_banner_duration_ms, EdgePeekEvent,
-    FullscreenMode, ShellCustomizationConfig,
+    FullscreenMode, MonitorInfo, ShellCustomizationConfig, TARGET_MONITOR_PRIMARY,
 };
 use crate::os::fullscreen::RectBounds;
 
@@ -121,12 +127,28 @@ pub fn compute_bottom_centered_bounds(
     let height = ((logical_height.max(1.0) * scale).round().max(1.0) as u32).min(max_phys_h);
     let x = work_x + ((work_width as i64 - width as i64) / 2) as i32;
     let work_bottom = work_y as i64 + work_height as i64;
-    let y = ((work_bottom - height as i64 - margin_px).max(work_y as i64)) as i32;
+    let max_y = (work_bottom - height as i64).max(work_y as i64);
+    let y = (work_bottom - height as i64 - margin_px).clamp(work_y as i64, max_y) as i32;
     TopPillPhysicalBounds {
         x,
         y,
         width,
         height,
+    }
+}
+
+pub(super) fn rect_matches_bounds(rect: &RECT, bounds: TopPillPhysicalBounds) -> bool {
+    rect.left == bounds.x
+        && rect.top == bounds.y
+        && (rect.right - rect.left) == bounds.width as i32
+        && (rect.bottom - rect.top) == bounds.height as i32
+}
+
+fn effective_scale_from_hwnd_dpi(monitor_scale: f64, hwnd_dpi: u32) -> f64 {
+    if hwnd_dpi > 0 {
+        normalize_scale(hwnd_dpi as f64 / 96.0)
+    } else {
+        normalize_scale(monitor_scale)
     }
 }
 
@@ -195,17 +217,87 @@ pub fn focus_bottom_dock(app: &AppHandle) -> Result<(), String> {
     .map_err(|e| format!("failed to focus bottom-dock: {e}"))
 }
 
-fn resolve_primary_monitor(
+static LAST_APPLIED_TARGET_MONITOR_ID: OnceLock<Mutex<String>> = OnceLock::new();
+
+pub fn select_target_monitor_index(
+    monitors: &[MonitorInfo],
+    target_monitor_id: &str,
+) -> Option<usize> {
+    if monitors.is_empty() {
+        return None;
+    }
+    let trimmed = target_monitor_id.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case(TARGET_MONITOR_PRIMARY) {
+        return monitors.iter().position(|m| m.is_primary).or(Some(0));
+    }
+    monitors
+        .iter()
+        .position(|m| m.id == trimmed)
+        .or_else(|| monitors.iter().position(|m| m.is_primary))
+        .or(Some(0))
+}
+
+pub fn resolve_active_target_monitor(
+    app: &AppHandle,
+    target_monitor_id: &str,
+) -> Option<tauri::Monitor> {
+    let primary = app.primary_monitor().ok().flatten();
+    let trimmed = target_monitor_id.trim();
+    if (trimmed.is_empty() || trimmed.eq_ignore_ascii_case(TARGET_MONITOR_PRIMARY))
+        && primary.is_some()
+    {
+        return primary;
+    }
+
+    let primary_bounds = primary.as_ref().map(|m| {
+        let p = m.position();
+        let s = m.size();
+        (p.x, p.y, s.width, s.height)
+    });
+
+    if let Ok(monitors) = app.available_monitors() {
+        let infos: Vec<MonitorInfo> = monitors
+            .iter()
+            .enumerate()
+            .map(|(idx, m)| {
+                crate::commands::system::monitor_info_from_tauri(m, primary_bounds, idx + 1)
+            })
+            .collect();
+        if let Some(idx) = select_target_monitor_index(&infos, trimmed) {
+            if let Some(found) = monitors.into_iter().nth(idx) {
+                return Some(found);
+            }
+        }
+    }
+
+    primary
+}
+
+fn resolve_target_monitor(
     app: &AppHandle,
     window: &WebviewWindow,
     label: &str,
+    target_monitor_id: &str,
 ) -> Result<tauri::Monitor, String> {
+    if let Some(monitor) = resolve_active_target_monitor(app, target_monitor_id) {
+        return Ok(monitor);
+    }
     window
         .primary_monitor()
         .map_err(|e| format!("failed to query primary monitor for {label}: {e}"))?
         .or_else(|| window.current_monitor().ok().flatten())
         .or_else(|| app.primary_monitor().ok().flatten())
         .ok_or_else(|| format!("no active monitor available for {label}"))
+}
+
+/// Returns the active target monitor bounds cached from the latest overlay positioning pass.
+pub fn current_target_monitor_rect(app: &AppHandle) -> Option<RectBounds> {
+    app.try_state::<TopPillLayoutState>()
+        .and_then(|s| s.core.monitor_rect.lock().ok().and_then(|g| *g))
+        .or_else(|| {
+            app.try_state::<BottomDockLayoutState>()
+                .and_then(|s| s.core.monitor_rect.lock().ok().and_then(|g| *g))
+        })
 }
 
 fn monitor_rects_from_tauri(monitor: &tauri::Monitor) -> (RectBounds, RectBounds) {
@@ -233,7 +325,8 @@ fn resolve_top_pill_bounds(
     logical_width: f64,
     logical_height: f64,
 ) -> Result<(TopPillPhysicalBounds, f64, RectBounds, RectBounds), String> {
-    let monitor = resolve_primary_monitor(app, window, "top-pill")?;
+    let target_id = crate::commands::system::current_target_monitor_id(app);
+    let monitor = resolve_target_monitor(app, window, "top-pill", &target_id)?;
     let pos = monitor.position();
     let size = monitor.size();
     let scale = monitor.scale_factor();
@@ -261,7 +354,8 @@ fn resolve_bottom_dock_bounds(
     logical_width: f64,
     logical_height: f64,
 ) -> Result<(TopPillPhysicalBounds, f64, RectBounds, RectBounds), String> {
-    let monitor = resolve_primary_monitor(app, window, "bottom-dock")?;
+    let target_id = crate::commands::system::current_target_monitor_id(app);
+    let monitor = resolve_target_monitor(app, window, "bottom-dock", &target_id)?;
     let scale = monitor.scale_factor();
     let (mon_rect, work_rect) = monitor_rects_from_tauri(&monitor);
     let taskbar_hidden = app
@@ -305,11 +399,14 @@ fn apply_physical_bounds_on_main_thread(
     app: &AppHandle,
     window: &WebviewWindow,
     bounds: TopPillPhysicalBounds,
+    expected_scale: f64,
     label: &str,
+    recompute_for_scale: impl FnOnce(f64) -> TopPillPhysicalBounds + Send + 'static,
 ) -> Result<(), String> {
     let app_handle = app.clone();
     let win_label = label.to_string();
     let win = window.clone();
+    let norm_expected_scale = normalize_scale(expected_scale);
     app.run_on_main_thread(move || {
         let ensure_visible = with_overlay_core(&app_handle, &win_label, |c| {
             c.desired_hwnd_mode() != OverlayHwndMode::ExclusiveHidden
@@ -319,6 +416,17 @@ fn apply_physical_bounds_on_main_thread(
         if let Ok(raw_hwnd) = win.hwnd() {
             let hwnd = HWND(raw_hwnd.0);
             unsafe {
+                let mut current_rect = RECT::default();
+                let current_dpi = GetDpiForWindow(hwnd);
+                let current_scale = effective_scale_from_hwnd_dpi(norm_expected_scale, current_dpi);
+                if GetWindowRect(hwnd, &mut current_rect).is_ok()
+                    && rect_matches_bounds(&current_rect, bounds)
+                    && (current_scale - norm_expected_scale).abs() <= 0.001
+                {
+                    return;
+                }
+
+                // Pass 1: Move HWND to the target monitor so Windows/tao/WebView2 settle WM_DPICHANGED.
                 let _ = SetWindowPos(
                     hwnd,
                     None,
@@ -328,6 +436,40 @@ fn apply_physical_bounds_on_main_thread(
                     bounds.height as i32,
                     SWP_NOZORDER | SWP_NOACTIVATE,
                 );
+
+                let post_dpi = GetDpiForWindow(hwnd);
+                let actual_scale = effective_scale_from_hwnd_dpi(norm_expected_scale, post_dpi);
+                let target_bounds = if (actual_scale - norm_expected_scale).abs() > 0.001 {
+                    let adjusted = recompute_for_scale(actual_scale);
+                    let _ = with_overlay_core(&app_handle, &win_label, |core| {
+                        if let Ok(mut guard) = core.last_bounds.lock() {
+                            *guard = Some(adjusted);
+                        }
+                        if let Ok(mut s_guard) = core.scale_factor.lock() {
+                            *s_guard = actual_scale;
+                        }
+                    });
+                    adjusted
+                } else {
+                    bounds
+                };
+
+                // Pass 2: Re-lock exact physical bounds if WM_DPICHANGED stretched or shifted the rect.
+                let mut after_rect = RECT::default();
+                let rect_ok = GetWindowRect(hwnd, &mut after_rect).is_ok()
+                    && rect_matches_bounds(&after_rect, target_bounds);
+                if !rect_ok {
+                    let _ = SetWindowPos(
+                        hwnd,
+                        None,
+                        target_bounds.x,
+                        target_bounds.y,
+                        target_bounds.width as i32,
+                        target_bounds.height as i32,
+                        SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                    );
+                    apply_frameless_win32_style(&win, false, ensure_visible);
+                }
             }
         }
     })
@@ -580,7 +722,25 @@ pub fn position_top_pill(app: &AppHandle) -> Result<(), String> {
         }
     }
 
-    apply_physical_bounds_on_main_thread(app, &window, bounds, "top-pill")
+    let mon_w = (mon_rect.right - mon_rect.left).max(1) as u32;
+    apply_physical_bounds_on_main_thread(
+        app,
+        &window,
+        bounds,
+        scale,
+        "top-pill",
+        move |actual_scale| {
+            compute_top_centered_bounds(
+                mon_rect.left,
+                mon_rect.top,
+                mon_w,
+                actual_scale,
+                TOP_PILL_CANVAS_WIDTH,
+                TOP_PILL_CANVAS_HEIGHT,
+                TOP_MARGIN_LOGICAL,
+            )
+        },
+    )
 }
 
 /// Applies live customization parameters (`cursorEdgePeekEnabled`, `cursorPeekDelayMs`,
@@ -636,6 +796,26 @@ pub fn apply_customization_runtime(app: &AppHandle, config: &ShellCustomizationC
         app,
         config.bottom_dock_idle_auto_hide,
     );
+
+    let monitor_changed = {
+        let cell = LAST_APPLIED_TARGET_MONITOR_ID
+            .get_or_init(|| Mutex::new(String::from(TARGET_MONITOR_PRIMARY)));
+        if let Ok(mut guard) = cell.lock() {
+            if *guard != config.target_monitor_id {
+                *guard = config.target_monitor_id.clone();
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        }
+    };
+    if monitor_changed {
+        crate::os::taskbar::refresh_work_area_on_display_change(app);
+        let _ = position_top_pill(app);
+        let _ = position_bottom_dock(app);
+    }
 }
 
 /// Briefly peeks `top-pill` for incoming notifications only during idle auto-hide (never during fullscreen).
@@ -733,7 +913,34 @@ pub fn position_bottom_dock(app: &AppHandle) -> Result<(), String> {
         }
     }
 
-    apply_physical_bounds_on_main_thread(app, &window, bounds, "bottom-dock")
+    let taskbar_hidden = app
+        .try_state::<BottomDockLayoutState>()
+        .map(|s| s.hide_taskbar_active.load(Ordering::Acquire))
+        .unwrap_or(false);
+    let margin = compute_dock_bottom_margin_logical(taskbar_hidden);
+    let area = if taskbar_hidden { mon_rect } else { work_rect };
+    let area_w = (area.right - area.left).max(1) as u32;
+    let area_h = (area.bottom - area.top).max(1) as u32;
+
+    apply_physical_bounds_on_main_thread(
+        app,
+        &window,
+        bounds,
+        scale,
+        "bottom-dock",
+        move |actual_scale| {
+            compute_bottom_centered_bounds(
+                area.left,
+                area.top,
+                area_w,
+                area_h,
+                actual_scale,
+                BOTTOM_DOCK_CANVAS_WIDTH,
+                BOTTOM_DOCK_CANVAS_HEIGHT,
+                margin,
+            )
+        },
+    )
 }
 
 fn current_bottom_dock_bounds(app: &AppHandle) -> Option<TopPillPhysicalBounds> {
@@ -933,5 +1140,140 @@ mod tests {
     fn compute_dock_bottom_margin_adapts_to_taskbar_visibility() {
         assert_eq!(compute_dock_bottom_margin_logical(true), 3.0);
         assert_eq!(compute_dock_bottom_margin_logical(false), 8.0);
+    }
+
+    #[test]
+    fn select_target_monitor_index_matches_exact_id_and_falls_back_to_primary() {
+        use crate::models::MonitorInfo;
+
+        let monitors = vec![
+            MonitorInfo {
+                id: r"\\.\DISPLAY2@-2560,0:2560x1440".into(),
+                name: "Display 2".into(),
+                width: 2560,
+                height: 1440,
+                x: -2560,
+                y: 0,
+                scale_factor: 1.25,
+                is_primary: false,
+            },
+            MonitorInfo {
+                id: r"\\.\DISPLAY1@0,0:1920x1080".into(),
+                name: "Display 1".into(),
+                width: 1920,
+                height: 1080,
+                x: 0,
+                y: 0,
+                scale_factor: 1.0,
+                is_primary: true,
+            },
+        ];
+
+        assert_eq!(select_target_monitor_index(&monitors, "primary"), Some(1));
+        assert_eq!(select_target_monitor_index(&monitors, ""), Some(1));
+        assert_eq!(
+            select_target_monitor_index(&monitors, r"\\.\DISPLAY2@-2560,0:2560x1440"),
+            Some(0)
+        );
+        // Unplugged monitor falls back safely to primary monitor
+        assert_eq!(
+            select_target_monitor_index(&monitors, r"\\.\DISPLAY3@1920,0:1920x1080"),
+            Some(1)
+        );
+        // Empty list returns None
+        assert_eq!(select_target_monitor_index(&[], "primary"), None);
+        // If no primary flag is set, falls back to first monitor
+        let no_primary = vec![monitors[0].clone()];
+        assert_eq!(
+            select_target_monitor_index(&no_primary, r"\\.\DISPLAY3@1920,0:1920x1080"),
+            Some(0)
+        );
+    }
+
+    #[test]
+    fn mixed_dpi_1080p_bounds_stay_centered_and_clamped_across_scales() {
+        for scale in [1.0_f64, 1.25, 1.5, 1.75] {
+            let pill = compute_top_centered_bounds(
+                0,
+                0,
+                1920,
+                scale,
+                TOP_PILL_CANVAS_WIDTH,
+                TOP_PILL_CANVAS_HEIGHT,
+                TOP_MARGIN_LOGICAL,
+            );
+            let twice_pill_center = (pill.x as i64) * 2 + pill.width as i64;
+            let twice_monitor_center = 1920_i64;
+            assert!(
+                (twice_pill_center - twice_monitor_center).abs() <= 1,
+                "top-pill off-center at scale {scale}: {pill:?}"
+            );
+
+            for (area_h, taskbar_hidden) in [(1080_u32, true), (1032_u32, false)] {
+                let margin = compute_dock_bottom_margin_logical(taskbar_hidden);
+                let dock = compute_bottom_centered_bounds(
+                    0,
+                    0,
+                    1920,
+                    area_h,
+                    scale,
+                    BOTTOM_DOCK_CANVAS_WIDTH,
+                    BOTTOM_DOCK_CANVAS_HEIGHT,
+                    margin,
+                );
+                assert!(
+                    dock.y >= 0,
+                    "bottom-dock top above area at scale {scale}: {dock:?}"
+                );
+                assert!(
+                    (dock.y as i64) + (dock.height as i64) <= area_h as i64,
+                    "bottom-dock bottom exceeds area at scale {scale}: {dock:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn rect_matches_bounds_detects_wm_dpichanged_double_scaling_mismatch() {
+        let target = compute_top_centered_bounds(
+            0,
+            0,
+            1920,
+            1.25,
+            TOP_PILL_CANVAS_WIDTH,
+            TOP_PILL_CANVAS_HEIGHT,
+            TOP_MARGIN_LOGICAL,
+        );
+        let exact = RECT {
+            left: target.x,
+            top: target.y,
+            right: target.x + target.width as i32,
+            bottom: target.y + target.height as i32,
+        };
+        assert!(rect_matches_bounds(&exact, target));
+
+        // Simulate WM_DPICHANGED stretching an already-scaled 1.25x rect by another 1.25x.
+        let double_scaled = RECT {
+            left: target.x,
+            top: target.y,
+            right: target.x + ((target.width as f64) * 1.25).round() as i32,
+            bottom: target.y + ((target.height as f64) * 1.25).round() as i32,
+        };
+        assert!(!rect_matches_bounds(&double_scaled, target));
+
+        let shifted = RECT {
+            left: target.x + 75,
+            top: target.y,
+            right: target.x + 75 + target.width as i32,
+            bottom: target.y + target.height as i32,
+        };
+        assert!(!rect_matches_bounds(&shifted, target));
+    }
+
+    #[test]
+    fn effective_scale_prefers_actual_hwnd_dpi_over_stale_monitor_scale() {
+        assert!((effective_scale_from_hwnd_dpi(1.0, 120) - 1.25).abs() < 1e-6);
+        assert!((effective_scale_from_hwnd_dpi(1.0, 144) - 1.5).abs() < 1e-6);
+        assert!((effective_scale_from_hwnd_dpi(1.25, 0) - 1.25).abs() < 1e-6);
     }
 }

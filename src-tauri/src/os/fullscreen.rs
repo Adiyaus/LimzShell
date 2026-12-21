@@ -114,6 +114,17 @@ pub fn classify_fullscreen_mode(
     }
 }
 
+pub fn matches_target_monitor(
+    window_monitor: RectBounds,
+    target_monitor: Option<RectBounds>,
+    is_primary: bool,
+) -> bool {
+    match target_monitor {
+        Some(target) => window_monitor == target,
+        None => is_primary,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn classify_fullscreen_mode_for_monitor(
     quns_d3d_exclusive: bool,
@@ -123,10 +134,10 @@ pub fn classify_fullscreen_mode_for_monitor(
     dwm_rect: RectBounds,
     monitor_rect: RectBounds,
     work_rect: RectBounds,
-    is_primary_monitor: bool,
+    is_target_monitor: bool,
 ) -> FullscreenMode {
-    // Only fullscreen windows on the primary monitor hide the primary-monitor overlays.
-    if !is_primary_monitor {
+    // Only fullscreen windows on the active target monitor hide LimzShell overlays.
+    if !is_target_monitor {
         return FullscreenMode::None;
     }
     classify_fullscreen_mode(
@@ -261,7 +272,10 @@ fn empty_detection() -> FullscreenDetection {
     }
 }
 
-fn detect_fullscreen_for_hwnd(hwnd: HWND) -> FullscreenDetection {
+fn detect_fullscreen_for_hwnd(
+    hwnd: HWND,
+    target_monitor: Option<RectBounds>,
+) -> FullscreenDetection {
     if hwnd.0.is_null() || !unsafe { IsWindow(hwnd).as_bool() } {
         return empty_detection();
     }
@@ -333,10 +347,13 @@ fn detect_fullscreen_for_hwnd(hwnd: HWND) -> FullscreenDetection {
     };
     let has_monitor = unsafe { GetMonitorInfoW(monitor, &mut monitor_info).as_bool() };
     let is_primary = has_monitor && (monitor_info.dwFlags & MONITORINFOF_PRIMARY) != 0;
-    let monitor_rect = has_monitor.then_some(monitor_info.rcMonitor.into());
+    let monitor_rect: Option<RectBounds> = has_monitor.then_some(monitor_info.rcMonitor.into());
     let work_rect = has_monitor.then_some(monitor_info.rcWork.into());
+    let is_target_monitor = monitor_rect
+        .map(|rect| matches_target_monitor(rect, target_monitor, is_primary))
+        .unwrap_or(false);
 
-    // Only exclusive Direct3D fullscreen (`QUNS_RUNNING_D3D_FULL_SCREEN`) on the primary monitor bypasses hooks.
+    // Only exclusive Direct3D fullscreen (`QUNS_RUNNING_D3D_FULL_SCREEN`) on the active target monitor bypasses hooks.
     // Never treat `QUNS_BUSY` as fullscreen: Win11 reports it whenever the native taskbar is hidden.
     let quns_raw = unsafe { SHQueryUserNotificationState() }.ok();
     let quns_val = quns_raw.map(|q| q.0);
@@ -350,7 +367,7 @@ fn detect_fullscreen_for_hwnd(hwnd: HWND) -> FullscreenDetection {
                 dwm_rect,
                 monitor_info.rcMonitor.into(),
                 monitor_info.rcWork.into(),
-                is_primary,
+                is_target_monitor,
             )
         } else {
             FullscreenMode::None
@@ -391,7 +408,7 @@ fn detect_fullscreen_for_hwnd(hwnd: HWND) -> FullscreenDetection {
             dwm_rect,
             monitor_info.rcMonitor.into(),
             monitor_info.rcWork.into(),
-            is_primary,
+            is_target_monitor,
         )
     } else {
         FullscreenMode::None
@@ -420,32 +437,35 @@ fn detect_fullscreen_for_hwnd(hwnd: HWND) -> FullscreenDetection {
     }
 }
 
-fn detect_fullscreen_detail(last_fullscreen_hwnd: Option<isize>) -> FullscreenDetection {
+fn detect_fullscreen_detail(
+    last_fullscreen_hwnd: Option<isize>,
+    target_monitor: Option<RectBounds>,
+) -> FullscreenDetection {
     let fg = unsafe { GetForegroundWindow() };
     if !fg.0.is_null() && unsafe { IsWindow(fg).as_bool() } {
         let mut pid: u32 = 0;
         unsafe {
             GetWindowThreadProcessId(fg, Some(&mut pid));
         }
-        // Keep the last primary-monitor fullscreen window active while our own overlay briefly holds focus.
+        // Keep the last target-monitor fullscreen window active while our own overlay briefly holds focus.
         if pid == std::process::id() {
             if let Some(prev_raw) = last_fullscreen_hwnd {
                 let prev = HWND(prev_raw as *mut std::ffi::c_void);
-                let prev_det = detect_fullscreen_for_hwnd(prev);
+                let prev_det = detect_fullscreen_for_hwnd(prev, target_monitor);
                 if prev_det.event.is_fullscreen {
                     return prev_det;
                 }
             }
             return empty_detection();
         }
-        return detect_fullscreen_for_hwnd(fg);
+        return detect_fullscreen_for_hwnd(fg, target_monitor);
     }
     empty_detection()
 }
 
 /// Inspects `SHQueryUserNotificationState`, window zoom/style flags, and primary monitor bounds.
 pub fn detect_fullscreen_state() -> FullscreenEvent {
-    detect_fullscreen_detail(None).event
+    detect_fullscreen_detail(None, None).event
 }
 
 /// Returns the latest detected fullscreen state so the frontend can sync on mount.
@@ -480,7 +500,8 @@ pub fn start_fullscreen_watcher(app: &AppHandle) {
         let mut hysteresis = FullscreenHysteresis::new(FULLSCREEN_EXIT_HYSTERESIS_MS);
 
         loop {
-            let detected = detect_fullscreen_detail(last_fullscreen_hwnd);
+            let target_monitor = window_pos::current_target_monitor_rect(&app_handle);
+            let detected = detect_fullscreen_detail(last_fullscreen_hwnd, target_monitor);
             if detected.event.is_fullscreen {
                 last_fullscreen_hwnd = detected.evaluated_hwnd;
             }
@@ -698,6 +719,38 @@ mod tests {
                 secondary,
                 secondary,
                 false,
+            ),
+            FullscreenMode::None
+        );
+        // When secondary monitor IS the active target monitor, fullscreen on secondary hides overlays
+        // while fullscreen on non-target primary does not.
+        assert!(matches_target_monitor(secondary, Some(secondary), false));
+        assert!(!matches_target_monitor(primary, Some(secondary), true));
+        assert!(matches_target_monitor(primary, None, true));
+        assert!(!matches_target_monitor(secondary, None, false));
+        assert_eq!(
+            classify_fullscreen_mode_for_monitor(
+                false,
+                0x9400_0000,
+                false,
+                secondary,
+                secondary,
+                secondary,
+                secondary,
+                matches_target_monitor(secondary, Some(secondary), false),
+            ),
+            FullscreenMode::BorderlessOrVideo
+        );
+        assert_eq!(
+            classify_fullscreen_mode_for_monitor(
+                false,
+                0x9400_0000,
+                false,
+                primary,
+                primary,
+                primary,
+                primary,
+                matches_target_monitor(primary, Some(secondary), true),
             ),
             FullscreenMode::None
         );

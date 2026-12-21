@@ -301,9 +301,13 @@ export function useTopPillLayout({
     const observer = el ? new ResizeObserver(() => syncInteractiveRects()) : null;
     if (el && observer) observer.observe(el);
 
+    const onResize = () => syncInteractiveRects();
+    window.addEventListener("resize", onResize);
+
     return () => {
       window.cancelAnimationFrame(raf);
       window.clearTimeout(settleTimer);
+      window.removeEventListener("resize", onResize);
       observer?.disconnect();
     };
   }, [syncInteractiveRects, isPillVisible, resolvedMode, morphMetrics.width, morphMetrics.height]);

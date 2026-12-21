@@ -1,6 +1,7 @@
 use std::mem::size_of;
-use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
+use std::time::Duration;
 
 use tauri::{AppHandle, Manager, WebviewWindow};
 use windows::core::GUID;
@@ -16,10 +17,10 @@ use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindow
 use windows::Win32::UI::WindowsAndMessaging::{
     GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos, DEVICE_NOTIFY_WINDOW_HANDLE, GWL_EXSTYLE,
     GWL_STYLE, PBT_APMPOWERSTATUSCHANGE, PBT_POWERSETTINGCHANGE, STYLESTRUCT, SWP_FRAMECHANGED,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WM_MENUCHAR, WM_NCACTIVATE,
-    WM_NCCALCSIZE, WM_NCDESTROY, WM_NCPAINT, WM_POWERBROADCAST, WM_STYLECHANGING, WS_BORDER,
-    WS_CAPTION, WS_DLGFRAME, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW, WS_EX_WINDOWEDGE, WS_MAXIMIZEBOX,
-    WS_MINIMIZEBOX, WS_OVERLAPPED, WS_POPUP, WS_SYSMENU, WS_THICKFRAME, WS_VISIBLE,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WM_DISPLAYCHANGE, WM_MENUCHAR,
+    WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCDESTROY, WM_NCPAINT, WM_POWERBROADCAST, WM_STYLECHANGING,
+    WS_BORDER, WS_CAPTION, WS_DLGFRAME, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW, WS_EX_WINDOWEDGE,
+    WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_POPUP, WS_SYSMENU, WS_THICKFRAME, WS_VISIBLE,
 };
 
 use super::{with_overlay_core, OverlayHwndMode};
@@ -31,6 +32,7 @@ const FRAMELESS_SUBCLASS_ID: usize = 0x4C49_4D5A;
 const PBT_APMRESUMESUSPEND: u32 = 0x0007;
 const PBT_APMRESUMEAUTOMATIC: u32 = 0x0012;
 const WM_WTSSESSION_CHANGE: u32 = 0x02B1;
+const WM_DPICHANGED_MSG: u32 = 0x02E0;
 const WTS_SESSION_UNLOCK: u32 = 0x0008;
 const NOTIFY_FOR_THIS_SESSION: u32 = 0;
 
@@ -43,6 +45,25 @@ extern "system" {
 static TOP_PILL_HWND: AtomicIsize = AtomicIsize::new(0);
 static SESSION_NOTIFY_REGISTERED: AtomicBool = AtomicBool::new(false);
 static POWER_NOTIFY_HANDLES: OnceLock<Mutex<Vec<isize>>> = OnceLock::new();
+static DISPLAY_CHANGE_APP: OnceLock<AppHandle> = OnceLock::new();
+static DISPLAY_CHANGE_GEN: AtomicU64 = AtomicU64::new(0);
+
+fn schedule_debounced_reposition() {
+    let gen = DISPLAY_CHANGE_GEN.fetch_add(1, Ordering::AcqRel) + 1;
+    if let Some(app) = DISPLAY_CHANGE_APP.get().cloned() {
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(120)).await;
+            if DISPLAY_CHANGE_GEN.load(Ordering::Acquire) != gen {
+                return;
+            }
+            crate::os::taskbar::refresh_work_area_on_display_change(&app);
+            let _ = crate::os::window_pos::position_top_pill(&app);
+            let _ = crate::os::window_pos::position_bottom_dock(&app);
+            enforce_window_frameless(&app, "top-pill");
+            enforce_window_frameless(&app, "bottom-dock");
+        });
+    }
+}
 
 pub fn enforce_frameless_style_bits(style: isize, ensure_visible: bool) -> isize {
     let strip_mask: u32 = WS_CAPTION.0
@@ -93,6 +114,7 @@ pub fn register_top_pill_power_notifications(app: &AppHandle) {
     };
     let hwnd_val = raw_hwnd.0 as isize;
     TOP_PILL_HWND.store(hwnd_val, Ordering::Release);
+    let _ = DISPLAY_CHANGE_APP.set(app.clone());
 
     if let Ok(mut guard) = power_notify_handles().lock() {
         if !guard.is_empty() {
@@ -166,6 +188,18 @@ unsafe extern "system" fn frameless_subclass_proc(
                 crate::os::hooks::request_keyboard_rehook(crate::os::hooks::REHOOK_REASON_UNLOCK);
             }
             DefSubclassProc(hwnd, umsg, wparam, lparam)
+        }
+        WM_DISPLAYCHANGE => {
+            if hwnd.0 as isize == TOP_PILL_HWND.load(Ordering::Acquire) {
+                schedule_debounced_reposition();
+            }
+            DefSubclassProc(hwnd, umsg, wparam, lparam)
+        }
+        WM_DPICHANGED_MSG => {
+            // Let tao/WebView2 adapt to the new DPI first, then re-lock centered/clamped bounds.
+            let res = DefSubclassProc(hwnd, umsg, wparam, lparam);
+            schedule_debounced_reposition();
+            res
         }
         WM_STYLECHANGING => {
             if wparam.0 as i32 == GWL_STYLE.0 && lparam.0 != 0 {

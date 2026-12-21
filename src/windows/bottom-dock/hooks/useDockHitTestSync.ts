@@ -95,12 +95,6 @@ export function useDockHitTestSync({
   onCloseAllIslandsRef.current = onCloseAllIslands;
 
   useEffect(() => {
-    const onResize = () => setViewportWidth(window.innerWidth);
-    window.addEventListener("resize", onResize);
-    return () => window.removeEventListener("resize", onResize);
-  }, []);
-
-  useEffect(() => {
     return () => {
       if (hitSyncRafRef.current !== null) {
         window.cancelAnimationFrame(hitSyncRafRef.current);
@@ -294,6 +288,15 @@ export function useDockHitTestSync({
       syncDockInteractiveRects();
     });
   }, [syncDockInteractiveRects]);
+
+  useEffect(() => {
+    const onResize = () => {
+      setViewportWidth(window.innerWidth);
+      scheduleHitRectSync();
+    };
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, [scheduleHitRectSync]);
 
   useLayoutEffect(() => {
     syncDockInteractiveRects();

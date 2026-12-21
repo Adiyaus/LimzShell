@@ -248,6 +248,17 @@ export type PomodoroChimeVolume = "low" | "medium" | "high";
 export type ShellAnimationStyle = "snappy" | "smooth" | "reduced";
 export type WeatherLocationMode = "auto" | "manual";
 
+export interface MonitorInfo {
+  id: string;
+  name: string;
+  width: number;
+  height: number;
+  x: number;
+  y: number;
+  scaleFactor: number;
+  isPrimary: boolean;
+}
+
 export interface ShellCustomizationConfig {
   topPillSize: ShellSizePreset;
   bottomDockSize: ShellSizePreset;
@@ -267,6 +278,7 @@ export interface ShellCustomizationConfig {
   animationStyle: ShellAnimationStyle;
   weatherLocationMode: WeatherLocationMode;
   weatherManualCity: string;
+  targetMonitorId: string;
 }
 
 export interface InstalledApp {

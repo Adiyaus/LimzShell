@@ -24,6 +24,7 @@ const OFFSCREEN_THRESHOLD: i32 = -10000;
 struct WatchdogConfig {
     pid: u32,
     work_area: Option<RECT>,
+    work_area_state_path: Option<PathBuf>,
     flyout_state_path: Option<PathBuf>,
 }
 
@@ -81,6 +82,7 @@ where
 {
     let mut pid: Option<u32> = None;
     let mut work_area: Option<RECT> = None;
+    let mut work_area_state_path: Option<PathBuf> = None;
     let mut flyout_state_path: Option<PathBuf> = None;
     let mut iter = args.into_iter().skip(1);
 
@@ -98,6 +100,12 @@ where
             }
         } else if let Some(val) = s.strip_prefix("--work-area=") {
             work_area = parse_work_area_rect(val);
+        } else if s == "--work-area-state" {
+            if let Some(val) = iter.next() {
+                work_area_state_path = parse_non_empty_path(val.as_ref());
+            }
+        } else if let Some(val) = s.strip_prefix("--work-area-state=") {
+            work_area_state_path = parse_non_empty_path(val);
         } else if s == "--flyout-state" {
             if let Some(val) = iter.next() {
                 flyout_state_path = parse_non_empty_path(val.as_ref());
@@ -110,6 +118,7 @@ where
     pid.map(|pid| WatchdogConfig {
         pid,
         work_area,
+        work_area_state_path,
         flyout_state_path,
     })
 }
@@ -271,6 +280,24 @@ fn restore_taskbar_windows() {
     }
 }
 
+fn parse_work_area_state(raw: &str) -> Vec<RECT> {
+    raw.lines()
+        .filter_map(|line| parse_work_area_rect(line.trim()))
+        .collect()
+}
+
+fn restore_work_areas_from_file(path: &Path) -> bool {
+    let Ok(raw) = fs::read_to_string(path) else {
+        return false;
+    };
+    let rects = parse_work_area_state(&raw);
+    for rect in &rects {
+        restore_work_area(*rect);
+    }
+    let _ = fs::remove_file(path);
+    !rects.is_empty()
+}
+
 fn restore_work_area(mut rect: RECT) {
     unsafe {
         let _ = SystemParametersInfoW(
@@ -297,8 +324,15 @@ fn main() {
     }
 
     restore_taskbar_windows();
-    if let Some(rect) = cfg.work_area {
-        restore_work_area(rect);
+    let restored_from_state = cfg
+        .work_area_state_path
+        .as_deref()
+        .map(restore_work_areas_from_file)
+        .unwrap_or(false);
+    if !restored_from_state {
+        if let Some(rect) = cfg.work_area {
+            restore_work_area(rect);
+        }
     }
     if let Some(ref state_path) = cfg.flyout_state_path {
         restore_cloaked_flyouts_from_file(state_path);
@@ -404,6 +438,69 @@ mod tests {
             parse_watchdog_args(["limzshell-watchdog.exe", "--pid=512", "--flyout-state="])
                 .expect("empty flyout-state should be ignored");
         assert_eq!(empty_cfg.flyout_state_path, None);
+    }
+
+    #[test]
+    fn parse_watchdog_args_parses_optional_work_area_state_path() {
+        let cfg = parse_watchdog_args([
+            "limzshell-watchdog.exe",
+            "--pid",
+            "512",
+            "--work-area-state",
+            "C:\\Users\\Test\\AppData\\Local\\LimzShell\\work-areas.state",
+        ])
+        .expect("should parse --work-area-state");
+        assert_eq!(
+            cfg.work_area_state_path,
+            Some(PathBuf::from(
+                "C:\\Users\\Test\\AppData\\Local\\LimzShell\\work-areas.state"
+            ))
+        );
+
+        let equals_cfg = parse_watchdog_args([
+            "limzshell-watchdog.exe",
+            "--pid=512",
+            "--work-area-state=C:\\Temp\\work-areas.state",
+        ])
+        .expect("should parse --work-area-state=value");
+        assert_eq!(
+            equals_cfg.work_area_state_path,
+            Some(PathBuf::from("C:\\Temp\\work-areas.state"))
+        );
+
+        let empty_cfg =
+            parse_watchdog_args(["limzshell-watchdog.exe", "--pid=512", "--work-area-state="])
+                .expect("empty work-area-state should be ignored");
+        assert_eq!(empty_cfg.work_area_state_path, None);
+    }
+
+    #[test]
+    fn parse_work_area_state_parses_multiple_monitors_and_skips_invalid_lines() {
+        let raw = "\n0,0,1920,1032\n-2560,0,0,1400\n100,100,100,200\nbad,line\n1920,0,3840,1040\n";
+        let rects = parse_work_area_state(raw);
+        assert_eq!(
+            rects,
+            vec![
+                RECT {
+                    left: 0,
+                    top: 0,
+                    right: 1920,
+                    bottom: 1032,
+                },
+                RECT {
+                    left: -2560,
+                    top: 0,
+                    right: 0,
+                    bottom: 1400,
+                },
+                RECT {
+                    left: 1920,
+                    top: 0,
+                    right: 3840,
+                    bottom: 1040,
+                },
+            ]
+        );
     }
 
     #[test]

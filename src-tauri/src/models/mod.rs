@@ -367,6 +367,37 @@ pub enum WeatherLocationMode {
     Manual,
 }
 
+pub const TARGET_MONITOR_PRIMARY: &str = "primary";
+
+pub fn sanitize_target_monitor_id(raw: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .filter(|c| !c.is_control())
+        .collect::<String>()
+        .trim()
+        .chars()
+        .take(128)
+        .collect();
+    if cleaned.is_empty() || cleaned.eq_ignore_ascii_case(TARGET_MONITOR_PRIMARY) {
+        String::from(TARGET_MONITOR_PRIMARY)
+    } else {
+        cleaned
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MonitorInfo {
+    pub id: String,
+    pub name: String,
+    pub width: u32,
+    pub height: u32,
+    pub x: i32,
+    pub y: i32,
+    pub scale_factor: f64,
+    pub is_primary: bool,
+}
+
 pub fn sanitize_weather_manual_city(raw: &str) -> String {
     let cleaned: String = raw
         .chars()
@@ -413,6 +444,7 @@ pub struct ShellCustomizationConfig {
     pub animation_style: ShellAnimationStyle,
     pub weather_location_mode: WeatherLocationMode,
     pub weather_manual_city: String,
+    pub target_monitor_id: String,
 }
 
 impl Default for ShellCustomizationConfig {
@@ -436,6 +468,7 @@ impl Default for ShellCustomizationConfig {
             animation_style: ShellAnimationStyle::Smooth,
             weather_location_mode: WeatherLocationMode::Auto,
             weather_manual_city: String::new(),
+            target_monitor_id: String::from(TARGET_MONITOR_PRIMARY),
         }
     }
 }
@@ -446,6 +479,7 @@ impl ShellCustomizationConfig {
         self.notification_banner_duration_ms =
             sanitize_notification_banner_duration_ms(self.notification_banner_duration_ms);
         self.weather_manual_city = sanitize_weather_manual_city(&self.weather_manual_city);
+        self.target_monitor_id = sanitize_target_monitor_id(&self.target_monitor_id);
         self
     }
 }
@@ -826,9 +860,25 @@ mod tests {
         assert_eq!(custom["animationStyle"], "smooth");
         assert_eq!(custom["weatherLocationMode"], "auto");
         assert_eq!(custom["weatherManualCity"], "");
+        assert_eq!(custom["targetMonitorId"], "primary");
+
+        let mon = serde_json::to_value(MonitorInfo {
+            id: r"\\.\DISPLAY2@1920,0:1920x1080".into(),
+            name: "Display 2".into(),
+            width: 1920,
+            height: 1080,
+            x: 1920,
+            y: 0,
+            scale_factor: 1.25,
+            is_primary: false,
+        })
+        .unwrap();
+        assert_eq!(mon["id"], r"\\.\DISPLAY2@1920,0:1920x1080");
+        assert_eq!(mon["scaleFactor"], 1.25);
+        assert_eq!(mon["isPrimary"], false);
 
         let partial: ShellCustomizationConfig = serde_json::from_str(
-            r#"{"topPillSize":"large","edgeIndicatorMode":"maximize-only","cursorPeekDelayMs":999,"notificationBannerDurationMs":1234,"weatherLocationMode":"manual","weatherManualCity":"  Bandung \n  Barat  "}"#,
+            r#"{"topPillSize":"large","edgeIndicatorMode":"maximize-only","cursorPeekDelayMs":999,"notificationBannerDurationMs":1234,"weatherLocationMode":"manual","weatherManualCity":"  Bandung \n  Barat  ","targetMonitorId":"  \u0000\\\\.\\DISPLAY2@1920,0:1920x1080\r\n  "}"#,
         )
         .unwrap();
         let sanitized = partial.sanitized();
@@ -844,5 +894,22 @@ mod tests {
         assert_eq!(sanitized.notification_banner_duration_ms, 4500);
         assert_eq!(sanitized.weather_location_mode, WeatherLocationMode::Manual);
         assert_eq!(sanitized.weather_manual_city, "Bandung Barat");
+        assert_eq!(
+            sanitized.target_monitor_id,
+            r"\\.\DISPLAY2@1920,0:1920x1080"
+        );
+    }
+
+    #[test]
+    fn sanitize_target_monitor_id_handles_empty_control_chars_and_length_cap() {
+        assert_eq!(sanitize_target_monitor_id(""), "primary");
+        assert_eq!(sanitize_target_monitor_id("   \n\t  "), "primary");
+        assert_eq!(sanitize_target_monitor_id("PRIMARY"), "primary");
+        assert_eq!(
+            sanitize_target_monitor_id("  \u{0000}\\\\.\\DISPLAY1@0,0:1920x1080\r\n "),
+            r"\\.\DISPLAY1@0,0:1920x1080"
+        );
+        let overlong = "a".repeat(200);
+        assert_eq!(sanitize_target_monitor_id(&overlong).len(), 128);
     }
 }

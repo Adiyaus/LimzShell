@@ -46,17 +46,20 @@
 
   button:not(:disabled),
   [role="button"]:not([aria-disabled="true"]),
+  select:not(:disabled),
   input[type="range"]:not(:disabled) {
     cursor: pointer;
   }
 
   button:disabled,
+  select:disabled,
   input:disabled {
     cursor: not-allowed;
   }
 
   button:focus-visible,
   [role="button"]:focus-visible,
+  select:focus-visible,
   input:focus-visible {
     outline: 1.5px solid rgba(139, 157, 255, 0.78);
     outline-offset: 1px;

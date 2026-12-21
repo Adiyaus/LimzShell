@@ -105,11 +105,11 @@ npm run tauri build
 
 In `src-tauri/src/os/fullscreen.rs` (`detect_fullscreen_detail()` / `classify_fullscreen_mode_for_monitor()`):
 
-* Evaluate ONLY windows on the **primary monitor** (`MONITORINFOF_PRIMARY`). Fullscreen games/videos on secondary monitors never hide primary-monitor `top-pill` or `bottom-dock`.
-* Only `QUNS_RUNNING_D3D_FULL_SCREEN` on the primary monitor triggers `ExclusiveGame` hook bypass. **NEVER** treat `QUNS_BUSY` as fullscreen.
-* Framed windows (`WS_CAPTION`, `WS_DLGFRAME`, `WS_THICKFRAME`) and DWM maximized overhang (`win_rect` overhanging `rcMonitor` by > 1px on all 4 edges) always classify as `None`. Borderless `WS_POPUP` (including `WS_POPUP | WS_MAXIMIZE`) covering `rcMonitor` on the primary monitor classifies as `BorderlessOrVideo`.
-* Track the last primary-monitor fullscreen HWND while `limzshell.exe` temporarily holds focus, and apply `FullscreenHysteresis` (`300ms` exit delay) to eliminate single-poll flicker.
-* When `autoHidePillInFullscreen` is active and primary is fullscreen (`BorderlessOrVideo` or `ExclusiveGame`), `top-pill` hides completely (`OverlayHwndMode::ExclusiveHidden`, zero edge indicator, zero `HWND_TOPMOST` re-assert, non-critical toasts/HUD suppressed) and reveals only via Cursor Edge Peek (`BorderlessOrVideo`) or after exiting fullscreen.
+* Evaluate ONLY windows on the **active target monitor** (`targetMonitorId`, falling back to `MONITORINFOF_PRIMARY` when `"primary"` or disconnected). Fullscreen games/videos on non-target monitors never hide `top-pill` or `bottom-dock`.
+* Only `QUNS_RUNNING_D3D_FULL_SCREEN` on the active target monitor triggers `ExclusiveGame` hook bypass. **NEVER** treat `QUNS_BUSY` as fullscreen.
+* Framed windows (`WS_CAPTION`, `WS_DLGFRAME`, `WS_THICKFRAME`) and DWM maximized overhang (`win_rect` overhanging `rcMonitor` by > 1px on all 4 edges) always classify as `None`. Borderless `WS_POPUP` (including `WS_POPUP | WS_MAXIMIZE`) covering `rcMonitor` on the active target monitor classifies as `BorderlessOrVideo`.
+* Track the last target-monitor fullscreen HWND while `limzshell.exe` temporarily holds focus, and apply `FullscreenHysteresis` (`300ms` exit delay) to eliminate single-poll flicker.
+* When `autoHidePillInFullscreen` is active and the active target monitor is fullscreen (`BorderlessOrVideo` or `ExclusiveGame`), `top-pill` hides completely (`OverlayHwndMode::ExclusiveHidden`, zero edge indicator, zero `HWND_TOPMOST` re-assert, non-critical toasts/HUD suppressed) and reveals only via Cursor Edge Peek (`BorderlessOrVideo`) or after exiting fullscreen.
 * Keep filtering self PID (`std::process::id()`) and shell classes (`Progman`, `WorkerW`, `Shell_TrayWnd`, `Shell_SecondaryTrayWnd`).
 
 ---
@@ -122,7 +122,8 @@ In `src-tauri/src/os/fullscreen.rs` (`detect_fullscreen_detail()` / `classify_fu
 * **Numeric-Only Morph Springs:**
   * Framer Motion morph animations (`TopPillApp.tsx`, `MorphingIslandShell.tsx`) MUST animate **numeric-to-numeric** `width`, `height`, and `borderRadius` values computed from `ResizeObserver` / `computeIslandTargetMetrics`. **NEVER** animate between numeric pixels and `"auto"`.
 * **Work Area Reservation (`src-tauri/src/os/taskbar.rs`):**
-  * `SPI_SETWORKAREA` in `MaximizedDockBehavior::WorkArea` ("Reserve Space") **MUST** reserve only the idle dock bar height (`DOCK_RESERVED_BOTTOM_LOGICAL = 64.0`, ~64-70px logical * DPI scale factor); **NEVER** the `560px` transparent canvas height.
+  * `SPI_SETWORKAREA` in `MaximizedDockBehavior::WorkArea` ("Reserve Space") **MUST** reserve only the idle dock bar height (`DOCK_RESERVED_BOTTOM_LOGICAL = 64.0`, ~64-70px logical * active target monitor DPI scale factor); **NEVER** the `560px` transparent canvas height.
+  * Track original work areas per modified monitor (`WorkAreaRegistry` + watchdog `--work-area-state`): switching `targetMonitorId` from Monitor A -> Monitor B restores Monitor A's original work area before reserving Monitor B, and falling back to Primary when the target monitor is unplugged preserves the user's saved `targetMonitorId` while restoring all modified monitors on shutdown, panic, emergency restore, or hard crash.
   * When `bottomDockIdleAutoHide` is enabled (`ShellCustomizationConfig`, default `false`), the dock hides while idle, releases `Reserve Space` -> `0` so maximized windows fill to the monitor edge, reveals on bottom-edge hover or Search/Switcher open, and restores `maximizedBehavior` work-area reservation when turned off. `topPillIdleAutoHide` (default `false`) independently hides Top Pill while idle with hover-to-reveal and incoming notification peeks outside fullscreen.
 * **3-Layer Win32 Frameless Defense (`apply_frameless_win32_style` in `os/window_pos/positioning.rs` & `frameless_subclass_proc` in `os/window_pos/subclass.rs`):**
   1. Force `WS_POPUP` and strip `WS_CAPTION` / `WS_THICKFRAME` / frame bits; enforce `WS_EX_TOOLWINDOW`.

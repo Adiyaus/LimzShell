@@ -5,7 +5,9 @@ use std::sync::Mutex;
 
 use tauri::{AppHandle, Emitter, Manager};
 
-use crate::models::{ShellCustomizationConfig, WeatherLocationMode};
+use crate::models::{
+    MonitorInfo, ShellCustomizationConfig, WeatherLocationMode, TARGET_MONITOR_PRIMARY,
+};
 
 pub const SHELL_CUSTOMIZATION_UPDATED_EVENT: &str = "shell-customization-updated";
 
@@ -56,6 +58,103 @@ pub fn current_bottom_dock_idle_auto_hide(app: &AppHandle) -> bool {
     app.try_state::<ShellCustomizationSharedState>()
         .and_then(|s| s.config.lock().ok().map(|g| g.bottom_dock_idle_auto_hide))
         .unwrap_or(false)
+}
+
+pub fn current_target_monitor_id(app: &AppHandle) -> String {
+    app.try_state::<ShellCustomizationSharedState>()
+        .and_then(|s| s.config.lock().ok().map(|g| g.target_monitor_id.clone()))
+        .unwrap_or_else(|| String::from(TARGET_MONITOR_PRIMARY))
+}
+
+pub fn build_deterministic_monitor_id(
+    name: Option<&str>,
+    x: i32,
+    y: i32,
+    width: u32,
+    height: u32,
+) -> String {
+    let cleaned_name: String = name
+        .unwrap_or_default()
+        .chars()
+        .filter(|c| !c.is_control())
+        .collect::<String>()
+        .trim()
+        .to_string();
+    let identity = if cleaned_name.is_empty() {
+        "monitor"
+    } else {
+        cleaned_name.as_str()
+    };
+    format!("{identity}@{x},{y}:{width}x{height}")
+        .chars()
+        .take(128)
+        .collect()
+}
+
+pub fn format_monitor_display_name(raw_name: Option<&str>, index_1_based: usize) -> String {
+    let cleaned: String = raw_name
+        .unwrap_or_default()
+        .chars()
+        .filter(|c| !c.is_control())
+        .collect::<String>()
+        .trim()
+        .to_string();
+    if cleaned.is_empty() {
+        return format!("Display {index_1_based}");
+    }
+    let stripped = cleaned.strip_prefix(r"\\.\").unwrap_or(&cleaned);
+    if let Some(num) = stripped
+        .strip_prefix("DISPLAY")
+        .or_else(|| stripped.strip_prefix("display"))
+    {
+        if !num.is_empty() && num.chars().all(|c| c.is_ascii_digit()) {
+            return format!("Display {num}");
+        }
+    }
+    stripped.to_string()
+}
+
+pub(crate) fn monitor_info_from_tauri(
+    monitor: &tauri::Monitor,
+    primary_bounds: Option<(i32, i32, u32, u32)>,
+    index_1_based: usize,
+) -> MonitorInfo {
+    let pos = monitor.position();
+    let size = monitor.size();
+    let raw_name = monitor.name().map(String::as_str);
+    let is_primary = match primary_bounds {
+        Some((px, py, pw, ph)) => {
+            pos.x == px && pos.y == py && size.width == pw && size.height == ph
+        }
+        None => pos.x == 0 && pos.y == 0,
+    };
+    MonitorInfo {
+        id: build_deterministic_monitor_id(raw_name, pos.x, pos.y, size.width, size.height),
+        name: format_monitor_display_name(raw_name, index_1_based),
+        width: size.width,
+        height: size.height,
+        x: pos.x,
+        y: pos.y,
+        scale_factor: monitor.scale_factor(),
+        is_primary,
+    }
+}
+
+#[tauri::command]
+pub fn list_available_monitors(app: AppHandle) -> Vec<MonitorInfo> {
+    let primary_bounds = app.primary_monitor().ok().flatten().map(|m| {
+        let p = m.position();
+        let s = m.size();
+        (p.x, p.y, s.width, s.height)
+    });
+    let Ok(monitors) = app.available_monitors() else {
+        return Vec::new();
+    };
+    monitors
+        .iter()
+        .enumerate()
+        .map(|(idx, m)| monitor_info_from_tauri(m, primary_bounds, idx + 1))
+        .collect()
 }
 
 pub fn current_weather_location_settings(app: &AppHandle) -> (WeatherLocationMode, String) {
@@ -145,4 +244,46 @@ pub fn set_shell_customization(
     apply_customization_to_backend(&app, &sanitized);
     let _ = app.emit(SHELL_CUSTOMIZATION_UPDATED_EVENT, &sanitized);
     Ok(sanitized)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn build_deterministic_monitor_id_uses_identity_position_and_resolution() {
+        assert_eq!(
+            build_deterministic_monitor_id(Some(r"\\.\DISPLAY1"), 0, 0, 1920, 1080),
+            r"\\.\DISPLAY1@0,0:1920x1080"
+        );
+        assert_eq!(
+            build_deterministic_monitor_id(Some(r"\\.\DISPLAY2"), -2560, 0, 2560, 1440),
+            r"\\.\DISPLAY2@-2560,0:2560x1440"
+        );
+        assert_eq!(
+            build_deterministic_monitor_id(None, 1920, 0, 1920, 1080),
+            "monitor@1920,0:1920x1080"
+        );
+        assert_eq!(
+            build_deterministic_monitor_id(Some("  \u{0000}  "), 0, 0, 1280, 720),
+            "monitor@0,0:1280x720"
+        );
+    }
+
+    #[test]
+    fn format_monitor_display_name_cleans_windows_device_prefixes() {
+        assert_eq!(
+            format_monitor_display_name(Some(r"\\.\DISPLAY1"), 1),
+            "Display 1"
+        );
+        assert_eq!(
+            format_monitor_display_name(Some(r"\\.\DISPLAY12"), 2),
+            "Display 12"
+        );
+        assert_eq!(
+            format_monitor_display_name(Some("DELL U2723QE"), 2),
+            "DELL U2723QE"
+        );
+        assert_eq!(format_monitor_display_name(None, 3), "Display 3");
+    }
 }

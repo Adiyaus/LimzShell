@@ -784,3 +784,37 @@ test("computeBottomDockVisibility respects edgeIndicatorMode off, maximize-only,
     false,
   );
 });
+
+test("normalizeShellCustomizationConfig sanitizes targetMonitorId for valid, empty, and control-char inputs", () => {
+  assert.equal(DEFAULT_SHELL_CUSTOMIZATION_CONFIG.targetMonitorId, "primary");
+
+  const valid = normalizeShellCustomizationConfig({
+    targetMonitorId: "\\\\.\\DISPLAY2@1920,0:1920x1080",
+  });
+  assert.equal(valid.targetMonitorId, "\\\\.\\DISPLAY2@1920,0:1920x1080");
+  assert.equal(isDefaultShellCustomization(valid), false);
+
+  const empty = normalizeShellCustomizationConfig({
+    targetMonitorId: "   \t\n  ",
+  });
+  assert.equal(empty.targetMonitorId, "primary");
+  assert.equal(isDefaultShellCustomization(empty), true);
+
+  const withControlChars = normalizeShellCustomizationConfig({
+    targetMonitorId: " \u0000\\\\.\\DISPLAY3@-2560,0:2560x1440\r\n ",
+  });
+  assert.equal(
+    withControlChars.targetMonitorId,
+    "\\\\.\\DISPLAY3@-2560,0:2560x1440",
+  );
+
+  const primaryUpper = normalizeShellCustomizationConfig({
+    targetMonitorId: "PRIMARY",
+  });
+  assert.equal(primaryUpper.targetMonitorId, "primary");
+
+  const overlong = normalizeShellCustomizationConfig({
+    targetMonitorId: "m".repeat(200),
+  });
+  assert.equal(overlong.targetMonitorId.length, 128);
+});

@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::ffi::c_void;
 use std::fs;
 use std::mem::size_of;
@@ -62,8 +63,61 @@ static HIDE_TASKBAR_ACTIVE: AtomicBool = AtomicBool::new(false);
 static WIN32_THREAD_ID: AtomicU32 = AtomicU32::new(0);
 static SHUTDOWN_STARTED: AtomicBool = AtomicBool::new(false);
 static PANIC_HOOK_ONCE: Once = Once::new();
-static ORIGINAL_WORK_AREA: OnceLock<Mutex<Option<RectBounds>>> = OnceLock::new();
+static WORK_AREA_REGISTRY: OnceLock<Mutex<WorkAreaRegistry>> = OnceLock::new();
 static WATCHDOG_CHILD: OnceLock<Mutex<Option<Child>>> = OnceLock::new();
+
+#[derive(Debug, Clone, Default)]
+pub struct WorkAreaRegistry {
+    originals: HashMap<String, RectBounds>,
+    active_monitor_key: Option<String>,
+}
+
+impl WorkAreaRegistry {
+    pub fn record_original_if_absent(
+        &mut self,
+        monitor_key: &str,
+        current_work: RectBounds,
+    ) -> RectBounds {
+        *self
+            .originals
+            .entry(monitor_key.to_string())
+            .or_insert(current_work)
+    }
+
+    /// Returns `(optional_previous_monitor_original_to_restore, current_monitor_original)`.
+    pub fn prepare_monitor_switch(
+        &mut self,
+        monitor_key: &str,
+        current_work: RectBounds,
+    ) -> (Option<RectBounds>, RectBounds) {
+        let restore_prev = self
+            .active_monitor_key
+            .as_deref()
+            .filter(|prev| *prev != monitor_key)
+            .and_then(|prev| self.originals.get(prev).copied());
+        let orig = self.record_original_if_absent(monitor_key, current_work);
+        self.active_monitor_key = Some(monitor_key.to_string());
+        (restore_prev, orig)
+    }
+
+    pub fn all_originals_for_restore(&self) -> Vec<RectBounds> {
+        self.originals.values().copied().collect()
+    }
+
+    pub fn clear_active(&mut self) {
+        self.active_monitor_key = None;
+    }
+
+    pub fn serialize_originals(&self) -> String {
+        let mut lines: Vec<String> = self
+            .originals
+            .values()
+            .map(|r| format!("{},{},{},{}", r.left, r.top, r.right, r.bottom))
+            .collect();
+        lines.sort();
+        lines.join("\n")
+    }
+}
 
 pub struct TaskbarSharedState {
     settings: Mutex<TaskbarSettings>,
@@ -293,8 +347,47 @@ pub fn evaluate_auto_hide_transition(
     }
 }
 
-fn original_work_area_cell() -> &'static Mutex<Option<RectBounds>> {
-    ORIGINAL_WORK_AREA.get_or_init(|| Mutex::new(None))
+fn work_area_registry_cell() -> &'static Mutex<WorkAreaRegistry> {
+    WORK_AREA_REGISTRY.get_or_init(|| Mutex::new(WorkAreaRegistry::default()))
+}
+
+fn monitor_rect_key(rect: RectBounds) -> String {
+    format!("{},{},{},{}", rect.left, rect.top, rect.right, rect.bottom)
+}
+
+fn work_area_state_path() -> Option<PathBuf> {
+    std::env::var_os("LOCALAPPDATA")
+        .or_else(|| std::env::var_os("TEMP"))
+        .map(|dir| {
+            PathBuf::from(dir)
+                .join("LimzShell")
+                .join("work-areas.state")
+        })
+}
+
+fn persist_work_area_state_file() {
+    let Some(path) = work_area_state_path() else {
+        return;
+    };
+    let serialized = work_area_registry_cell()
+        .lock()
+        .ok()
+        .map(|reg| reg.serialize_originals())
+        .unwrap_or_default();
+    if serialized.is_empty() {
+        let _ = fs::remove_file(&path);
+        return;
+    }
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let _ = fs::write(&path, serialized);
+}
+
+fn clear_work_area_state_file() {
+    if let Some(path) = work_area_state_path() {
+        let _ = fs::remove_file(path);
+    }
 }
 
 fn watchdog_cell() -> &'static Mutex<Option<Child>> {
@@ -345,21 +438,80 @@ fn apply_work_area_rect(bounds: RectBounds) -> bool {
 }
 
 fn capture_original_work_area_once() -> Option<RectBounds> {
-    if let Ok(mut guard) = original_work_area_cell().lock() {
-        if guard.is_none() {
-            *guard = get_current_work_area();
+    if let Some((_, mon_rect, work_rect)) = read_primary_monitor_rect() {
+        let key = monitor_rect_key(mon_rect);
+        if let Ok(mut guard) = work_area_registry_cell().lock() {
+            let orig = guard.record_original_if_absent(&key, work_rect);
+            drop(guard);
+            persist_work_area_state_file();
+            return Some(orig);
         }
-        return *guard;
+        return Some(work_rect);
     }
     get_current_work_area()
 }
 
-fn read_original_work_area() -> Option<RectBounds> {
-    original_work_area_cell()
-        .lock()
+fn read_primary_original_work_area() -> Option<RectBounds> {
+    if let Some((_, mon_rect, _)) = read_primary_monitor_rect() {
+        let key = monitor_rect_key(mon_rect);
+        if let Ok(guard) = work_area_registry_cell().lock() {
+            if let Some(orig) = guard.originals.get(&key).copied() {
+                return Some(orig);
+            }
+        }
+    }
+    capture_original_work_area_once()
+}
+
+fn read_monitor_info_at_point(
+    x: i32,
+    y: i32,
+) -> Option<(
+    windows::Win32::Graphics::Gdi::HMONITOR,
+    RectBounds,
+    RectBounds,
+)> {
+    let hmon = unsafe { MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST) };
+    if hmon.is_invalid() {
+        return None;
+    }
+    let mut info = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    let ok = unsafe { GetMonitorInfoW(hmon, &mut info).as_bool() };
+    if !ok {
+        return None;
+    }
+    Some((hmon, info.rcMonitor.into(), info.rcWork.into()))
+}
+
+fn resolve_target_monitor_info(
+    app: &AppHandle,
+) -> Option<(
+    windows::Win32::Graphics::Gdi::HMONITOR,
+    RectBounds,
+    RectBounds,
+    f64,
+)> {
+    let target_id = crate::commands::system::current_target_monitor_id(app);
+    if let Some(monitor) = window_pos::resolve_active_target_monitor(app, &target_id) {
+        let pos = monitor.position();
+        let size = monitor.size();
+        let cx = pos.x.saturating_add((size.width as i32) / 2);
+        let cy = pos.y.saturating_add((size.height as i32) / 2);
+        if let Some((hmon, mon_rect, work_rect)) = read_monitor_info_at_point(cx, cy) {
+            return Some((hmon, mon_rect, work_rect, monitor.scale_factor()));
+        }
+    }
+    let (hmon, mon_rect, work_rect) = read_primary_monitor_rect()?;
+    let scale = app
+        .primary_monitor()
         .ok()
-        .and_then(|g| *g)
-        .or_else(capture_original_work_area_once)
+        .flatten()
+        .map(|m| m.scale_factor())
+        .unwrap_or(1.0);
+    Some((hmon, mon_rect, work_rect, scale))
 }
 
 fn read_primary_monitor_rect() -> Option<(
@@ -457,8 +609,9 @@ pub fn ensure_watchdog_running() -> Result<(), String> {
     let watchdog_path = resolve_watchdog_path_from_exe(&current_exe)?;
 
     let pid_arg = std::process::id().to_string();
-    let work_arg =
-        read_original_work_area().map(|r| format!("{},{},{},{}", r.left, r.top, r.right, r.bottom));
+    let work_arg = read_primary_original_work_area()
+        .map(|r| format!("{},{},{},{}", r.left, r.top, r.right, r.bottom));
+    let work_area_state_arg = work_area_state_path();
     let flyout_state_arg = flyout_cloak::cloaked_flyout_state_path();
 
     let spawn_with_flags = |flags: u32| -> std::io::Result<Child> {
@@ -466,6 +619,9 @@ pub fn ensure_watchdog_running() -> Result<(), String> {
         cmd.arg("--pid").arg(&pid_arg);
         if let Some(ref wa) = work_arg {
             cmd.arg("--work-area").arg(wa);
+        }
+        if let Some(ref wa_state_path) = work_area_state_arg {
+            cmd.arg("--work-area-state").arg(wa_state_path);
         }
         if let Some(ref state_path) = flyout_state_arg {
             cmd.arg("--flyout-state").arg(state_path);
@@ -495,16 +651,21 @@ pub fn hide_windows_taskbar() -> Result<(), String> {
     Ok(())
 }
 
-/// Restores all native Windows taskbar windows and the original primary monitor work area.
+/// Restores all native Windows taskbar windows and every modified monitor's original work area.
 pub fn restore_windows_taskbar() -> Result<(), String> {
     HIDE_TASKBAR_ACTIVE.store(false, Ordering::Release);
     show_all_taskbar_windows();
 
-    if let Some(orig) = read_original_work_area() {
-        if get_current_work_area() != Some(orig) {
-            let _ = apply_work_area_rect(orig);
-        }
+    let originals = if let Ok(mut guard) = work_area_registry_cell().lock() {
+        guard.clear_active();
+        guard.all_originals_for_restore()
+    } else {
+        Vec::new()
+    };
+    for orig in originals {
+        let _ = apply_work_area_rect(orig);
     }
+    clear_work_area_state_file();
     Ok(())
 }
 
@@ -521,18 +682,19 @@ pub fn install_panic_restore_hook() {
 }
 
 fn sync_work_area_for_settings(app: &AppHandle, settings: &TaskbarSettings) {
-    let Some(orig) = read_original_work_area() else {
+    let Some((_, monitor_rect, current_work, scale)) = resolve_target_monitor_info(app) else {
         return;
     };
-    let Some((_, monitor_rect, _)) = read_primary_monitor_rect() else {
-        return;
+    let key = monitor_rect_key(monitor_rect);
+    let (restore_prev, orig) = if let Ok(mut guard) = work_area_registry_cell().lock() {
+        guard.prepare_monitor_switch(&key, current_work)
+    } else {
+        (None, current_work)
     };
-    let scale = app
-        .primary_monitor()
-        .ok()
-        .flatten()
-        .map(|m| m.scale_factor())
-        .unwrap_or(1.0);
+
+    if let Some(prev_orig) = restore_prev {
+        let _ = apply_work_area_rect(prev_orig);
+    }
 
     let idle_auto_hide = crate::commands::system::current_bottom_dock_idle_auto_hide(app);
     let target = compute_target_work_area_with_idle_hide(
@@ -543,8 +705,13 @@ fn sync_work_area_for_settings(app: &AppHandle, settings: &TaskbarSettings) {
         settings.maximized_behavior,
         idle_auto_hide,
     );
-    if get_current_work_area() != Some(target) {
+    if current_work != target {
         let _ = apply_work_area_rect(target);
+    }
+    if settings.hide_taskbar {
+        persist_work_area_state_file();
+    } else {
+        clear_work_area_state_file();
     }
 }
 
@@ -894,14 +1061,14 @@ fn start_taskbar_and_autohide_watcher(app: &AppHandle) {
                 let hide_dock = !overlay_hold;
                 set_dock_auto_hidden(&app_handle, hide_dock, hide_dock.then_some("idle"));
             } else if is_autohide_mode {
-                if let (Some(state), Some((primary_hmon, _monitor_rect, _))) = (
+                if let (Some(state), Some((target_hmon, _monitor_rect, _, _))) = (
                     app_handle.try_state::<TaskbarSharedState>(),
-                    read_primary_monitor_rect(),
+                    resolve_target_monitor_info(&app_handle),
                 ) {
                     let maximized_active = if is_fullscreen {
                         false
                     } else {
-                        detect_primary_foreground_maximized(&state, primary_hmon)
+                        detect_primary_foreground_maximized(&state, target_hmon)
                     };
 
                     if overlay_hold || is_fullscreen {
@@ -1514,5 +1681,55 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn work_area_registry_restores_previous_monitor_before_reserving_next_and_restores_all() {
+        let mut reg = WorkAreaRegistry::default();
+        let mon_a = "0,0,1920,1080";
+        let orig_a = RectBounds {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1032,
+        };
+        let mon_b = "1920,0,3840,1080";
+        let orig_b = RectBounds {
+            left: 1920,
+            top: 0,
+            right: 3840,
+            bottom: 1040,
+        };
+        let reserved_b = RectBounds {
+            left: 1920,
+            top: 0,
+            right: 3840,
+            bottom: 1016,
+        };
+
+        // First monitor A: no prior monitor to restore, original A captured
+        let (prev, recorded_a) = reg.prepare_monitor_switch(mon_a, orig_a);
+        assert_eq!(prev, None);
+        assert_eq!(recorded_a, orig_a);
+
+        // Switching A -> B returns original A to restore first, and captures original B
+        let (prev, recorded_b) = reg.prepare_monitor_switch(mon_b, orig_b);
+        assert_eq!(prev, Some(orig_a));
+        assert_eq!(recorded_b, orig_b);
+
+        // Re-syncing on B while B is already reserved keeps original B intact
+        let (prev, kept_b) = reg.prepare_monitor_switch(mon_b, reserved_b);
+        assert_eq!(prev, None);
+        assert_eq!(kept_b, orig_b);
+
+        // Full restore covers both A and B
+        let all = reg.all_originals_for_restore();
+        assert_eq!(all.len(), 2);
+        assert!(all.contains(&orig_a));
+        assert!(all.contains(&orig_b));
+
+        let serialized = reg.serialize_originals();
+        assert!(serialized.contains("0,0,1920,1032"));
+        assert!(serialized.contains("1920,0,3840,1040"));
     }
 }

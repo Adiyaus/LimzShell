@@ -252,7 +252,7 @@ export function TopPillIdleView({
       ? "text-[13px]"
       : topPillSize === "large"
         ? "text-[16px]"
-        : "text-[14.5px]";
+        : "text-[14px]";
   const idleDateClass =
     topPillSize === "compact"
       ? "text-[11.5px]"
@@ -299,11 +299,17 @@ export function TopPillIdleView({
             </div>
           ) : (
             <>
-              <div className="flex items-center gap-2">
-                <span className={`${idleTimeClass} leading-none font-semibold tracking-[-0.015em] text-[#F8FAFC] tabular-nums`}>
+              <div className="flex items-baseline gap-2">
+                <span
+                  className={`${idleTimeClass} leading-none font-semibold tracking-[-0.015em] text-[#F8FAFC] tabular-nums`}
+                  style={{ textBox: "trim-both cap alphabetic" }}
+                >
                   {formatHeaderTime(now)}
                 </span>
-                <span className={`${idleDateClass} leading-none font-normal text-[#949BA8] tabular-nums`}>
+                <span
+                  className={`${idleDateClass} leading-none font-normal text-[#949BA8] tabular-nums`}
+                  style={{ textBox: "trim-both cap alphabetic" }}
+                >
                   {formatIdleDate(now)}
                 </span>
               </div>

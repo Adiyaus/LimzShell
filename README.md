@@ -72,7 +72,9 @@ LimzShell replaces the native Windows 11 taskbar with a cohesive, ultra-responsi
   - **Custom `Alt+Tab` Window Switcher:** Fast visual switcher backed by hardened low-level keyboard hooks.
 - **Right Island (Control Center & Settings):** Quick toggles, per-app Audio Mixer, Customization controls, General preferences, and one-click Diagnostics export.
 
-### Ergonomics & Reliability (`v1.3.0`)
+### Ergonomics & Reliability (`v1.4.0`)
+- **Multi-Monitor Target Selection:** Choose the active display for Top Pill, Bottom Dock, work-area reservation, and fullscreen detection directly in **Settings -> Customization -> Target Monitor**, with automatic Primary fallback and full work-area restoration when switching monitors.
+- **In-App Auto-Updater (Signed GitHub Releases):** Check, download, verify (Minisign), and install updates directly from **Settings -> General -> Updates**. Runs 100% in Rust with strict CSP/capability isolation and restores Windows Taskbar, monitor work areas, and keyboard hooks before launching the NSIS installer.
 - **Independent Idle Auto-Hide:** Toggle **Auto-Hide Top Pill** and **Auto-Hide Bottom Dock** separately in **Settings -> Customization**. While idle, surfaces stay hidden with full click-through and the dock automatically releases reserved work-area space; reveal instantly via edge hover, `Win` Search, or `Alt+Tab`.
 - **Zero-Delay Startup:** Uses a per-user, non-admin Windows Scheduled Task (`LimzShellAutoStart` at logon with `PT0S` delay) to bypass Windows `HKCU\Run` startup throttling while keeping standard privilege safety and drag-and-drop compatibility intact.
 - **Hardened Keyboard Hooks:** Lock-free `WH_KEYBOARD_LL` with `dwExtraInfo` self-replay tagging, hardware `LLKHF_ALTDOWN` state tracking, native *Task Switching* leak prevention, and automatic hook re-installation after sleep resume or session unlock.
@@ -82,7 +84,7 @@ LimzShell replaces the native Windows 11 taskbar with a cohesive, ultra-responsi
 ## Installation
 
 ### Download Installer (Recommended)
-1. Download **`LimzShell_1.3.0_x64-setup.exe`** from the [**Latest Release**](https://github.com/Adiyaus/LimzShell/releases/latest).
+1. Download **`LimzShell_1.4.0_x64-setup.exe`** from the [**Latest Release**](https://github.com/Adiyaus/LimzShell/releases/latest).
 2. Run the NSIS installer. *(If Windows SmartScreen appears on unsigned community builds, click **More info -> Run anyway**.)*
 3. **Upgrading from an earlier version:** Launch LimzShell once after installing so the startup task automatically migrates to the new production binary path.
 

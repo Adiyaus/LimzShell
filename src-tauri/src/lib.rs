@@ -53,6 +53,7 @@ pub fn run() {
     os::taskbar::install_panic_restore_hook();
 
     let app = tauri::Builder::default()
+        .plugin(tauri_plugin_updater::Builder::new().build())
         // Disable tao Raw Input registration so Windows keeps delivering WH_KEYBOARD_LL events when LimzShell windows hold focus.
         .device_event_filter(tauri::DeviceEventFilter::Always)
         .manage(os::window_pos::TopPillLayoutState::default())
@@ -69,6 +70,7 @@ pub fn run() {
         .manage(commands::system::ShellCustomizationSharedState::default())
         .manage(commands::search::SearchAppsState::default())
         .manage(commands::preview::WindowPreviewCache::default())
+        .manage(commands::updater::UpdaterSharedState::default())
         .setup(move |app| {
             os::init_os_subsystems(app.handle(), launched_via_autostart);
             Ok(())
@@ -155,6 +157,9 @@ pub fn run() {
             commands::stash::toggle_pin_clipboard_item,
             commands::stash::delete_clipboard_item,
             commands::stash::clear_clipboard_history,
+            commands::updater::get_app_version,
+            commands::updater::check_for_app_update,
+            commands::updater::install_app_update,
         ])
         .build(tauri::generate_context!())
         .unwrap_or_else(|err| {

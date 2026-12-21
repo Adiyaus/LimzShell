@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import type {
+  AppUpdateInfo,
   BatteryDevice,
   ClipboardItem,
   FullscreenMode,
@@ -60,6 +61,7 @@ interface ShellState {
   stashItems: StashItem[];
   clipboardItems: ClipboardItem[];
   batteryDevices: BatteryDevice[];
+  availableUpdate: AppUpdateInfo | null;
   setFullscreenHidden: (hidden: boolean) => void;
   setFullscreenMode: (mode: FullscreenMode) => void;
   setAutoHidden: (hidden: boolean) => void;
@@ -74,6 +76,7 @@ interface ShellState {
   setStashItems: (items: StashItem[]) => void;
   setClipboardItems: (items: ClipboardItem[]) => void;
   setBatteryDevices: (devices: BatteryDevice[]) => void;
+  setAvailableUpdate: (info: AppUpdateInfo | null) => void;
   setPomodoro: (
     updater: PomodoroState | ((prev: PomodoroState) => PomodoroState),
   ) => void;
@@ -95,6 +98,7 @@ export const useShellStore = create<ShellState>((set) => ({
   stashItems: [],
   clipboardItems: [],
   batteryDevices: [],
+  availableUpdate: null,
   setFullscreenHidden: (hidden) => set({ isFullscreenHidden: hidden }),
   setFullscreenMode: (fullscreenMode) => set({ fullscreenMode }),
   setAutoHidden: (hidden) => set({ isAutoHidden: hidden }),
@@ -113,6 +117,7 @@ export const useShellStore = create<ShellState>((set) => ({
   setStashItems: (stashItems) => set({ stashItems }),
   setClipboardItems: (clipboardItems) => set({ clipboardItems }),
   setBatteryDevices: (batteryDevices) => set({ batteryDevices }),
+  setAvailableUpdate: (availableUpdate) => set({ availableUpdate }),
   setPomodoro: (updater) =>
     set((state) => ({
       pomodoro:

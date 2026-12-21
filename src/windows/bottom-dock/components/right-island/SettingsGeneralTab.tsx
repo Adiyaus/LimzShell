@@ -1,13 +1,18 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { motion, type Transition } from "framer-motion";
-import { IconCheck, IconCopy, IconPower } from "@/components/icons/ShellIcons";
+import { IconCheck, IconCopy, IconPower, IconRefresh } from "@/components/icons/ShellIcons";
 import { formatCombinedDiagnostics, recordDiagnosticError } from "@/lib/diagnostics";
-import type {
-  MaximizedDockBehavior,
-  ShellCustomizationConfig,
-  TaskbarSettings,
-  WeatherLocationMode,
+import { useShellStore } from "@/stores/useShellStore";
+import {
+  SHELL_EVENTS,
+  type AppUpdateInfo,
+  type AppUpdateProgressEvent,
+  type MaximizedDockBehavior,
+  type ShellCustomizationConfig,
+  type TaskbarSettings,
+  type WeatherLocationMode,
 } from "@/types/ipc";
 import { PillSwitch } from "../../MorphingIslandShell";
 import { resolveManualWeatherLocation } from "../../WeatherMiniPill";
@@ -16,7 +21,24 @@ import {
   describeMaximizedBehavior,
   type WeatherLocation,
 } from "../../dockHelpers";
+import {
+  clampUpdatePercent,
+  describeUpdateProgress,
+  formatReleaseDate,
+  formatVersionTag,
+  summarizeReleaseNotes,
+} from "../../updaterHelpers";
 import { SegmentedPills } from "./SegmentedPills";
+
+type UpdateUiPhase =
+  | "idle"
+  | "checking"
+  | "upToDate"
+  | "available"
+  | "downloading"
+  | "verifying"
+  | "installing"
+  | "error";
 
 const WEATHER_LOCATION_MODE_OPTIONS: ReadonlyArray<{
   value: WeatherLocationMode;
@@ -47,6 +69,9 @@ export function SettingsGeneralTab({
   onWeatherLocationResolved,
   onQuitLimzShell,
 }: SettingsGeneralTabProps) {
+  const availableUpdate = useShellStore((s) => s.availableUpdate);
+  const setAvailableUpdate = useShellStore((s) => s.setAvailableUpdate);
+
   const [autostartEnabled, setAutostartEnabled] = useState(false);
   const [loadingAutostart, setLoadingAutostart] = useState(false);
   const [autostartNotice, setAutostartNotice] = useState<string | null>(null);
@@ -57,10 +82,68 @@ export function SettingsGeneralTab({
     tone: "ok" | "error";
     text: string;
   } | null>(null);
+  const [appVersion, setAppVersion] = useState("1.4.0");
+  const [updatePhase, setUpdatePhase] = useState<UpdateUiPhase>(
+    availableUpdate?.available ? "available" : "idle",
+  );
+  const [updateInfo, setUpdateInfo] = useState<AppUpdateInfo | null>(availableUpdate);
+  const [updateProgress, setUpdateProgress] = useState<AppUpdateProgressEvent | null>(null);
+  const [updateError, setUpdateError] = useState<string | null>(null);
 
   useEffect(() => {
     setManualCityDraft(customization.weatherManualCity);
   }, [customization.weatherManualCity]);
+
+  useEffect(() => {
+    if (availableUpdate?.available && updatePhase === "idle") {
+      setUpdateInfo(availableUpdate);
+      setUpdatePhase("available");
+    }
+  }, [availableUpdate, updatePhase]);
+
+  useEffect(() => {
+    let active = true;
+    void invoke<string>("get_app_version")
+      .then((version) => {
+        if (active && version.trim()) {
+          setAppVersion(version.trim());
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    let disposed = false;
+    let unlistenFn: (() => void) | null = null;
+    void listen<AppUpdateProgressEvent>(SHELL_EVENTS.APP_UPDATE_PROGRESS, (event) => {
+      if (disposed) return;
+      const payload = event.payload;
+      setUpdateProgress(payload);
+      if (payload.stage === "downloading") {
+        setUpdatePhase("downloading");
+      } else if (payload.stage === "verifying") {
+        setUpdatePhase("verifying");
+      } else if (payload.stage === "installing") {
+        setUpdatePhase("installing");
+      } else if (payload.stage === "error") {
+        setUpdateError(payload.message ?? "Update failed.");
+        setUpdatePhase("error");
+      }
+    }).then((unlisten) => {
+      if (disposed) {
+        unlisten();
+      } else {
+        unlistenFn = unlisten;
+      }
+    });
+    return () => {
+      disposed = true;
+      unlistenFn?.();
+    };
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -134,6 +217,65 @@ export function SettingsGeneralTab({
       setWeatherCityNotice({ tone: "ok", text: `Pinned to ${loc.city}` });
     } finally {
       setSavingWeatherCity(false);
+    }
+  };
+
+  const isUpdateBusy =
+    updatePhase === "checking" ||
+    updatePhase === "downloading" ||
+    updatePhase === "verifying" ||
+    updatePhase === "installing";
+
+  const handleCheckForUpdates = async () => {
+    if (isUpdateBusy) return;
+    setUpdatePhase("checking");
+    setUpdateError(null);
+    setUpdateProgress(null);
+    try {
+      const info = await invoke<AppUpdateInfo>("check_for_app_update");
+      setUpdateInfo(info);
+      if (info.currentVersion.trim()) {
+        setAppVersion(info.currentVersion.trim());
+      }
+      if (info.available) {
+        setAvailableUpdate(info);
+        setUpdatePhase("available");
+      } else {
+        setAvailableUpdate(null);
+        setUpdatePhase("upToDate");
+      }
+    } catch (err) {
+      recordDiagnosticError("settings.check_for_updates", err);
+      setUpdateError(
+        typeof err === "string" && err.trim()
+          ? err
+          : "Unable to check for updates right now.",
+      );
+      setUpdatePhase("error");
+    }
+  };
+
+  const handleInstallUpdate = async () => {
+    if (isUpdateBusy) return;
+    setUpdatePhase("downloading");
+    setUpdateError(null);
+    setUpdateProgress({
+      stage: "downloading",
+      downloadedBytes: 0,
+      totalBytes: null,
+      percent: 0,
+      message: null,
+    });
+    try {
+      await invoke("install_app_update");
+    } catch (err) {
+      recordDiagnosticError("settings.install_app_update", err);
+      setUpdateError(
+        typeof err === "string" && err.trim()
+          ? err
+          : "Unable to install the update.",
+      );
+      setUpdatePhase("error");
     }
   };
 
@@ -327,6 +469,160 @@ export function SettingsGeneralTab({
       {autostartNotice && (
         <p className="py-2 text-[12px] text-[#FBBF24]">{autostartNotice}</p>
       )}
+
+      <div className="space-y-2 py-2.5">
+        <div className="flex items-center justify-between gap-2">
+          <p className="text-[13.5px] font-medium text-[#F8FAFC]">Updates</p>
+          <span className="tabular-nums text-[12px] font-medium text-[#949BA8]">
+            {formatVersionTag(appVersion, "1.4.0")}
+          </span>
+        </div>
+
+        {updatePhase === "idle" && (
+          <p className="text-[12px] leading-snug text-[#949BA8]">
+            Check GitHub Releases for signed updates.
+          </p>
+        )}
+
+        {updatePhase === "upToDate" && (
+          <p className="text-[12px] leading-snug text-[#34D399]">
+            You are up to date ({formatVersionTag(appVersion, "1.4.0")}).
+          </p>
+        )}
+
+        {updatePhase === "available" && updateInfo && (
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between gap-2 text-[12px]">
+              <span className="font-medium text-[#8B9DFF] tabular-nums">
+                {formatVersionTag(updateInfo.latestVersion, appVersion)} available
+              </span>
+              {formatReleaseDate(updateInfo.releaseDate) && (
+                <span className="tabular-nums text-[#949BA8]">
+                  {formatReleaseDate(updateInfo.releaseDate)}
+                </span>
+              )}
+            </div>
+            {summarizeReleaseNotes(updateInfo.releaseNotes, 140) && (
+              <p className="line-clamp-2 text-[12px] leading-snug text-[#CBD5E1]">
+                {summarizeReleaseNotes(updateInfo.releaseNotes, 140)}
+              </p>
+            )}
+            <p className="text-[11.5px] leading-snug text-[#949BA8]">
+              LimzShell will restart automatically after installing.
+            </p>
+          </div>
+        )}
+
+        {(updatePhase === "downloading" ||
+          updatePhase === "verifying" ||
+          updatePhase === "installing") && (
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between gap-2 text-[12px]">
+              <span className="text-[#CBD5E1]">
+                {describeUpdateProgress(updateProgress)}
+              </span>
+              {updatePhase === "downloading" &&
+                clampUpdatePercent(updateProgress?.percent) !== null && (
+                  <span className="tabular-nums font-medium text-[#8B9DFF]">
+                    {clampUpdatePercent(updateProgress?.percent)}%
+                  </span>
+                )}
+            </div>
+            <div
+              className="recessed-well h-1.5 w-full overflow-hidden rounded-full"
+              role="progressbar"
+              aria-label="Update download progress"
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={
+                updatePhase === "verifying" || updatePhase === "installing"
+                  ? 100
+                  : (clampUpdatePercent(updateProgress?.percent) ?? 0)
+              }
+            >
+              <div
+                className="h-full rounded-full bg-[#8B9DFF] transition-[width] duration-150 ease-out"
+                style={{
+                  width: `${
+                    updatePhase === "verifying" || updatePhase === "installing"
+                      ? 100
+                      : (clampUpdatePercent(updateProgress?.percent) ?? 12)
+                  }%`,
+                }}
+              />
+            </div>
+            <p className="text-[11.5px] leading-snug text-[#949BA8]">
+              LimzShell will restart automatically once ready.
+            </p>
+          </div>
+        )}
+
+        {updatePhase === "error" && (
+          <p className="text-[12px] leading-snug text-[#F87171]">
+            {updateError ?? "Unable to check for updates."}
+          </p>
+        )}
+
+        <div className="flex items-center gap-1.5 pt-0.5">
+          {updatePhase === "available" ? (
+            <>
+              <motion.button
+                type="button"
+                whileTap={{ scale: 0.96 }}
+                disabled={isUpdateBusy}
+                onClick={() => {
+                  void handleInstallUpdate();
+                }}
+                className="ui-transition flex flex-1 cursor-pointer items-center justify-center rounded-[10px] border border-[#8B9DFF]/35 bg-[#8B9DFF]/16 px-3 py-1.5 text-[12.5px] font-medium text-[#F8FAFC] hover:bg-[#8B9DFF]/24 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#8B9DFF]/80 disabled:cursor-not-allowed disabled:opacity-45"
+              >
+                Download &amp; Install
+              </motion.button>
+              <motion.button
+                type="button"
+                whileTap={{ scale: 0.95 }}
+                disabled={isUpdateBusy}
+                aria-label="Recheck for updates"
+                title="Recheck"
+                onClick={() => {
+                  void handleCheckForUpdates();
+                }}
+                className="oled-interactive flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-[10px] text-[#949BA8] hover:text-[#F8FAFC] disabled:cursor-not-allowed disabled:opacity-45"
+              >
+                <IconRefresh className="h-3.5 w-3.5" />
+              </motion.button>
+            </>
+          ) : (
+            <motion.button
+              type="button"
+              whileTap={{ scale: 0.96 }}
+              disabled={isUpdateBusy}
+              onClick={() => {
+                void handleCheckForUpdates();
+              }}
+              className="oled-interactive flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-[10px] px-3 py-1.5 text-[12.5px] font-medium text-[#CBD5E1] hover:text-[#F8FAFC] disabled:cursor-not-allowed disabled:opacity-45"
+            >
+              <IconRefresh
+                className={`h-3.5 w-3.5 ${
+                  updatePhase === "checking"
+                    ? "animate-spin motion-reduce:animate-none"
+                    : ""
+                }`}
+              />
+              <span>
+                {updatePhase === "checking"
+                  ? "Checking..."
+                  : updatePhase === "downloading" ||
+                      updatePhase === "verifying" ||
+                      updatePhase === "installing"
+                    ? "Updating..."
+                    : updatePhase === "error"
+                      ? "Retry Update Check"
+                      : "Check for Updates"}
+              </span>
+            </motion.button>
+          )}
+        </div>
+      </div>
 
       <div className="space-y-2.5 pt-2.5">
         <div className="flex items-center justify-between text-[12px] text-[#949BA8]">

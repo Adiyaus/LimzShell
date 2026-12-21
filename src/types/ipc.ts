@@ -25,6 +25,7 @@ export const SHELL_EVENTS = {
   SWITCHER_CANCEL: "switcher-cancel",
   START_POMODORO: "start-pomodoro",
   INSTALLED_APPS_UPDATED: "installed-apps-updated",
+  APP_UPDATE_PROGRESS: "app-update-progress",
 } as const;
 
 export interface MediaState {
@@ -341,4 +342,26 @@ export interface AccurateLocation {
   latitude: number;
   longitude: number;
   source: LocationSource;
+}
+
+export interface AppUpdateInfo {
+  available: boolean;
+  currentVersion: string;
+  latestVersion: string | null;
+  releaseDate: string | null;
+  releaseNotes: string | null;
+}
+
+export type AppUpdateProgressStage =
+  | "downloading"
+  | "verifying"
+  | "installing"
+  | "error";
+
+export interface AppUpdateProgressEvent {
+  stage: AppUpdateProgressStage;
+  downloadedBytes: number;
+  totalBytes: number | null;
+  percent: number | null;
+  message: string | null;
 }

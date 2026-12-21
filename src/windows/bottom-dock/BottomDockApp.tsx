@@ -4,6 +4,7 @@ import { AnimatePresence, motion } from "framer-motion";
 import { ShellErrorBoundary } from "@/components/ShellErrorBoundary";
 import { resolveShellSpringPresets } from "@/stores/shellCustomization";
 import { useShellStore } from "@/stores/useShellStore";
+import type { AppUpdateInfo } from "@/types/ipc";
 import { CenterIsland } from "./CenterIsland";
 import { LeftIsland, type LeftIslandMode } from "./LeftIsland";
 import { useQuickControlsState } from "./QuickControlsPill";
@@ -37,6 +38,7 @@ export function BottomDockApp() {
     taskbarSettings,
     customization,
     batteryDevices,
+    setAvailableUpdate,
   } = useShellStore();
 
   const [leftMode, setLeftMode] = useState<LeftIslandMode>(null);
@@ -134,6 +136,26 @@ export function BottomDockApp() {
     preview.closeHoverPreviewImmediately();
     overlay.clearSwitcherPreviews();
   }, [centerMode, overlay.clearSwitcherPreviews, preview.closeHoverPreviewImmediately]);
+
+  useEffect(() => {
+    let active = true;
+    const timer = window.setTimeout(() => {
+      void invoke<AppUpdateInfo>("check_for_app_update")
+        .then((info) => {
+          if (active && info.available) {
+            setAvailableUpdate(info);
+          }
+        })
+        .catch(() => {
+          // Silent background check: ignore offline or unavailable endpoint errors.
+        });
+    }, 15_000);
+
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [setAvailableUpdate]);
 
   const isControlsPanelOpen =
     isDockVisible &&

@@ -15,7 +15,9 @@ import {
   type FullscreenEvent,
   type FullscreenMode,
   type MediaState,
+  type MicrophoneStatus,
   type NotificationsState,
+  type PrivacyIndicatorState,
   type ShellCustomizationConfig,
   type ShellNotification,
   type StartPomodoroEvent,
@@ -86,6 +88,8 @@ export function useTopPillEvents({
     setClipboardItems,
     setBatteryDevices,
     setCaffeineStatus,
+    setMicStatus,
+    setPrivacyStatus,
   } = useShellStore();
 
   const incomingNotifTimerRef = useRef<number | null>(null);
@@ -159,7 +163,7 @@ export function useTopPillEvents({
   );
 
   const triggerHardwareHud = useCallback(
-    (kind: "volume" | "brightness", level: number, muted: boolean) => {
+    (kind: "volume" | "brightness" | "mic", level: number, muted: boolean) => {
       if (isSuppressedByFullscreenNow()) return;
       const hudEnabled = customizationRef.current.hardwareHudEnabled;
       const seq = ++hudSeqRef.current;
@@ -262,6 +266,12 @@ export function useTopPillEvents({
     void invoke<CaffeineStatus>("get_caffeine_status")
       .then((v) => active && setCaffeineStatus(v))
       .catch((err) => recordDiagnosticError("pill.get_caffeine_status", err));
+    void invoke<MicrophoneStatus>("get_microphone_status")
+      .then((v) => active && setMicStatus(v))
+      .catch((err) => recordDiagnosticError("pill.get_microphone_status", err));
+    void invoke<PrivacyIndicatorState>("get_privacy_status")
+      .then((v) => active && setPrivacyStatus(v))
+      .catch((err) => recordDiagnosticError("pill.get_privacy_status", err));
 
     const register = <T,>(eventName: string, handler: (payload: T) => void) => {
       void listen<T>(eventName, (event) => {
@@ -277,6 +287,13 @@ export function useTopPillEvents({
     register<BatteryDevice[]>(SHELL_EVENTS.BATTERY_UPDATED, applyBatterySnapshot);
     register<ShellCustomizationConfig>(SHELL_EVENTS.SHELL_CUSTOMIZATION_UPDATED, setCustomization);
     register<CaffeineStatus>(SHELL_EVENTS.CAFFEINE_STATUS_CHANGED, setCaffeineStatus);
+    register<PrivacyIndicatorState>(SHELL_EVENTS.PRIVACY_STATUS_CHANGED, setPrivacyStatus);
+    register<MicrophoneStatus>(SHELL_EVENTS.MIC_STATUS_CHANGED, (payload) => {
+      setMicStatus(payload);
+      if (payload.available) {
+        triggerHardwareHud("mic", payload.muted ? 0 : 100, payload.muted);
+      }
+    });
     register<NotificationsState>(SHELL_EVENTS.NOTIFICATIONS_UPDATED, (payload) => {
       pillDndEnabledRef.current = payload.dndEnabled;
       setNotificationsState(payload);
@@ -382,7 +399,8 @@ export function useTopPillEvents({
   }, [
     applyBatterySnapshot, dispatch, isSuppressedByFullscreenNow, scheduleIncomingNotifExpiry, selectTab,
     setCaffeineStatus, setClipboardItems, setCustomization, setEdgePeeking, setFullscreenHidden,
-    setFullscreenMode, setMedia, setStashItems, setStashSubTab, showLiveToast, triggerHardwareHud,
+    setFullscreenMode, setMedia, setMicStatus, setPrivacyStatus, setStashItems, setStashSubTab,
+    showLiveToast, triggerHardwareHud,
   ]);
 
   useEffect(() => {

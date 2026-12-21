@@ -6,6 +6,8 @@ import {
   IconBluetooth,
   IconCheckCircle,
   IconCoffee,
+  IconMic,
+  IconMicOff,
   IconPlay,
   IconReset,
   IconSun,
@@ -30,10 +32,24 @@ function HardwareHudIcon({
   level,
   muted,
 }: {
-  kind: "volume" | "brightness";
+  kind: "volume" | "brightness" | "mic";
   level: number;
   muted: boolean;
 }) {
+  if (kind === "mic") {
+    return muted ? (
+      <IconMicOff
+        active
+        glowColor="rgba(248, 113, 113, 0.48)"
+        className="h-5 w-5 shrink-0 text-[#F87171]"
+      />
+    ) : (
+      <IconMic
+        active
+        className="h-5 w-5 shrink-0 text-[var(--accent-primary)]"
+      />
+    );
+  }
   if (kind === "brightness") {
     return (
       <IconSun
@@ -213,6 +229,26 @@ export function TopPillHardwareHudContent({
   hud: HardwareHudState;
   progressBarTransition: Transition;
 }) {
+  if (hud.kind === "mic") {
+    return (
+      <div className="flex w-full items-center justify-between gap-3">
+        <div className="flex items-center gap-2.5">
+          <HardwareHudIcon kind="mic" level={hud.level} muted={hud.muted} />
+          <span className="text-[14px] font-semibold tracking-[-0.015em] text-[#F8FAFC]">
+            {hud.muted ? "Mic Muted" : "Mic Live"}
+          </span>
+        </div>
+        <span
+          className={`text-[12.5px] font-semibold tracking-[-0.01em] ${
+            hud.muted ? "text-[#F87171]" : "text-[#34D399]"
+          }`}
+        >
+          {hud.muted ? "Off" : "On"}
+        </span>
+      </div>
+    );
+  }
+
   return (
     <>
       <HardwareHudIcon kind={hud.kind} level={hud.level} muted={hud.muted} />

@@ -33,6 +33,10 @@ export type AudioOutputDevice = { id: string, name: string, isDefault: boolean, 
 
 export type AudioSessionVolume = { sessionId: string, pid: number, appKey: string, name: string, iconBase64: string | null, volumePercent: number, isMuted: boolean, isSystemSounds: boolean, };
 
+export type MicrophoneStatus = { available: boolean, muted: boolean, deviceName: string | null, };
+
+export type PrivacyIndicatorState = { micActive: boolean, cameraActive: boolean, micApps: Array<string>, cameraApps: Array<string>, micMuted: boolean, };
+
 export type NotificationSource = "internal" | "windows";
 
 export type ShellNotification = { id: string, appName: string, title: string, body: string, timestampMs: number, source: NotificationSource, isRead: boolean, };

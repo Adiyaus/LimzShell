@@ -388,3 +388,23 @@ test("reduceTopPillState suppresses banner/HUD expansion when notificationExpand
   assert.equal(resolveTopPillMode(notifBlockedDuringHud), "hardwareHud");
   assert.equal(notifBlockedDuringHud.incomingNotification, null);
 });
+
+test("HardwareHud shows mic mute confirmation even when dock Control Center is open", () => {
+  const micMuted = reduceTopPillState(INITIAL_TOP_PILL_MACHINE_STATE, {
+    type: "RECEIVE_HARDWARE_HUD",
+    hud: { kind: "mic", level: 0, muted: true, seq: 5 },
+    dockControlsOpen: true,
+    hardwareHudEnabled: true,
+  });
+  assert.equal(resolveTopPillMode(micMuted), "hardwareHud");
+  assert.equal(micMuted.hardwareHud?.kind, "mic");
+  assert.equal(micMuted.hardwareHud?.muted, true);
+
+  const micBlockedWhenDisabled = reduceTopPillState(INITIAL_TOP_PILL_MACHINE_STATE, {
+    type: "RECEIVE_HARDWARE_HUD",
+    hud: { kind: "mic", level: 100, muted: false, seq: 6 },
+    dockControlsOpen: true,
+    hardwareHudEnabled: false,
+  });
+  assert.equal(resolveTopPillMode(micBlockedWhenDisabled), "idle");
+});

@@ -52,6 +52,7 @@ export function TopPillApp() {
     clipboardItems,
     batteryDevices,
     caffeineStatus,
+    privacyStatus,
     setPillExpanded,
     setActivePillTab,
   } = useShellStore();
@@ -135,6 +136,7 @@ export function TopPillApp() {
     batteryDevices,
     laptopBat,
     caffeineActive: caffeineStatus.active,
+    privacyStatus,
     notificationsState: events.notificationsState,
     incomingNotification: machineState.incomingNotification,
     systemToast: machineState.systemToast,
@@ -354,6 +356,7 @@ export function TopPillApp() {
                         stashCount={stashItems.length}
                         laptopBattery={laptopBat}
                         caffeineActive={caffeineStatus.active}
+                        privacyStatus={privacyStatus}
                         unreadCount={events.notificationsState.unreadCount}
                         pillDndEnabled={events.notificationsState.dndEnabled}
                         systemToast={systemToast}

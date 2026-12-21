@@ -6,6 +6,8 @@ import {
   IconBluetoothOff,
   IconChevronRight,
   IconCoffee,
+  IconMic,
+  IconMicOff,
   IconMoon,
   IconSettings,
   IconSun,
@@ -16,7 +18,16 @@ import {
 } from "@/components/icons/ShellIcons";
 import { recordDiagnosticError } from "@/lib/diagnostics";
 import { useShellStore } from "@/stores/useShellStore";
-import type { CaffeinePreset, CaffeineStatus, QuickControlsState } from "@/types/ipc";
+import type {
+  CaffeinePreset,
+  CaffeineStatus,
+  MicrophoneStatus,
+  QuickControlsState,
+} from "@/types/ipc";
+import {
+  formatActivePrivacySummary,
+  formatMicStatusLabel,
+} from "../../audioPrivacyHelpers";
 import { OledSlider } from "../../MorphingIslandShell";
 import type { ControlsSubView } from "../../QuickControlsPill";
 import {
@@ -56,6 +67,9 @@ export function ControlCenterPanel({
 }: ControlCenterPanelProps) {
   const caffeineStatus = useShellStore((s) => s.caffeineStatus);
   const setCaffeineStatus = useShellStore((s) => s.setCaffeineStatus);
+  const micStatus = useShellStore((s) => s.micStatus);
+  const setMicStatus = useShellStore((s) => s.setMicStatus);
+  const privacyStatus = useShellStore((s) => s.privacyStatus);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   useEffect(() => {
@@ -68,6 +82,20 @@ export function ControlCenterPanel({
   }, [caffeineStatus.active, caffeineStatus.expiresAtMs]);
 
   const caffeineCountdown = formatCaffeineCountdown(caffeineStatus, nowMs);
+  const activePrivacySummary = formatActivePrivacySummary(privacyStatus);
+
+  const handleToggleMicMute = () => {
+    if (!micStatus.available) return;
+    setMicStatus({ ...micStatus, muted: !micStatus.muted });
+    void invoke<MicrophoneStatus>("toggle_microphone_mute")
+      .then(setMicStatus)
+      .catch((err) => {
+        recordDiagnosticError("controls.toggle_microphone_mute", err);
+        void invoke<MicrophoneStatus>("get_microphone_status")
+          .then(setMicStatus)
+          .catch(() => {});
+      });
+  };
 
   const handleSelectCaffeinePreset = (preset: CaffeinePreset) => {
     void invoke<CaffeineStatus>("set_caffeine_preset", { preset })
@@ -79,20 +107,53 @@ export function ControlCenterPanel({
   };
   return (
     <div>
-      <div className="mb-2.5 flex items-center justify-between">
+      <div className="mb-2.5 flex items-center justify-between gap-2">
         <span className="text-[14px] font-semibold tracking-[-0.015em] text-[#F8FAFC]">
           Control Center
         </span>
-        <motion.button
-          type="button"
-          whileTap={{ scale: 0.95 }}
-          onClick={() => onOpenSubView("shell")}
-          title="Shell & Taskbar Settings"
-          aria-label="Shell & Taskbar Settings"
-          className="ui-transition flex h-7 w-7 items-center justify-center rounded-[8px] text-[#949BA8] hover:bg-white/[0.06] hover:text-[#F8FAFC]"
-        >
-          <IconSettings className="h-[18px] w-[18px]" />
-        </motion.button>
+        <div className="flex items-center gap-1">
+          <motion.button
+            type="button"
+            whileTap={{ scale: 0.95 }}
+            onClick={handleToggleMicMute}
+            disabled={!micStatus.available}
+            aria-pressed={micStatus.available ? micStatus.muted : false}
+            aria-label={
+              micStatus.available
+                ? micStatus.muted
+                  ? "Unmute Microphone"
+                  : "Mute Microphone"
+                : "No Microphone Available"
+            }
+            title={
+              micStatus.available
+                ? `${micStatus.deviceName ?? "Microphone"} · ${formatMicStatusLabel(micStatus)}`
+                : "No microphone detected"
+            }
+            className={`ui-transition flex h-7 items-center gap-1.5 rounded-[8px] px-2 text-[12px] font-medium disabled:cursor-not-allowed disabled:opacity-40 ${
+              micStatus.available && micStatus.muted
+                ? "bg-[#F87171]/15 text-[#F87171] hover:bg-[#F87171]/22"
+                : "text-[#CBD5E1] hover:bg-white/[0.06] hover:text-[#F8FAFC]"
+            }`}
+          >
+            {micStatus.muted ? (
+              <IconMicOff active className="h-[15px] w-[15px] shrink-0 text-[#F87171]" />
+            ) : (
+              <IconMic className="h-[15px] w-[15px] shrink-0" />
+            )}
+            <span>{micStatus.available ? (micStatus.muted ? "Muted" : "Mic") : "No Mic"}</span>
+          </motion.button>
+          <motion.button
+            type="button"
+            whileTap={{ scale: 0.95 }}
+            onClick={() => onOpenSubView("shell")}
+            title="Shell & Taskbar Settings"
+            aria-label="Shell & Taskbar Settings"
+            className="ui-transition flex h-7 w-7 items-center justify-center rounded-[8px] text-[#949BA8] hover:bg-white/[0.06] hover:text-[#F8FAFC]"
+          >
+            <IconSettings className="h-[18px] w-[18px]" />
+          </motion.button>
+        </div>
       </div>
 
       {/* Zone 1: Flat Quick-Toggle Row (Wi-Fi, Bluetooth, DND) */}
@@ -345,6 +406,29 @@ export function ControlCenterPanel({
           onChange={handleSelectCaffeinePreset}
         />
       </div>
+
+      {activePrivacySummary && (
+        <div
+          className="mt-2.5 flex items-center gap-2 border-t border-white/[0.065] pt-2 text-[12px] text-[#CBD5E1]"
+          title={activePrivacySummary}
+        >
+          <span className="inline-flex shrink-0 items-center gap-1" aria-hidden="true">
+            {privacyStatus.cameraActive && (
+              <span className="h-[7px] w-[7px] rounded-full bg-[#34D399]" />
+            )}
+            {privacyStatus.micActive && (
+              <span
+                className={
+                  privacyStatus.micMuted
+                    ? "h-[7px] w-[7px] rounded-full border-[1.5px] border-[#F87171] bg-[#040507]"
+                    : "h-[7px] w-[7px] rounded-full bg-[#FB923C]"
+                }
+              />
+            )}
+          </span>
+          <span className="truncate">{activePrivacySummary}</span>
+        </div>
+      )}
 
       {(wifiNotice || btNotice) && (
         <p className="mt-2.5 border-t border-white/[0.065] pt-2 text-[12px] text-[#FBBF24]">

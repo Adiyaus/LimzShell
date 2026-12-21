@@ -7,6 +7,7 @@ pub mod diagnostics;
 pub mod flyout_cloak;
 pub mod fullscreen;
 pub mod hooks;
+pub mod privacy;
 pub mod taskbar;
 pub mod wic;
 pub mod window_pos;
@@ -60,6 +61,7 @@ pub fn init_os_subsystems(app: &AppHandle, launched_via_autostart: bool) {
 
     media::start_media_watcher(app);
     caffeine::init_caffeine_subsystem(app);
+    privacy::init_privacy_subsystem(app);
     battery::start_battery_watcher(app);
     controls::start_controls_watchers(app);
     notifications::start_notification_watcher(app);

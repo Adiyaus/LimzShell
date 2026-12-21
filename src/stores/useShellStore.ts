@@ -6,8 +6,10 @@ import type {
   ClipboardItem,
   FullscreenMode,
   MediaState,
+  MicrophoneStatus,
   PomodoroPhase,
   PomodoroState,
+  PrivacyIndicatorState,
   ShellCustomizationConfig,
   StashItem,
   TaskbarSettings,
@@ -57,6 +59,20 @@ export const DEFAULT_CAFFEINE_STATUS: CaffeineStatus = {
   expiresAtMs: null,
 };
 
+export const DEFAULT_MIC_STATUS: MicrophoneStatus = {
+  available: false,
+  muted: false,
+  deviceName: null,
+};
+
+export const DEFAULT_PRIVACY_STATUS: PrivacyIndicatorState = {
+  micActive: false,
+  cameraActive: false,
+  micApps: [],
+  cameraApps: [],
+  micMuted: false,
+};
+
 interface ShellState {
   isFullscreenHidden: boolean;
   fullscreenMode: FullscreenMode;
@@ -73,6 +89,8 @@ interface ShellState {
   clipboardItems: ClipboardItem[];
   batteryDevices: BatteryDevice[];
   caffeineStatus: CaffeineStatus;
+  micStatus: MicrophoneStatus;
+  privacyStatus: PrivacyIndicatorState;
   availableUpdate: AppUpdateInfo | null;
   setFullscreenHidden: (hidden: boolean) => void;
   setFullscreenMode: (mode: FullscreenMode) => void;
@@ -89,6 +107,8 @@ interface ShellState {
   setClipboardItems: (items: ClipboardItem[]) => void;
   setBatteryDevices: (devices: BatteryDevice[]) => void;
   setCaffeineStatus: (status: CaffeineStatus) => void;
+  setMicStatus: (status: MicrophoneStatus) => void;
+  setPrivacyStatus: (status: PrivacyIndicatorState) => void;
   setAvailableUpdate: (info: AppUpdateInfo | null) => void;
   setPomodoro: (
     updater: PomodoroState | ((prev: PomodoroState) => PomodoroState),
@@ -112,6 +132,8 @@ export const useShellStore = create<ShellState>((set) => ({
   clipboardItems: [],
   batteryDevices: [],
   caffeineStatus: DEFAULT_CAFFEINE_STATUS,
+  micStatus: DEFAULT_MIC_STATUS,
+  privacyStatus: DEFAULT_PRIVACY_STATUS,
   availableUpdate: null,
   setFullscreenHidden: (hidden) => set({ isFullscreenHidden: hidden }),
   setFullscreenMode: (fullscreenMode) => set({ fullscreenMode }),
@@ -136,6 +158,8 @@ export const useShellStore = create<ShellState>((set) => ({
   setClipboardItems: (clipboardItems) => set({ clipboardItems }),
   setBatteryDevices: (batteryDevices) => set({ batteryDevices }),
   setCaffeineStatus: (caffeineStatus) => set({ caffeineStatus }),
+  setMicStatus: (micStatus) => set({ micStatus }),
+  setPrivacyStatus: (privacyStatus) => set({ privacyStatus }),
   setAvailableUpdate: (availableUpdate) => set({ availableUpdate }),
   setPomodoro: (updater) =>
     set((state) => ({

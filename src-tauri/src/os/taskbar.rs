@@ -1175,9 +1175,10 @@ pub fn init_taskbar_subsystem(app: &AppHandle, launched_via_autostart: bool) {
     }
 }
 
-/// Gracefully restores the Windows taskbar, cloaked flyouts, Win32 hooks/hotkey, Caffeine state, and watchdog.
+/// Gracefully restores the Windows taskbar, cloaked flyouts, Win32 hooks/hotkey, Caffeine state, privacy monitor, and watchdog.
 pub fn shutdown_and_restore(_app: Option<&AppHandle>) {
     crate::os::caffeine::shutdown_caffeine();
+    crate::os::privacy::shutdown_privacy_monitor();
     flyout_cloak::stop_flyout_cloak_watcher();
     crate::commands::controls::stop_controls_watchers();
     crate::commands::notifications::stop_notification_watcher();

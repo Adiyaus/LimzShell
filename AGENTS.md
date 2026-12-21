@@ -61,7 +61,7 @@ npm run tauri build
     * `components/` -> `TopPillIdleView.tsx`, `TopPillHudBanner.tsx`, `TopPillExpandedPanel.tsx`, `MediaView.tsx`, `PomodoroView.tsx`, `StashView.tsx`, `StashClipboardTab.tsx`, `BatteryView.tsx`, `NotificationsView.tsx`
   * `src/windows/bottom-dock/`:
     * `BottomDockApp.tsx` (orchestrator), `main.tsx`, `MorphingIslandShell.tsx`, `LeftIsland.tsx`, `CenterIsland.tsx`, `CenterDock.tsx`, `DockWindowPreviewCard.tsx`, `CenterSearchPanel.tsx`, `CenterSwitcherPanel.tsx`, `RightIsland.tsx`, `QuickControlsPill.tsx`, `SystemMonitorPill.tsx`, `WeatherMiniPill.tsx`
-    * `dockHelpers.ts`, `caffeineHelpers.ts`, `iconCache.ts`, `searchHelpers.ts`, `switcherHelpers.ts`, `updaterHelpers.ts`, `diagnostics.test.ts` (+ `*.test.ts`)
+    * `dockHelpers.ts`, `audioPrivacyHelpers.ts`, `caffeineHelpers.ts`, `iconCache.ts`, `searchHelpers.ts`, `switcherHelpers.ts`, `updaterHelpers.ts`, `diagnostics.test.ts` (+ `*.test.ts`)
     * `hooks/` -> `useSystemStatsPolling.ts`, `useDockHitTestSync.ts`, `useHoverPreview.ts`, `useCenterOverlay.ts`, `useSwitcherOverlay.ts`
     * `components/` -> `DockContextMenu.tsx`, `SearchPowerMenu.tsx`
     * `components/right-island/` -> `ControlCenterPanel.tsx`, `AudioMixerPanel.tsx`, `WifiPanel.tsx`, `BluetoothPanel.tsx`, `ShellSettingsPanel.tsx`, `SettingsGeneralTab.tsx`, `SettingsCustomizationTab.tsx`, `SegmentedPills.tsx`
@@ -73,7 +73,7 @@ npm run tauri build
     * `commands/controls/` -> `mod.rs`, `audio.rs`, `brightness.rs`, `connectivity.rs`
     * `commands/search/` -> `mod.rs`, `indexer.rs`, `system_commands.rs`, `switcher.rs`
     * `commands/system/` -> `mod.rs`, `apps.rs`, `autostart.rs`, `autostart_task.rs`, `customization.rs`, `stats.rs`
-  * `os/` -> `mod.rs`, `caffeine.rs`, `diagnostics.rs`, `flyout_cloak.rs`, `fullscreen.rs`, `taskbar.rs`, `wic.rs`
+  * `os/` -> `mod.rs`, `caffeine.rs`, `diagnostics.rs`, `flyout_cloak.rs`, `fullscreen.rs`, `privacy.rs`, `taskbar.rs`, `wic.rs`
     * `os/hooks/` -> `mod.rs`, `state.rs`, `keyboard.rs`, `worker.rs`
     * `os/window_pos/` -> `mod.rs`, `hit_test.rs`, `positioning.rs`, `subclass.rs`
 * **Toolchain & CI/CD (root & `.github/`):**
@@ -90,6 +90,10 @@ npm run tauri build
   * `launch_app` (`commands/system/apps.rs`) MUST validate normalized paths/AUMIDs, exact argument pairs, and safe launcher URIs (`steam://`, `com.epicgames.launcher://` with `args: None` parsed from trusted Start Menu `.url` files) against `LaunchAllowlist` (Start Menu `.lnk`/`.url`, `AppsFolder`, Registry App Paths, Windows Taskbar pins, validated `pinnedApps`, and running desktop window executables with `args: None`). Reject unindexed paths, scripts, UNC shares, and injected arguments.
   * `get_app_icons_batch` (`commands/search/indexer.rs`) MUST clamp batch requests to `MAX_ICON_BATCH_SIZE = 32` and validate every path/AUMID against `LaunchAllowlist::authorize_icon_path` so unindexed paths, UNC shares, and traversal inputs are silently ignored without touching disk.
   * `open_stash_item` (`commands/stash.rs`) MUST verify the target exists in `StashSharedState`, reject non-`http(s)` URI schemes, reject UNC/traversal paths, and block direct shell execution of dangerous executable/script extensions.
+* **Passive Privacy Monitor & Global Mic Mute (`os/privacy.rs`, `commands/controls/audio.rs`):**
+  * Webcam and microphone activity detection MUST remain 100% passive via `HKCU\Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\{microphone,webcam}` (including `NonPackaged`, active iff `LastUsedTimeStart > 0 && LastUsedTimeStop == 0`). **NEVER** open physical camera devices (`DirectShow` / `MediaFoundation`).
+  * `limzshell-privacy` runs on a single cancellable worker thread (`1500ms` `recv_timeout`, diff-only `privacy-status-changed` emit, `get_privacy_status` command) and stops cleanly via `os::privacy::shutdown_privacy_monitor()` inside `os::taskbar::shutdown_and_restore`.
+  * Global microphone mute (`get_microphone_status`, `set_microphone_mute`, `toggle_microphone_mute`) uses RAII `ComMtaGuard` inside `spawn_blocking`, syncs `eCapture` `eConsole` and distinct `eCommunications` endpoints, emits `mic-status-changed`, and triggers the Top Pill Hardware HUD.
 * **Privacy-Respecting Weather Location (`commands/weather.rs`):** When `weatherLocationMode` is `"manual"`, `get_accurate_location` and `WeatherMiniPill.tsx` MUST query only Open-Meteo city geocoding and skip WinRT geolocation, reverse-geocoding (`bigdatacloud` / `nominatim`), and IP fallback endpoints.
 * **Rust-First In-App Auto-Updater (`commands/updater.rs`):** Network update checks, downloads, Minisign signature verification, and NSIS installer handoff run strictly in Rust via `tauri-plugin-updater` (`get_app_version`, `check_for_app_update`, `install_app_update`). **NEVER** install `@tauri-apps/plugin-updater` in the frontend, **NEVER** grant `updater:default` or `process:default` in `capabilities/default.json`, and **NEVER** relax CSP `connect-src` for GitHub Releases. `install_app_update` MUST separate `download(...)` from `install(&bytes)` and call `os::taskbar::shutdown_and_restore(Some(&app))` (restoring Windows Taskbar, all monitor work areas, cloaked flyouts, keyboard hooks, and stopping the watchdog) immediately before `install(&bytes)`.
 

@@ -181,7 +181,7 @@ export interface PomodoroAlertState {
 }
 
 export interface HardwareHudState {
-  kind: "volume" | "brightness";
+  kind: "volume" | "brightness" | "mic";
   level: number;
   muted: boolean;
   seq: number;
@@ -350,7 +350,10 @@ export function reduceTopPillState(
       return state.systemToast === null ? state : { ...state, systemToast: null };
 
     case "RECEIVE_HARDWARE_HUD": {
-      if (action.dockControlsOpen || action.hardwareHudEnabled === false) {
+      if (
+        action.hardwareHudEnabled === false ||
+        (action.dockControlsOpen && action.hud.kind !== "mic")
+      ) {
         return state;
       }
       // Never overwrite ManualExpanded, PomodoroAlert, or higher-priority notification banners.

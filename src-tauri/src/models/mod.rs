@@ -199,6 +199,24 @@ pub struct AudioSessionVolume {
     pub is_system_sounds: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct MicrophoneStatus {
+    pub available: bool,
+    pub muted: bool,
+    pub device_name: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct PrivacyIndicatorState {
+    pub mic_active: bool,
+    pub camera_active: bool,
+    pub mic_apps: Vec<String>,
+    pub camera_apps: Vec<String>,
+    pub mic_muted: bool,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub enum NotificationSource {
@@ -1015,5 +1033,32 @@ mod tests {
         );
         let overlong = "a".repeat(200);
         assert_eq!(sanitize_target_monitor_id(&overlong).len(), 128);
+    }
+
+    #[test]
+    fn microphone_and_privacy_models_serialize_to_camel_case() {
+        let mic = serde_json::to_value(MicrophoneStatus {
+            available: true,
+            muted: true,
+            device_name: Some("USB Mic".into()),
+        })
+        .unwrap();
+        assert_eq!(mic["available"], true);
+        assert_eq!(mic["muted"], true);
+        assert_eq!(mic["deviceName"], "USB Mic");
+
+        let privacy = serde_json::to_value(PrivacyIndicatorState {
+            mic_active: true,
+            camera_active: false,
+            mic_apps: vec!["Discord".into()],
+            camera_apps: vec![],
+            mic_muted: true,
+        })
+        .unwrap();
+        assert_eq!(privacy["micActive"], true);
+        assert_eq!(privacy["cameraActive"], false);
+        assert_eq!(privacy["micApps"][0], "Discord");
+        assert_eq!(privacy["cameraApps"].as_array().unwrap().len(), 0);
+        assert_eq!(privacy["micMuted"], true);
     }
 }

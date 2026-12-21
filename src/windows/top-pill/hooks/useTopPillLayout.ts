@@ -15,6 +15,7 @@ import type {
   MediaState,
   NotificationsState,
   PomodoroState,
+  PrivacyIndicatorState,
   ShellCustomizationConfig,
   ShellNotification,
 } from "@/types/ipc";
@@ -53,6 +54,7 @@ interface UseTopPillLayoutParams {
   batteryDevices: BatteryDevice[];
   laptopBat: BatteryDevice | undefined;
   caffeineActive: boolean;
+  privacyStatus: PrivacyIndicatorState;
   notificationsState: NotificationsState;
   incomingNotification: ShellNotification | null;
   systemToast: PillToastPayload | null;
@@ -78,6 +80,7 @@ export function useTopPillLayout({
   batteryDevices,
   laptopBat,
   caffeineActive,
+  privacyStatus,
   notificationsState,
   incomingNotification,
   systemToast,
@@ -239,6 +242,7 @@ export function useTopPillLayout({
     isPillVisible, resolvedMode, customization.topPillSize, customization.showIdleBattery,
     pomodoro.isRunning, media.hasSession, media.isPlaying, pomodoro.phase, stashCount,
     batteryDevices.length, laptopBat?.percentage, laptopBat?.isCharging, caffeineActive,
+    privacyStatus.cameraActive, privacyStatus.micActive, privacyStatus.micMuted,
     notificationsState.unreadCount, notificationsState.dndEnabled,
   ]);
 

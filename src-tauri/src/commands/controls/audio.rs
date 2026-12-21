@@ -5,16 +5,16 @@ use std::time::Duration;
 
 use tauri::{AppHandle, Emitter};
 use windows::core::{implement, IUnknown, IUnknown_Vtbl, Interface, GUID, HRESULT, PCWSTR, PWSTR};
-use windows::Win32::Foundation::S_OK;
+use windows::Win32::Foundation::{ERROR_NOT_FOUND, S_OK};
 use windows::Win32::Media::Audio::Endpoints::{
     IAudioEndpointVolume, IAudioEndpointVolumeCallback, IAudioEndpointVolumeCallback_Impl,
 };
 use windows::Win32::Media::Audio::{
-    eCommunications, eConsole, eMultimedia, eRender, AudioSessionStateActive,
+    eCapture, eCommunications, eConsole, eMultimedia, eRender, AudioSessionStateActive,
     AudioSessionStateExpired, EDataFlow, ERole, IAudioSessionControl2, IAudioSessionEnumerator,
-    IAudioSessionManager2, IMMDeviceEnumerator, IMMNotificationClient, IMMNotificationClient_Impl,
-    ISimpleAudioVolume, MMDeviceEnumerator, AUDIO_VOLUME_NOTIFICATION_DATA, DEVICE_STATE,
-    DEVICE_STATE_ACTIVE,
+    IAudioSessionManager2, IMMDevice, IMMDeviceEnumerator, IMMNotificationClient,
+    IMMNotificationClient_Impl, ISimpleAudioVolume, MMDeviceEnumerator,
+    AUDIO_VOLUME_NOTIFICATION_DATA, DEVICE_STATE, DEVICE_STATE_ACTIVE,
 };
 use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_ALL, STGM_READ};
 use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, PROPERTYKEY};
@@ -22,10 +22,13 @@ use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, PROPERTYKEY};
 use crate::commands::system::{
     format_clean_app_name, normalize_app_key, resolve_app_icon_for_exe, resolve_process_exe_path,
 };
-use crate::models::{AudioOutputDevice, AudioSessionVolume, SystemVolumeEvent};
+use crate::models::{AudioOutputDevice, AudioSessionVolume, MicrophoneStatus, SystemVolumeEvent};
 use crate::os::wic::to_wide_null;
 
-use super::{clamp_percent, ensure_com_mta, CONTROLS_WATCHERS_STOP, SYSTEM_VOLUME_CHANGED_EVENT};
+use super::{
+    clamp_percent, enter_com_mta, CONTROLS_WATCHERS_STOP, MIC_STATUS_CHANGED_EVENT,
+    SYSTEM_VOLUME_CHANGED_EVENT,
+};
 
 const PKEY_DEVICE_FRIENDLY_NAME: PROPERTYKEY = PROPERTYKEY {
     fmtid: GUID::from_u128(0xa45c254e_df1c_4efd_8020_67d146a850e0),
@@ -179,10 +182,46 @@ pub fn deduplicate_and_sort_audio_sessions(
     list.into_iter().map(|(_, _, item)| item).collect()
 }
 
+pub fn is_audio_endpoint_not_found(hr: HRESULT) -> bool {
+    hr == ERROR_NOT_FOUND.to_hresult()
+}
+
+pub fn should_sync_secondary_capture_device(
+    primary_id: Option<&str>,
+    secondary_id: Option<&str>,
+) -> bool {
+    match secondary_id {
+        Some(sec) if !sec.is_empty() => primary_id != Some(sec),
+        _ => false,
+    }
+}
+
+fn read_device_friendly_name(device: &IMMDevice) -> Option<String> {
+    unsafe {
+        device
+            .OpenPropertyStore(STGM_READ)
+            .ok()
+            .and_then(|store: IPropertyStore| store.GetValue(&PKEY_DEVICE_FRIENDLY_NAME).ok())
+            .map(|pv| pv.to_string())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+    }
+}
+
+fn read_device_id(device: &IMMDevice) -> Option<String> {
+    unsafe {
+        device
+            .GetId()
+            .ok()
+            .map(take_cotask_pwstr)
+            .filter(|s| !s.is_empty())
+    }
+}
+
 fn with_endpoint_volume<R>(
     f: impl FnOnce(&IAudioEndpointVolume) -> Result<R, String>,
 ) -> Result<R, String> {
-    ensure_com_mta();
+    let _com = enter_com_mta();
     unsafe {
         let enumerator: IMMDeviceEnumerator =
             CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
@@ -329,7 +368,7 @@ fn bind_default_endpoint_volume(
 }
 
 pub(super) fn run_audio_volume_watcher(app: AppHandle) {
-    ensure_com_mta();
+    let _com = enter_com_mta();
     let Ok(enumerator): windows::core::Result<IMMDeviceEnumerator> =
         (unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) })
     else {
@@ -418,7 +457,7 @@ pub async fn set_master_mute(muted: bool) -> Result<bool, String> {
 #[tauri::command]
 pub async fn list_audio_output_devices() -> Result<Vec<AudioOutputDevice>, String> {
     tokio::task::spawn_blocking(|| {
-        ensure_com_mta();
+        let _com = enter_com_mta();
         unsafe {
             let enumerator: IMMDeviceEnumerator =
                 CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
@@ -492,7 +531,7 @@ pub async fn set_default_audio_device(device_id: String) -> Result<(), String> {
     }
 
     tokio::task::spawn_blocking(move || {
-        ensure_com_mta();
+        let _com = enter_com_mta();
         let wide_id = to_wide_null(&trimmed);
         unsafe {
             let policy: IPolicyConfig =
@@ -527,22 +566,24 @@ fn read_audio_session_display_name(ctrl2: &IAudioSessionControl2) -> Option<Stri
 
 fn with_default_session_enumerator<R>(
     f: impl FnOnce(&IAudioSessionEnumerator) -> Result<R, String>,
-) -> Result<R, String> {
-    ensure_com_mta();
+) -> Result<Option<R>, String> {
+    let _com = enter_com_mta();
     unsafe {
         let enumerator: IMMDeviceEnumerator =
             CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
                 .map_err(|e| format!("MMDeviceEnumerator failed: {e}"))?;
-        let device = enumerator
-            .GetDefaultAudioEndpoint(eRender, eMultimedia)
-            .map_err(|e| format!("GetDefaultAudioEndpoint failed: {e}"))?;
+        let device = match enumerator.GetDefaultAudioEndpoint(eRender, eMultimedia) {
+            Ok(d) => d,
+            Err(err) if is_audio_endpoint_not_found(err.code()) => return Ok(None),
+            Err(err) => return Err(format!("GetDefaultAudioEndpoint failed: {err}")),
+        };
         let mgr: IAudioSessionManager2 = device
             .Activate(CLSCTX_ALL, None)
             .map_err(|e| format!("Activate IAudioSessionManager2 failed: {e}"))?;
         let sessions = mgr
             .GetSessionEnumerator()
             .map_err(|e| format!("GetSessionEnumerator failed: {e}"))?;
-        f(&sessions)
+        f(&sessions).map(Some)
     }
 }
 
@@ -650,6 +691,7 @@ pub async fn list_audio_sessions(app: AppHandle) -> Result<Vec<AudioSessionVolum
 
             Ok(deduplicate_and_sort_audio_sessions(entries))
         })
+        .map(|opt| opt.unwrap_or_default())
     })
     .await
     .map_err(|e| format!("Audio session mixer query failed: {e}"))?
@@ -664,7 +706,7 @@ fn update_matching_audio_sessions(
         return Err(String::from("Audio session key is empty"));
     }
 
-    with_default_session_enumerator(|sessions| unsafe {
+    let result = with_default_session_enumerator(|sessions| unsafe {
         let count = sessions
             .GetCount()
             .map_err(|e| format!("IAudioSessionEnumerator::GetCount failed: {e}"))?;
@@ -702,7 +744,12 @@ fn update_matching_audio_sessions(
         } else {
             Err(format!("No active audio session matched '{target_key}'"))
         }
-    })
+    })?;
+
+    match result {
+        Some(()) => Ok(()),
+        None => Err(String::from("No active audio output device")),
+    }
 }
 
 /// Sets volume (`0..=100`) on all active Core Audio sessions belonging to `session_id` (`app_key`).
@@ -733,6 +780,129 @@ pub async fn set_app_session_mute(session_id: String, muted: bool) -> Result<boo
     })
     .await
     .map_err(|e| format!("App mute update failed: {e}"))?
+}
+
+/// Reads the default capture endpoint (`eConsole`, fallback `eCommunications`) mute state and name.
+pub(crate) fn read_microphone_status() -> MicrophoneStatus {
+    let _com = enter_com_mta();
+    unsafe {
+        let Ok(enumerator): windows::core::Result<IMMDeviceEnumerator> =
+            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
+        else {
+            return MicrophoneStatus::default();
+        };
+
+        let device = enumerator
+            .GetDefaultAudioEndpoint(eCapture, eConsole)
+            .or_else(|_| enumerator.GetDefaultAudioEndpoint(eCapture, eCommunications));
+
+        let Ok(device) = device else {
+            return MicrophoneStatus::default();
+        };
+
+        let Ok(vol): windows::core::Result<IAudioEndpointVolume> =
+            device.Activate(CLSCTX_ALL, None)
+        else {
+            return MicrophoneStatus::default();
+        };
+
+        let muted = vol.GetMute().map(|b| b.as_bool()).unwrap_or(false);
+        let device_name = read_device_friendly_name(&device);
+
+        MicrophoneStatus {
+            available: true,
+            muted,
+            device_name,
+        }
+    }
+}
+
+fn apply_microphone_mute(muted: bool) -> Result<MicrophoneStatus, String> {
+    let _com = enter_com_mta();
+    unsafe {
+        let enumerator: IMMDeviceEnumerator =
+            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
+                .map_err(|e| format!("MMDeviceEnumerator failed: {e}"))?;
+
+        let console_dev = enumerator.GetDefaultAudioEndpoint(eCapture, eConsole).ok();
+        let comm_dev = enumerator
+            .GetDefaultAudioEndpoint(eCapture, eCommunications)
+            .ok();
+
+        if console_dev.is_none() && comm_dev.is_none() {
+            return Ok(MicrophoneStatus::default());
+        }
+
+        let primary_id = console_dev.as_ref().and_then(read_device_id);
+        let secondary_id = comm_dev.as_ref().and_then(read_device_id);
+        let mut device_name: Option<String> = None;
+
+        if let Some(ref dev) = console_dev {
+            let vol: IAudioEndpointVolume = dev
+                .Activate(CLSCTX_ALL, None)
+                .map_err(|e| format!("Activate capture endpoint volume failed: {e}"))?;
+            vol.SetMute(muted, std::ptr::null())
+                .map_err(|e| format!("SetMute on microphone failed: {e}"))?;
+            device_name = read_device_friendly_name(dev);
+        }
+
+        if should_sync_secondary_capture_device(primary_id.as_deref(), secondary_id.as_deref()) {
+            if let Some(ref dev) = comm_dev {
+                if let Ok(vol) = dev.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None) {
+                    let _ = vol.SetMute(muted, std::ptr::null());
+                    if device_name.is_none() {
+                        device_name = read_device_friendly_name(dev);
+                    }
+                }
+            }
+        }
+
+        Ok(MicrophoneStatus {
+            available: true,
+            muted,
+            device_name,
+        })
+    }
+}
+
+/// Returns current default microphone availability, mute state, and friendly name.
+#[tauri::command]
+pub async fn get_microphone_status() -> Result<MicrophoneStatus, String> {
+    tokio::task::spawn_blocking(read_microphone_status)
+        .await
+        .map_err(|e| format!("Microphone status query failed: {e}"))
+}
+
+/// Sets global microphone mute state on default capture endpoints and emits `mic-status-changed`.
+#[tauri::command]
+pub async fn set_microphone_mute(app: AppHandle, muted: bool) -> Result<MicrophoneStatus, String> {
+    let status = tokio::task::spawn_blocking(move || apply_microphone_mute(muted))
+        .await
+        .map_err(|e| format!("Microphone mute update failed: {e}"))??;
+    if status.available {
+        let _ = app.emit(MIC_STATUS_CHANGED_EVENT, &status);
+        crate::os::privacy::notify_privacy_refresh();
+    }
+    Ok(status)
+}
+
+/// Toggles global microphone mute state on default capture endpoints and emits `mic-status-changed`.
+#[tauri::command]
+pub async fn toggle_microphone_mute(app: AppHandle) -> Result<MicrophoneStatus, String> {
+    let status = tokio::task::spawn_blocking(|| {
+        let current = read_microphone_status();
+        if !current.available {
+            return Ok(current);
+        }
+        apply_microphone_mute(!current.muted)
+    })
+    .await
+    .map_err(|e| format!("Microphone mute toggle failed: {e}"))??;
+    if status.available {
+        let _ = app.emit(MIC_STATUS_CHANGED_EVENT, &status);
+        crate::os::privacy::notify_privacy_refresh();
+    }
+    Ok(status)
 }
 
 #[cfg(test)]
@@ -804,5 +974,31 @@ mod tests {
         assert!(sessions[1].is_muted);
         assert_eq!(sessions[2].app_key, "system-sounds");
         assert!(sessions[2].is_system_sounds);
+    }
+
+    #[test]
+    fn is_audio_endpoint_not_found_detects_win32_not_found_hresult() {
+        use windows::Win32::Foundation::{ERROR_NOT_FOUND, E_FAIL, S_OK};
+        assert!(is_audio_endpoint_not_found(ERROR_NOT_FOUND.to_hresult()));
+        assert!(!is_audio_endpoint_not_found(S_OK));
+        assert!(!is_audio_endpoint_not_found(E_FAIL));
+    }
+
+    #[test]
+    fn should_sync_secondary_capture_device_only_when_distinct_non_empty() {
+        assert!(!should_sync_secondary_capture_device(
+            Some("dev-1"),
+            Some("dev-1")
+        ));
+        assert!(!should_sync_secondary_capture_device(Some("dev-1"), None));
+        assert!(!should_sync_secondary_capture_device(
+            Some("dev-1"),
+            Some("")
+        ));
+        assert!(should_sync_secondary_capture_device(
+            Some("dev-1"),
+            Some("dev-2")
+        ));
+        assert!(should_sync_secondary_capture_device(None, Some("dev-2")));
     }
 }

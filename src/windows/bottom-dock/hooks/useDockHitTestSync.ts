@@ -16,6 +16,8 @@ import {
   type EmergencyRestoreEvent,
   type FullscreenEvent,
   type FullscreenMode,
+  type MicrophoneStatus,
+  type PrivacyIndicatorState,
   type ShellCustomizationConfig,
   type TaskbarSettings,
   type WeatherLocationMode,
@@ -79,6 +81,8 @@ export function useDockHitTestSync({
     setTaskbarSettings,
     setCustomization,
     setCaffeineStatus,
+    setMicStatus,
+    setPrivacyStatus,
   } = useShellStore();
 
   const [viewportWidth, setViewportWidth] = useState<number>(() =>
@@ -142,6 +146,18 @@ export function useDockHitTestSync({
       })
       .catch((err) => recordDiagnosticError("dock.get_caffeine_status", err));
 
+    void invoke<MicrophoneStatus>("get_microphone_status")
+      .then((initial) => {
+        if (active) setMicStatus(initial);
+      })
+      .catch((err) => recordDiagnosticError("dock.get_microphone_status", err));
+
+    void invoke<PrivacyIndicatorState>("get_privacy_status")
+      .then((initial) => {
+        if (active) setPrivacyStatus(initial);
+      })
+      .catch((err) => recordDiagnosticError("dock.get_privacy_status", err));
+
     const register = <T,>(eventName: string, handler: (payload: T) => void) => {
       void listen<T>(eventName, (event) => {
         if (active) handler(event.payload);
@@ -173,6 +189,14 @@ export function useDockHitTestSync({
     register<CaffeineStatus>(
       SHELL_EVENTS.CAFFEINE_STATUS_CHANGED,
       setCaffeineStatus,
+    );
+    register<MicrophoneStatus>(
+      SHELL_EVENTS.MIC_STATUS_CHANGED,
+      setMicStatus,
+    );
+    register<PrivacyIndicatorState>(
+      SHELL_EVENTS.PRIVACY_STATUS_CHANGED,
+      setPrivacyStatus,
     );
     register<DockVisibilityEvent>(SHELL_EVENTS.DOCK_VISIBILITY_CHANGED, (payload) => {
       setAutoHidden(payload.autoHidden);
@@ -220,6 +244,8 @@ export function useDockHitTestSync({
     setEdgePeeking,
     setFullscreenHidden,
     setFullscreenMode,
+    setMicStatus,
+    setPrivacyStatus,
     setTaskbarSettings,
   ]);
 

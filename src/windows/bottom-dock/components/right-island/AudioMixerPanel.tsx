@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { motion, type Transition } from "framer-motion";
 import {
@@ -6,16 +6,26 @@ import {
   IconCheck,
   IconExternalLink,
   IconHeadphones,
+  IconMic,
+  IconMicOff,
   IconRefresh,
   IconSpeaker,
   IconVolumeHigh,
   IconVolumeMute,
 } from "@/components/icons/ShellIcons";
+import { recordDiagnosticError } from "@/lib/diagnostics";
+import { useShellStore } from "@/stores/useShellStore";
 import type {
   AudioOutputDevice,
   AudioSessionVolume,
+  MicrophoneStatus,
   QuickControlsState,
 } from "@/types/ipc";
+import {
+  formatMicStatusLabel,
+  mergePolledAudioSessions,
+  type OptimisticSessionOverride,
+} from "../../audioPrivacyHelpers";
 import { OledSlider } from "../../MorphingIslandShell";
 
 interface AudioMixerPanelProps {
@@ -33,28 +43,69 @@ export function AudioMixerPanel({
   onRefreshControls,
   onOpenSettings,
 }: AudioMixerPanelProps) {
+  const micStatus = useShellStore((s) => s.micStatus);
+  const setMicStatus = useShellStore((s) => s.setMicStatus);
   const [audioDevices, setAudioDevices] = useState<AudioOutputDevice[]>([]);
   const [audioSessions, setAudioSessions] = useState<AudioSessionVolume[]>([]);
   const [loadingSound, setLoadingSound] = useState(false);
   const [soundNotice, setSoundNotice] = useState<string | null>(null);
+  const optimisticOverridesRef = useRef<Record<string, OptimisticSessionOverride>>({});
 
-  const loadSoundPanel = useCallback(() => {
-    setLoadingSound(true);
-    setSoundNotice(null);
+  const loadSoundPanel = useCallback((silent = false) => {
+    if (!silent) {
+      setLoadingSound(true);
+      setSoundNotice(null);
+    }
     void Promise.allSettled([
       invoke<AudioOutputDevice[]>("list_audio_output_devices"),
       invoke<AudioSessionVolume[]>("list_audio_sessions"),
+      invoke<MicrophoneStatus>("get_microphone_status"),
     ])
-      .then(([devRes, sessRes]) => {
-        setAudioDevices(devRes.status === "fulfilled" ? devRes.value : []);
-        setAudioSessions(sessRes.status === "fulfilled" ? sessRes.value : []);
+      .then(([devRes, sessRes, micRes]) => {
+        if (devRes.status === "fulfilled") {
+          setAudioDevices(devRes.value);
+        } else if (!silent) {
+          setAudioDevices([]);
+        }
+        if (sessRes.status === "fulfilled") {
+          setAudioSessions(
+            mergePolledAudioSessions(
+              sessRes.value,
+              optimisticOverridesRef.current,
+              Date.now(),
+            ),
+          );
+        } else if (!silent) {
+          setAudioSessions([]);
+        }
+        if (micRes.status === "fulfilled") {
+          setMicStatus(micRes.value);
+        }
       })
-      .finally(() => setLoadingSound(false));
-  }, []);
+      .finally(() => {
+        if (!silent) setLoadingSound(false);
+      });
+  }, [setMicStatus]);
 
   useEffect(() => {
-    loadSoundPanel();
+    loadSoundPanel(false);
+    const timer = window.setInterval(() => loadSoundPanel(true), 2500);
+    return () => window.clearInterval(timer);
   }, [loadSoundPanel]);
+
+  const handleToggleMicMute = () => {
+    if (!micStatus.available) return;
+    const optimisticMuted = !micStatus.muted;
+    setMicStatus({ ...micStatus, muted: optimisticMuted });
+    void invoke<MicrophoneStatus>("toggle_microphone_mute")
+      .then(setMicStatus)
+      .catch((err) => {
+        recordDiagnosticError("audio.toggle_microphone_mute", err);
+        void invoke<MicrophoneStatus>("get_microphone_status")
+          .then(setMicStatus)
+          .catch(() => {});
+      });
+  };
 
   const handleSelectAudioDevice = (deviceId: string) => {
     setSoundNotice(null);
@@ -79,10 +130,16 @@ export function AudioMixerPanel({
 
   const handleSessionVolumeChange = (sessionId: string, nextPct: number) => {
     const current = audioSessions.find((s) => s.sessionId === sessionId);
+    const nextMuted = nextPct > 0 ? false : (current?.isMuted ?? false);
+    optimisticOverridesRef.current[sessionId] = {
+      volumePercent: nextPct,
+      isMuted: nextMuted,
+      updatedAtMs: Date.now(),
+    };
     setAudioSessions((prev) =>
       prev.map((s) =>
         s.sessionId === sessionId
-          ? { ...s, volumePercent: nextPct, isMuted: nextPct > 0 ? false : s.isMuted }
+          ? { ...s, volumePercent: nextPct, isMuted: nextMuted }
           : s,
       ),
     );
@@ -97,7 +154,13 @@ export function AudioMixerPanel({
   };
 
   const handleSessionMuteToggle = (sessionId: string, currentMuted: boolean) => {
+    const current = audioSessions.find((s) => s.sessionId === sessionId);
     const nextMuted = !currentMuted;
+    optimisticOverridesRef.current[sessionId] = {
+      volumePercent: current?.volumePercent ?? 100,
+      isMuted: nextMuted,
+      updatedAtMs: Date.now(),
+    };
     setAudioSessions((prev) =>
       prev.map((s) => (s.sessionId === sessionId ? { ...s, isMuted: nextMuted } : s)),
     );
@@ -125,7 +188,38 @@ export function AudioMixerPanel({
           </span>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5">
+          <motion.button
+            type="button"
+            whileTap={{ scale: 0.95 }}
+            onClick={handleToggleMicMute}
+            disabled={!micStatus.available}
+            aria-pressed={micStatus.available ? micStatus.muted : false}
+            aria-label={
+              micStatus.available
+                ? micStatus.muted
+                  ? "Unmute Microphone"
+                  : "Mute Microphone"
+                : "No Microphone Available"
+            }
+            title={
+              micStatus.available
+                ? `${micStatus.deviceName ?? "Microphone"} · ${formatMicStatusLabel(micStatus)}`
+                : "No microphone detected"
+            }
+            className={`ui-transition flex h-7 items-center gap-1 rounded-[8px] px-2 text-[12px] font-medium disabled:cursor-not-allowed disabled:opacity-40 ${
+              micStatus.available && micStatus.muted
+                ? "bg-[#F87171]/15 text-[#F87171] hover:bg-[#F87171]/22"
+                : "text-[#CBD5E1] hover:bg-white/[0.06] hover:text-[#F8FAFC]"
+            }`}
+          >
+            {micStatus.muted ? (
+              <IconMicOff active className="h-3.5 w-3.5 shrink-0 text-[#F87171]" />
+            ) : (
+              <IconMic className="h-3.5 w-3.5 shrink-0" />
+            )}
+            <span>{formatMicStatusLabel(micStatus)}</span>
+          </motion.button>
           <span className="text-[12.5px] font-medium text-[#949BA8] tabular-nums">
             {controls.isMuted ? "Muted" : `${controls.volumePercent}%`}
           </span>
@@ -134,7 +228,7 @@ export function AudioMixerPanel({
             whileTap={{ scale: 0.95 }}
             onClick={() => {
               onRefreshControls?.();
-              loadSoundPanel();
+              loadSoundPanel(false);
             }}
             disabled={loadingSound}
             title="Refresh audio devices & apps"
@@ -242,7 +336,8 @@ export function AudioMixerPanel({
                       onClick={() =>
                         handleSessionMuteToggle(sess.sessionId, sess.isMuted)
                       }
-                      aria-label={`Mute ${sess.name}`}
+                      aria-pressed={sess.isMuted}
+                      aria-label={sess.isMuted ? `Unmute ${sess.name}` : `Mute ${sess.name}`}
                       className={`ui-transition flex h-6 w-6 items-center justify-center rounded-[8px] hover:bg-white/[0.08] ${
                         sess.isMuted
                           ? "text-[#F87171] opacity-100"

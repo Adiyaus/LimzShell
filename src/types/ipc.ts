@@ -30,12 +30,14 @@ export type {
   InstalledApp,
   MaximizedDockBehavior,
   MediaState,
+  MicrophoneStatus,
   MonitorInfo,
   NotificationSource,
   NotificationsState,
   PomodoroChimeVolume,
   PomodoroPhase,
   PomodoroState,
+  PrivacyIndicatorState,
   ProcessUsage,
   QuickControlsState,
   RunningApp,
@@ -88,6 +90,8 @@ export const SHELL_EVENTS = {
   INSTALLED_APPS_UPDATED: "installed-apps-updated",
   APP_UPDATE_PROGRESS: "app-update-progress",
   CAFFEINE_STATUS_CHANGED: "caffeine-status-changed",
+  MIC_STATUS_CHANGED: "mic-status-changed",
+  PRIVACY_STATUS_CHANGED: "privacy-status-changed",
 } as const;
 
 export interface PinnedAppConfig {

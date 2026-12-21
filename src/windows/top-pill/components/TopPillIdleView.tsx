@@ -14,8 +14,10 @@ import type {
   MediaState,
   PomodoroPhase,
   PomodoroState,
+  PrivacyIndicatorState,
   ShellSizePreset,
 } from "@/types/ipc";
+import { formatPrivacyTooltip } from "../../bottom-dock/audioPrivacyHelpers";
 import { computeProgressRatio, formatDurationSecs } from "../pomodoro";
 import {
   formatHeaderTime,
@@ -205,6 +207,7 @@ interface TopPillIdleViewProps {
   stashCount: number;
   laptopBattery: BatteryDevice | undefined;
   caffeineActive: boolean;
+  privacyStatus: PrivacyIndicatorState;
   unreadCount: number;
   pillDndEnabled: boolean;
   systemToast: PillToastPayload | null;
@@ -226,6 +229,7 @@ export function TopPillIdleView({
   stashCount,
   laptopBattery,
   caffeineActive,
+  privacyStatus,
   unreadCount,
   pillDndEnabled,
   systemToast,
@@ -265,11 +269,14 @@ export function TopPillIdleView({
 
   const pomodoroRatio = computeProgressRatio(pomodoro.remainingSecs, pomodoro.totalSecs);
   const idleNotifBadge = getIdleNotificationBadgeState(pillDndEnabled, unreadCount);
+  const hasPrivacyIndicator = privacyStatus.cameraActive || privacyStatus.micActive;
+  const privacyTooltip = hasPrivacyIndicator ? formatPrivacyTooltip(privacyStatus) : "";
   const hasIdleMiddleZone =
     showIdleMedia ||
     showIdlePomodoro ||
     stashCount > 0 ||
     caffeineActive ||
+    hasPrivacyIndicator ||
     idleNotifBadge.showBadge;
   const hasIdleBatteryZone = showIdleBatteryGlyph && Boolean(laptopBattery);
 
@@ -370,6 +377,31 @@ export function TopPillIdleView({
                         className="flex items-center text-[var(--accent-primary)]"
                       >
                         <IconCoffee active className="h-3.5 w-3.5" />
+                      </span>
+                    )}
+
+                    {hasPrivacyIndicator && (
+                      <span
+                        title={privacyTooltip}
+                        aria-label={privacyTooltip}
+                        className="inline-flex items-center gap-1"
+                      >
+                        {privacyStatus.cameraActive && (
+                          <span
+                            aria-hidden="true"
+                            className="h-[7px] w-[7px] rounded-full bg-[#34D399]"
+                          />
+                        )}
+                        {privacyStatus.micActive && (
+                          <span
+                            aria-hidden="true"
+                            className={
+                              privacyStatus.micMuted
+                                ? "h-[7px] w-[7px] rounded-full border-[1.5px] border-[#F87171] bg-[#040507]"
+                                : "h-[7px] w-[7px] rounded-full bg-[#FB923C]"
+                            }
+                          />
+                        )}
                       </span>
                     )}
 

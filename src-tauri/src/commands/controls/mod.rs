@@ -2,9 +2,9 @@ use std::mem::size_of;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use tauri::AppHandle;
-use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::HWND;
-use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
+use windows::core::{w, HRESULT, PCWSTR};
+use windows::Win32::Foundation::{HWND, S_FALSE, S_OK};
+use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_LWIN,
 };
@@ -24,6 +24,7 @@ pub use connectivity::*;
 
 pub const SYSTEM_VOLUME_CHANGED_EVENT: &str = "system-volume-changed";
 pub const SYSTEM_BRIGHTNESS_CHANGED_EVENT: &str = "system-brightness-changed";
+pub const MIC_STATUS_CHANGED_EVENT: &str = "mic-status-changed";
 pub(super) static CONTROLS_WATCHERS_STOP: AtomicBool = AtomicBool::new(false);
 
 pub fn clamp_percent(value: u8) -> u8 {
@@ -39,6 +40,28 @@ pub fn is_allowed_settings_uri(uri: &str) -> bool {
             | "ms-settings:display"
             | "ms-settings:notifications"
     )
+}
+
+pub(super) fn should_uninitialize_com(hr: HRESULT) -> bool {
+    hr == S_OK || hr == S_FALSE
+}
+
+/// RAII guard for COM MTA initialization; calls `CoUninitialize` only when `CoInitializeEx` returned `S_OK` or `S_FALSE`.
+pub struct ComMtaGuard(bool);
+
+impl Drop for ComMtaGuard {
+    fn drop(&mut self) {
+        if self.0 {
+            unsafe {
+                CoUninitialize();
+            }
+        }
+    }
+}
+
+pub fn enter_com_mta() -> ComMtaGuard {
+    let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+    ComMtaGuard(should_uninitialize_com(hr))
 }
 
 pub(super) fn ensure_com_mta() {
@@ -170,5 +193,13 @@ mod tests {
         assert!(is_allowed_settings_uri("ms-settings:bluetooth"));
         assert!(!is_allowed_settings_uri("https://example.com"));
         assert!(!is_allowed_settings_uri("cmd.exe"));
+    }
+
+    #[test]
+    fn should_uninitialize_com_only_for_s_ok_and_s_false() {
+        use windows::Win32::Foundation::{RPC_E_CHANGED_MODE, S_FALSE, S_OK};
+        assert!(should_uninitialize_com(S_OK));
+        assert!(should_uninitialize_com(S_FALSE));
+        assert!(!should_uninitialize_com(RPC_E_CHANGED_MODE));
     }
 }

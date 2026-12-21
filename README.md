@@ -15,7 +15,7 @@ Built with Tauri v2, Rust (Win32 / WinRT), React 19, and Framer Motion.
 [Preview](#preview) &bull; [Features](#features) &bull; [Installation](#installation) &bull; [Shortcuts](#shortcuts) &bull; [Privacy & Security](#privacy--security) &bull; [Architecture](#architecture) &bull; [Development](#development)
 
 </div>
----
+
 
 ## Preview
 

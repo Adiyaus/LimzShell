@@ -13,6 +13,8 @@
     "build:watchdog": "cargo build --manifest-path src-tauri/Cargo.toml --bin limzshell-watchdog && node -e \"require('fs').rmSync('src-tauri/bundle-bin/limzshell-watchdog.exe', { force: true })\"",
     "build:watchdog:release": "cargo build --release --manifest-path src-tauri/Cargo.toml --bin limzshell-watchdog && node -e \"const fs=require('fs'); fs.mkdirSync('src-tauri/bundle-bin',{recursive:true}); fs.copyFileSync('src-tauri/target/release/limzshell-watchdog.exe','src-tauri/bundle-bin/limzshell-watchdog.exe')\"",
     "preview": "vite preview",
+    "generate:ipc": "cargo test --manifest-path src-tauri/Cargo.toml --lib export_ipc_bindings -- --ignored --exact --nocapture",
+    "check:ipc": "cargo test --manifest-path src-tauri/Cargo.toml --lib ipc_bindings_are_in_sync -- --exact",
     "test": "node --experimental-strip-types --test src/windows/top-pill/*.test.ts src/windows/bottom-dock/*.test.ts",
     "typecheck": "tsc --noEmit",
     "tauri": "tauri"

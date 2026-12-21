@@ -1,6 +1,10 @@
 use serde::{Deserialize, Serialize};
+use ts_rs::TS;
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[cfg(test)]
+pub(crate) mod ts_export;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct MediaState {
     pub has_session: bool,
@@ -14,7 +18,7 @@ pub struct MediaState {
     pub source_app: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default, TS)]
 #[serde(rename_all = "camelCase")]
 pub enum PomodoroPhase {
     #[default]
@@ -24,17 +28,19 @@ pub enum PomodoroPhase {
     LongBreak,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct PomodoroState {
     pub phase: PomodoroPhase,
     pub is_running: bool,
+    #[ts(type = "number")]
     pub remaining_secs: u64,
+    #[ts(type = "number")]
     pub total_secs: u64,
     pub completed_sessions: u32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub enum BatterySourceKind {
     Laptop,
@@ -42,7 +48,7 @@ pub enum BatterySourceKind {
     BluetoothClassic,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct BatteryDevice {
     pub id: String,
@@ -54,7 +60,7 @@ pub struct BatteryDevice {
     pub connected: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct StashItem {
     pub id: String,
@@ -62,13 +68,15 @@ pub struct StashItem {
     pub path: String,
     pub extension: String,
     pub is_dir: bool,
+    #[ts(type = "number")]
     pub size_bytes: u64,
     pub mime_hint: Option<String>,
     pub thumbnail_base64: Option<String>,
+    #[ts(type = "number")]
     pub added_at_ms: u64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub enum ClipboardItemKind {
     Text,
@@ -76,52 +84,59 @@ pub enum ClipboardItemKind {
     Files,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ClipboardItem {
     pub id: String,
     pub kind: ClipboardItemKind,
     pub preview_text: String,
     pub thumbnail_base64: Option<String>,
+    #[ts(type = "number")]
     pub timestamp: u64,
     pub pinned: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ProcessUsage {
     pub pid: u32,
     pub name: String,
     pub cpu_percent: f32,
+    #[ts(type = "number")]
     pub memory_mb: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct AppResourceUsage {
     pub app_key: String,
     pub name: String,
     pub icon_base64: Option<String>,
+    #[ts(type = "number")]
     pub memory_mb: u64,
     pub cpu_percent: f32,
     pub process_count: u32,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct SystemStats {
     pub cpu_usage_percent: f32,
+    #[ts(type = "number")]
     pub memory_used_mb: u64,
+    #[ts(type = "number")]
     pub memory_total_mb: u64,
     pub memory_usage_percent: f32,
+    #[ts(type = "number")]
     pub uptime_secs: u64,
     pub top_processes: Vec<ProcessUsage>,
     pub running_apps: Vec<AppResourceUsage>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct RunningApp {
+    #[ts(type = "number")]
     pub hwnd: isize,
     pub title: String,
     pub process_name: String,
@@ -132,16 +147,17 @@ pub struct RunningApp {
     pub app_key: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct WindowPreview {
+    #[ts(type = "number")]
     pub hwnd: isize,
     pub title: String,
     pub is_minimized: bool,
     pub thumbnail_base64: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct QuickControlsState {
     pub volume_percent: u8,
@@ -154,7 +170,7 @@ pub struct QuickControlsState {
     pub network_label: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct AudioOutputDevice {
     pub id: String,
@@ -162,7 +178,7 @@ pub struct AudioOutputDevice {
     pub is_default: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct AudioSessionVolume {
     pub session_id: String,
@@ -175,26 +191,27 @@ pub struct AudioSessionVolume {
     pub is_system_sounds: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub enum NotificationSource {
     Internal,
     Windows,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ShellNotification {
     pub id: String,
     pub app_name: String,
     pub title: String,
     pub body: String,
+    #[ts(type = "number")]
     pub timestamp_ms: u64,
     pub source: NotificationSource,
     pub is_read: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct NotificationsState {
     pub items: Vec<ShellNotification>,
@@ -202,7 +219,7 @@ pub struct NotificationsState {
     pub dnd_enabled: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct WifiNetwork {
     pub ssid: String,
@@ -213,7 +230,7 @@ pub struct WifiNetwork {
     pub has_profile: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct BluetoothDeviceInfo {
     pub id: String,
@@ -223,7 +240,7 @@ pub struct BluetoothDeviceInfo {
     pub battery_percent: Option<u8>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct WindowsPinnedApp {
     pub id: String,
@@ -231,11 +248,12 @@ pub struct WindowsPinnedApp {
     pub name: String,
     pub launch_path: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
     pub args: Option<String>,
     pub icon_base64: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct DockRect {
     pub x: f64,
@@ -244,9 +262,10 @@ pub struct DockRect {
     pub height: f64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct WindowInfo {
+    #[ts(type = "number")]
     pub hwnd: isize,
     pub title: String,
     pub process_name: String,
@@ -256,7 +275,7 @@ pub struct WindowInfo {
     pub monitor_id: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default, TS)]
 #[serde(rename_all = "camelCase")]
 pub enum FullscreenMode {
     #[default]
@@ -265,24 +284,25 @@ pub enum FullscreenMode {
     ExclusiveGame,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct EdgePeekEvent {
     pub peeking: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct FullscreenEvent {
     pub is_fullscreen: bool,
     #[serde(default)]
     pub mode: FullscreenMode,
     pub reason: Option<String>,
+    #[ts(type = "number | null")]
     pub foreground_hwnd: Option<isize>,
     pub bypass_hooks: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default, TS)]
 #[serde(rename_all = "lowercase")]
 pub enum MaximizedDockBehavior {
     #[default]
@@ -299,7 +319,7 @@ fn default_suppress_native_toasts() -> bool {
     true
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct TaskbarSettings {
     pub hide_taskbar: bool,
@@ -321,7 +341,7 @@ impl Default for TaskbarSettings {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default, TS)]
 #[serde(rename_all = "lowercase")]
 pub enum ShellSizePreset {
     Compact,
@@ -330,7 +350,7 @@ pub enum ShellSizePreset {
     Large,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default, TS)]
 pub enum EdgeIndicatorMode {
     #[serde(rename = "off")]
     Off,
@@ -341,7 +361,7 @@ pub enum EdgeIndicatorMode {
     Always,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default, TS)]
 #[serde(rename_all = "lowercase")]
 pub enum PomodoroChimeVolume {
     Low,
@@ -350,7 +370,7 @@ pub enum PomodoroChimeVolume {
     High,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default, TS)]
 #[serde(rename_all = "lowercase")]
 pub enum ShellAnimationStyle {
     Snappy,
@@ -359,7 +379,7 @@ pub enum ShellAnimationStyle {
     Reduced,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default, TS)]
 #[serde(rename_all = "lowercase")]
 pub enum WeatherLocationMode {
     #[default]
@@ -385,7 +405,7 @@ pub fn sanitize_target_monitor_id(raw: &str) -> String {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct MonitorInfo {
     pub id: String,
@@ -423,7 +443,7 @@ pub fn sanitize_notification_banner_duration_ms(raw: u64) -> u64 {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ShellCustomizationConfig {
     pub top_pill_size: ShellSizePreset,
@@ -433,9 +453,11 @@ pub struct ShellCustomizationConfig {
     pub top_pill_idle_auto_hide: bool,
     pub bottom_dock_idle_auto_hide: bool,
     pub cursor_edge_peek_enabled: bool,
+    #[ts(type = "150 | 280 | 450")]
     pub cursor_peek_delay_ms: u64,
     pub show_idle_battery: bool,
     pub notification_expand_enabled: bool,
+    #[ts(type = "3000 | 4500 | 7000")]
     pub notification_banner_duration_ms: u64,
     pub suppress_native_toasts: bool,
     pub hardware_hud_enabled: bool,
@@ -484,88 +506,91 @@ impl ShellCustomizationConfig {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct InstalledApp {
     pub id: String,
     pub name: String,
     pub launch_path: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
     pub args: Option<String>,
     pub icon_base64: Option<String>,
     pub source: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct SystemCommandResult {
     pub kind: String,
     pub message: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct StartPomodoroEvent {
     pub minutes: u32,
     pub auto_start: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct SwitcherOpenEvent {
     pub windows: Vec<RunningApp>,
+    #[ts(type = "number")]
     pub initial_index: usize,
     pub reverse: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct SwitcherStepEvent {
     pub reverse: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct DockVisibilityEvent {
     pub auto_hidden: bool,
     pub reason: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct EmergencyRestoreEvent {
     pub message: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct SystemVolumeEvent {
     pub level: u8,
     pub muted: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct SystemBrightnessEvent {
     pub level: u8,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct DockControlsOpenEvent {
     pub open: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct AccurateLocation {
     pub city: String,
     pub latitude: f64,
     pub longitude: f64,
+    #[ts(type = "\"windows_location\" | \"ip\" | \"manual\"")]
     pub source: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct AppUpdateInfo {
     pub available: bool,
@@ -575,11 +600,14 @@ pub struct AppUpdateInfo {
     pub release_notes: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct AppUpdateProgressEvent {
+    #[ts(type = "\"downloading\" | \"verifying\" | \"installing\" | \"error\"")]
     pub stage: String,
+    #[ts(type = "number")]
     pub downloaded_bytes: u64,
+    #[ts(type = "number | null")]
     pub total_bytes: Option<u64>,
     pub percent: Option<u8>,
     pub message: Option<String>,

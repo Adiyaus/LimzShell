@@ -37,6 +37,9 @@ jobs:
       - name: Install npm dependencies
         run: npm ci
 
+      - name: Check IPC TypeScript bindings sync
+        run: npm run check:ipc
+
       - name: Typecheck TypeScript
         run: npx tsc --noEmit
 

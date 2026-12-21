@@ -17,15 +17,18 @@ Run commands from the repository root (`.`) in Windows PowerShell after dot-sour
 Standard verification & build commands:
 
 ```powershell
+npm run check:ipc
 npx tsc --noEmit
 npm run build
-node --experimental-strip-types --test src/windows/top-pill/*.test.ts src/windows/bottom-dock/*.test.ts
-cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets
+npm test
+cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
+cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
 cargo test --manifest-path src-tauri/Cargo.toml
 cargo check --manifest-path src-tauri/Cargo.toml --bins
 npm run tauri build
 ```
 
+* **Type-Safe IPC Bindings (`ts-rs`):** Rust IPC models in `src-tauri/src/models/mod.rs` are the source of truth -> `src/types/ipc.generated.ts` is generated deterministically via `npm run generate:ipc` and re-exported by `src/types/ipc.ts`. **DO NOT** edit `src/types/ipc.generated.ts` manually; run `npm run generate:ipc` after changing Rust IPC structs/enums and verify sync with `npm run check:ipc` (enforced in CI and `cargo test` read-only).
 * `npm run tauri build` runs `beforeBuildCommand` (`npm run build:watchdog:release && npm run build`) and bundles the NSIS installer to `src-tauri/target/release/bundle/nsis/LimzShell_<version>_x64-setup.exe`.
 
 ---
@@ -50,7 +53,7 @@ npm run tauri build
   * `src/stores/` -> `useShellStore.ts`, `shellCustomization.ts`
   * `src/components/` -> `glass/GlassSurface.tsx`
     * `src/components/icons/` -> `ShellIcons.tsx` (barrel), `IconSvg.tsx`, `mediaIcons.tsx`, `connectivityIcons.tsx`, `weatherIcons.tsx`, `fileIcons.tsx`, `systemIcons.tsx`, `navigationIcons.tsx`
-  * `src/types/ipc.ts` & `src/styles/globals.css`
+  * `src/types/ipc.ts` (entry point re-exporting `src/types/ipc.generated.ts`) & `src/styles/globals.css`
   * `src/windows/top-pill/`:
     * `TopPillApp.tsx` (orchestrator), `main.tsx`, `topPillActions.ts`
     * `pomodoro.ts`, `topPillHelpers.ts`, `topPillStateMachine.ts` (+ `*.test.ts`)

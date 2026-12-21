@@ -181,6 +181,19 @@ pub fn run() {
 }
 
 #[cfg(test)]
+#[test]
+#[ignore]
+fn export_ipc_bindings() {
+    models::ts_export::export_ipc_bindings_to_disk();
+}
+
+#[cfg(test)]
+#[test]
+fn ipc_bindings_are_in_sync() {
+    models::ts_export::assert_ipc_bindings_in_sync();
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

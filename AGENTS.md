@@ -48,7 +48,8 @@ npm run tauri build
 * **Frontend (`src/`):**
   * `src/lib/` -> `diagnostics.ts`
   * `src/stores/` -> `useShellStore.ts`, `shellCustomization.ts`
-  * `src/components/` -> `glass/GlassSurface.tsx`, `icons/ShellIcons.tsx`
+  * `src/components/` -> `glass/GlassSurface.tsx`
+    * `src/components/icons/` -> `ShellIcons.tsx` (barrel), `IconSvg.tsx`, `mediaIcons.tsx`, `connectivityIcons.tsx`, `weatherIcons.tsx`, `fileIcons.tsx`, `systemIcons.tsx`, `navigationIcons.tsx`
   * `src/types/ipc.ts` & `src/styles/globals.css`
   * `src/windows/top-pill/`:
     * `TopPillApp.tsx` (orchestrator), `main.tsx`, `topPillActions.ts`
@@ -65,10 +66,12 @@ npm run tauri build
   * `main.rs`, `lib.rs` (Tauri builder, single-instance mutex, IPC handler registry)
   * `bin/limzshell-watchdog.rs` (detached taskbar/workarea failsafe daemon)
   * `models/mod.rs` (shared serde IPC structs & sanitization helpers)
-  * `commands/` -> `battery.rs`, `media.rs`, `notifications.rs`, `preview.rs`, `search.rs`, `stash.rs`, `weather.rs`
+  * `commands/` -> `battery.rs`, `media.rs`, `notifications.rs`, `preview.rs`, `stash.rs`, `weather.rs`
     * `commands/controls/` -> `mod.rs`, `audio.rs`, `brightness.rs`, `connectivity.rs`
+    * `commands/search/` -> `mod.rs`, `indexer.rs`, `system_commands.rs`, `switcher.rs`
     * `commands/system/` -> `mod.rs`, `apps.rs`, `autostart.rs`, `autostart_task.rs`, `customization.rs`, `stats.rs`
-  * `os/` -> `mod.rs`, `diagnostics.rs`, `flyout_cloak.rs`, `fullscreen.rs`, `hooks.rs`, `taskbar.rs`, `wic.rs`
+  * `os/` -> `mod.rs`, `diagnostics.rs`, `flyout_cloak.rs`, `fullscreen.rs`, `taskbar.rs`, `wic.rs`
+    * `os/hooks/` -> `mod.rs`, `state.rs`, `keyboard.rs`, `worker.rs`
     * `os/window_pos/` -> `mod.rs`, `hit_test.rs`, `positioning.rs`, `subclass.rs`
 * **Toolchain & CI/CD (root & `.github/`):**
   * `rust-toolchain.toml` (pins `stable` channel with `rustfmt` and `clippy`)
@@ -91,7 +94,7 @@ npm run tauri build
 
 * **Raw Input Filter (`src-tauri/src/lib.rs`):**
   * **MUST** keep `.device_event_filter(tauri::DeviceEventFilter::Always)` on `tauri::Builder::default()`. This disables `tao` Raw Input registration so Windows continues delivering `WH_KEYBOARD_LL` events when `top-pill` or `bottom-dock` holds focus.
-* **Lock-Free Hook Callback (`src-tauri/src/os/hooks.rs`):**
+* **Lock-Free Hook Callback (`src-tauri/src/os/hooks/`):**
   * `low_level_keyboard_proc` MUST stay strictly lock-free: read/write only `HookAtomics` (`AtomicBool`/`AtomicU16`/`AtomicU64`) and dispatch side effects via non-blocking `HOOK_ACTION_TX.try_send()` to `limzshell-hook-worker`. **NEVER** perform blocking work, IPC, file/registry I/O, sleep, or `Mutex::lock()` inside `low_level_keyboard_proc`.
   * **Pure-Swallow `Win` + Dummy Mask & `dwExtraInfo` Tagging:** Solo `Win` tap strictly swallows both down and up (`HookKeyDecision::Swallow`) and emits a reserved dummy key (`0xFF`) tagged with `LIMZSHELL_INJECTED_EXTRA_INFO` (`0x4C5A_4B42`) on the worker thread so Windows never leaks Start Menu. All LimzShell `SendInput` calls carry `LIMZSHELL_INJECTED_EXTRA_INFO`, and `low_level_keyboard_proc` ignores only that tag (never blanket-skipping `LLKHF_INJECTED`), preserving remapper compatibility. `Win+L` invokes `LockWorkStation()` directly; other `Win+<key>` combos replay atomically via `HookAction::ReplayWinCombo`.
   * **Strict `Alt+Tab` Swallow, Self-Heal & Resume Recovery:** Strictly swallow `Tab` (down/repeat/up), `Arrow` keys while `Alt`+switcher is active, and `Esc` cancel; honor `LLKHF_ALTDOWN` on `Alt Up` so releasing one Alt while the other stays held never commits early; emit `MASK_VK_BENIGN` (`0xE8`) on commit/sticky release. Bypass custom hooks only when disabled or in `ExclusiveGame` (`QUNS_RUNNING_D3D_FULL_SCREEN`), never in `BorderlessOrVideo`. Dismiss leaked native `"Task Switching"` overlays (`MultitaskingViewFrame` / titled `XamlExplorerHostIslandWindow`) on the worker thread, keep `FailsafePoller` (`40ms`/`15ms`), and re-install `WH_KEYBOARD_LL` + reset modifiers on `WM_POWERBROADCAST` resume (`PBT_APMRESUMEAUTOMATIC` / `PBT_APMRESUMESUSPEND`) and `WTS_SESSION_UNLOCK`.

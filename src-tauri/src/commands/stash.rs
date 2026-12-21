@@ -8,6 +8,7 @@ use std::sync::{mpsc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use tauri::{AppHandle, Emitter, Manager};
+use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{BOOL, HANDLE, HGLOBAL, HWND, POINT};
 use windows::Win32::System::Com::IDataObject;
 use windows::Win32::System::DataExchange::{
@@ -18,8 +19,8 @@ use windows::Win32::System::Memory::{
     GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE,
 };
 use windows::Win32::System::Ole::{
-    IDropSource, OleInitialize, CF_DIB, CF_HDROP, CF_UNICODETEXT, DROPEFFECT_COPY,
-    DROPEFFECT_LINK, DROPEFFECT_NONE,
+    IDropSource, OleInitialize, CF_DIB, CF_HDROP, CF_UNICODETEXT, DROPEFFECT_COPY, DROPEFFECT_LINK,
+    DROPEFFECT_NONE,
 };
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::{
@@ -27,7 +28,6 @@ use windows::Win32::UI::Shell::{
     ShellExecuteW, DROPFILES, HDROP,
 };
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-use windows::core::{w, PCWSTR};
 
 use crate::models::{ClipboardItem, ClipboardItemKind, StashItem};
 use crate::os::wic::{dib_bytes_to_thumbnail_data_uri, image_file_thumbnail_base64, to_wide_null};
@@ -189,13 +189,16 @@ fn build_stash_item_from_disk(raw_path: &str) -> Result<StashItem, String> {
     }
 
     let file_path = Path::new(trimmed);
-    let metadata = fs::metadata(file_path)
-        .map_err(|e| format!("Cannot inspect '{trimmed}': {e}"))?;
+    let metadata =
+        fs::metadata(file_path).map_err(|e| format!("Cannot inspect '{trimmed}': {e}"))?;
 
     let canonical_path = file_path
         .canonicalize()
         .ok()
-        .and_then(|p| p.to_str().map(|s| s.strip_prefix(r"\\?\").unwrap_or(s).to_string()))
+        .and_then(|p| {
+            p.to_str()
+                .map(|s| s.strip_prefix(r"\\?\").unwrap_or(s).to_string())
+        })
         .unwrap_or_else(|| trimmed.to_string());
 
     let display_path = Path::new(&canonical_path);
@@ -288,10 +291,7 @@ fn hash_clipboard_payload(tag: &str, bytes: &[u8]) -> u64 {
 }
 
 fn build_text_preview(text: &str) -> String {
-    let normalized: String = text
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
+    let normalized: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
     let mut out = String::new();
     for (idx, ch) in normalized.chars().enumerate() {
         if idx >= 140 {
@@ -466,7 +466,10 @@ unsafe fn read_clipboard_raw() -> Result<Option<RawClipboardCapture>, ()> {
     Ok(None)
 }
 
-fn build_clipboard_entry(capture: RawClipboardCapture, cache_dir: &Path) -> Option<StoredClipboardEntry> {
+fn build_clipboard_entry(
+    capture: RawClipboardCapture,
+    cache_dir: &Path,
+) -> Option<StoredClipboardEntry> {
     let timestamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
@@ -568,11 +571,7 @@ pub fn start_clipboard_watcher(app: &AppHandle) {
                 };
 
                 let current_seq = unsafe { GetClipboardSequenceNumber() };
-                let known_seq = state
-                    .store
-                    .lock()
-                    .ok()
-                    .and_then(|s| s.last_seen_seq);
+                let known_seq = state.store.lock().ok().and_then(|s| s.last_seen_seq);
                 if known_seq == Some(current_seq) {
                     continue;
                 }
@@ -884,7 +883,10 @@ fn canonicalize_local_stash_path(raw: &str) -> Result<String, String> {
     if canon_str.starts_with(r"\\?\UNC\") {
         return Err(format!("Network UNC paths are not allowed: {trimmed}"));
     }
-    let clean = canon_str.strip_prefix(r"\\?\").unwrap_or(&canon_str).to_string();
+    let clean = canon_str
+        .strip_prefix(r"\\?\")
+        .unwrap_or(&canon_str)
+        .to_string();
     if clean.starts_with(r"\\") {
         return Err(format!("Network UNC paths are not allowed: {trimmed}"));
     }
@@ -897,7 +899,9 @@ pub fn validate_stash_open_target(
 ) -> Result<ValidatedStashOpenTarget, String> {
     let trimmed = raw_target.trim();
     if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
-        return Err(String::from("Stash target path is empty or contains invalid characters"));
+        return Err(String::from(
+            "Stash target path is empty or contains invalid characters",
+        ));
     }
 
     let lower = trimmed.to_ascii_lowercase();
@@ -905,7 +909,10 @@ pub fn validate_stash_open_target(
         if trimmed.chars().any(char::is_whitespace) {
             return Err(String::from("Stash URL contains invalid whitespace"));
         }
-        let authority_part = trimmed.split_once("://").map(|(_, rest)| rest).unwrap_or("");
+        let authority_part = trimmed
+            .split_once("://")
+            .map(|(_, rest)| rest)
+            .unwrap_or("");
         let host = authority_part.split(['/', '?', '#']).next().unwrap_or("");
         if host.is_empty() {
             return Err(String::from("Stash URL is missing host"));
@@ -914,7 +921,9 @@ pub fn validate_stash_open_target(
             .iter()
             .find(|item| item.path.trim().eq_ignore_ascii_case(trimmed))
             .ok_or_else(|| String::from("Link is not registered in File Stash"))?;
-        return Ok(ValidatedStashOpenTarget::Url(matched.path.trim().to_string()));
+        return Ok(ValidatedStashOpenTarget::Url(
+            matched.path.trim().to_string(),
+        ));
     }
 
     if has_non_drive_scheme_prefix(trimmed) {
@@ -1034,7 +1043,9 @@ pub async fn start_stash_drag(app: AppHandle, paths: Vec<String>) -> Result<Stri
                 let _ = OleInitialize(None);
                 let abs_pidl = ILCreateFromPathW(PCWSTR(wide.as_ptr()));
                 if abs_pidl.is_null() {
-                    return Err(format!("Failed to create Shell PIDL for '{first_existing}'"));
+                    return Err(format!(
+                        "Failed to create Shell PIDL for '{first_existing}'"
+                    ));
                 }
                 let _pidl_guard = PidlGuard(abs_pidl);
 
@@ -1193,7 +1204,10 @@ mod tests {
             );
         }
         assert_eq!(store.entries.len(), MAX_CLIPBOARD_ITEMS);
-        assert!(store.entries.iter().any(|e| e.item.id == "c1" && e.item.pinned));
+        assert!(store
+            .entries
+            .iter()
+            .any(|e| e.item.id == "c1" && e.item.pinned));
 
         let removed_paths = clear_unpinned_entries(&mut store);
         assert!(removed_paths.is_empty());
@@ -1219,7 +1233,8 @@ mod tests {
 
     #[test]
     fn validate_stash_open_target_enforces_registered_items_safe_schemes_and_non_script_files() {
-        let base_dir = std::env::temp_dir().join(format!("limzshell_stash_test_{}", std::process::id()));
+        let base_dir =
+            std::env::temp_dir().join(format!("limzshell_stash_test_{}", std::process::id()));
         let _ = fs::remove_dir_all(&base_dir);
         fs::create_dir_all(&base_dir).unwrap();
 
@@ -1264,7 +1279,9 @@ mod tests {
         );
         assert_eq!(
             validate_stash_open_target("https://open-meteo.com/en/docs", &stash),
-            Ok(ValidatedStashOpenTarget::Url(String::from("https://open-meteo.com/en/docs")))
+            Ok(ValidatedStashOpenTarget::Url(String::from(
+                "https://open-meteo.com/en/docs"
+            )))
         );
 
         // Unregistered paths, dangerous scripts, traversal, UNC, and disallowed schemes fail

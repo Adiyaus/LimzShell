@@ -8,10 +8,7 @@ use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use tauri::{AppHandle, Emitter, Manager};
-use windows::UI::Notifications::Management::{
-    UserNotificationListener, UserNotificationListenerAccessStatus,
-};
-use windows::UI::Notifications::NotificationKinds;
+use windows::core::{w, PCSTR, PCWSTR};
 use windows::Win32::Foundation::{FreeLibrary, HANDLE, HMODULE, WAIT_OBJECT_0};
 use windows::Win32::Storage::FileSystem::{
     FindCloseChangeNotification, FindFirstChangeNotificationW, FindNextChangeNotification,
@@ -20,7 +17,10 @@ use windows::Win32::Storage::FileSystem::{
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows::Win32::System::Threading::WaitForSingleObject;
-use windows::core::{w, PCSTR, PCWSTR};
+use windows::UI::Notifications::Management::{
+    UserNotificationListener, UserNotificationListenerAccessStatus,
+};
+use windows::UI::Notifications::NotificationKinds;
 
 use crate::models::{NotificationSource, NotificationsState, ShellNotification};
 use crate::os::wic::to_wide_null;
@@ -118,8 +118,13 @@ impl Drop for WinSqliteLib {
 
 type SqliteOpenV2Fn =
     unsafe extern "C" fn(*const c_char, *mut *mut c_void, c_int, *const c_char) -> c_int;
-type SqlitePrepareV2Fn =
-    unsafe extern "C" fn(*mut c_void, *const c_char, c_int, *mut *mut c_void, *mut *const c_char) -> c_int;
+type SqlitePrepareV2Fn = unsafe extern "C" fn(
+    *mut c_void,
+    *const c_char,
+    c_int,
+    *mut *mut c_void,
+    *mut *const c_char,
+) -> c_int;
 type SqliteStepFn = unsafe extern "C" fn(*mut c_void) -> c_int;
 type SqliteColumnInt64Fn = unsafe extern "C" fn(*mut c_void, c_int) -> i64;
 type SqliteColumnTextFn = unsafe extern "C" fn(*mut c_void, c_int) -> *const c_uchar;
@@ -230,10 +235,9 @@ pub fn unescape_xml_entities(input: &str) -> String {
                         .ok()
                         .and_then(char::from_u32)
                 }
-                _ if entity.starts_with('#') => entity[1..]
-                    .parse::<u32>()
-                    .ok()
-                    .and_then(char::from_u32),
+                _ if entity.starts_with('#') => {
+                    entity[1..].parse::<u32>().ok().and_then(char::from_u32)
+                }
                 _ => None,
             };
             if let Some(ch) = decoded_char {
@@ -713,7 +717,9 @@ fn sync_windows_notifications_into_state(
     (Some(snapshot), arrived)
 }
 
-fn current_snapshot_from_state(state: &NotificationsSharedState) -> Result<NotificationsState, String> {
+fn current_snapshot_from_state(
+    state: &NotificationsSharedState,
+) -> Result<NotificationsState, String> {
     let dnd = state.dnd_enabled.load(Ordering::Acquire);
     let inner = state
         .inner
@@ -794,7 +800,8 @@ pub fn start_notification_watcher(app: &AppHandle) {
                 }
 
                 if let Some(ref guard) = change_guard {
-                    let wait = unsafe { WaitForSingleObject(guard.0, WATCHER_POLL_INTERVAL_MS as u32) };
+                    let wait =
+                        unsafe { WaitForSingleObject(guard.0, WATCHER_POLL_INTERVAL_MS as u32) };
                     if wait == WAIT_OBJECT_0 {
                         force_refresh = true;
                         if initial_done {
@@ -1030,10 +1037,7 @@ pub async fn mark_notifications_read(app: AppHandle) -> Result<NotificationsStat
 }
 
 #[tauri::command]
-pub async fn set_dnd_enabled(
-    app: AppHandle,
-    enabled: bool,
-) -> Result<NotificationsState, String> {
+pub async fn set_dnd_enabled(app: AppHandle, enabled: bool) -> Result<NotificationsState, String> {
     let state = app
         .try_state::<NotificationsSharedState>()
         .ok_or_else(|| String::from("Notifications state not initialized"))?;
@@ -1082,7 +1086,10 @@ mod tests {
         assert_eq!(body, "All 3 checks passed <ok>");
 
         let empty_xml = r#"<toast><visual><binding template="ToastGeneric"><image placement="hero" src="x.png"/></binding></visual></toast>"#;
-        assert_eq!(parse_toast_xml_texts(empty_xml), (String::new(), String::new()));
+        assert_eq!(
+            parse_toast_xml_texts(empty_xml),
+            (String::new(), String::new())
+        );
     }
 
     #[test]

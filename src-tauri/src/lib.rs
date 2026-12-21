@@ -37,7 +37,6 @@ fn try_acquire_named_mutex(name: windows::core::PCWSTR) -> Option<SingleInstance
     }
 }
 
-#[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let _log_guard = os::diagnostics::init_logging();
     os::diagnostics::log_boot_step("logging_ready");

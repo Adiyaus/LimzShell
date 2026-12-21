@@ -1,4 +1,5 @@
 import { AnimatePresence, motion, type Transition } from "framer-motion";
+import { ShellErrorBoundary } from "@/components/ShellErrorBoundary";
 import { IconChevronUp, IconZap } from "@/components/icons/ShellIcons";
 import { useShellStore } from "@/stores/useShellStore";
 import type { NotificationsState, PomodoroPhase, ShellSizePreset } from "@/types/ipc";
@@ -298,50 +299,60 @@ export function TopPillExpandedPanel({
             className="w-full"
           >
             {activePillTab === "media" && (
-              <MediaView
-                media={media}
-                onPlayPause={() => invokeMediaAction("media_play_pause", setMedia)}
-                onNext={() => invokeMediaAction("media_next", setMedia)}
-                onPrevious={() => invokeMediaAction("media_previous", setMedia)}
-              />
+              <ShellErrorBoundary surfaceName="Media Tab" variant="panel">
+                <MediaView
+                  media={media}
+                  onPlayPause={() => invokeMediaAction("media_play_pause", setMedia)}
+                  onNext={() => invokeMediaAction("media_next", setMedia)}
+                  onPrevious={() => invokeMediaAction("media_previous", setMedia)}
+                />
+              </ShellErrorBoundary>
             )}
             {activePillTab === "pomodoro" && (
-              <PomodoroView
-                pomodoro={pomodoro}
-                onSelectPreset={onSelectPreset}
-                onToggleRun={onTogglePomodoro}
-                onReset={onResetPomodoro}
-              />
+              <ShellErrorBoundary surfaceName="Pomodoro Tab" variant="panel">
+                <PomodoroView
+                  pomodoro={pomodoro}
+                  onSelectPreset={onSelectPreset}
+                  onToggleRun={onTogglePomodoro}
+                  onReset={onResetPomodoro}
+                />
+              </ShellErrorBoundary>
             )}
             {activePillTab === "stash" && (
-              <StashView
-                activeSubTab={stashSubTab}
-                onSubTabChange={onStashSubTabChange}
-                items={stashItems}
-                clipboardItems={clipboardItems}
-                nowMs={now.getTime()}
-                onOpenItem={openStashItemInOs}
-                onCopyItem={copyStashItemToClipboard}
-                onRemoveItem={removeStashItemById}
-                onClearAll={clearAllStashItems}
-                onStartDragOut={onStartDragOut}
-                onCopyClipboardItem={copyClipboardHistoryItem}
-                onTogglePinClipboardItem={togglePinClipboardHistoryItem}
-                onDeleteClipboardItem={deleteClipboardHistoryItem}
-                onClearClipboardHistory={clearAllClipboardHistory}
-              />
+              <ShellErrorBoundary surfaceName="Stash Tab" variant="panel">
+                <StashView
+                  activeSubTab={stashSubTab}
+                  onSubTabChange={onStashSubTabChange}
+                  items={stashItems}
+                  clipboardItems={clipboardItems}
+                  nowMs={now.getTime()}
+                  onOpenItem={openStashItemInOs}
+                  onCopyItem={copyStashItemToClipboard}
+                  onRemoveItem={removeStashItemById}
+                  onClearAll={clearAllStashItems}
+                  onStartDragOut={onStartDragOut}
+                  onCopyClipboardItem={copyClipboardHistoryItem}
+                  onTogglePinClipboardItem={togglePinClipboardHistoryItem}
+                  onDeleteClipboardItem={deleteClipboardHistoryItem}
+                  onClearClipboardHistory={clearAllClipboardHistory}
+                />
+              </ShellErrorBoundary>
             )}
             {activePillTab === "battery" && (
-              <BatteryView devices={batteryDevices} onRefresh={onRefreshBatteries} />
+              <ShellErrorBoundary surfaceName="Battery Tab" variant="panel">
+                <BatteryView devices={batteryDevices} onRefresh={onRefreshBatteries} />
+              </ShellErrorBoundary>
             )}
             {activePillTab === "notifications" && (
-              <NotificationsView
-                state={notificationsState}
-                nowMs={now.getTime()}
-                onToggleDnd={onToggleDnd}
-                onDismiss={onDismissNotification}
-                onClearAll={onClearAllNotifications}
-              />
+              <ShellErrorBoundary surfaceName="Notifications Tab" variant="panel">
+                <NotificationsView
+                  state={notificationsState}
+                  nowMs={now.getTime()}
+                  onToggleDnd={onToggleDnd}
+                  onDismiss={onDismissNotification}
+                  onClearAll={onClearAllNotifications}
+                />
+              </ShellErrorBoundary>
             )}
           </motion.div>
         </AnimatePresence>

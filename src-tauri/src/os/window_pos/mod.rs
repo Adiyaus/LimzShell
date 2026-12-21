@@ -202,12 +202,8 @@ pub(super) fn with_overlay_core<R>(
     f: impl FnOnce(&OverlayWindowCore) -> R,
 ) -> Option<R> {
     match label {
-        "top-pill" => app
-            .try_state::<TopPillLayoutState>()
-            .map(|s| f(&s.core)),
-        "bottom-dock" => app
-            .try_state::<BottomDockLayoutState>()
-            .map(|s| f(&s.core)),
+        "top-pill" => app.try_state::<TopPillLayoutState>().map(|s| f(&s.core)),
+        "bottom-dock" => app.try_state::<BottomDockLayoutState>().map(|s| f(&s.core)),
         _ => None,
     }
 }
@@ -234,15 +230,26 @@ mod tests {
         );
 
         // Top Pill hides completely (no edge indicator / no TOPMOST loop) during BorderlessOrVideo while staying peekable.
-        assert_eq!(pill_core.desired_hwnd_mode(), OverlayHwndMode::ExclusiveHidden);
+        assert_eq!(
+            pill_core.desired_hwnd_mode(),
+            OverlayHwndMode::ExclusiveHidden
+        );
         assert!(pill_core.can_peek());
         pill_core.edge_peeking.store(true, Ordering::Release);
-        assert_eq!(pill_core.desired_hwnd_mode(), OverlayHwndMode::InteractiveVisible);
+        assert_eq!(
+            pill_core.desired_hwnd_mode(),
+            OverlayHwndMode::InteractiveVisible
+        );
         pill_core.edge_peeking.store(false, Ordering::Release);
 
         // When autoHidePillInFullscreen = false: Top Pill stays InteractiveVisible in borderless video.
-        pill_core.hide_in_borderless_fullscreen.store(false, Ordering::Release);
-        assert_eq!(pill_core.desired_hwnd_mode(), OverlayHwndMode::InteractiveVisible);
+        pill_core
+            .hide_in_borderless_fullscreen
+            .store(false, Ordering::Release);
+        assert_eq!(
+            pill_core.desired_hwnd_mode(),
+            OverlayHwndMode::InteractiveVisible
+        );
         assert!(!pill_core.can_peek());
 
         // Exclusive D3D game always hides completely regardless of autoHidePillInFullscreen.
@@ -250,7 +257,10 @@ mod tests {
             fullscreen_mode_to_u8(FullscreenMode::ExclusiveGame),
             Ordering::Release,
         );
-        assert_eq!(pill_core.desired_hwnd_mode(), OverlayHwndMode::ExclusiveHidden);
+        assert_eq!(
+            pill_core.desired_hwnd_mode(),
+            OverlayHwndMode::ExclusiveHidden
+        );
         assert!(!pill_core.can_peek());
 
         // Bottom Dock in BorderlessOrVideo reveals immediately when Search/Switcher overlay opens.
@@ -259,14 +269,26 @@ mod tests {
             fullscreen_mode_to_u8(FullscreenMode::BorderlessOrVideo),
             Ordering::Release,
         );
-        assert_eq!(dock_core.desired_hwnd_mode(), OverlayHwndMode::EdgeIndicatorClickThrough);
+        assert_eq!(
+            dock_core.desired_hwnd_mode(),
+            OverlayHwndMode::EdgeIndicatorClickThrough
+        );
         dock_core.overlay_active.store(true, Ordering::Release);
-        assert_eq!(dock_core.desired_hwnd_mode(), OverlayHwndMode::InteractiveVisible);
+        assert_eq!(
+            dock_core.desired_hwnd_mode(),
+            OverlayHwndMode::InteractiveVisible
+        );
 
         // Idle auto-hide on Top Pill uses click-through peekable mode when not fullscreen.
-        pill_core.fullscreen_mode.store(fullscreen_mode_to_u8(FullscreenMode::None), Ordering::Release);
+        pill_core.fullscreen_mode.store(
+            fullscreen_mode_to_u8(FullscreenMode::None),
+            Ordering::Release,
+        );
         pill_core.auto_hidden.store(true, Ordering::Release);
-        assert_eq!(pill_core.desired_hwnd_mode(), OverlayHwndMode::EdgeIndicatorClickThrough);
+        assert_eq!(
+            pill_core.desired_hwnd_mode(),
+            OverlayHwndMode::EdgeIndicatorClickThrough
+        );
         assert!(pill_core.can_peek());
 
         // Sanitize peek delay & notification banner presets.

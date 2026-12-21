@@ -7,6 +7,7 @@ use std::time::Duration;
 use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::Notify;
+use windows::core::PWSTR;
 use windows::Win32::Foundation::{BOOL, HWND, LPARAM, WPARAM};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
 use windows::Win32::Graphics::Gdi::{MonitorFromWindow, MONITOR_DEFAULTTONEAREST};
@@ -21,7 +22,6 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SetForegroundWindow, ShowWindow, ASFW_ANY, GWL_EXSTYLE, GW_OWNER, SW_MINIMIZE, SW_RESTORE,
     SW_SHOW, WM_CLOSE, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
 };
-use windows::core::PWSTR;
 
 #[cfg(test)]
 use crate::models::ProcessUsage;
@@ -234,7 +234,11 @@ pub fn aggregate_running_app_usage(
                     .partial_cmp(&a.cpu_percent)
                     .unwrap_or(std::cmp::Ordering::Equal)
             })
-            .then_with(|| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()))
+            .then_with(|| {
+                a.name
+                    .to_ascii_lowercase()
+                    .cmp(&b.name.to_ascii_lowercase())
+            })
     });
     rows
 }
@@ -305,8 +309,13 @@ pub(crate) fn resolve_process_exe_path(pid: u32) -> Option<String> {
     let mut buf = vec![0u16; 1024];
     let mut size = buf.len() as u32;
     let ok = unsafe {
-        QueryFullProcessImageNameW(handle, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut size)
-            .is_ok()
+        QueryFullProcessImageNameW(
+            handle,
+            PROCESS_NAME_WIN32,
+            PWSTR(buf.as_mut_ptr()),
+            &mut size,
+        )
+        .is_ok()
     };
     if !ok || size == 0 {
         return None;
@@ -393,10 +402,10 @@ pub(super) fn collect_running_apps(app: Option<&AppHandle>) -> Vec<RunningApp> {
         let is_minimized = IsIconic(hwnd).as_bool();
         if !is_minimized {
             let mut rect = windows::Win32::Foundation::RECT::default();
-            if GetWindowRect(hwnd, &mut rect).is_ok() {
-                if rect.right - rect.left <= 0 || rect.bottom - rect.top <= 0 {
-                    return BOOL(1);
-                }
+            if GetWindowRect(hwnd, &mut rect).is_ok()
+                && (rect.right - rect.left <= 0 || rect.bottom - rect.top <= 0)
+            {
+                return BOOL(1);
             }
         }
 
@@ -406,8 +415,8 @@ pub(super) fn collect_running_apps(app: Option<&AppHandle>) -> Vec<RunningApp> {
             pid
         };
 
-        let executable_path = resolve_process_exe_path(effective_pid)
-            .or_else(|| resolve_process_exe_path(pid));
+        let executable_path =
+            resolve_process_exe_path(effective_pid).or_else(|| resolve_process_exe_path(pid));
 
         let process_name = executable_path
             .as_deref()
@@ -460,7 +469,10 @@ pub(super) fn collect_running_apps(app: Option<&AppHandle>) -> Vec<RunningApp> {
 }
 
 /// Places `preferred_fg` at index 0 (when present) so index 1 always represents the previous app.
-pub fn order_windows_mru(mut apps: Vec<RunningApp>, preferred_fg: Option<isize>) -> Vec<RunningApp> {
+pub fn order_windows_mru(
+    mut apps: Vec<RunningApp>,
+    preferred_fg: Option<isize>,
+) -> Vec<RunningApp> {
     if let Some(fg_hwnd) = preferred_fg {
         if let Some(pos) = apps.iter().position(|a| a.hwnd == fg_hwnd) {
             let mut active = apps.remove(pos);
@@ -751,13 +763,7 @@ mod tests {
             "Helper"
         ));
         assert!(!should_include_window_flags(
-            true,
-            0,
-            true,
-            0,
-            false,
-            "Dialog",
-            "Owned"
+            true, 0, true, 0, false, "Dialog", "Owned"
         ));
         assert!(should_include_window_flags(
             true,
@@ -787,13 +793,7 @@ mod tests {
             "Taskbar"
         ));
         assert!(!should_include_window_flags(
-            true,
-            0,
-            false,
-            0,
-            false,
-            "Notepad",
-            "   "
+            true, 0, false, 0, false, "Notepad", "   "
         ));
     }
 
@@ -868,7 +868,10 @@ mod tests {
         ];
 
         let ordered = order_windows_mru(apps, Some(30));
-        assert_eq!(ordered.iter().map(|a| a.hwnd).collect::<Vec<_>>(), vec![30, 10, 20]);
+        assert_eq!(
+            ordered.iter().map(|a| a.hwnd).collect::<Vec<_>>(),
+            vec![30, 10, 20]
+        );
         assert!(ordered[0].is_focused);
         assert!(!ordered[1].is_focused);
     }
@@ -876,15 +879,27 @@ mod tests {
     #[test]
     fn format_clean_app_name_normalizes_known_apps_titles_and_fallbacks() {
         assert_eq!(
-            format_clean_app_name("chrome", Some("C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe"), Some("Docs - Google Chrome")),
+            format_clean_app_name(
+                "chrome",
+                Some("C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe"),
+                Some("Docs - Google Chrome")
+            ),
             "Google Chrome"
         );
         assert_eq!(
-            format_clean_app_name("antigravity", Some("C:\\Antigravity.exe"), Some("main.rs - LimzShell - Antigravity")),
+            format_clean_app_name(
+                "antigravity",
+                Some("C:\\Antigravity.exe"),
+                Some("main.rs - LimzShell - Antigravity")
+            ),
             "Antigravity"
         );
         assert_eq!(
-            format_clean_app_name("obsidian", Some("C:\\Obsidian.exe"), Some("Notes - Obsidian v1.6")),
+            format_clean_app_name(
+                "obsidian",
+                Some("C:\\Obsidian.exe"),
+                Some("Notes - Obsidian v1.6")
+            ),
             "Obsidian"
         );
         assert_eq!(
@@ -919,13 +934,43 @@ mod tests {
         ];
 
         let procs = vec![
-            ProcessSample { pid: 10, name: "chrome.exe".into(), cpu_percent: 2.0, memory_bytes: 600 * 1024 * 1024 },
-            ProcessSample { pid: 11, name: "chrome.exe".into(), cpu_percent: 1.5, memory_bytes: 424 * 1024 * 1024 },
-            ProcessSample { pid: 12, name: "chrome.exe".into(), cpu_percent: 0.5, memory_bytes: 512 * 1024 },
-            ProcessSample { pid: 20, name: "Code.exe".into(), cpu_percent: 3.1, memory_bytes: 1800 * 1024 * 1024 },
-            ProcessSample { pid: 21, name: "Code.exe".into(), cpu_percent: 0.9, memory_bytes: 300 * 1024 * 1024 },
+            ProcessSample {
+                pid: 10,
+                name: "chrome.exe".into(),
+                cpu_percent: 2.0,
+                memory_bytes: 600 * 1024 * 1024,
+            },
+            ProcessSample {
+                pid: 11,
+                name: "chrome.exe".into(),
+                cpu_percent: 1.5,
+                memory_bytes: 424 * 1024 * 1024,
+            },
+            ProcessSample {
+                pid: 12,
+                name: "chrome.exe".into(),
+                cpu_percent: 0.5,
+                memory_bytes: 512 * 1024,
+            },
+            ProcessSample {
+                pid: 20,
+                name: "Code.exe".into(),
+                cpu_percent: 3.1,
+                memory_bytes: 1800 * 1024 * 1024,
+            },
+            ProcessSample {
+                pid: 21,
+                name: "Code.exe".into(),
+                cpu_percent: 0.9,
+                memory_bytes: 300 * 1024 * 1024,
+            },
             // Background service with no open window must be excluded
-            ProcessSample { pid: 30, name: "svchost.exe".into(), cpu_percent: 8.0, memory_bytes: 900 * 1024 * 1024 },
+            ProcessSample {
+                pid: 30,
+                name: "svchost.exe".into(),
+                cpu_percent: 8.0,
+                memory_bytes: 900 * 1024 * 1024,
+            },
         ];
 
         let grouped = aggregate_running_app_usage(&open_apps, &procs);
@@ -939,6 +984,9 @@ mod tests {
         assert_eq!(grouped[1].name, "Google Chrome");
         assert_eq!(grouped[1].memory_mb, 1024);
         assert_eq!(grouped[1].process_count, 3);
-        assert_eq!(grouped[1].icon_base64.as_deref(), Some("data:image/png;base64,chrome"));
+        assert_eq!(
+            grouped[1].icon_base64.as_deref(),
+            Some("data:image/png;base64,chrome")
+        );
     }
 }

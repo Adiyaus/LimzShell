@@ -10,11 +10,12 @@ use std::time::{Duration, Instant};
 
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::Notify;
+use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
 use windows::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTOPRIMARY,
-    MONITOR_DEFAULTTONEAREST,
+    GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    MONITOR_DEFAULTTOPRIMARY,
 };
 use windows::Win32::System::Threading::{
     GetCurrentThreadId, CREATE_BREAKAWAY_FROM_JOB, CREATE_NO_WINDOW, DETACHED_PROCESS,
@@ -31,7 +32,6 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_HOTKEY,
     WM_QUIT,
 };
-use windows::core::{w, PCWSTR};
 
 use crate::models::{
     DockVisibilityEvent, EmergencyRestoreEvent, FullscreenMode, MaximizedDockBehavior,
@@ -362,7 +362,11 @@ fn read_original_work_area() -> Option<RectBounds> {
         .or_else(capture_original_work_area_once)
 }
 
-fn read_primary_monitor_rect() -> Option<(windows::Win32::Graphics::Gdi::HMONITOR, RectBounds, RectBounds)> {
+fn read_primary_monitor_rect() -> Option<(
+    windows::Win32::Graphics::Gdi::HMONITOR,
+    RectBounds,
+    RectBounds,
+)> {
     let hmon = unsafe { MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY) };
     if hmon.is_invalid() {
         return None;
@@ -383,7 +387,8 @@ fn collect_taskbar_hwnds() -> Vec<HWND> {
     for class_name in [w!("Shell_TrayWnd"), w!("Shell_SecondaryTrayWnd")] {
         let mut after = HWND::default();
         for _ in 0..32 {
-            let found = unsafe { FindWindowExW(HWND::default(), after, class_name, PCWSTR::null()) };
+            let found =
+                unsafe { FindWindowExW(HWND::default(), after, class_name, PCWSTR::null()) };
             match found {
                 Ok(hwnd) if !hwnd.0.is_null() => {
                     if !hwnds.contains(&hwnd) {
@@ -452,14 +457,18 @@ pub fn ensure_watchdog_running() -> Result<(), String> {
     let watchdog_path = resolve_watchdog_path_from_exe(&current_exe)?;
 
     let pid_arg = std::process::id().to_string();
-    let work_arg = read_original_work_area()
-        .map(|r| format!("{},{},{},{}", r.left, r.top, r.right, r.bottom));
+    let work_arg =
+        read_original_work_area().map(|r| format!("{},{},{},{}", r.left, r.top, r.right, r.bottom));
+    let flyout_state_arg = flyout_cloak::cloaked_flyout_state_path();
 
     let spawn_with_flags = |flags: u32| -> std::io::Result<Child> {
         let mut cmd = Command::new(&watchdog_path);
         cmd.arg("--pid").arg(&pid_arg);
         if let Some(ref wa) = work_arg {
             cmd.arg("--work-area").arg(wa);
+        }
+        if let Some(ref state_path) = flyout_state_arg {
+            cmd.arg("--flyout-state").arg(state_path);
         }
         cmd.creation_flags(flags);
         cmd.spawn()
@@ -558,8 +567,11 @@ fn resolve_settings_path(app: &AppHandle) -> Option<PathBuf> {
     if let Ok(config_dir) = app.path().app_config_dir() {
         return Some(config_dir.join("taskbar-settings.json"));
     }
-    std::env::var_os("APPDATA")
-        .map(|dir| PathBuf::from(dir).join("LimzShell").join("taskbar-settings.json"))
+    std::env::var_os("APPDATA").map(|dir| {
+        PathBuf::from(dir)
+            .join("LimzShell")
+            .join("taskbar-settings.json")
+    })
 }
 
 fn load_settings_from_disk(path: Option<&PathBuf>) -> TaskbarSettings {
@@ -606,7 +618,8 @@ fn set_dock_auto_hidden(app: &AppHandle, hidden: bool, reason: Option<&str>) {
 /// Temporarily overrides auto-hide and fullscreen dock hide while Search or Switcher is open (except `ExclusiveGame`).
 pub fn sync_overlay_autohide_override(app: &AppHandle) {
     let overlay_active = hooks::is_center_overlay_active();
-    let is_exclusive_game = fullscreen::current_fullscreen_mode(app) == FullscreenMode::ExclusiveGame;
+    let is_exclusive_game =
+        fullscreen::current_fullscreen_mode(app) == FullscreenMode::ExclusiveGame;
     let hold = should_hold_autohide_for_overlay(is_exclusive_game, overlay_active);
 
     if let Some(state) = app.try_state::<TaskbarSharedState>() {
@@ -710,7 +723,8 @@ fn is_window_maximized_on_primary(
         return false;
     }
     unsafe {
-        if !IsWindow(hwnd).as_bool() || !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
+        if !IsWindow(hwnd).as_bool() || !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool()
+        {
             return false;
         }
         let class_name = read_window_class_name(hwnd);
@@ -862,7 +876,8 @@ fn start_taskbar_and_autohide_watcher(app: &AppHandle) {
             let fs_mode = fullscreen::current_fullscreen_mode(&app_handle);
             let is_fullscreen = fs_mode != FullscreenMode::None;
             let is_exclusive_game = fs_mode == FullscreenMode::ExclusiveGame;
-            let idle_autohide = crate::commands::system::current_bottom_dock_idle_auto_hide(&app_handle);
+            let idle_autohide =
+                crate::commands::system::current_bottom_dock_idle_auto_hide(&app_handle);
             let is_autohide_mode = settings.maximized_behavior == MaximizedDockBehavior::AutoHide;
             let overlay_hold = app_handle
                 .try_state::<TaskbarSharedState>()
@@ -932,7 +947,12 @@ pub fn refresh_work_area_on_display_change(app: &AppHandle) {
 
 fn is_shell_tray_ready() -> bool {
     let tray_found = unsafe {
-        FindWindowExW(HWND::default(), HWND::default(), w!("Shell_TrayWnd"), PCWSTR::null())
+        FindWindowExW(
+            HWND::default(),
+            HWND::default(),
+            w!("Shell_TrayWnd"),
+            PCWSTR::null(),
+        )
     }
     .is_ok_and(|h| !h.0.is_null());
     tray_found && get_current_work_area().is_some()
@@ -1229,13 +1249,7 @@ mod tests {
             bottom: 2088,
         };
         assert_eq!(
-            compute_target_work_area(
-                mon_4k,
-                work_4k,
-                1.5,
-                true,
-                MaximizedDockBehavior::WorkArea
-            ),
+            compute_target_work_area(mon_4k, work_4k, 1.5, true, MaximizedDockBehavior::WorkArea),
             RectBounds {
                 left: 0,
                 top: 0,
@@ -1466,10 +1480,7 @@ mod tests {
 
     #[test]
     fn resolve_watchdog_path_handles_dev_and_installed_layouts() {
-        let base = std::env::temp_dir().join(format!(
-            "limzshell_wd_test_{}",
-            std::process::id()
-        ));
+        let base = std::env::temp_dir().join(format!("limzshell_wd_test_{}", std::process::id()));
         let dev_dir = base.join("target").join("debug");
         let prod_dir = base.join("install");
         let res_dir = base.join("install_res").join("resources");
@@ -1494,13 +1505,13 @@ mod tests {
             prod_watchdog
         );
         assert_eq!(
-            resolve_watchdog_path_from_exe(
-                &base.join("install_res").join("limzshell.exe")
-            )
-            .unwrap(),
+            resolve_watchdog_path_from_exe(&base.join("install_res").join("limzshell.exe"))
+                .unwrap(),
             res_watchdog
         );
-        assert!(resolve_watchdog_path_from_exe(&base.join("missing").join("limzshell.exe")).is_err());
+        assert!(
+            resolve_watchdog_path_from_exe(&base.join("missing").join("limzshell.exe")).is_err()
+        );
 
         let _ = fs::remove_dir_all(&base);
     }

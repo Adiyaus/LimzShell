@@ -6,12 +6,11 @@ use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use tauri::{AppHandle, Emitter, Manager};
+use windows::core::GUID;
 use windows::Devices::Bluetooth::GenericAttributeProfile::{
     GattCharacteristicUuids, GattCommunicationStatus, GattServiceUuids,
 };
-use windows::Devices::Bluetooth::{
-    BluetoothConnectionStatus, BluetoothDevice, BluetoothLEDevice,
-};
+use windows::Devices::Bluetooth::{BluetoothConnectionStatus, BluetoothDevice, BluetoothLEDevice};
 use windows::Devices::Enumeration::DeviceInformation;
 use windows::Storage::Streams::DataReader;
 use windows::Win32::Devices::DeviceAndDriverInstallation::{
@@ -20,12 +19,11 @@ use windows::Win32::Devices::DeviceAndDriverInstallation::{
     HDEVINFO, SP_DEVINFO_DATA,
 };
 use windows::Win32::Devices::Properties::{
-    DEVPKEY_Device_DeviceDesc, DEVPKEY_Device_FriendlyName, DEVPROPKEY, DEVPROPTYPE,
-    DEVPROP_TRUE, DEVPROP_TYPE_BOOLEAN, DEVPROP_TYPE_BYTE, DEVPROP_TYPE_STRING,
+    DEVPKEY_Device_DeviceDesc, DEVPKEY_Device_FriendlyName, DEVPROPKEY, DEVPROPTYPE, DEVPROP_TRUE,
+    DEVPROP_TYPE_BOOLEAN, DEVPROP_TYPE_BYTE, DEVPROP_TYPE_STRING,
 };
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
 use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
-use windows::core::GUID;
 
 use crate::models::{BatteryDevice, BatterySourceKind};
 
@@ -100,9 +98,7 @@ pub fn extract_bt_address_from_instance_id(instance_id: &str) -> Option<String> 
     cleaned
         .split(['\\', '/', '_', '&', '#'])
         .find(|tok| {
-            tok.len() == 12
-                && tok.chars().all(|c| c.is_ascii_hexdigit())
-                && *tok != "000000000000"
+            tok.len() == 12 && tok.chars().all(|c| c.is_ascii_hexdigit()) && *tok != "000000000000"
         })
         .map(str::to_string)
 }
@@ -196,7 +192,7 @@ pub fn merge_battery_devices(
     let mut seen_names: HashSet<String> = HashSet::new();
     let mut peripherals = Vec::new();
 
-    for mut device in pnp.into_iter().chain(gatt.into_iter()) {
+    for mut device in pnp.into_iter().chain(gatt) {
         if !device.connected {
             continue;
         }
@@ -260,8 +256,10 @@ fn read_devnode_string_property(
         return None;
     }
     let wide: Vec<u16> = buf[..u16_len * 2]
-        .chunks_exact(2)
-        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|&c| u16::from_le_bytes(c))
         .take_while(|&ch| ch != 0)
         .collect();
     let text = String::from_utf16_lossy(&wide).trim().to_string();
@@ -317,7 +315,9 @@ fn query_winrt_bt_connection_map() -> BtWinrtConnectionMap {
     }
 
     if let Ok(selector) = BluetoothDevice::GetDeviceSelectorFromPairingState(true) {
-        if let Ok(list) = DeviceInformation::FindAllAsyncAqsFilter(&selector).and_then(|op| op.get()) {
+        if let Ok(list) =
+            DeviceInformation::FindAllAsyncAqsFilter(&selector).and_then(|op| op.get())
+        {
             let count = list.Size().unwrap_or(0);
             for i in 0..count {
                 let Ok(info) = list.GetAt(i) else { continue };
@@ -341,7 +341,9 @@ fn query_winrt_bt_connection_map() -> BtWinrtConnectionMap {
     }
 
     if let Ok(selector) = BluetoothLEDevice::GetDeviceSelectorFromPairingState(true) {
-        if let Ok(list) = DeviceInformation::FindAllAsyncAqsFilter(&selector).and_then(|op| op.get()) {
+        if let Ok(list) =
+            DeviceInformation::FindAllAsyncAqsFilter(&selector).and_then(|op| op.get())
+        {
             let count = list.Size().unwrap_or(0);
             for i in 0..count {
                 let Ok(info) = list.GetAt(i) else { continue };
@@ -369,9 +371,9 @@ fn query_winrt_bt_connection_map() -> BtWinrtConnectionMap {
 
 fn query_pnp_bluetooth_batteries(bt_conn_map: &BtWinrtConnectionMap) -> Vec<BatteryDevice> {
     let mut devices = Vec::new();
-    let Ok(dev_info) = (unsafe {
-        SetupDiGetClassDevsW(None, None, None, DIGCF_ALLCLASSES | DIGCF_PRESENT)
-    }) else {
+    let Ok(dev_info) =
+        (unsafe { SetupDiGetClassDevsW(None, None, None, DIGCF_ALLCLASSES | DIGCF_PRESENT) })
+    else {
         return devices;
     };
     if dev_info.is_invalid() {
@@ -415,12 +417,16 @@ fn query_pnp_bluetooth_batteries(bt_conn_map: &BtWinrtConnectionMap) -> Vec<Batt
         }
 
         let instance_id = read_devnode_instance_id(dev_info, &dev_data);
-        let raw_name = read_devnode_string_property(dev_info, &dev_data, &DEVPKEY_Device_FriendlyName)
-            .or_else(|| read_devnode_string_property(dev_info, &dev_data, &DEVPKEY_Device_DeviceDesc))
-            .unwrap_or_else(|| String::from("Bluetooth Device"));
+        let raw_name =
+            read_devnode_string_property(dev_info, &dev_data, &DEVPKEY_Device_FriendlyName)
+                .or_else(|| {
+                    read_devnode_string_property(dev_info, &dev_data, &DEVPKEY_Device_DeviceDesc)
+                })
+                .unwrap_or_else(|| String::from("Bluetooth Device"));
         let name = clean_bluetooth_device_name(&raw_name);
 
-        let aep_connected = read_devnode_bool_property(dev_info, &dev_data, &DEVPKEY_AEP_IS_CONNECTED);
+        let aep_connected =
+            read_devnode_bool_property(dev_info, &dev_data, &DEVPKEY_AEP_IS_CONNECTED);
         let bt_addr = extract_bt_address_from_instance_id(&instance_id);
         let winrt_connected = bt_conn_map.lookup(bt_addr.as_deref(), &name);
         if !is_pnp_bt_device_connected(aep_connected, winrt_connected) {
@@ -597,7 +603,12 @@ pub(crate) fn bt_battery_lookup_by_name(app: &AppHandle) -> HashMap<String, u8> 
     devices
         .into_iter()
         .filter(|d| d.source != BatterySourceKind::Laptop && d.connected)
-        .map(|d| (clean_bluetooth_device_name(&d.name).to_ascii_lowercase(), d.percentage))
+        .map(|d| {
+            (
+                clean_bluetooth_device_name(&d.name).to_ascii_lowercase(),
+                d.percentage,
+            )
+        })
         .collect()
 }
 
@@ -743,10 +754,7 @@ mod tests {
             clean_bluetooth_device_name("Sony WH-1000XM5 Hands-Free AG Audio"),
             "Sony WH-1000XM5"
         );
-        assert_eq!(
-            clean_bluetooth_device_name("MX Master 3S"),
-            "MX Master 3S"
-        );
+        assert_eq!(clean_bluetooth_device_name("MX Master 3S"), "MX Master 3S");
         assert_eq!(clean_bluetooth_device_name("   "), "Bluetooth Device");
     }
 
@@ -846,7 +854,10 @@ mod tests {
         assert!(!replace_laptop_battery(&mut devices, Some(initial_laptop)));
 
         let plugged_in = battery_from_power_status(1, 8, 64, u32::MAX).unwrap();
-        assert!(replace_laptop_battery(&mut devices, Some(plugged_in.clone())));
+        assert!(replace_laptop_battery(
+            &mut devices,
+            Some(plugged_in.clone())
+        ));
         assert_eq!(devices.len(), 2);
         assert_eq!(devices[0], plugged_in);
         assert_eq!(devices[1], bt);

@@ -8,6 +8,7 @@ use std::process::Command;
 use std::sync::Mutex;
 
 use tauri::{AppHandle, Manager};
+use windows::core::{w, Interface, BSTR, GUID, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, SIZE, WPARAM};
 use windows::Win32::Graphics::Imaging::IWICImagingFactory;
 use windows::Win32::Storage::FileSystem::FILE_FLAGS_AND_ATTRIBUTES;
@@ -20,14 +21,13 @@ use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, PROPERTYKEY};
 use windows::Win32::UI::Shell::{
     ApplicationActivationManager, ExtractIconExW, IApplicationActivationManager, IShellItem,
     IShellItemImageFactory, IShellLinkW, SHCreateItemFromParsingName, SHGetFileInfoW,
-    ShellExecuteW, ShellLink, AO_NONE, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON,
-    SIIGBF_ICONONLY, SIIGBF_RESIZETOFIT, SLGP_RAWPATH,
+    ShellExecuteW, ShellLink, AO_NONE, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON, SIIGBF_ICONONLY,
+    SIIGBF_RESIZETOFIT, SLGP_RAWPATH,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetClassLongPtrW, SendMessageTimeoutW, GCLP_HICON, GCLP_HICONSM, HICON, ICON_BIG, ICON_SMALL,
     ICON_SMALL2, SMTO_ABORTIFHUNG, SW_SHOWNORMAL, WM_GETICON,
 };
-use windows::core::{w, BSTR, GUID, Interface, PCWSTR};
 
 use crate::models::{InstalledApp, RunningApp, WindowsPinnedApp};
 use crate::os::wic::{hbitmap_to_png_data_uri_with_factory, hicon_to_png_data_uri, to_wide_null};
@@ -197,10 +197,14 @@ fn normalize_launch_target(raw_path: &str) -> Result<NormalizedLaunchTarget, Str
     }
 
     if has_disallowed_shell_chars(trimmed, false) {
-        return Err(format!("Launch path contains disallowed characters: {trimmed}"));
+        return Err(format!(
+            "Launch path contains disallowed characters: {trimmed}"
+        ));
     }
     if trimmed.starts_with(r"\\") || trimmed.starts_with("//") {
-        return Err(format!("Network or verbatim paths are not allowed: {trimmed}"));
+        return Err(format!(
+            "Network or verbatim paths are not allowed: {trimmed}"
+        ));
     }
     if has_non_drive_uri_scheme(trimmed) {
         return Err(format!("Disallowed URI scheme in launch path: {trimmed}"));
@@ -212,7 +216,9 @@ fn normalize_launch_target(raw_path: &str) -> Result<NormalizedLaunchTarget, Str
             .components()
             .any(|c| matches!(c, std::path::Component::ParentDir))
     {
-        return Err(format!("Path traversal is not allowed in launch path: {trimmed}"));
+        return Err(format!(
+            "Path traversal is not allowed in launch path: {trimmed}"
+        ));
     }
     if !is_allowed_launch_extension(&clean_path) {
         return Err(format!(
@@ -225,10 +231,14 @@ fn normalize_launch_target(raw_path: &str) -> Result<NormalizedLaunchTarget, Str
     let is_rooted_drive =
         bytes.len() >= 4 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && bytes[2] == b'\\';
     if !is_bare_exe && !is_rooted_drive {
-        return Err(format!("Launch path must be an absolute local path: {trimmed}"));
+        return Err(format!(
+            "Launch path must be an absolute local path: {trimmed}"
+        ));
     }
     if is_bare_exe && !clean_path.to_ascii_lowercase().ends_with(".exe") {
-        return Err(format!("Bare launch target must be an .exe filename: {trimmed}"));
+        return Err(format!(
+            "Bare launch target must be an .exe filename: {trimmed}"
+        ));
     }
 
     let canonical_key = if is_rooted_drive {
@@ -250,7 +260,9 @@ pub fn normalize_launch_args(raw_args: Option<&str>) -> Result<Option<String>, S
         return Ok(None);
     };
     if raw.chars().any(char::is_control) {
-        return Err(String::from("Launch arguments contain invalid control characters"));
+        return Err(String::from(
+            "Launch arguments contain invalid control characters",
+        ));
     }
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -272,7 +284,9 @@ fn insert_allowlist_entry(
 ) {
     let bucket = map.entry(key).or_default();
     if !bucket.iter().any(|existing| {
-        existing.launch_path.eq_ignore_ascii_case(&entry.launch_path)
+        existing
+            .launch_path
+            .eq_ignore_ascii_case(&entry.launch_path)
             && args_match(existing.args.as_deref(), entry.args.as_deref())
     }) {
         bucket.push(entry.clone());
@@ -391,7 +405,10 @@ impl LaunchAllowlist {
         self.persisted_pins = persisted;
     }
 
-    pub fn sync_validated_pins(&mut self, requested: &[WindowsPinnedApp]) -> Vec<AuthorizedLaunchEntry> {
+    pub fn sync_validated_pins(
+        &mut self,
+        requested: &[WindowsPinnedApp],
+    ) -> Vec<AuthorizedLaunchEntry> {
         let mut next_map = HashMap::new();
         let mut next_list = Vec::new();
 
@@ -472,7 +489,8 @@ impl LaunchAllowlist {
                 }
                 if *is_bare_exe {
                     if let Some(resolved) = resolve_executable_on_path(clean_path) {
-                        let resolved_str = strip_windows_verbatim_prefix(&resolved.to_string_lossy());
+                        let resolved_str =
+                            strip_windows_verbatim_prefix(&resolved.to_string_lossy());
                         let resolved_key = resolved_str.to_ascii_lowercase();
                         if !keys.contains(&resolved_key) {
                             keys.push(resolved_key);
@@ -667,10 +685,7 @@ fn extract_shell_icon_base64(path: &str) -> Option<String> {
         return extract_apps_folder_icon_base64(aumid);
     }
     let resolved = resolve_executable_on_path(path);
-    let target = resolved
-        .as_deref()
-        .and_then(|p| p.to_str())
-        .unwrap_or(path);
+    let target = resolved.as_deref().and_then(|p| p.to_str()).unwrap_or(path);
     let wide = to_wide_null(target);
     let mut shfi = SHFILEINFOW::default();
     let ok = unsafe {
@@ -797,7 +812,10 @@ pub(crate) fn parse_taskbar_lnk_pin(
     icon_cache: Option<&Mutex<HashMap<String, Option<String>>>>,
 ) -> Option<WindowsPinnedApp> {
     let lnk_str = lnk_path.to_str()?;
-    let stem = lnk_path.file_stem().and_then(|s| s.to_str()).unwrap_or("App");
+    let stem = lnk_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("App");
     let display_name = clean_shortcut_display_name(stem);
 
     unsafe {
@@ -809,13 +827,12 @@ pub(crate) fn parse_taskbar_lnk_pin(
     let persist: IPersistFile = shell_link.cast().ok()?;
     let lnk_wide = to_wide_null(lnk_str);
     unsafe {
-        persist
-            .Load(PCWSTR(lnk_wide.as_ptr()), STGM_READ)
-            .ok()?;
+        persist.Load(PCWSTR(lnk_wide.as_ptr()), STGM_READ).ok()?;
     }
 
     let mut path_buf = [0u16; 1024];
-    let _ = unsafe { shell_link.GetPath(&mut path_buf, std::ptr::null_mut(), SLGP_RAWPATH.0 as u32) };
+    let _ =
+        unsafe { shell_link.GetPath(&mut path_buf, std::ptr::null_mut(), SLGP_RAWPATH.0 as u32) };
     let mut target_path = expand_windows_env_vars(&wide_buf_to_string(&path_buf));
     if target_path.is_empty() {
         path_buf.fill(0);
@@ -1041,8 +1058,11 @@ fn resolve_validated_pins_path(app: &AppHandle) -> Option<PathBuf> {
     if let Ok(config_dir) = app.path().app_config_dir() {
         return Some(config_dir.join("validated-pins.json"));
     }
-    env::var_os("APPDATA")
-        .map(|dir| PathBuf::from(dir).join("LimzShell").join("validated-pins.json"))
+    env::var_os("APPDATA").map(|dir| {
+        PathBuf::from(dir)
+            .join("LimzShell")
+            .join("validated-pins.json")
+    })
 }
 
 fn load_validated_pins_from_disk(path: Option<&PathBuf>) -> Vec<AuthorizedLaunchEntry> {
@@ -1162,11 +1182,7 @@ pub async fn sync_pinned_apps_allowlist(
 
 /// Launches an allowlisted application, executable, or `shell:AppsFolder\<AUMID>` UWP/MSIX app cleanly.
 #[tauri::command]
-pub async fn launch_app(
-    app: AppHandle,
-    path: String,
-    args: Option<String>,
-) -> Result<(), String> {
+pub async fn launch_app(app: AppHandle, path: String, args: Option<String>) -> Result<(), String> {
     let trimmed = path.trim().to_string();
     if trimmed.is_empty() {
         return Err(String::from("Launch path is empty"));
@@ -1276,14 +1292,21 @@ mod tests {
             clean_shortcut_display_name("Visual Studio Code - Shortcut"),
             "Visual Studio Code"
         );
-        assert_eq!(clean_shortcut_display_name("Google Chrome"), "Google Chrome");
+        assert_eq!(
+            clean_shortcut_display_name("Google Chrome"),
+            "Google Chrome"
+        );
         assert_eq!(clean_shortcut_display_name("  "), "App");
     }
 
     #[test]
     fn resolve_pin_target_and_key_handles_exe_uwp_aumid_and_skips_self() {
         assert_eq!(
-            resolve_pin_target_and_key("C:\\Program Files\\Mozilla Firefox\\firefox.exe", None, "Firefox"),
+            resolve_pin_target_and_key(
+                "C:\\Program Files\\Mozilla Firefox\\firefox.exe",
+                None,
+                "Firefox"
+            ),
             Some((
                 String::from("C:\\Program Files\\Mozilla Firefox\\firefox.exe"),
                 String::from("firefox")
@@ -1309,7 +1332,9 @@ mod tests {
     #[test]
     fn strip_apps_folder_prefix_extracts_aumid_case_insensitively() {
         assert_eq!(
-            strip_apps_folder_prefix("shell:AppsFolder\\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App"),
+            strip_apps_folder_prefix(
+                "shell:AppsFolder\\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App"
+            ),
             Some("Microsoft.WindowsCalculator_8wekyb3d8bbwe!App")
         );
         assert_eq!(
@@ -1335,7 +1360,8 @@ mod tests {
                 id: "pin-calc".into(),
                 app_key: "windowscalculator".into(),
                 name: "Calculator".into(),
-                launch_path: "shell:AppsFolder\\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App".into(),
+                launch_path: "shell:AppsFolder\\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App"
+                    .into(),
                 args: None,
                 icon_base64: None,
             },
@@ -1420,16 +1446,28 @@ mod tests {
         }]);
 
         // Reject arbitrary executables, interpreters, scripts, UNC shares, URLs, and traversal
-        assert!(allowlist.authorize(r"C:\Windows\System32\cmd.exe", None).is_err());
+        assert!(allowlist
+            .authorize(r"C:\Windows\System32\cmd.exe", None)
+            .is_err());
         assert!(allowlist.authorize("powershell.exe", None).is_err());
-        assert!(allowlist.authorize("powershell.exe", Some("-Command calc")).is_err());
+        assert!(allowlist
+            .authorize("powershell.exe", Some("-Command calc"))
+            .is_err());
         assert!(allowlist.authorize(r"C:\Temp\unindexed.exe", None).is_err());
         assert!(allowlist.authorize(r"C:\Temp\payload.bat", None).is_err());
         assert!(allowlist.authorize(r"C:\Temp\payload.ps1", None).is_err());
-        assert!(allowlist.authorize(r"\\evil-host\share\evil.exe", None).is_err());
-        assert!(allowlist.authorize("https://evil.example/app.exe", None).is_err());
-        assert!(allowlist.authorize("file:///C:/Windows/notepad.exe", None).is_err());
-        assert!(allowlist.authorize(r"C:\Program Files\Microsoft VS Code\..\Evil\evil.exe", None).is_err());
+        assert!(allowlist
+            .authorize(r"\\evil-host\share\evil.exe", None)
+            .is_err());
+        assert!(allowlist
+            .authorize("https://evil.example/app.exe", None)
+            .is_err());
+        assert!(allowlist
+            .authorize("file:///C:/Windows/notepad.exe", None)
+            .is_err());
+        assert!(allowlist
+            .authorize(r"C:\Program Files\Microsoft VS Code\..\Evil\evil.exe", None)
+            .is_err());
 
         // Reject argument injection against allowlisted apps
         assert!(allowlist
@@ -1452,7 +1490,10 @@ mod tests {
         let code = allowlist
             .authorize("c:/program files/microsoft vs code/code.exe", None)
             .unwrap();
-        assert_eq!(code.launch_path, r"C:\Program Files\Microsoft VS Code\Code.exe");
+        assert_eq!(
+            code.launch_path,
+            r"C:\Program Files\Microsoft VS Code\Code.exe"
+        );
 
         assert!(allowlist
             .authorize(r"C:\Tools\devtool.exe", Some("--profile=work"))
@@ -1508,7 +1549,9 @@ mod tests {
         ]);
         assert_eq!(synced.len(), 2);
         assert!(allowlist.authorize("explorer.exe", None).is_ok());
-        assert!(allowlist.authorize(r"C:\Windows\System32\cmd.exe", Some("/c calc")).is_err());
+        assert!(allowlist
+            .authorize(r"C:\Windows\System32\cmd.exe", Some("/c calc"))
+            .is_err());
     }
 
     #[test]
@@ -1564,7 +1607,10 @@ mod tests {
         assert!(allowlist.authorize("steam://rungameid/730", None).is_ok());
         assert!(allowlist.authorize("STEAM://RUNGAMEID/730", None).is_ok());
         assert!(allowlist
-            .authorize("com.epicgames.launcher://apps/fn?action=launch&silent=true", None)
+            .authorize(
+                "com.epicgames.launcher://apps/fn?action=launch&silent=true",
+                None
+            )
             .is_ok());
 
         // Reject unindexed launcher URIs, extra args on launcher URIs, and unsafe schemes.
@@ -1572,7 +1618,9 @@ mod tests {
         assert!(allowlist
             .authorize("steam://rungameid/730", Some("--override"))
             .is_err());
-        assert!(allowlist.authorize("steam://rungameid/730;calc", None).is_err());
+        assert!(allowlist
+            .authorize("steam://rungameid/730;calc", None)
+            .is_err());
         assert!(allowlist.authorize("javascript:alert(1)", None).is_err());
         assert!(allowlist.authorize(r"C:\Temp\random.exe", None).is_err());
     }

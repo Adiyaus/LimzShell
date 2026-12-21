@@ -1,6 +1,7 @@
 use std::sync::atomic::Ordering;
 
 use tauri::{AppHandle, Emitter};
+use windows::core::{w, BSTR, PCWSTR, VARIANT};
 use windows::Win32::Devices::Display::{
     DestroyPhysicalMonitors, GetMonitorBrightness, GetNumberOfPhysicalMonitorsFromHMONITOR,
     GetPhysicalMonitorsFromHMONITOR, SetMonitorBrightness, PHYSICAL_MONITOR,
@@ -15,7 +16,6 @@ use windows::Win32::System::Wmi::{
     IWbemClassObject, IWbemLocator, IWbemServices, WbemLocator, WBEM_FLAG_FORWARD_ONLY,
     WBEM_FLAG_RETURN_IMMEDIATELY,
 };
-use windows::core::{w, BSTR, PCWSTR, VARIANT};
 
 use crate::models::SystemBrightnessEvent;
 
@@ -128,8 +128,8 @@ fn set_wmi_brightness(percent: u8) -> Result<(), String> {
         instance
             .Get(w!("__RELPATH"), 0, &mut relpath_val, None, None)
             .map_err(|e| format!("Failed to read WMI __RELPATH: {e}"))?;
-        let relpath = BSTR::try_from(&relpath_val)
-            .map_err(|e| format!("Invalid WMI __RELPATH BSTR: {e}"))?;
+        let relpath =
+            BSTR::try_from(&relpath_val).map_err(|e| format!("Invalid WMI __RELPATH BSTR: {e}"))?;
 
         let mut class_obj: Option<IWbemClassObject> = None;
         services
@@ -202,9 +202,7 @@ fn read_dxva2_brightness() -> Option<u8> {
     with_primary_physical_monitors(|monitors| unsafe {
         let handle = monitors[0].hPhysicalMonitor;
         let (mut min_b, mut cur_b, mut max_b) = (0u32, 0u32, 0u32);
-        if GetMonitorBrightness(handle, &mut min_b, &mut cur_b, &mut max_b) == 0
-            || max_b <= min_b
-        {
+        if GetMonitorBrightness(handle, &mut min_b, &mut cur_b, &mut max_b) == 0 || max_b <= min_b {
             return Err(String::from("DDC/CI brightness unsupported"));
         }
         let pct = (((cur_b.saturating_sub(min_b)) as f64 / (max_b - min_b) as f64) * 100.0)
@@ -220,9 +218,7 @@ fn set_dxva2_brightness(percent: u8) -> Result<(), String> {
     with_primary_physical_monitors(|monitors| unsafe {
         let handle = monitors[0].hPhysicalMonitor;
         let (mut min_b, mut cur_b, mut max_b) = (0u32, 0u32, 0u32);
-        if GetMonitorBrightness(handle, &mut min_b, &mut cur_b, &mut max_b) == 0
-            || max_b <= min_b
-        {
+        if GetMonitorBrightness(handle, &mut min_b, &mut cur_b, &mut max_b) == 0 || max_b <= min_b {
             return Err(String::from("DDC/CI brightness unsupported"));
         }
         let raw = min_b + (((max_b - min_b) as f64 * (pct as f64 / 100.0)).round() as u32);

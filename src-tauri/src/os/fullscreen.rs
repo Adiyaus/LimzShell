@@ -13,8 +13,8 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::UI::Shell::{SHQueryUserNotificationState, QUNS_RUNNING_D3D_FULL_SCREEN};
 use windows::Win32::UI::WindowsAndMessaging::{
     GetClassNameW, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId,
-    IsIconic, IsWindow, IsWindowVisible, IsZoomed, GWL_EXSTYLE, GWL_STYLE, WS_CAPTION,
-    WS_DLGFRAME, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW, WS_THICKFRAME,
+    IsIconic, IsWindow, IsWindowVisible, IsZoomed, GWL_EXSTYLE, GWL_STYLE, WS_CAPTION, WS_DLGFRAME,
+    WS_EX_APPWINDOW, WS_EX_TOOLWINDOW, WS_THICKFRAME,
 };
 
 use crate::models::{FullscreenEvent, FullscreenMode};
@@ -105,7 +105,9 @@ pub fn classify_fullscreen_mode(
         return FullscreenMode::None;
     }
     let _ = work_rect;
-    if covers_monitor_bounds(dwm_rect, monitor_rect) && covers_monitor_bounds(win_rect, monitor_rect) {
+    if covers_monitor_bounds(dwm_rect, monitor_rect)
+        && covers_monitor_bounds(win_rect, monitor_rect)
+    {
         FullscreenMode::BorderlessOrVideo
     } else {
         FullscreenMode::None
@@ -795,7 +797,10 @@ mod tests {
             FullscreenMode::BorderlessOrVideo
         );
         assert_eq!(
-            h.step(t0 + Duration::from_millis(200), FullscreenMode::BorderlessOrVideo),
+            h.step(
+                t0 + Duration::from_millis(200),
+                FullscreenMode::BorderlessOrVideo
+            ),
             FullscreenMode::BorderlessOrVideo
         );
         // Sustained None past 300ms exits cleanly.

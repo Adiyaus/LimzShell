@@ -9,6 +9,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use tauri::{AppHandle, Emitter, Manager};
+use windows::core::{w, Interface, BSTR, GUID, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{ERROR_NO_MORE_ITEMS, ERROR_SUCCESS, HANDLE};
 use windows::Win32::System::Com::{CoInitializeEx, CoTaskMemFree, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::Power::SetSuspendState;
@@ -22,7 +23,6 @@ use windows::Win32::UI::Shell::{
     BHID_EnumItems, FOLDERID_AppsFolder, IEnumShellItems, IShellItem, IShellItem2,
     SHGetKnownFolderItem, KF_FLAG_DEFAULT, SIGDN_DESKTOPABSOLUTEPARSING, SIGDN_NORMALDISPLAY,
 };
-use windows::core::{w, BSTR, GUID, Interface, PCWSTR, PWSTR};
 
 use crate::commands::stash::copy_unicode_text_to_clipboard;
 use crate::commands::system::{
@@ -62,7 +62,12 @@ const BILINGUAL_ALIAS_GROUPS: &[&[&str]] = &[
     &["kalender", "calendar"],
     &["cuaca", "weather"],
     &["toko", "store"],
-    &["rekam suara", "perekam suara", "sound recorder", "voice recorder"],
+    &[
+        "rekam suara",
+        "perekam suara",
+        "sound recorder",
+        "voice recorder",
+    ],
     &["berkas", "penjelajah berkas", "file explorer"],
 ];
 
@@ -148,12 +153,14 @@ pub fn is_noise_shortcut_name(name: &str) -> bool {
         return true;
     }
 
-    lower.split(|c: char| !c.is_ascii_alphanumeric()).any(|word| {
-        matches!(
-            word,
-            "readme" | "documentation" | "website" | "help" | "manuals" | "license"
-        )
-    })
+    lower
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|word| {
+            matches!(
+                word,
+                "readme" | "documentation" | "website" | "help" | "manuals" | "license"
+            )
+        })
 }
 
 /// Filters real uninstaller stub executables while allowing apps like `RevoUnin.exe` or `SupportAssist.exe`.
@@ -197,10 +204,7 @@ pub fn is_valid_launch_target(launch_path: &str) -> bool {
     if lower.starts_with("shell:appsfolder\\") || is_safe_launcher_uri(trimmed) {
         return true;
     }
-    if lower.contains("://")
-        || lower.starts_with("javascript:")
-        || lower.starts_with("file:")
-    {
+    if lower.contains("://") || lower.starts_with("javascript:") || lower.starts_with("file:") {
         return false;
     }
     if lower.ends_with("msiexec.exe") || lower.contains("\\msiexec.exe") {
@@ -355,7 +359,9 @@ fn read_registry_default_string(subkey: HKEY) -> Option<String> {
             Some(&mut byte_len),
         )
     };
-    if query_err != ERROR_SUCCESS || byte_len < 2 || (val_type != REG_SZ && val_type != REG_EXPAND_SZ)
+    if query_err != ERROR_SUCCESS
+        || byte_len < 2
+        || (val_type != REG_SZ && val_type != REG_EXPAND_SZ)
     {
         return None;
     }
@@ -605,7 +611,11 @@ fn collect_apps_folder_candidates(
     }
 
     let Ok(folder) = (unsafe {
-        SHGetKnownFolderItem::<_, IShellItem>(&FOLDERID_AppsFolder, KF_FLAG_DEFAULT, HANDLE::default())
+        SHGetKnownFolderItem::<_, IShellItem>(
+            &FOLDERID_AppsFolder,
+            KF_FLAG_DEFAULT,
+            HANDLE::default(),
+        )
     }) else {
         return Vec::new();
     };
@@ -692,8 +702,7 @@ fn collect_apps_folder_candidates(
                     return None;
                 }
                 extracted_count += 1;
-                let extracted =
-                    extract_shell_item_image_base64(&item, 48, wic_factory.as_ref());
+                let extracted = extract_shell_item_image_base64(&item, 48, wic_factory.as_ref());
                 if let Some(cache) = icon_cache {
                     if let Ok(mut guard) = cache.lock() {
                         if guard.len() >= ICON_CACHE_LIMIT {
@@ -738,7 +747,12 @@ pub fn merge_and_deduplicate_apps(candidates: Vec<AppIndexCandidate>) -> Vec<Ins
         }
 
         let name_key = trimmed_name.to_ascii_lowercase();
-        let args_norm = cand.args.as_deref().unwrap_or("").trim().to_ascii_lowercase();
+        let args_norm = cand
+            .args
+            .as_deref()
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
         let target_key = format!("{}::{}", trimmed_launch.to_ascii_lowercase(), args_norm);
         let aumid_key = strip_apps_folder_prefix(trimmed_launch).map(|s| s.to_ascii_lowercase());
         let exe_no_args_key = if args_norm.is_empty() {
@@ -796,7 +810,11 @@ pub fn merge_and_deduplicate_apps(candidates: Vec<AppIndexCandidate>) -> Vec<Ins
         });
     }
 
-    results.sort_by(|a, b| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()));
+    results.sort_by(|a, b| {
+        a.name
+            .to_ascii_lowercase()
+            .cmp(&b.name.to_ascii_lowercase())
+    });
     for (i, app) in results.iter_mut().enumerate() {
         app.id = format!("app-{i}");
     }
@@ -888,8 +906,11 @@ pub fn filter_installed_apps_by_query<'a>(
         })
         .collect();
     scored.sort_by(|a, b| {
-        b.0.cmp(&a.0)
-            .then_with(|| a.1.name.to_ascii_lowercase().cmp(&b.1.name.to_ascii_lowercase()))
+        b.0.cmp(&a.0).then_with(|| {
+            a.1.name
+                .to_ascii_lowercase()
+                .cmp(&b.1.name.to_ascii_lowercase())
+        })
     });
     scored.into_iter().map(|(_, app)| app).collect()
 }
@@ -990,7 +1011,8 @@ fn collect_installed_apps(app: &AppHandle) -> Vec<InstalledApp> {
 
     let mut indexed_exes = HashSet::new();
     for c in &candidates {
-        if strip_apps_folder_prefix(&c.launch_path).is_none() && !is_safe_launcher_uri(&c.launch_path)
+        if strip_apps_folder_prefix(&c.launch_path).is_none()
+            && !is_safe_launcher_uri(&c.launch_path)
         {
             indexed_exes.insert(c.launch_path.trim().to_ascii_lowercase());
         }
@@ -1043,7 +1065,8 @@ fn spawn_background_apps_refresh(app: AppHandle) {
             None => None,
         };
         let scan_app = app.clone();
-        if let Ok(apps) = tokio::task::spawn_blocking(move || collect_installed_apps(&scan_app)).await
+        if let Ok(apps) =
+            tokio::task::spawn_blocking(move || collect_installed_apps(&scan_app)).await
         {
             store_indexed_apps(&app, apps.clone());
             let _ = app.emit_to("bottom-dock", INSTALLED_APPS_UPDATED_EVENT, &apps);
@@ -1070,7 +1093,8 @@ pub fn start_installed_apps_prewarm(app: &AppHandle) {
             }
         }
         let scan_app = app_handle.clone();
-        if let Ok(apps) = tokio::task::spawn_blocking(move || collect_installed_apps(&scan_app)).await
+        if let Ok(apps) =
+            tokio::task::spawn_blocking(move || collect_installed_apps(&scan_app)).await
         {
             store_indexed_apps(&app_handle, apps);
         }
@@ -1285,7 +1309,10 @@ pub fn set_switcher_sticky_mode(sticky: bool) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn sync_switcher_selection(hwnd: Option<isize>, custom_filtered: Option<bool>) -> Result<(), String> {
+pub fn sync_switcher_selection(
+    hwnd: Option<isize>,
+    custom_filtered: Option<bool>,
+) -> Result<(), String> {
     hooks::set_switcher_selected_hwnd(hwnd, custom_filtered.unwrap_or(false));
     Ok(())
 }
@@ -1371,21 +1398,35 @@ mod tests {
             "com.epicgames.launcher://apps/fn?action=launch&silent=true"
         );
 
-        assert!(parse_start_menu_url_shortcut("[InternetShortcut]\nURL=https://evil.example\n").is_none());
-        assert!(parse_start_menu_url_shortcut("[InternetShortcut]\nURL=file:///C:/cmd.exe\n").is_none());
-        assert!(parse_start_menu_url_shortcut("[InternetShortcut]\nURL=steam://rungameid/1;calc\n").is_none());
+        assert!(
+            parse_start_menu_url_shortcut("[InternetShortcut]\nURL=https://evil.example\n")
+                .is_none()
+        );
+        assert!(
+            parse_start_menu_url_shortcut("[InternetShortcut]\nURL=file:///C:/cmd.exe\n").is_none()
+        );
+        assert!(parse_start_menu_url_shortcut(
+            "[InternetShortcut]\nURL=steam://rungameid/1;calc\n"
+        )
+        .is_none());
 
         assert!(should_skip_app_path_exe(r"C:\Windows\System32\cmd.exe"));
         assert!(should_skip_app_path_exe(r"C:\Windows\System32\msiexec.exe"));
         assert!(should_skip_app_path_exe(r"C:\Apps\limzshell.exe"));
-        assert!(!should_skip_app_path_exe(r"C:\Program Files\Notepad++\notepad++.exe"));
+        assert!(!should_skip_app_path_exe(
+            r"C:\Program Files\Notepad++\notepad++.exe"
+        ));
     }
 
     #[test]
     fn app_index_ttl_detects_staleness() {
         let now = Instant::now();
         assert!(is_app_index_stale(None, now, APP_INDEX_TTL));
-        assert!(!is_app_index_stale(Some(now), now + Duration::from_secs(60), APP_INDEX_TTL));
+        assert!(!is_app_index_stale(
+            Some(now),
+            now + Duration::from_secs(60),
+            APP_INDEX_TTL
+        ));
         assert!(is_app_index_stale(
             Some(now),
             now + APP_INDEX_TTL + Duration::from_secs(1),
@@ -1402,7 +1443,9 @@ mod tests {
         assert!(is_valid_launch_target("steam://rungameid/730"));
         assert!(!is_valid_launch_target("https://evil.example"));
         assert!(!is_valid_launch_target("C:\\Games\\cs2.url"));
-        assert!(!is_valid_launch_target("C:\\Windows\\System32\\msiexec.exe"));
+        assert!(!is_valid_launch_target(
+            "C:\\Windows\\System32\\msiexec.exe"
+        ));
         assert!(!is_valid_launch_target("C:\\Docs\\readme.html"));
         assert!(!is_valid_launch_target("C:\\Docs\\manual.pdf"));
     }
@@ -1425,8 +1468,14 @@ mod tests {
             parse_system_command("pomo 999"),
             Some(ParsedSystemCommand::Pomodoro { minutes: 180 })
         );
-        assert_eq!(parse_system_command("lock"), Some(ParsedSystemCommand::Lock));
-        assert_eq!(parse_system_command("sleep"), Some(ParsedSystemCommand::Sleep));
+        assert_eq!(
+            parse_system_command("lock"),
+            Some(ParsedSystemCommand::Lock)
+        );
+        assert_eq!(
+            parse_system_command("sleep"),
+            Some(ParsedSystemCommand::Sleep)
+        );
         assert_eq!(
             parse_system_command("restart"),
             Some(ParsedSystemCommand::Restart)
@@ -1443,7 +1492,8 @@ mod tests {
         let candidates = vec![
             AppIndexCandidate {
                 name: "Visual Studio Code".into(),
-                launch_path: "C:\\Users\\Demo\\AppData\\Local\\Programs\\Microsoft VS Code\\Code.exe".into(),
+                launch_path:
+                    "C:\\Users\\Demo\\AppData\\Local\\Programs\\Microsoft VS Code\\Code.exe".into(),
                 args: None,
                 icon_base64: None,
                 source: "startMenu",
@@ -1464,7 +1514,9 @@ mod tests {
                 args: None,
                 icon_base64: Some("data:image/png;base64,vscode".into()),
                 source: "appsFolder",
-                dedup_target_hint: Some("C:\\Users\\Demo\\AppData\\Local\\Programs\\Microsoft VS Code\\Code.exe".into()),
+                dedup_target_hint: Some(
+                    "C:\\Users\\Demo\\AppData\\Local\\Programs\\Microsoft VS Code\\Code.exe".into(),
+                ),
             },
             // Duplicate by AUMID
             AppIndexCandidate {
@@ -1491,7 +1543,10 @@ mod tests {
         assert_eq!(merged[0].name, "Camera");
         assert_eq!(merged[0].source, "appsFolder");
         assert_eq!(merged[1].name, "Visual Studio Code");
-        assert_eq!(merged[1].icon_base64.as_deref(), Some("data:image/png;base64,vscode"));
+        assert_eq!(
+            merged[1].icon_base64.as_deref(),
+            Some("data:image/png;base64,vscode")
+        );
         assert_eq!(merged[2].name, "Windows Terminal");
     }
 
@@ -1509,7 +1564,8 @@ mod tests {
             InstalledApp {
                 id: "app-1".into(),
                 name: "Calculator".into(),
-                launch_path: "shell:AppsFolder\\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App".into(),
+                launch_path: "shell:AppsFolder\\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App"
+                    .into(),
                 args: None,
                 icon_base64: None,
                 source: "appsFolder".into(),
@@ -1517,7 +1573,8 @@ mod tests {
             InstalledApp {
                 id: "app-2".into(),
                 name: "Sound Recorder".into(),
-                launch_path: "shell:AppsFolder\\Microsoft.WindowsSoundRecorder_8wekyb3d8bbwe!App".into(),
+                launch_path: "shell:AppsFolder\\Microsoft.WindowsSoundRecorder_8wekyb3d8bbwe!App"
+                    .into(),
                 args: None,
                 icon_base64: None,
                 source: "appsFolder".into(),
@@ -1550,10 +1607,21 @@ mod tests {
         let rev_hits = filter_installed_apps_by_query(&apps, "camera");
         assert!(rev_hits.iter().any(|a| a.name == "Kamera"));
 
-        assert_eq!(filter_installed_apps_by_query(&apps, "kalkulator")[0].name, "Calculator");
-        assert_eq!(filter_installed_apps_by_query(&apps, "rekam suara")[0].name, "Sound Recorder");
-        assert_eq!(filter_installed_apps_by_query(&apps, "berkas")[0].name, "File Explorer");
-        assert!(expand_bilingual_query_terms("pengaturan").iter().any(|t| t == "settings"));
+        assert_eq!(
+            filter_installed_apps_by_query(&apps, "kalkulator")[0].name,
+            "Calculator"
+        );
+        assert_eq!(
+            filter_installed_apps_by_query(&apps, "rekam suara")[0].name,
+            "Sound Recorder"
+        );
+        assert_eq!(
+            filter_installed_apps_by_query(&apps, "berkas")[0].name,
+            "File Explorer"
+        );
+        assert!(expand_bilingual_query_terms("pengaturan")
+            .iter()
+            .any(|t| t == "settings"));
     }
 
     #[test]

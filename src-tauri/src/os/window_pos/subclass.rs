@@ -3,10 +3,11 @@ use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use tauri::{AppHandle, Manager, WebviewWindow};
+use windows::core::GUID;
 use windows::Win32::Foundation::{BOOL, HANDLE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
-    DwmSetWindowAttribute, DWMNCRP_DISABLED, DWMWCP_DONOTROUND, DWMWA_BORDER_COLOR,
-    DWMWA_COLOR_NONE, DWMWA_NCRENDERING_POLICY, DWMWA_WINDOW_CORNER_PREFERENCE,
+    DwmSetWindowAttribute, DWMNCRP_DISABLED, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE,
+    DWMWA_NCRENDERING_POLICY, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
 };
 use windows::Win32::System::Power::{
     RegisterPowerSettingNotification, UnregisterPowerSettingNotification, HPOWERNOTIFY,
@@ -20,7 +21,6 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WS_CAPTION, WS_DLGFRAME, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW, WS_EX_WINDOWEDGE, WS_MAXIMIZEBOX,
     WS_MINIMIZEBOX, WS_OVERLAPPED, WS_POPUP, WS_SYSMENU, WS_THICKFRAME, WS_VISIBLE,
 };
-use windows::core::GUID;
 
 use super::{with_overlay_core, OverlayHwndMode};
 
@@ -105,15 +105,16 @@ pub fn register_top_pill_power_notifications(app: &AppHandle) {
                     RegisterPowerSettingNotification(handle, &guid, DEVICE_NOTIFY_WINDOW_HANDLE)
                 {
                     if !notify.is_invalid() {
-                        guard.push(notify.0 as isize);
+                        guard.push(notify.0);
                     }
                 }
             }
         }
     }
     if !SESSION_NOTIFY_REGISTERED.load(Ordering::Acquire) {
-        let ok = unsafe { WTSRegisterSessionNotification(HWND(raw_hwnd.0), NOTIFY_FOR_THIS_SESSION) }
-            .as_bool();
+        let ok =
+            unsafe { WTSRegisterSessionNotification(HWND(raw_hwnd.0), NOTIFY_FOR_THIS_SESSION) }
+                .as_bool();
         if ok {
             SESSION_NOTIFY_REGISTERED.store(true, Ordering::Release);
         } else {
@@ -248,7 +249,12 @@ pub(super) fn apply_frameless_win32_style(
         disable_dwm_frame_artifacts(hwnd);
 
         // Layer 3: Install Win32 subclass to swallow WM_NCCALCSIZE / WM_NCPAINT / WM_NCACTIVATE.
-        let _ = SetWindowSubclass(hwnd, Some(frameless_subclass_proc), FRAMELESS_SUBCLASS_ID, 0);
+        let _ = SetWindowSubclass(
+            hwnd,
+            Some(frameless_subclass_proc),
+            FRAMELESS_SUBCLASS_ID,
+            0,
+        );
 
         if style_changed || ex_changed || force_frame_changed {
             let _ = SetWindowPos(
@@ -328,10 +334,9 @@ mod tests {
             WS_EX_ACCEPTFILES, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
             WS_EX_WINDOWEDGE,
         };
-        let polluted = (WS_EX_APPWINDOW.0
-            | WS_EX_WINDOWEDGE.0
-            | WS_EX_NOACTIVATE.0
-            | WS_EX_ACCEPTFILES.0) as isize;
+        let polluted =
+            (WS_EX_APPWINDOW.0 | WS_EX_WINDOWEDGE.0 | WS_EX_NOACTIVATE.0 | WS_EX_ACCEPTFILES.0)
+                as isize;
         let expected = (WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0 | WS_EX_ACCEPTFILES.0) as isize;
         assert_eq!(enforce_frameless_ex_style_bits(polluted), expected);
     }

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
+import { ShellErrorBoundary } from "@/components/ShellErrorBoundary";
 import { resolveShellSpringPresets } from "@/stores/shellCustomization";
 import { useShellStore } from "@/stores/useShellStore";
 import type { StartPomodoroEvent } from "@/types/ipc";
@@ -224,29 +225,35 @@ export function TopPillApp() {
                     style={{ willChange: "transform, opacity", transformOrigin: "top center" }}
                     className="flex flex-col"
                   >
-                    <TopPillExpandedPanel
-                      now={layout.now}
-                      topPillSize={customization.topPillSize}
-                      slideDirection={slideDirection}
-                      stashSubTab={stashSubTab}
-                      isPillVisible={isPillVisible}
-                      showPaginationDot={idleNotifBadge.showPaginationDot}
-                      notificationsState={events.notificationsState}
-                      contentTransition={springPresets.contentTransition}
-                      indicatorTransition={springPresets.indicatorTransition}
-                      onSelectTab={selectTab}
-                      onStepCarousel={stepCarousel}
-                      onCollapse={() => dispatch({ type: "CLOSE_MANUAL" })}
-                      onStashSubTabChange={setStashSubTab}
-                      onSelectPreset={pomodoroControls.handleSelectPreset}
-                      onTogglePomodoro={pomodoroControls.handleTogglePomodoro}
-                      onResetPomodoro={pomodoroControls.handleResetPomodoro}
-                      onStartDragOut={events.handleStartDragOut}
-                      onRefreshBatteries={events.handleRefreshBatteries}
-                      onToggleDnd={events.handleToggleDnd}
-                      onDismissNotification={events.handleDismissNotification}
-                      onClearAllNotifications={events.handleClearAllNotifications}
-                    />
+                    <ShellErrorBoundary
+                      surfaceName="Top Pill Panel"
+                      variant="panel"
+                      onErrorStateChange={layout.syncInteractiveRects}
+                    >
+                      <TopPillExpandedPanel
+                        now={layout.now}
+                        topPillSize={customization.topPillSize}
+                        slideDirection={slideDirection}
+                        stashSubTab={stashSubTab}
+                        isPillVisible={isPillVisible}
+                        showPaginationDot={idleNotifBadge.showPaginationDot}
+                        notificationsState={events.notificationsState}
+                        contentTransition={springPresets.contentTransition}
+                        indicatorTransition={springPresets.indicatorTransition}
+                        onSelectTab={selectTab}
+                        onStepCarousel={stepCarousel}
+                        onCollapse={() => dispatch({ type: "CLOSE_MANUAL" })}
+                        onStashSubTabChange={setStashSubTab}
+                        onSelectPreset={pomodoroControls.handleSelectPreset}
+                        onTogglePomodoro={pomodoroControls.handleTogglePomodoro}
+                        onResetPomodoro={pomodoroControls.handleResetPomodoro}
+                        onStartDragOut={events.handleStartDragOut}
+                        onRefreshBatteries={events.handleRefreshBatteries}
+                        onToggleDnd={events.handleToggleDnd}
+                        onDismissNotification={events.handleDismissNotification}
+                        onClearAllNotifications={events.handleClearAllNotifications}
+                      />
+                    </ShellErrorBoundary>
                   </motion.div>
                 )}
 
@@ -319,25 +326,32 @@ export function TopPillApp() {
                     style={{ willChange: "transform, opacity" }}
                     className={`flex flex-col items-center ${idleOuterPadClass}`}
                   >
-                    <TopPillIdleView
-                      idleRowRef={layout.idleRowRef}
-                      systemToastRef={layout.systemToastRef}
-                      now={layout.now}
-                      resolvedMode={resolvedMode}
-                      isPillVisible={isPillVisible}
-                      topPillSize={customization.topPillSize}
-                      showIdleBattery={customization.showIdleBattery}
-                      media={media}
-                      pomodoro={pomodoro}
-                      stashCount={stashItems.length}
-                      laptopBattery={laptopBat}
-                      unreadCount={events.notificationsState.unreadCount}
-                      pillDndEnabled={events.notificationsState.dndEnabled}
-                      systemToast={systemToast}
-                      contentTransition={springPresets.contentTransition}
-                      onIdleClick={layout.handleIdleClick}
-                      onOpenNotificationsTab={layout.handleOpenNotificationsTab}
-                    />
+                    <ShellErrorBoundary
+                      surfaceName="Top Pill"
+                      variant="inline"
+                      fallbackRef={layout.idleRowRef}
+                      onErrorStateChange={layout.syncInteractiveRects}
+                    >
+                      <TopPillIdleView
+                        idleRowRef={layout.idleRowRef}
+                        systemToastRef={layout.systemToastRef}
+                        now={layout.now}
+                        resolvedMode={resolvedMode}
+                        isPillVisible={isPillVisible}
+                        topPillSize={customization.topPillSize}
+                        showIdleBattery={customization.showIdleBattery}
+                        media={media}
+                        pomodoro={pomodoro}
+                        stashCount={stashItems.length}
+                        laptopBattery={laptopBat}
+                        unreadCount={events.notificationsState.unreadCount}
+                        pillDndEnabled={events.notificationsState.dndEnabled}
+                        systemToast={systemToast}
+                        contentTransition={springPresets.contentTransition}
+                        onIdleClick={layout.handleIdleClick}
+                        onOpenNotificationsTab={layout.handleOpenNotificationsTab}
+                      />
+                    </ShellErrorBoundary>
                   </motion.div>
                 )}
               </AnimatePresence>

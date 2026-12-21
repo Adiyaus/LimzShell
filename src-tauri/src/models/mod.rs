@@ -836,7 +836,10 @@ mod tests {
         assert_eq!(sanitized.bottom_dock_size, ShellSizePreset::Default);
         assert!(!sanitized.top_pill_idle_auto_hide);
         assert!(!sanitized.bottom_dock_idle_auto_hide);
-        assert_eq!(sanitized.edge_indicator_mode, EdgeIndicatorMode::MaximizeOnly);
+        assert_eq!(
+            sanitized.edge_indicator_mode,
+            EdgeIndicatorMode::MaximizeOnly
+        );
         assert_eq!(sanitized.cursor_peek_delay_ms, 280);
         assert_eq!(sanitized.notification_banner_duration_ms, 4500);
         assert_eq!(sanitized.weather_location_mode, WeatherLocationMode::Manual);

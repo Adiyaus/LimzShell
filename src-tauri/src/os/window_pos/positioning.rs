@@ -114,7 +114,9 @@ pub fn compute_bottom_centered_bounds(
     let scale = normalize_scale(scale_factor);
     let margin_px = (bottom_margin_logical * scale).round() as i64;
     let max_phys_w = (work_width as i64).max(1) as u32;
-    let max_phys_h = ((work_height as i64) - margin_px).max(120).min(work_height as i64) as u32;
+    let max_phys_h = ((work_height as i64) - margin_px)
+        .max(120)
+        .min(work_height as i64) as u32;
     let width = ((logical_width.max(1.0) * scale).round().max(1.0) as u32).min(max_phys_w);
     let height = ((logical_height.max(1.0) * scale).round().max(1.0) as u32).min(max_phys_h);
     let x = work_x + ((work_width as i64 - width as i64) / 2) as i32;
@@ -390,7 +392,11 @@ fn sync_overlay_visibility(
                             0,
                             0,
                             0,
-                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                            SWP_NOMOVE
+                                | SWP_NOSIZE
+                                | SWP_NOZORDER
+                                | SWP_NOACTIVATE
+                                | SWP_FRAMECHANGED,
                         );
                     }
                 }
@@ -465,7 +471,9 @@ fn sync_overlay_visibility(
                     }
                 }
             })
-            .map_err(|e| format!("failed to apply edge indicator click-through for {label}: {e}"))?;
+            .map_err(|e| {
+                format!("failed to apply edge indicator click-through for {label}: {e}")
+            })?;
 
             // Re-assert TOPMOST once after fullscreen window transition settles so Edge Indicator stays visible over video.
             let settle_app = app.clone();
@@ -624,7 +632,10 @@ pub fn apply_customization_runtime(app: &AppHandle, config: &ShellCustomizationC
             .ok()
             .map(|b| b.0)
     });
-    crate::os::taskbar::sync_idle_autohide_from_customization(app, config.bottom_dock_idle_auto_hide);
+    crate::os::taskbar::sync_idle_autohide_from_customization(
+        app,
+        config.bottom_dock_idle_auto_hide,
+    );
 }
 
 /// Briefly peeks `top-pill` for incoming notifications only during idle auto-hide (never during fullscreen).
@@ -681,7 +692,11 @@ pub fn set_top_pill_fullscreen_mode(app: &AppHandle, mode: FullscreenMode) -> Re
         }
     }
     if emit_peek_clear {
-        let _ = app.emit_to("top-pill", TOP_PILL_PEEK_CHANGED_EVENT, &EdgePeekEvent { peeking: false });
+        let _ = app.emit_to(
+            "top-pill",
+            TOP_PILL_PEEK_CHANGED_EVENT,
+            &EdgePeekEvent { peeking: false },
+        );
     }
     sync_overlay_visibility(app, "top-pill", || {
         let window = app.get_webview_window("top-pill")?;
@@ -734,7 +749,10 @@ fn current_bottom_dock_bounds(app: &AppHandle) -> Option<TopPillPhysicalBounds> 
 }
 
 /// Updates `bottom-dock` fullscreen visibility mode (`None`, `BorderlessOrVideo`, `ExclusiveGame`).
-pub fn set_bottom_dock_fullscreen_mode(app: &AppHandle, mode: FullscreenMode) -> Result<(), String> {
+pub fn set_bottom_dock_fullscreen_mode(
+    app: &AppHandle,
+    mode: FullscreenMode,
+) -> Result<(), String> {
     let mut emit_peek_clear = false;
     if let Some(state) = app.try_state::<BottomDockLayoutState>() {
         state
@@ -896,7 +914,10 @@ mod tests {
 
     #[test]
     fn sanitize_logical_size_clamps_and_handles_non_finite_values() {
-        assert_eq!(sanitize_bottom_dock_logical_size(f64::INFINITY, 60.0), (840.0, 120.0));
+        assert_eq!(
+            sanitize_bottom_dock_logical_size(f64::INFINITY, 60.0),
+            (840.0, 120.0)
+        );
     }
 
     #[test]

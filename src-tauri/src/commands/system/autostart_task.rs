@@ -74,10 +74,7 @@ pub(crate) fn encode_utf16_le_bom(text: &str) -> Vec<u8> {
 fn decode_schtasks_output(bytes: &[u8]) -> String {
     if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
         let (chunks, _) = rest.as_chunks::<2>();
-        let units: Vec<u16> = chunks
-            .iter()
-            .map(|&c| u16::from_le_bytes(c))
-            .collect();
+        let units: Vec<u16> = chunks.iter().map(|&c| u16::from_le_bytes(c)).collect();
         return String::from_utf16_lossy(&units);
     }
     String::from_utf8_lossy(bytes).into_owned()
@@ -178,7 +175,10 @@ pub(crate) fn parse_task_command_and_enabled(xml: &str) -> Option<(PathBuf, bool
         .and_then(|pos| extract_tag_value(&xml[pos..], "Enabled"))
         .map(|v| !v.eq_ignore_ascii_case("false"))
         .unwrap_or(true);
-    Some((clean_executable_path(Path::new(&cmd)), settings_enabled && trigger_enabled))
+    Some((
+        clean_executable_path(Path::new(&cmd)),
+        settings_enabled && trigger_enabled,
+    ))
 }
 
 fn schtasks_path() -> PathBuf {

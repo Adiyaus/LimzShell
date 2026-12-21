@@ -4,6 +4,8 @@ use std::sync::mpsc::{self, SyncSender};
 use std::time::Duration;
 
 use tauri::{AppHandle, Emitter};
+use windows::core::{implement, IUnknown, IUnknown_Vtbl, Interface, GUID, HRESULT, PCWSTR, PWSTR};
+use windows::Win32::Foundation::S_OK;
 use windows::Win32::Media::Audio::Endpoints::{
     IAudioEndpointVolume, IAudioEndpointVolumeCallback, IAudioEndpointVolumeCallback_Impl,
 };
@@ -14,10 +16,8 @@ use windows::Win32::Media::Audio::{
     ISimpleAudioVolume, MMDeviceEnumerator, AUDIO_VOLUME_NOTIFICATION_DATA, DEVICE_STATE,
     DEVICE_STATE_ACTIVE,
 };
-use windows::Win32::Foundation::S_OK;
 use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_ALL, STGM_READ};
 use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, PROPERTYKEY};
-use windows::core::{implement, GUID, HRESULT, IUnknown, IUnknown_Vtbl, Interface, PCWSTR, PWSTR};
 
 use crate::commands::system::{
     format_clean_app_name, normalize_app_key, resolve_app_icon_for_exe, resolve_process_exe_path,
@@ -25,16 +25,13 @@ use crate::commands::system::{
 use crate::models::{AudioOutputDevice, AudioSessionVolume, SystemVolumeEvent};
 use crate::os::wic::to_wide_null;
 
-use super::{
-    clamp_percent, ensure_com_mta, CONTROLS_WATCHERS_STOP, SYSTEM_VOLUME_CHANGED_EVENT,
-};
+use super::{clamp_percent, ensure_com_mta, CONTROLS_WATCHERS_STOP, SYSTEM_VOLUME_CHANGED_EVENT};
 
 const PKEY_DEVICE_FRIENDLY_NAME: PROPERTYKEY = PROPERTYKEY {
     fmtid: GUID::from_u128(0xa45c254e_df1c_4efd_8020_67d146a850e0),
     pid: 14,
 };
-const CLSID_POLICY_CONFIG_CLIENT: GUID =
-    GUID::from_u128(0x870af99c_171d_4f9e_af0d_e63df40c2bc9);
+const CLSID_POLICY_CONFIG_CLIENT: GUID = GUID::from_u128(0x870af99c_171d_4f9e_af0d_e63df40c2bc9);
 
 #[repr(transparent)]
 #[derive(Clone, PartialEq, Eq)]
@@ -54,8 +51,7 @@ struct IPolicyConfigVtbl {
     SetShareMode: *const std::ffi::c_void,
     GetPropertyValue: *const std::ffi::c_void,
     SetPropertyValue: *const std::ffi::c_void,
-    SetDefaultEndpoint:
-        unsafe extern "system" fn(*mut std::ffi::c_void, PCWSTR, ERole) -> HRESULT,
+    SetDefaultEndpoint: unsafe extern "system" fn(*mut std::ffi::c_void, PCWSTR, ERole) -> HRESULT,
     SetEndpointVisibility: *const std::ffi::c_void,
 }
 
@@ -74,11 +70,7 @@ impl std::ops::Deref for IPolicyConfig {
 impl IPolicyConfig {
     #[allow(non_snake_case)]
     unsafe fn SetDefaultEndpoint(&self, psz_device_name: PCWSTR, role: ERole) -> HRESULT {
-        (Interface::vtable(self).SetDefaultEndpoint)(
-            Interface::as_raw(self),
-            psz_device_name,
-            role,
-        )
+        (Interface::vtable(self).SetDefaultEndpoint)(Interface::as_raw(self), psz_device_name, role)
     }
 }
 
@@ -142,7 +134,11 @@ pub fn deduplicate_and_sort_audio_sessions(
             .entry(key)
             .and_modify(|existing| {
                 let replace = item.is_active && !existing.entry.is_active;
-                let keep_icon = existing.entry.icon_base64.clone().or(item.icon_base64.clone());
+                let keep_icon = existing
+                    .entry
+                    .icon_base64
+                    .clone()
+                    .or(item.icon_base64.clone());
                 if replace {
                     existing.entry = item.clone();
                 }
@@ -174,13 +170,11 @@ pub fn deduplicate_and_sort_audio_sessions(
         .collect();
 
     list.sort_by(|a, b| {
-        a.0.cmp(&b.0)
-            .then_with(|| b.1.cmp(&a.1))
-            .then_with(|| {
-                a.2.name
-                    .to_ascii_lowercase()
-                    .cmp(&b.2.name.to_ascii_lowercase())
-            })
+        a.0.cmp(&b.0).then_with(|| b.1.cmp(&a.1)).then_with(|| {
+            a.2.name
+                .to_ascii_lowercase()
+                .cmp(&b.2.name.to_ascii_lowercase())
+        })
     });
     list.into_iter().map(|(_, _, item)| item).collect()
 }
@@ -460,7 +454,9 @@ pub async fn list_audio_output_devices() -> Result<Vec<AudioOutputDevice>, Strin
                 let name = device
                     .OpenPropertyStore(STGM_READ)
                     .ok()
-                    .and_then(|store: IPropertyStore| store.GetValue(&PKEY_DEVICE_FRIENDLY_NAME).ok())
+                    .and_then(|store: IPropertyStore| {
+                        store.GetValue(&PKEY_DEVICE_FRIENDLY_NAME).ok()
+                    })
                     .map(|pv| pv.to_string())
                     .map(|s| s.trim().to_string())
                     .filter(|s| !s.is_empty())
@@ -474,9 +470,11 @@ pub async fn list_audio_output_devices() -> Result<Vec<AudioOutputDevice>, Strin
             }
 
             devices.sort_by(|a, b| {
-                b.is_default
-                    .cmp(&a.is_default)
-                    .then_with(|| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()))
+                b.is_default.cmp(&a.is_default).then_with(|| {
+                    a.name
+                        .to_ascii_lowercase()
+                        .cmp(&b.name.to_ascii_lowercase())
+                })
             });
             Ok(devices)
         }
@@ -632,9 +630,8 @@ pub async fn list_audio_sessions(app: AppHandle) -> Result<Vec<AudioSessionVolum
                 let app_key =
                     resolve_audio_session_app_key(&ctrl2, pid, false, exe_path.as_deref());
 
-                let name = display_name.unwrap_or_else(|| {
-                    format_clean_app_name(&app_key, exe_path.as_deref(), None)
-                });
+                let name = display_name
+                    .unwrap_or_else(|| format_clean_app_name(&app_key, exe_path.as_deref(), None));
                 let icon_base64 = exe_path
                     .as_deref()
                     .and_then(|p| resolve_app_icon_for_exe(&app, p));

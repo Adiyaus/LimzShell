@@ -3,11 +3,11 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use tokio::sync::Notify;
+use windows::core::PCWSTR;
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
 use windows::Win32::Graphics::Gdi::{DeleteObject, HBITMAP, HGDIOBJ};
 use windows::Win32::System::Environment::ExpandEnvironmentStringsW;
 use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, HICON};
-use windows::core::PCWSTR;
 
 use crate::models::RunningApp;
 use crate::os::wic::to_wide_null;
@@ -91,7 +91,8 @@ pub(crate) fn expand_windows_env_vars(raw: &str) -> String {
     }
     let wide_in = to_wide_null(trimmed);
     let mut out_buf = [0u16; 1024];
-    let written = unsafe { ExpandEnvironmentStringsW(PCWSTR(wide_in.as_ptr()), Some(&mut out_buf)) };
+    let written =
+        unsafe { ExpandEnvironmentStringsW(PCWSTR(wide_in.as_ptr()), Some(&mut out_buf)) };
     if written == 0 || written as usize > out_buf.len() {
         return trimmed.to_string();
     }

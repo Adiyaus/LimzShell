@@ -19,8 +19,11 @@ fn resolve_customization_path(app: &AppHandle) -> Option<PathBuf> {
     if let Ok(config_dir) = app.path().app_config_dir() {
         return Some(config_dir.join("shell-customization.json"));
     }
-    env::var_os("APPDATA")
-        .map(|dir| PathBuf::from(dir).join("LimzShell").join("shell-customization.json"))
+    env::var_os("APPDATA").map(|dir| {
+        PathBuf::from(dir)
+            .join("LimzShell")
+            .join("shell-customization.json")
+    })
 }
 
 fn load_customization_from_disk(path: Option<&PathBuf>) -> Option<ShellCustomizationConfig> {
@@ -66,10 +69,7 @@ pub fn current_weather_location_settings(app: &AppHandle) -> (WeatherLocationMod
         .unwrap_or_default()
 }
 
-pub fn sync_customization_suppress_native_toasts(
-    app: &AppHandle,
-    suppress_native_toasts: bool,
-) {
+pub fn sync_customization_suppress_native_toasts(app: &AppHandle, suppress_native_toasts: bool) {
     let mut updated_snapshot: Option<ShellCustomizationConfig> = None;
     if let Some(state) = app.try_state::<ShellCustomizationSharedState>() {
         if let Ok(mut guard) = state.config.lock() {
@@ -101,14 +101,13 @@ fn apply_customization_to_backend(app: &AppHandle, config: &ShellCustomizationCo
 /// Loads persisted `shell-customization.json` on startup and applies runtime hooks to `window_pos` & `flyout_cloak`.
 pub fn init_shell_customization(app: &AppHandle) {
     let path = resolve_customization_path(app);
-    let loaded = load_customization_from_disk(path.as_ref()).unwrap_or_else(|| {
-        ShellCustomizationConfig {
+    let loaded =
+        load_customization_from_disk(path.as_ref()).unwrap_or_else(|| ShellCustomizationConfig {
             suppress_native_toasts: crate::os::taskbar::current_persisted_suppress_native_toasts(
                 app,
             ),
             ..ShellCustomizationConfig::default()
-        }
-    });
+        });
 
     if let Some(state) = app.try_state::<ShellCustomizationSharedState>() {
         if let Ok(mut p_guard) = state.config_path.lock() {

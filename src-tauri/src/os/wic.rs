@@ -3,6 +3,7 @@ use std::slice;
 
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine as _;
+use windows::core::{Interface, PCWSTR, PWSTR, VARIANT};
 use windows::Win32::Foundation::{GENERIC_READ, HGLOBAL, HWND};
 use windows::Win32::Graphics::Gdi::{
     GetDC, GetDIBits, GetObjectW, ReleaseDC, BITMAP, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
@@ -24,7 +25,6 @@ use windows::Win32::System::Com::{
 };
 use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
 use windows::Win32::UI::WindowsAndMessaging::HICON;
-use windows::core::{Interface, PCWSTR, PWSTR, VARIANT};
 
 /// Converts a Rust string to a null-terminated UTF-16 buffer for Win32 `PCWSTR` APIs.
 pub fn to_wide_null(value: &str) -> Vec<u16> {
@@ -133,7 +133,9 @@ pub fn encode_wic_source_to_png_data_uri(
         frame.SetSize(target_w, target_h).ok()?;
 
         let converted_source: IWICBitmapSource = converter.cast().ok()?;
-        frame.WriteSource(&converted_source, std::ptr::null()).ok()?;
+        frame
+            .WriteSource(&converted_source, std::ptr::null())
+            .ok()?;
         frame.Commit().ok()?;
         encoder.Commit().ok()?;
 
@@ -173,13 +175,7 @@ pub fn encode_bgra_slice_to_jpeg_data_uri(
 
     unsafe {
         let bitmap = factory
-            .CreateBitmapFromMemory(
-                src_w,
-                src_h,
-                &GUID_WICPixelFormat32bppBGR,
-                src_stride,
-                bgra,
-            )
+            .CreateBitmapFromMemory(src_w, src_h, &GUID_WICPixelFormat32bppBGR, src_stride, bgra)
             .ok()?;
 
         let cropped_source: IWICBitmapSource =
@@ -253,7 +249,9 @@ pub fn encode_bgra_slice_to_jpeg_data_uri(
         let _ = frame.SetPixelFormat(&mut pixel_fmt);
 
         let converted_source: IWICBitmapSource = converter.cast().ok()?;
-        frame.WriteSource(&converted_source, std::ptr::null()).ok()?;
+        frame
+            .WriteSource(&converted_source, std::ptr::null())
+            .ok()?;
         frame.Commit().ok()?;
         encoder.Commit().ok()?;
 
@@ -386,7 +384,7 @@ impl Drop for ScreenDcGuard {
 pub(crate) fn detect_bgra_pixel_format(bgra: &[u8]) -> windows::core::GUID {
     let mut any_alpha = false;
     let mut straight_alpha = false;
-    for px in bgra.chunks_exact(4) {
+    for px in bgra.as_chunks::<4>().0 {
         let a = px[3];
         if a != 0 {
             any_alpha = true;
@@ -510,14 +508,26 @@ mod tests {
     fn to_wide_null_appends_single_null_terminator() {
         let wide = to_wide_null("C:\\test.png");
         assert_eq!(wide.last(), Some(&0));
-        assert_eq!(String::from_utf16_lossy(&wide[..wide.len() - 1]), "C:\\test.png");
+        assert_eq!(
+            String::from_utf16_lossy(&wide[..wide.len() - 1]),
+            "C:\\test.png"
+        );
     }
 
     #[test]
     fn compute_preview_dimensions_clamps_width_and_height_preserving_aspect() {
-        assert_eq!(compute_preview_dimensions(1920, 1080, 280, 220), Some((280, 158)));
-        assert_eq!(compute_preview_dimensions(1080, 1920, 280, 220), Some((124, 220)));
-        assert_eq!(compute_preview_dimensions(200, 150, 280, 220), Some((200, 150)));
+        assert_eq!(
+            compute_preview_dimensions(1920, 1080, 280, 220),
+            Some((280, 158))
+        );
+        assert_eq!(
+            compute_preview_dimensions(1080, 1920, 280, 220),
+            Some((124, 220))
+        );
+        assert_eq!(
+            compute_preview_dimensions(200, 150, 280, 220),
+            Some((200, 150))
+        );
         assert_eq!(compute_preview_dimensions(0, 100, 280, 220), None);
     }
 

@@ -39,8 +39,7 @@ impl Drop for DiagRegKeyGuard {
 }
 
 pub fn resolve_log_dir() -> Option<PathBuf> {
-    env::var_os("LOCALAPPDATA")
-        .map(|base| PathBuf::from(base).join("LimzShell").join("logs"))
+    env::var_os("LOCALAPPDATA").map(|base| PathBuf::from(base).join("LimzShell").join("logs"))
 }
 
 /// Initializes daily rolling non-blocking file logging once; returns the guard to keep alive until exit.
@@ -90,10 +89,7 @@ pub fn init_logging() -> Option<WorkerGuard> {
 }
 
 pub fn log_boot_step(step: &str) {
-    let elapsed_ms = BOOT_INSTANT
-        .get_or_init(Instant::now)
-        .elapsed()
-        .as_millis();
+    let elapsed_ms = BOOT_INSTANT.get_or_init(Instant::now).elapsed().as_millis();
     tracing::info!(target: "limzshell::boot", "[BOOT] +{elapsed_ms}ms {step}");
 }
 
@@ -196,7 +192,10 @@ pub fn redact_user_paths(input: &str, user_profile: Option<&str>) -> String {
 pub fn tail_lines(text: &str, limit: usize) -> Vec<String> {
     let lines: Vec<&str> = text.lines().collect();
     let start = lines.len().saturating_sub(limit);
-    lines[start..].iter().map(|line| (*line).to_string()).collect()
+    lines[start..]
+        .iter()
+        .map(|line| (*line).to_string())
+        .collect()
 }
 
 fn find_latest_log_file(log_dir: &Path) -> Option<PathBuf> {
@@ -341,7 +340,10 @@ pub fn get_diagnostics_report(app: AppHandle) -> Result<String, String> {
         format!("bottomDockIdleAutoHide={}", cfg.bottom_dock_idle_auto_hide),
         format!("cursorEdgePeekEnabled={}", cfg.cursor_edge_peek_enabled),
         format!("cursorPeekDelayMs={}", cfg.cursor_peek_delay_ms),
-        format!("notificationExpandEnabled={}", cfg.notification_expand_enabled),
+        format!(
+            "notificationExpandEnabled={}",
+            cfg.notification_expand_enabled
+        ),
         format!(
             "notificationBannerDurationMs={}",
             cfg.notification_banner_duration_ms

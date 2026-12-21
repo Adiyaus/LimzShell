@@ -1,14 +1,17 @@
 use std::collections::HashMap;
 use std::ffi::c_void;
+use std::fs;
 use std::mem::size_of;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
-use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DwmSetWindowAttribute, DWMWA_CLOAK, DWMWA_CLOAKED};
+use windows::Win32::Graphics::Dwm::{
+    DwmGetWindowAttribute, DwmSetWindowAttribute, DWMWA_CLOAK, DWMWA_CLOAKED,
+};
 use windows::Win32::Graphics::Gdi::{
     CreateRectRgn, DeleteObject, GetMonitorInfoW, MonitorFromWindow, SetWindowRgn, HRGN,
     MONITORINFO, MONITOR_DEFAULTTONEAREST,
@@ -297,8 +300,7 @@ pub fn matches_hardware_osd_geometry(
     let bottom_gap_logical = (monitor_rect.bottom - win_rect.bottom) as f64 / scale;
     let lower_third_top = monitor_rect.top + ((monitor_rect.bottom - monitor_rect.top) * 2) / 3;
 
-    bottom_gap_logical >= -OSD_BOTTOM_OVERFLOW_LOGICAL
-        && bottom_gap_logical <= OSD_BOTTOM_GAP_MAX_LOGICAL
+    (-OSD_BOTTOM_OVERFLOW_LOGICAL..=OSD_BOTTOM_GAP_MAX_LOGICAL).contains(&bottom_gap_logical)
         && win_rect.top >= lower_third_top
 }
 
@@ -345,7 +347,9 @@ pub fn classify_flyout_window_with_osd(
     last_hw_event_ms: u64,
     last_toast_event_ms: u64,
 ) -> FlyoutSuppressionKind {
-    if emergency_restored || candidate.is_foreground || is_excluded_interactive_title(candidate.title)
+    if emergency_restored
+        || candidate.is_foreground
+        || is_excluded_interactive_title(candidate.title)
     {
         return FlyoutSuppressionKind::None;
     }
@@ -512,6 +516,47 @@ fn apply_suppression_ops(hwnd: HWND) {
     }
 }
 
+pub fn cloaked_flyout_state_path() -> Option<PathBuf> {
+    let local_app_data = std::env::var_os("LOCALAPPDATA")?;
+    Some(
+        PathBuf::from(local_app_data)
+            .join("LimzShell")
+            .join("cloaked-flyouts.state"),
+    )
+}
+
+fn persist_suppressed_state_snapshot(snapshot: &[(isize, SuppressedWindowState)]) {
+    let Some(path) = cloaked_flyout_state_path() else {
+        return;
+    };
+    if snapshot.is_empty() {
+        let _ = fs::remove_file(&path);
+        return;
+    }
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let mut content = String::new();
+    for &(hwnd_raw, state) in snapshot {
+        let vis = if state.orig_was_visible { 1 } else { 0 };
+        let is_toast = if state.kind == FlyoutSuppressionKind::NativeToast {
+            1
+        } else {
+            0
+        };
+        content.push_str(&format!(
+            "{hwnd_raw},{},{},{vis},{is_toast}\n",
+            state.orig_left, state.orig_top
+        ));
+    }
+    let tmp_path = path.with_extension("state.tmp");
+    if fs::write(&tmp_path, &content).is_ok() && fs::rename(&tmp_path, &path).is_ok() {
+        return;
+    }
+    let _ = fs::remove_file(&tmp_path);
+    let _ = fs::write(&path, &content);
+}
+
 fn suppress_and_track_hwnd(
     hwnd: HWND,
     kind: FlyoutSuppressionKind,
@@ -520,19 +565,24 @@ fn suppress_and_track_hwnd(
     now_ms: u64,
 ) {
     let raw = hwnd.0 as isize;
-    if let Ok(mut guard) = suppressed_map().lock() {
-        guard.entry(raw).or_insert(SuppressedWindowState {
-            kind,
-            orig_left: win_rect.left,
-            orig_top: win_rect.top,
-            orig_was_visible,
-            suppressed_at_ms: now_ms,
+    let snapshot: Option<Vec<(isize, SuppressedWindowState)>> =
+        suppressed_map().lock().ok().map(|mut guard| {
+            guard.entry(raw).or_insert(SuppressedWindowState {
+                kind,
+                orig_left: win_rect.left,
+                orig_top: win_rect.top,
+                orig_was_visible,
+                suppressed_at_ms: now_ms,
+            });
+            if let Some(entry) = guard.get_mut(&raw) {
+                entry.kind = kind;
+                entry.suppressed_at_ms = now_ms;
+            }
+            CLOAKED_COUNT.store(guard.len(), Ordering::Release);
+            guard.iter().map(|(&k, &v)| (k, v)).collect()
         });
-        if let Some(entry) = guard.get_mut(&raw) {
-            entry.kind = kind;
-            entry.suppressed_at_ms = now_ms;
-        }
-        CLOAKED_COUNT.store(guard.len(), Ordering::Release);
+    if let Some(ref entries) = snapshot {
+        persist_suppressed_state_snapshot(entries);
     }
     apply_suppression_ops(hwnd);
 }
@@ -564,14 +614,18 @@ fn restore_hwnd_state(hwnd: HWND, state: SuppressedWindowState, now_ms: u64) {
 
 fn restore_tracked_hwnd(hwnd: HWND) {
     let raw = hwnd.0 as isize;
-    let removed = suppressed_map()
-        .lock()
-        .ok()
-        .and_then(|mut guard| {
-            let entry = guard.remove(&raw);
-            CLOAKED_COUNT.store(guard.len(), Ordering::Release);
-            entry
-        });
+    let mut snapshot: Option<Vec<(isize, SuppressedWindowState)>> = None;
+    let removed = suppressed_map().lock().ok().and_then(|mut guard| {
+        let entry = guard.remove(&raw);
+        CLOAKED_COUNT.store(guard.len(), Ordering::Release);
+        if entry.is_some() {
+            snapshot = Some(guard.iter().map(|(&k, &v)| (k, v)).collect());
+        }
+        entry
+    });
+    if let Some(ref entries) = snapshot {
+        persist_suppressed_state_snapshot(entries);
+    }
     if let Some(state) = removed {
         restore_hwnd_state(hwnd, state, monotonic_ms());
     }
@@ -579,9 +633,14 @@ fn restore_tracked_hwnd(hwnd: HWND) {
 
 fn forget_cloaked_hwnd(raw: isize) {
     if CLOAKED_COUNT.load(Ordering::Acquire) > 0 {
-        if let Ok(mut guard) = suppressed_map().lock() {
-            guard.remove(&raw);
-            CLOAKED_COUNT.store(guard.len(), Ordering::Release);
+        let snapshot: Option<Vec<(isize, SuppressedWindowState)>> =
+            suppressed_map().lock().ok().and_then(|mut guard| {
+                let removed = guard.remove(&raw);
+                CLOAKED_COUNT.store(guard.len(), Ordering::Release);
+                removed.map(|_| guard.iter().map(|(&k, &v)| (k, v)).collect())
+            });
+        if let Some(ref entries) = snapshot {
+            persist_suppressed_state_snapshot(entries);
         }
     }
     if HAS_PENDING_OSD.load(Ordering::Acquire) {
@@ -595,28 +654,34 @@ fn forget_cloaked_hwnd(raw: isize) {
 }
 
 fn restore_cloaked_matching(filter: impl Fn(FlyoutSuppressionKind) -> bool) {
-    let to_restore: Vec<(isize, SuppressedWindowState)> = if let Ok(mut guard) =
-        suppressed_map().lock()
-    {
-        let matched: Vec<(isize, SuppressedWindowState)> = guard
-            .iter()
-            .filter_map(|(&hwnd, &state)| {
-                if filter(state.kind) {
-                    Some((hwnd, state))
-                } else {
-                    None
-                }
-            })
-            .collect();
-        for (hwnd, _) in &matched {
-            guard.remove(hwnd);
-        }
-        CLOAKED_COUNT.store(guard.len(), Ordering::Release);
-        matched
-    } else {
-        Vec::new()
-    };
+    let mut snapshot: Option<Vec<(isize, SuppressedWindowState)>> = None;
+    let to_restore: Vec<(isize, SuppressedWindowState)> =
+        if let Ok(mut guard) = suppressed_map().lock() {
+            let matched: Vec<(isize, SuppressedWindowState)> = guard
+                .iter()
+                .filter_map(|(&hwnd, &state)| {
+                    if filter(state.kind) {
+                        Some((hwnd, state))
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            for (hwnd, _) in &matched {
+                guard.remove(hwnd);
+            }
+            CLOAKED_COUNT.store(guard.len(), Ordering::Release);
+            if !matched.is_empty() {
+                snapshot = Some(guard.iter().map(|(&k, &v)| (k, v)).collect());
+            }
+            matched
+        } else {
+            Vec::new()
+        };
 
+    if let Some(ref entries) = snapshot {
+        persist_suppressed_state_snapshot(entries);
+    }
     let now_ms = monotonic_ms();
     for (raw, state) in to_restore {
         restore_hwnd_state(HWND(raw as *mut c_void), state, now_ms);
@@ -689,7 +754,10 @@ pub fn record_hardware_osd_trigger() {
     }
     let now_ms = monotonic_ms();
     LAST_HW_OSD_EVENT_MS.store(now_ms, Ordering::Release);
-    SWEEP_DEADLINE_MS.store(now_ms.saturating_add(ACTIVE_SWEEP_DURATION_MS), Ordering::Release);
+    SWEEP_DEADLINE_MS.store(
+        now_ms.saturating_add(ACTIVE_SWEEP_DURATION_MS),
+        Ordering::Release,
+    );
     post_sweep_trigger();
 }
 
@@ -702,7 +770,10 @@ pub fn record_toast_arrived_trigger() {
     }
     let now_ms = monotonic_ms();
     LAST_TOAST_EVENT_MS.store(now_ms, Ordering::Release);
-    SWEEP_DEADLINE_MS.store(now_ms.saturating_add(ACTIVE_SWEEP_DURATION_MS), Ordering::Release);
+    SWEEP_DEADLINE_MS.store(
+        now_ms.saturating_add(ACTIVE_SWEEP_DURATION_MS),
+        Ordering::Release,
+    );
     post_sweep_trigger();
 }
 
@@ -779,28 +850,27 @@ fn evaluate_and_apply_hwnd(hwnd: HWND, event_code: u32, start_sweep_on_suppress:
     let cloaked_val = read_dwm_cloaked(hwnd);
     let is_cloaked = cloaked_val != 0;
     let title = read_window_title(hwnd);
-    let (win_rect, monitor_rect, work_rect, scale_factor) = read_window_geometry(hwnd)
-        .unwrap_or((
-            RectBounds {
-                left: 0,
-                top: 0,
-                right: 0,
-                bottom: 0,
-            },
-            RectBounds {
-                left: 0,
-                top: 0,
-                right: 0,
-                bottom: 0,
-            },
-            RectBounds {
-                left: 0,
-                top: 0,
-                right: 0,
-                bottom: 0,
-            },
-            1.0,
-        ));
+    let (win_rect, monitor_rect, work_rect, scale_factor) = read_window_geometry(hwnd).unwrap_or((
+        RectBounds {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        },
+        RectBounds {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        },
+        RectBounds {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        },
+        1.0,
+    ));
 
     let raw = hwnd.0 as isize;
     let tracked_state = suppressed_map()
@@ -850,7 +920,8 @@ fn evaluate_and_apply_hwnd(hwnd: HWND, event_code: u32, start_sweep_on_suppress:
         return;
     }
 
-    if is_offscreen_rect(win_rect) || (emergency_restored && CLOAKED_COUNT.load(Ordering::Acquire) == 0)
+    if is_offscreen_rect(win_rect)
+        || (emergency_restored && CLOAKED_COUNT.load(Ordering::Acquire) == 0)
     {
         return;
     }
@@ -941,7 +1012,11 @@ fn check_and_cloak_pending_osd() {
         return;
     }
 
-    evaluate_and_apply_hwnd(HWND(pending.hwnd_raw as *mut c_void), EVENT_OBJECT_SHOW, true);
+    evaluate_and_apply_hwnd(
+        HWND(pending.hwnd_raw as *mut c_void),
+        EVENT_OBJECT_SHOW,
+        true,
+    );
 }
 
 fn sweep_active_flyouts() {
@@ -1211,7 +1286,15 @@ mod tests {
             )
         };
         assert_eq!(
-            classify_flyout_window(&localized_tall_correlated, true, false, false, 1500, 0, 1000),
+            classify_flyout_window(
+                &localized_tall_correlated,
+                true,
+                false,
+                false,
+                1500,
+                0,
+                1000
+            ),
             FlyoutSuppressionKind::NativeToast
         );
     }

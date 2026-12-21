@@ -17,11 +17,11 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_RSHIFT, VK_RWIN, VK_SHIFT, VK_TAB, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, DispatchMessageW, EnumWindows, GetClassNameW, GetForegroundWindow,
-    GetMessageW, IsWindowVisible, PostMessageW, PostThreadMessageW, SetWindowsHookExW,
-    ShowWindowAsync, TranslateMessage, UnhookWindowsHookEx, HHOOK, KBDLLHOOKSTRUCT,
-    LLKHF_ALTDOWN, LLKHF_EXTENDED, MSG, SW_HIDE, WH_KEYBOARD_LL, WM_APP, WM_CLOSE, WM_KEYDOWN,
-    WM_KEYUP, WM_QUIT, WM_SYSKEYDOWN, WM_SYSKEYUP,
+    CallNextHookEx, DispatchMessageW, EnumWindows, GetClassNameW, GetForegroundWindow, GetMessageW,
+    IsWindowVisible, PostMessageW, PostThreadMessageW, SetWindowsHookExW, ShowWindowAsync,
+    TranslateMessage, UnhookWindowsHookEx, HHOOK, KBDLLHOOKSTRUCT, LLKHF_ALTDOWN, LLKHF_EXTENDED,
+    MSG, SW_HIDE, WH_KEYBOARD_LL, WM_APP, WM_CLOSE, WM_KEYDOWN, WM_KEYUP, WM_QUIT, WM_SYSKEYDOWN,
+    WM_SYSKEYUP,
 };
 
 #[link(name = "user32")]
@@ -282,7 +282,10 @@ pub fn process_key_event(
                     state.switcher_active.store(false, Ordering::SeqCst);
                     return (HookKeyDecision::PassThrough, Some(HookAction::AltTabCommit));
                 }
-                return (HookKeyDecision::PassThrough, Some(HookAction::InjectAltMask));
+                return (
+                    HookKeyDecision::PassThrough,
+                    Some(HookAction::InjectAltMask),
+                );
             }
             return (HookKeyDecision::PassThrough, None);
         }
@@ -522,10 +525,7 @@ unsafe extern "system" fn low_level_keyboard_proc(
 
     let hooks_enabled = HOOKS_ENABLED.load(Ordering::SeqCst);
     let is_fullscreen = FULLSCREEN_ACTIVE.load(Ordering::SeqCst);
-    if !is_fullscreen
-        && is_down
-        && matches!(kbd.vkCode, 0xAD | 0xAE | 0xAF)
-    {
+    if !is_fullscreen && is_down && matches!(kbd.vkCode, 0xAD..=0xAF) {
         crate::os::flyout_cloak::record_hardware_osd_trigger_lock_free();
         emit_hook_action(HookAction::HardwareOsdSweep);
     }
@@ -625,14 +625,11 @@ fn step_switcher_backend(reverse: bool) {
 }
 
 fn take_switcher_selected_hwnd() -> Option<isize> {
-    switcher_backend()
-        .lock()
-        .ok()
-        .and_then(|mut guard| {
-            let hwnd = guard.selected_hwnd;
-            *guard = SwitcherBackendState::default();
-            hwnd
-        })
+    switcher_backend().lock().ok().and_then(|mut guard| {
+        let hwnd = guard.selected_hwnd;
+        *guard = SwitcherBackendState::default();
+        hwnd
+    })
 }
 
 fn reset_switcher_atomics_for_commit(state: &HookAtomics, alt_physically_down: bool) -> bool {
@@ -1195,7 +1192,8 @@ pub fn install_keyboard_hook(app: &AppHandle) -> Result<(), String> {
                             && !is_any_alt_physically_down()
                         {
                             // Yield briefly so normal HookKeyUp always wins before UIPI failsafe commit runs.
-                            match rx.recv_timeout(Duration::from_millis(ALT_RELEASE_CONFIRM_DELAY_MS))
+                            match rx
+                                .recv_timeout(Duration::from_millis(ALT_RELEASE_CONFIRM_DELAY_MS))
                             {
                                 Ok(action) => {
                                     if !handle_hook_action(&worker_app, action) {
@@ -1848,7 +1846,10 @@ mod tests {
                 KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP
             );
             assert_eq!(input.Anonymous.ki.time, 0);
-            assert_eq!(input.Anonymous.ki.dwExtraInfo, LIMZSHELL_INJECTED_EXTRA_INFO);
+            assert_eq!(
+                input.Anonymous.ki.dwExtraInfo,
+                LIMZSHELL_INJECTED_EXTRA_INFO
+            );
 
             // Alignment padding [4..8] and union tail past KEYBDINPUT [32..40] must be zeroed.
             let bytes = std::slice::from_raw_parts(
@@ -1944,6 +1945,9 @@ mod tests {
             "XamlExplorerHostIslandWindow",
             "Search"
         ));
-        assert!(!is_native_task_switching_window("Chrome_WidgetWin_1", "Task Switching"));
+        assert!(!is_native_task_switching_window(
+            "Chrome_WidgetWin_1",
+            "Task Switching"
+        ));
     }
 }

@@ -136,7 +136,7 @@ impl Drop for BitmapGuard {
     fn drop(&mut self) {
         if !self.0.is_invalid() {
             unsafe {
-                let _ = DeleteObject(HGDIOBJ(self.0.0));
+                let _ = DeleteObject(HGDIOBJ(self.0 .0));
             }
         }
     }
@@ -270,7 +270,7 @@ fn capture_live_window_thumbnail(hwnd: HWND) -> Option<String> {
             return None;
         }
 
-        let prev_obj = SelectObject(mem_dc.0, HGDIOBJ(bitmap.0.0));
+        let prev_obj = SelectObject(mem_dc.0, HGDIOBJ(bitmap.0 .0));
         if prev_obj.is_invalid() {
             return None;
         }
@@ -279,7 +279,8 @@ fn capture_live_window_thumbnail(hwnd: HWND) -> Option<String> {
             prev: prev_obj,
         };
 
-        let full_printed = PrintWindow(hwnd, mem_dc.0, PRINT_WINDOW_FLAGS(PW_RENDERFULLCONTENT)).as_bool();
+        let full_printed =
+            PrintWindow(hwnd, mem_dc.0, PRINT_WINDOW_FLAGS(PW_RENDERFULLCONTENT)).as_bool();
         let _ = GdiFlush();
         let buf = slice::from_raw_parts(pv_bits as *const u8, byte_len);
 

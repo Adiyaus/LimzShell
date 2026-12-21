@@ -50,7 +50,15 @@ impl EdgePeekTracker {
         dwell_ms: u64,
         grace_ms: u64,
     ) -> Option<bool> {
-        self.step_with_alert(now, can_peek, in_trigger_zone, keep_open, false, dwell_ms, grace_ms)
+        self.step_with_alert(
+            now,
+            can_peek,
+            in_trigger_zone,
+            keep_open,
+            false,
+            dwell_ms,
+            grace_ms,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -158,7 +166,8 @@ pub fn is_cursor_in_bottom_dock_peek_zone(
     } else {
         work_area.bottom
     };
-    if cursor_y < edge_y - BOTTOM_DOCK_PEEK_EDGE_PX || cursor_y > edge_y + BOTTOM_DOCK_PEEK_EDGE_PX {
+    if cursor_y < edge_y - BOTTOM_DOCK_PEEK_EDGE_PX || cursor_y > edge_y + BOTTOM_DOCK_PEEK_EDGE_PX
+    {
         return false;
     }
     let scale = normalize_scale(scale_factor);
@@ -391,7 +400,9 @@ pub fn is_bottom_dock_cursor_inside_or_overlay_open(
         .map(|g| g.clone())
         .unwrap_or_default();
     if !rects.is_empty() {
-        return is_point_in_interactive_rects_with_margin(cursor_x, cursor_y, b, scale, &rects, 14.0);
+        return is_point_in_interactive_rects_with_margin(
+            cursor_x, cursor_y, b, scale, &rects, 14.0,
+        );
     }
     let norm_scale = normalize_scale(scale);
     let pad = (14.0 * norm_scale).round() as i32;
@@ -522,15 +533,13 @@ pub fn start_top_pill_hit_tester(app: &AppHandle) {
                             .alert_peek_until
                             .lock()
                             .ok()
-                            .and_then(|mut g| {
-                                match *g {
-                                    Some(until) if now < until => Some(true),
-                                    Some(_) => {
-                                        *g = None;
-                                        None
-                                    }
-                                    None => None,
+                            .and_then(|mut g| match *g {
+                                Some(until) if now < until => Some(true),
+                                Some(_) => {
+                                    *g = None;
+                                    None
                                 }
+                                None => None,
                             })
                             .unwrap_or(false);
                         alert_peeking_active = alert_peeking;
@@ -779,7 +788,8 @@ pub fn start_bottom_dock_hit_tester(app: &AppHandle) {
                             prev_mouse_down,
                             mouse_down,
                         ) {
-                            let _ = app_handle.emit_to("bottom-dock", "bottom-dock-outside-click", ());
+                            let _ =
+                                app_handle.emit_to("bottom-dock", "bottom-dock-outside-click", ());
                         }
                         prev_mouse_down = mouse_down;
 
@@ -808,11 +818,11 @@ pub fn start_bottom_dock_hit_tester(app: &AppHandle) {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use super::super::{
         BOTTOM_DOCK_CANVAS_HEIGHT, BOTTOM_DOCK_CANVAS_WIDTH, TOP_PILL_CANVAS_HEIGHT,
         TOP_PILL_CANVAS_WIDTH,
     };
+    use super::*;
 
     #[test]
     fn is_point_in_interactive_rects_passes_gaps_and_hits_capsules() {
@@ -838,11 +848,17 @@ mod tests {
         ];
 
         // Inside left capsule (1.25x DPI -> physical offset x = 500 + 20*1.25 = 525, y = 900 + 180*1.25 = 1125)
-        assert!(is_point_in_interactive_rects(525, 1125, bounds, 1.25, &rects));
+        assert!(is_point_in_interactive_rects(
+            525, 1125, bounds, 1.25, &rects
+        ));
         // Transparent gap between left (10..130) and center (200..500) -> x = 160 -> physical x = 500 + 200 = 700
-        assert!(!is_point_in_interactive_rects(700, 1125, bounds, 1.25, &rects));
+        assert!(!is_point_in_interactive_rects(
+            700, 1125, bounds, 1.25, &rects
+        ));
         // Transparent space above closed/empty area
-        assert!(!is_point_in_interactive_rects(550, 950, bounds, 1.25, &rects));
+        assert!(!is_point_in_interactive_rects(
+            550, 950, bounds, 1.25, &rects
+        ));
     }
 
     #[test]
@@ -863,9 +879,21 @@ mod tests {
         // Empty rects must remain click-through before frontend mounts
         assert!(!is_point_in_interactive_rects(700, 980, bounds, 1.0, &[]));
         // Transparent top headroom (y = 920 -> rel_y = 16) passes clicks through
-        assert!(!is_point_in_interactive_rects(700, 920, bounds, 1.0, &dock_row_rect));
+        assert!(!is_point_in_interactive_rects(
+            700,
+            920,
+            bounds,
+            1.0,
+            &dock_row_rect
+        ));
         // Actual anchored dock capsule (y = 990 -> rel_y = 86) receives clicks
-        assert!(is_point_in_interactive_rects(700, 990, bounds, 1.0, &dock_row_rect));
+        assert!(is_point_in_interactive_rects(
+            700,
+            990,
+            bounds,
+            1.0,
+            &dock_row_rect
+        ));
     }
 
     #[test]
@@ -887,27 +915,69 @@ mod tests {
         assert_eq!(TOP_PILL_CANVAS_HEIGHT, 276.0);
         // Empty rects before mount remain click-through.
         assert!(compute_top_pill_should_ignore(
-            860, 20, bounds, 1.0, &[], false, None, false
+            860,
+            20,
+            bounds,
+            1.0,
+            &[],
+            false,
+            None,
+            false
         ));
         // Inside active capsule receives pointer events.
         assert!(!compute_top_pill_should_ignore(
-            960, 20, bounds, 1.0, &capsule, false, Some(true), false
+            960,
+            20,
+            bounds,
+            1.0,
+            &capsule,
+            false,
+            Some(true),
+            false
         ));
         // Transparent side area outside capsule stays click-through.
         assert!(compute_top_pill_should_ignore(
-            750, 20, bounds, 1.0, &capsule, false, Some(false), false
+            750,
+            20,
+            bounds,
+            1.0,
+            &capsule,
+            false,
+            Some(false),
+            false
         ));
         // Transparent lower area below idle capsule stays click-through.
         assert!(compute_top_pill_should_ignore(
-            960, 120, bounds, 1.0, &capsule, false, Some(false), false
+            960,
+            120,
+            bounds,
+            1.0,
+            &capsule,
+            false,
+            Some(false),
+            false
         ));
         // While dragging inside/from explorer (not dragging out), left-button hold keeps capture.
         assert!(!compute_top_pill_should_ignore(
-            750, 120, bounds, 1.0, &capsule, true, Some(false), false
+            750,
+            120,
+            bounds,
+            1.0,
+            &capsule,
+            true,
+            Some(false),
+            false
         ));
         // During SHDoDragDrop drag-out from Stash, leaving capsule restores click-through immediately.
         assert!(compute_top_pill_should_ignore(
-            960, 120, bounds, 1.0, &capsule, true, Some(false), true
+            960,
+            120,
+            bounds,
+            1.0,
+            &capsule,
+            true,
+            Some(false),
+            true
         ));
     }
 
@@ -932,30 +1002,66 @@ mod tests {
 
         // Empty rects before frontend mounts stay click-through.
         assert!(compute_bottom_dock_should_ignore(
-            960, 1030, bounds, 1.0, &[], false, None
+            960,
+            1030,
+            bounds,
+            1.0,
+            &[],
+            false,
+            None
         ));
 
         // Inside capsule is interactive.
         assert!(!compute_bottom_dock_should_ignore(
-            960, 1030, bounds, 1.0, &capsule, false, Some(true)
+            960,
+            1030,
+            bounds,
+            1.0,
+            &capsule,
+            false,
+            Some(true)
         ));
 
         // 5px above capsule (y = 572 + 435 = 1007) stays click-through when entering from outside...
         assert!(compute_bottom_dock_should_ignore(
-            960, 1007, bounds, 1.0, &capsule, false, Some(true)
+            960,
+            1007,
+            bounds,
+            1.0,
+            &capsule,
+            false,
+            Some(true)
         ));
         // ...but stays interactive (hysteresis <= 6px) when already inside to stop edge flapping.
         assert!(!compute_bottom_dock_should_ignore(
-            960, 1007, bounds, 1.0, &capsule, false, Some(false)
+            960,
+            1007,
+            bounds,
+            1.0,
+            &capsule,
+            false,
+            Some(false)
         ));
 
         // 12px outside (y = 572 + 428 = 1000) restores click-through when mouse button is up...
         assert!(compute_bottom_dock_should_ignore(
-            960, 1000, bounds, 1.0, &capsule, false, Some(false)
+            960,
+            1000,
+            bounds,
+            1.0,
+            &capsule,
+            false,
+            Some(false)
         ));
         // ...but holds capture while left mouse button is dragged (sliders).
         assert!(!compute_bottom_dock_should_ignore(
-            960, 1000, bounds, 1.0, &capsule, true, Some(false)
+            960,
+            1000,
+            bounds,
+            1.0,
+            &capsule,
+            true,
+            Some(false)
         ));
     }
 
@@ -1036,11 +1142,21 @@ mod tests {
         assert!(!is_cursor_in_top_pill_peek_zone(960, 8, mon, 1.0));
 
         // Bottom Dock: bottom edge horizontal band triggers; corners and mid-screen do NOT trigger.
-        assert!(is_cursor_in_bottom_dock_peek_zone(960, 1079, mon, work, 1.0, true, true));
-        assert!(is_cursor_in_bottom_dock_peek_zone(1260, 1078, mon, work, 1.0, true, false));
-        assert!(!is_cursor_in_bottom_dock_peek_zone(40, 1079, mon, work, 1.0, true, true));
-        assert!(!is_cursor_in_bottom_dock_peek_zone(1890, 1079, mon, work, 1.0, true, true));
-        assert!(!is_cursor_in_bottom_dock_peek_zone(960, 1060, mon, work, 1.0, true, true));
+        assert!(is_cursor_in_bottom_dock_peek_zone(
+            960, 1079, mon, work, 1.0, true, true
+        ));
+        assert!(is_cursor_in_bottom_dock_peek_zone(
+            1260, 1078, mon, work, 1.0, true, false
+        ));
+        assert!(!is_cursor_in_bottom_dock_peek_zone(
+            40, 1079, mon, work, 1.0, true, true
+        ));
+        assert!(!is_cursor_in_bottom_dock_peek_zone(
+            1890, 1079, mon, work, 1.0, true, true
+        ));
+        assert!(!is_cursor_in_bottom_dock_peek_zone(
+            960, 1060, mon, work, 1.0, true, true
+        ));
     }
 
     #[test]
@@ -1056,7 +1172,14 @@ mod tests {
         );
         // Leaving resets dwell timer.
         assert_eq!(
-            tracker.step(t0 + Duration::from_millis(210), true, false, false, 280, 400),
+            tracker.step(
+                t0 + Duration::from_millis(210),
+                true,
+                false,
+                false,
+                280,
+                400
+            ),
             None
         );
         // Re-entering and dwelling >= 280ms activates peek.
@@ -1078,11 +1201,25 @@ mod tests {
         let t_leave = t1 + Duration::from_millis(1000);
         assert_eq!(tracker.step(t_leave, true, false, false, 280, 400), None);
         assert_eq!(
-            tracker.step(t_leave + Duration::from_millis(350), true, false, false, 280, 400),
+            tracker.step(
+                t_leave + Duration::from_millis(350),
+                true,
+                false,
+                false,
+                280,
+                400
+            ),
             None
         );
         assert_eq!(
-            tracker.step(t_leave + Duration::from_millis(405), true, false, false, 280, 400),
+            tracker.step(
+                t_leave + Duration::from_millis(405),
+                true,
+                false,
+                false,
+                280,
+                400
+            ),
             Some(false)
         );
         assert!(!tracker.peeking);
@@ -1108,11 +1245,27 @@ mod tests {
         );
         assert!(tracker.peeking);
         assert_eq!(
-            tracker.step_with_alert(t3 + Duration::from_millis(200), true, false, false, false, 280, 400),
+            tracker.step_with_alert(
+                t3 + Duration::from_millis(200),
+                true,
+                false,
+                false,
+                false,
+                280,
+                400
+            ),
             None
         );
         assert_eq!(
-            tracker.step_with_alert(t3 + Duration::from_millis(620), true, false, false, false, 280, 400),
+            tracker.step_with_alert(
+                t3 + Duration::from_millis(620),
+                true,
+                false,
+                false,
+                false,
+                280,
+                400
+            ),
             Some(false)
         );
         assert!(!tracker.peeking);

@@ -4,6 +4,7 @@ use std::process::Command;
 use std::time::Duration;
 
 use tauri::AppHandle;
+use windows::core::{GUID, PCWSTR};
 use windows::Devices::Bluetooth::{
     BluetoothConnectionStatus, BluetoothDevice, BluetoothLEDevice, BluetoothMajorClass,
 };
@@ -12,17 +13,16 @@ use windows::Devices::Radios::{Radio, RadioAccessStatus, RadioKind, RadioState};
 use windows::Networking::Connectivity::{NetworkConnectivityLevel, NetworkInformation};
 use windows::Win32::Foundation::HANDLE;
 use windows::Win32::NetworkManagement::WiFi::{
-    wlan_connection_mode_profile, WlanCloseHandle, WlanConnect, WlanDisconnect,
-    WlanEnumInterfaces, WlanFreeMemory, WlanGetAvailableNetworkList, WlanOpenHandle, WlanScan,
-    DOT11_AUTH_ALGORITHM, DOT11_AUTH_ALGO_80211_OPEN, DOT11_AUTH_ALGO_80211_SHARED_KEY,
-    DOT11_AUTH_ALGO_OWE, DOT11_AUTH_ALGO_RSNA, DOT11_AUTH_ALGO_RSNA_PSK, DOT11_AUTH_ALGO_WPA,
-    DOT11_AUTH_ALGO_WPA3, DOT11_AUTH_ALGO_WPA3_ENT, DOT11_AUTH_ALGO_WPA3_SAE,
-    DOT11_AUTH_ALGO_WPA_NONE, DOT11_AUTH_ALGO_WPA_PSK, DOT11_BSS_TYPE, DOT11_SSID,
-    WLAN_AVAILABLE_NETWORK_CONNECTED, WLAN_AVAILABLE_NETWORK_HAS_PROFILE,
-    WLAN_AVAILABLE_NETWORK_LIST, WLAN_CONNECTION_PARAMETERS, WLAN_INTERFACE_INFO_LIST,
+    wlan_connection_mode_profile, WlanCloseHandle, WlanConnect, WlanDisconnect, WlanEnumInterfaces,
+    WlanFreeMemory, WlanGetAvailableNetworkList, WlanOpenHandle, WlanScan, DOT11_AUTH_ALGORITHM,
+    DOT11_AUTH_ALGO_80211_OPEN, DOT11_AUTH_ALGO_80211_SHARED_KEY, DOT11_AUTH_ALGO_OWE,
+    DOT11_AUTH_ALGO_RSNA, DOT11_AUTH_ALGO_RSNA_PSK, DOT11_AUTH_ALGO_WPA, DOT11_AUTH_ALGO_WPA3,
+    DOT11_AUTH_ALGO_WPA3_ENT, DOT11_AUTH_ALGO_WPA3_SAE, DOT11_AUTH_ALGO_WPA_NONE,
+    DOT11_AUTH_ALGO_WPA_PSK, DOT11_BSS_TYPE, DOT11_SSID, WLAN_AVAILABLE_NETWORK_CONNECTED,
+    WLAN_AVAILABLE_NETWORK_HAS_PROFILE, WLAN_AVAILABLE_NETWORK_LIST, WLAN_CONNECTION_PARAMETERS,
+    WLAN_INTERFACE_INFO_LIST,
 };
 use windows::Win32::System::Threading::CREATE_NO_WINDOW;
-use windows::core::{GUID, PCWSTR};
 
 use crate::commands::battery::{bt_battery_lookup_by_name, clean_bluetooth_device_name};
 use crate::models::{BluetoothDeviceInfo, WifiNetwork};
@@ -91,7 +91,8 @@ pub fn deduplicate_and_sort_wifi_networks(
                 } else {
                     existing.is_connected = existing.is_connected || normalized.is_connected;
                     existing.has_profile = existing.has_profile || normalized.has_profile;
-                    existing.signal_quality = existing.signal_quality.max(normalized.signal_quality);
+                    existing.signal_quality =
+                        existing.signal_quality.max(normalized.signal_quality);
                 }
             })
             .or_insert(normalized);
@@ -103,7 +104,11 @@ pub fn deduplicate_and_sort_wifi_networks(
             .cmp(&a.is_connected)
             .then_with(|| b.has_profile.cmp(&a.has_profile))
             .then_with(|| b.signal_quality.cmp(&a.signal_quality))
-            .then_with(|| a.ssid.to_ascii_lowercase().cmp(&b.ssid.to_ascii_lowercase()))
+            .then_with(|| {
+                a.ssid
+                    .to_ascii_lowercase()
+                    .cmp(&b.ssid.to_ascii_lowercase())
+            })
     });
     list
 }
@@ -146,7 +151,11 @@ pub fn merge_and_sort_bluetooth_devices(
     list.sort_by(|a, b| {
         b.is_connected
             .cmp(&a.is_connected)
-            .then_with(|| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()))
+            .then_with(|| {
+                a.name
+                    .to_ascii_lowercase()
+                    .cmp(&b.name.to_ascii_lowercase())
+            })
             .then_with(|| a.id.cmp(&b.id))
     });
     list
@@ -208,7 +217,12 @@ pub(super) fn read_network_and_radios() -> (bool, bool, bool, String) {
         }
     }
 
-    (wifi_connected, wifi_enabled, bluetooth_enabled, network_label)
+    (
+        wifi_connected,
+        wifi_enabled,
+        bluetooth_enabled,
+        network_label,
+    )
 }
 
 fn toggle_radio_by_kind(target_kind: RadioKind, label: &str) -> Result<bool, String> {
@@ -283,10 +297,13 @@ struct WlanMatchedProfile {
     bss_type: DOT11_BSS_TYPE,
 }
 
-fn scan_wlan_candidates(
-    handle: HANDLE,
-    trigger_scan: bool,
-) -> Result<(Vec<GUID>, Vec<WifiNetworkCandidate>, Vec<WlanMatchedProfile>), String> {
+type WlanScanCandidates = (
+    Vec<GUID>,
+    Vec<WifiNetworkCandidate>,
+    Vec<WlanMatchedProfile>,
+);
+
+fn scan_wlan_candidates(handle: HANDLE, trigger_scan: bool) -> Result<WlanScanCandidates, String> {
     let mut iface_list_ptr: *mut WLAN_INTERFACE_INFO_LIST = std::ptr::null_mut();
     let enum_code = unsafe { WlanEnumInterfaces(handle, None, &mut iface_list_ptr) };
     if enum_code != 0 || iface_list_ptr.is_null() {
@@ -317,7 +334,8 @@ fn scan_wlan_candidates(
 
     for guid in &iface_guids {
         let mut net_list_ptr: *mut WLAN_AVAILABLE_NETWORK_LIST = std::ptr::null_mut();
-        let net_code = unsafe { WlanGetAvailableNetworkList(handle, guid, 0, None, &mut net_list_ptr) };
+        let net_code =
+            unsafe { WlanGetAvailableNetworkList(handle, guid, 0, None, &mut net_list_ptr) };
         if net_code != 0 || net_list_ptr.is_null() {
             continue;
         }
@@ -327,9 +345,8 @@ fn scan_wlan_candidates(
         if count == 0 {
             continue;
         }
-        let networks = unsafe {
-            std::slice::from_raw_parts((*net_list_ptr).Network.as_ptr(), count)
-        };
+        let networks =
+            unsafe { std::slice::from_raw_parts((*net_list_ptr).Network.as_ptr(), count) };
 
         for net in networks {
             let ssid = read_ssid_string(&net.dot11Ssid);

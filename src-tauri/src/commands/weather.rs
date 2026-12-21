@@ -117,7 +117,13 @@ fn try_windows_geolocation() -> Option<(f64, f64)> {
         .GetGeopositionAsyncWithAgeAndTimeout(max_age, winrt_timeout)
         .ok()?;
     let geoposition = await_async_op(pos_op, remaining).ok()?;
-    let basic = geoposition.Coordinate().ok()?.Point().ok()?.Position().ok()?;
+    let basic = geoposition
+        .Coordinate()
+        .ok()?
+        .Point()
+        .ok()?
+        .Position()
+        .ok()?;
 
     if is_valid_coords(basic.Latitude, basic.Longitude) {
         Some((basic.Latitude, basic.Longitude))
@@ -421,7 +427,9 @@ mod tests {
         assert_eq!(ipwho.source, "ip");
 
         assert_eq!(
-            parse_ipwho_location(&json!({ "success": false, "city": "X", "latitude": 0.0, "longitude": 0.0 })),
+            parse_ipwho_location(
+                &json!({ "success": false, "city": "X", "latitude": 0.0, "longitude": 0.0 })
+            ),
             None
         );
 
@@ -476,6 +484,9 @@ mod tests {
         assert_eq!(parsed.city, "Bandung");
         assert_eq!(parsed.source, "manual");
         assert!((parsed.latitude + 6.9222).abs() < 1e-6);
-        assert_eq!(parse_open_meteo_geocoding_location(&json!({ "results": [] })), None);
+        assert_eq!(
+            parse_open_meteo_geocoding_location(&json!({ "results": [] })),
+            None
+        );
     }
 }

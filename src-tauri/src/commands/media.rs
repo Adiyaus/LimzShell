@@ -25,6 +25,7 @@ const UNIX_EPOCH_FILETIME_100NS: i64 = 116_444_736_000_000_000;
 const SMTC_DEBOUNCE_MS: u64 = 45;
 
 #[derive(Debug, Clone, Copy)]
+#[allow(clippy::enum_variant_names)]
 enum SmtcSignal {
     SessionChanged,
     MediaPropertiesChanged,

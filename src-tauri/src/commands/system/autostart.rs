@@ -2,20 +2,18 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
 use windows::Win32::System::Registry::{
-    RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW,
-    RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE, REG_BINARY, REG_EXPAND_SZ,
+    RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
+    HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE, REG_BINARY, REG_EXPAND_SZ,
     REG_OPTION_NON_VOLATILE, REG_SZ, REG_VALUE_TYPE,
 };
-use windows::core::{w, PCWSTR};
 
 use crate::os::wic::to_wide_null;
 
 use super::autostart_task;
-use super::{
-    expand_windows_env_vars, strip_windows_verbatim_prefix, wide_buf_to_string,
-};
+use super::{expand_windows_env_vars, strip_windows_verbatim_prefix, wide_buf_to_string};
 
 const AUTOSTART_RUN_SUBKEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
 const AUTOSTART_APPROVED_SUBKEY: PCWSTR =
@@ -149,7 +147,9 @@ fn read_run_autostart_command() -> Result<Option<String>, String> {
         return Ok(None);
     }
     if query_err != ERROR_SUCCESS {
-        return Err(format!("Failed to query LimzShell Run entry: {query_err:?}"));
+        return Err(format!(
+            "Failed to query LimzShell Run entry: {query_err:?}"
+        ));
     }
     if byte_len < 2 {
         return Ok(None);
@@ -200,7 +200,9 @@ fn is_autostart_approved_in_registry() -> Result<bool, String> {
         return Ok(true);
     }
     if open_err != ERROR_SUCCESS {
-        return Err(format!("Failed to open StartupApproved Run key: {open_err:?}"));
+        return Err(format!(
+            "Failed to open StartupApproved Run key: {open_err:?}"
+        ));
     }
     let guard = RegKeyGuard(hkey);
 
@@ -248,7 +250,9 @@ fn is_autostart_approved_in_registry() -> Result<bool, String> {
             "Failed to read StartupApproved LimzShell entry: {read_err:?}"
         ));
     }
-    Ok(is_startup_approved_bytes_enabled(&buf[..read_bytes as usize]))
+    Ok(is_startup_approved_bytes_enabled(
+        &buf[..read_bytes as usize],
+    ))
 }
 
 fn write_run_autostart_command(command: &str) -> Result<(), String> {
@@ -268,12 +272,13 @@ fn write_run_autostart_command(command: &str) -> Result<(), String> {
         )
     };
     if create_err != ERROR_SUCCESS {
-        return Err(format!("Failed to open/create Windows Run key: {create_err:?}"));
+        return Err(format!(
+            "Failed to open/create Windows Run key: {create_err:?}"
+        ));
     }
     let guard = RegKeyGuard(hkey);
 
-    let set_err =
-        unsafe { RegSetValueExW(guard.0, AUTOSTART_VALUE_NAME, 0, REG_SZ, Some(&bytes)) };
+    let set_err = unsafe { RegSetValueExW(guard.0, AUTOSTART_VALUE_NAME, 0, REG_SZ, Some(&bytes)) };
     if set_err != ERROR_SUCCESS {
         return Err(format!("Failed to write LimzShell Run entry: {set_err:?}"));
     }
@@ -333,7 +338,9 @@ fn set_startup_approved_enabled(enabled: bool) -> Result<(), String> {
         return Ok(());
     }
     if open_err != ERROR_SUCCESS {
-        return Err(format!("Failed to open StartupApproved Run key: {open_err:?}"));
+        return Err(format!(
+            "Failed to open StartupApproved Run key: {open_err:?}"
+        ));
     }
     let guard = RegKeyGuard(hkey);
     let del_err = unsafe { RegDeleteValueW(guard.0, AUTOSTART_VALUE_NAME) };
@@ -548,10 +555,20 @@ mod tests {
     #[test]
     fn startup_approved_byte_flags_distinguish_enabled_and_disabled() {
         assert!(is_startup_approved_bytes_enabled(&[]));
-        assert!(is_startup_approved_bytes_enabled(&[0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]));
-        assert!(is_startup_approved_bytes_enabled(&[0x06, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]));
-        assert!(!is_startup_approved_bytes_enabled(&[0x03, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]));
-        assert!(!is_startup_approved_bytes_enabled(&[0x01, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]));
-        assert!(!is_startup_approved_bytes_enabled(&[0x07, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]));
+        assert!(is_startup_approved_bytes_enabled(&[
+            0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+        ]));
+        assert!(is_startup_approved_bytes_enabled(&[
+            0x06, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+        ]));
+        assert!(!is_startup_approved_bytes_enabled(&[
+            0x03, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+        ]));
+        assert!(!is_startup_approved_bytes_enabled(&[
+            0x01, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+        ]));
+        assert!(!is_startup_approved_bytes_enabled(&[
+            0x07, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+        ]));
     }
 }

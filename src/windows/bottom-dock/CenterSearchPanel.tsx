@@ -42,10 +42,18 @@ import {
 } from "./components/SearchPowerMenu";
 import { isInstalledAppPinned } from "./dockHelpers";
 import {
+  ICON_BATCH_MAX_PATHS,
+  searchIconLruCache,
+  selectMissingIconPaths,
+} from "./iconCache";
+import {
   buildSearchResults,
   groupAppsAlphabetically,
   type SearchResultItem,
 } from "./searchHelpers";
+
+const ICON_BATCH_DEBOUNCE_MS = 35;
+const INITIAL_ALL_VIEW_PREFETCH_COUNT = 16;
 
 const HIGHLIGHT_SPRING = {
   type: "spring" as const,
@@ -130,11 +138,20 @@ export function CenterSearchPanel({
     left: number;
     top: number;
   } | null>(null);
+  const [iconRenderVersion, setIconRenderVersion] = useState(0);
+  const [observedAllPaths, setObservedAllPaths] = useState<string[]>([]);
+  const [batchContinueSeq, setBatchContinueSeq] = useState(0);
 
   const panelRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const allListScrollRef = useRef<HTMLDivElement | null>(null);
+  const allRowObserverRef = useRef<IntersectionObserver | null>(null);
+  const allRowNodesRef = useRef<Map<string, HTMLDivElement>>(new Map());
   const itemRefs = useRef<Array<HTMLDivElement | null>>([]);
   const closeFeedbackTimerRef = useRef<number | null>(null);
+  const inFlightIconPathsRef = useRef<Set<string>>(new Set());
+  const failedIconPathsRef = useRef<Set<string>>(new Set());
+  const mountedRef = useRef(true);
 
   const focusInputSafely = useCallback(() => {
     inputRef.current?.focus({ preventScroll: true });
@@ -171,7 +188,15 @@ export function CenterSearchPanel({
   }, [focusInputSafely, isOpen]);
 
   useEffect(() => {
+    mountedRef.current = true;
+    const inFlight = inFlightIconPathsRef.current;
+    const rowNodes = allRowNodesRef.current;
     return () => {
+      mountedRef.current = false;
+      inFlight.clear();
+      allRowObserverRef.current?.disconnect();
+      allRowObserverRef.current = null;
+      rowNodes.clear();
       if (closeFeedbackTimerRef.current !== null) {
         window.clearTimeout(closeFeedbackTimerRef.current);
       }
@@ -180,6 +205,184 @@ export function CenterSearchPanel({
 
   const results = useMemo(() => buildSearchResults(query, apps, 8), [query, apps]);
   const alphabetGroups = useMemo(() => groupAppsAlphabetically(apps), [apps]);
+
+  const visibleIconTargetPaths = useMemo(() => {
+    if (!isOpen) return [];
+    if (viewMode === "search") {
+      const paths: string[] = [];
+      for (const item of results) {
+        if (item.kind === "app" && !item.app.iconBase64) {
+          paths.push(item.app.launchPath);
+        }
+      }
+      return paths;
+    }
+
+    if (observedAllPaths.length > 0) {
+      return observedAllPaths;
+    }
+
+    const initialPaths: string[] = [];
+    for (const group of alphabetGroups) {
+      for (const app of group.apps) {
+        if (initialPaths.length >= INITIAL_ALL_VIEW_PREFETCH_COUNT) break;
+        if (!app.iconBase64) {
+          initialPaths.push(app.launchPath);
+        }
+      }
+      if (initialPaths.length >= INITIAL_ALL_VIEW_PREFETCH_COUNT) break;
+    }
+    return initialPaths;
+  }, [alphabetGroups, isOpen, observedAllPaths, results, viewMode]);
+
+  useEffect(() => {
+    if (!isOpen || viewMode !== "all") {
+      allRowObserverRef.current?.disconnect();
+      allRowObserverRef.current = null;
+      setObservedAllPaths((prev) => (prev.length === 0 ? prev : []));
+      return;
+    }
+
+    const root = allListScrollRef.current;
+    if (!root || typeof IntersectionObserver === "undefined") {
+      return;
+    }
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        setObservedAllPaths((prev) => {
+          const next = new Set(prev);
+          let changed = false;
+          for (const entry of entries) {
+            const launchPath = (entry.target as HTMLElement).dataset.launchPath;
+            if (!launchPath) continue;
+            if (entry.isIntersecting) {
+              if (!next.has(launchPath)) {
+                next.add(launchPath);
+                changed = true;
+              }
+            } else if (next.delete(launchPath)) {
+              changed = true;
+            }
+          }
+          return changed ? Array.from(next) : prev;
+        });
+      },
+      { root, rootMargin: "120px 0px" },
+    );
+
+    allRowObserverRef.current = observer;
+    for (const node of allRowNodesRef.current.values()) {
+      observer.observe(node);
+    }
+
+    return () => {
+      observer.disconnect();
+      if (allRowObserverRef.current === observer) {
+        allRowObserverRef.current = null;
+      }
+    };
+  }, [alphabetGroups, isOpen, viewMode]);
+
+  const registerAllAppRowRef = useCallback(
+    (launchPath: string, node: HTMLDivElement | null) => {
+      const prev = allRowNodesRef.current.get(launchPath);
+      if (prev && prev !== node) {
+        allRowObserverRef.current?.unobserve(prev);
+        allRowNodesRef.current.delete(launchPath);
+      }
+      if (node) {
+        allRowNodesRef.current.set(launchPath, node);
+        allRowObserverRef.current?.observe(node);
+      }
+    },
+    [],
+  );
+
+  useEffect(() => {
+    if (!isOpen || visibleIconTargetPaths.length === 0) return;
+
+    // Promote currently visible cached entries to MRU so scrolling keeps active rows warm.
+    for (const path of visibleIconTargetPaths) {
+      searchIconLruCache.get(path);
+    }
+
+    const pending = selectMissingIconPaths(
+      visibleIconTargetPaths,
+      searchIconLruCache,
+      inFlightIconPathsRef.current,
+      failedIconPathsRef.current,
+      ICON_BATCH_MAX_PATHS,
+    );
+    if (pending.length === 0) return;
+
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      if (cancelled || !mountedRef.current) return;
+      const batch = selectMissingIconPaths(
+        visibleIconTargetPaths,
+        searchIconLruCache,
+        inFlightIconPathsRef.current,
+        failedIconPathsRef.current,
+        ICON_BATCH_MAX_PATHS,
+      );
+      if (batch.length === 0) return;
+
+      for (const path of batch) {
+        inFlightIconPathsRef.current.add(path.toLowerCase());
+      }
+
+      void invoke<Record<string, string>>("get_app_icons_batch", { paths: batch })
+        .then((fetched) => {
+          for (const path of batch) {
+            inFlightIconPathsRef.current.delete(path.toLowerCase());
+          }
+          const resolvedMap = fetched && typeof fetched === "object" ? fetched : {};
+          searchIconLruCache.setMany(resolvedMap);
+
+          for (const path of batch) {
+            if (!resolvedMap[path] && !searchIconLruCache.has(path)) {
+              failedIconPathsRef.current.add(path.toLowerCase());
+            }
+          }
+
+          if (!mountedRef.current) return;
+          if (Object.keys(resolvedMap).length > 0) {
+            setIconRenderVersion((v) => v + 1);
+          }
+          if (batch.length >= ICON_BATCH_MAX_PATHS) {
+            setBatchContinueSeq((seq) => seq + 1);
+          }
+        })
+        .catch((err) => {
+          for (const path of batch) {
+            inFlightIconPathsRef.current.delete(path.toLowerCase());
+          }
+          recordDiagnosticError("search.get_app_icons_batch", err);
+        });
+    }, ICON_BATCH_DEBOUNCE_MS);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [batchContinueSeq, isOpen, visibleIconTargetPaths]);
+
+  const resolveAppIconSrc = useCallback(
+    (app: InstalledApp): string | null => {
+      void iconRenderVersion;
+      return app.iconBase64 ?? searchIconLruCache.peek(app.launchPath) ?? null;
+    },
+    [iconRenderVersion],
+  );
+
+  const handleTogglePinWithIcon = useCallback(
+    (app: InstalledApp) => {
+      const iconBase64 = resolveAppIconSrc(app);
+      onTogglePinApp(iconBase64 ? { ...app, iconBase64 } : app);
+    },
+    [onTogglePinApp, resolveAppIconSrc],
+  );
 
   useEffect(() => {
     setSelectedIndex(0);
@@ -424,6 +627,9 @@ export function CenterSearchPanel({
           whileTap={{ scale: 0.95 }}
           onClick={() => {
             setPowerMenuOpen(false);
+            searchIconLruCache.clear();
+            failedIconPathsRef.current.clear();
+            setIconRenderVersion((v) => v + 1);
             onRefreshApps();
             focusInputSafely();
           }}
@@ -460,6 +666,7 @@ export function CenterSearchPanel({
       {/* Single-Column Quiet Results / A-Z List */}
       {viewMode === "all" ? (
         <div
+          ref={allListScrollRef}
           onScroll={() => {
             setRowMenu(null);
             setPowerMenuOpen(false);
@@ -491,9 +698,12 @@ export function CenterSearchPanel({
 
                   {group.apps.map((app) => {
                     const isPinned = isInstalledAppPinned(pinnedApps, app);
+                    const appIconSrc = resolveAppIconSrc(app);
                     return (
                       <div
                         key={app.id}
+                        ref={(node) => registerAllAppRowRef(app.launchPath, node)}
+                        data-launch-path={app.launchPath}
                         role="button"
                         tabIndex={0}
                         onClick={() => launchInstalledApp(app)}
@@ -512,9 +722,9 @@ export function CenterSearchPanel({
                         />
 
                         <div className="flex min-w-0 items-center gap-3">
-                          {app.iconBase64 ? (
+                          {appIconSrc ? (
                             <img
-                              src={app.iconBase64}
+                              src={appIconSrc}
                               alt=""
                               width={22}
                               height={22}
@@ -539,7 +749,7 @@ export function CenterSearchPanel({
                             onClick={(e) => {
                               e.stopPropagation();
                               setRowMenu(null);
-                              onTogglePinApp(app);
+                              handleTogglePinWithIcon(app);
                             }}
                             title={isPinned ? "Unpin from Dock" : "Pin to Dock"}
                             aria-label={isPinned ? `Unpin ${app.name}` : `Pin ${app.name} to Dock`}
@@ -745,6 +955,7 @@ export function CenterSearchPanel({
                 }
 
                 const isPinned = isInstalledAppPinned(pinnedApps, item.app);
+                const appIconSrc = resolveAppIconSrc(item.app);
                 return (
                   <div
                     key={item.id}
@@ -774,9 +985,9 @@ export function CenterSearchPanel({
                       </motion.span>
                     )}
                     <div className="relative z-10 flex min-w-0 items-center gap-3">
-                      {item.app.iconBase64 ? (
+                      {appIconSrc ? (
                         <img
-                          src={item.app.iconBase64}
+                          src={appIconSrc}
                           alt=""
                           width={22}
                           height={22}
@@ -810,7 +1021,7 @@ export function CenterSearchPanel({
                         onClick={(e) => {
                           e.stopPropagation();
                           setRowMenu(null);
-                          onTogglePinApp(item.app);
+                          handleTogglePinWithIcon(item.app);
                         }}
                         title={isPinned ? "Unpin from Dock" : "Pin to Dock"}
                         aria-label={isPinned ? `Unpin ${item.title}` : `Pin ${item.title} to Dock`}
@@ -859,7 +1070,7 @@ export function CenterSearchPanel({
           <button
             type="button"
             onClick={() => {
-              onTogglePinApp(rowMenu.app);
+              handleTogglePinWithIcon(rowMenu.app);
               setRowMenu(null);
             }}
             className="ui-transition flex w-full items-center gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-[#CBD5E1] hover:bg-white/[0.06] hover:text-[#F8FAFC]"

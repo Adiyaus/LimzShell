@@ -22,6 +22,7 @@ extern "system" {
     fn LockWorkStation() -> BOOL;
 }
 
+use crate::commands::preview::purge_window_preview_cache;
 use crate::commands::system::{activate_window_hwnd, collect_running_apps_ordered};
 use crate::models::{SwitcherOpenEvent, SwitcherStepEvent};
 use crate::os::{taskbar, window_pos};
@@ -132,6 +133,7 @@ fn commit_and_close_switcher(app: &AppHandle, source: &str) {
     }
 
     inject_benign_alt_mask_key();
+    purge_window_preview_cache(app);
     let _ = app.emit_to("bottom-dock", SWITCHER_CANCEL_EVENT, ());
 
     tracing::debug!(target: "limzshell::hooks", "AltTabCommit ({source}) -> target_hwnd={target_hwnd:?}");
@@ -400,6 +402,7 @@ fn handle_hook_action(app: &AppHandle, action: HookAction) -> bool {
         }
         HookAction::AltTabCancel => {
             set_switcher_overlay_state(false, false);
+            purge_window_preview_cache(app);
             let _ = app.emit_to("bottom-dock", SWITCHER_CANCEL_EVENT, ());
             taskbar::sync_overlay_autohide_override(app);
             true

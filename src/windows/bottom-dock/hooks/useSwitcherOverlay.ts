@@ -166,15 +166,23 @@ export function useSwitcherOverlay({
   );
 
   useEffect(() => {
+    if (!isSwitcherActive) {
+      resetSwitcherUiState();
+      return;
+    }
     if (
-      isSwitcherActive &&
       switcherSelectedIndex >= filteredSwitcherWindows.length &&
       filteredSwitcherWindows.length > 0
     ) {
       switcherSelectedIdxRef.current = 0;
       setSwitcherSelectedIndex(0);
     }
-  }, [isSwitcherActive, filteredSwitcherWindows.length, switcherSelectedIndex]);
+  }, [
+    isSwitcherActive,
+    filteredSwitcherWindows.length,
+    resetSwitcherUiState,
+    switcherSelectedIndex,
+  ]);
 
   const handleSwitcherKeyDown = useCallback(
     (e: KeyboardEvent) => {

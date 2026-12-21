@@ -42,9 +42,80 @@ const PKEY_APP_USER_MODEL_ID: PROPERTYKEY = PROPERTYKEY {
     fmtid: GUID::from_u128(0x9f4c2855_9f79_4b39_a8d0_e1d42de1d5f3),
     pid: 5,
 };
-const ICON_CACHE_LIMIT: usize = 512;
+pub const ICON_CACHE_CAPACITY: usize = 128;
 const DEFAULT_PINNED_BARE_EXES: &[&str] = &["explorer.exe", "powershell.exe", "notepad.exe"];
 const SAFE_LAUNCHER_URI_SCHEMES: &[&str] = &["steam://", "com.epicgames.launcher://"];
+
+#[derive(Debug, Clone)]
+struct CachedIconEntry {
+    value: Option<String>,
+    last_used: u64,
+}
+
+/// Bounded in-memory LRU cache for PNG data URI app icons.
+#[derive(Debug)]
+pub struct BoundedIconCache {
+    capacity: usize,
+    tick: u64,
+    entries: HashMap<String, CachedIconEntry>,
+}
+
+impl Default for BoundedIconCache {
+    fn default() -> Self {
+        Self::with_capacity(ICON_CACHE_CAPACITY)
+    }
+}
+
+impl BoundedIconCache {
+    pub fn with_capacity(capacity: usize) -> Self {
+        Self {
+            capacity: capacity.max(1),
+            tick: 0,
+            entries: HashMap::new(),
+        }
+    }
+
+    fn next_tick(&mut self) -> u64 {
+        self.tick = self.tick.wrapping_add(1);
+        self.tick
+    }
+
+    pub fn get(&mut self, key: &str) -> Option<&Option<String>> {
+        let tick = self.next_tick();
+        let entry = self.entries.get_mut(key)?;
+        entry.last_used = tick;
+        Some(&entry.value)
+    }
+
+    pub fn insert(&mut self, key: String, value: Option<String>) {
+        let tick = self.next_tick();
+        if !self.entries.contains_key(&key) && self.entries.len() >= self.capacity {
+            if let Some(lru_key) = self
+                .entries
+                .iter()
+                .min_by_key(|(_, entry)| entry.last_used)
+                .map(|(k, _)| k.clone())
+            {
+                self.entries.remove(&lru_key);
+            }
+        }
+        self.entries.insert(
+            key,
+            CachedIconEntry {
+                value,
+                last_used: tick,
+            },
+        );
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuthorizedLaunchEntry {
@@ -458,21 +529,10 @@ impl LaunchAllowlist {
         next_list
     }
 
-    pub fn authorize(
-        &self,
-        raw_path: &str,
-        raw_args: Option<&str>,
-    ) -> Result<AuthorizedLaunchEntry, String> {
-        let norm_target = normalize_launch_target(raw_path)?;
-        let norm_args = normalize_launch_args(raw_args)?;
-        let req_args = norm_args.as_deref();
-
-        let lookup_keys: Vec<String> = match &norm_target {
-            NormalizedLaunchTarget::AppsFolder { canonical_key, .. } => vec![canonical_key.clone()],
-            NormalizedLaunchTarget::LauncherUri { canonical_key, .. } => {
-                if req_args.is_some() {
-                    return Err(String::from("Launcher URIs do not accept extra arguments"));
-                }
+    fn build_lookup_keys(norm_target: &NormalizedLaunchTarget) -> Vec<String> {
+        match norm_target {
+            NormalizedLaunchTarget::AppsFolder { canonical_key, .. }
+            | NormalizedLaunchTarget::LauncherUri { canonical_key, .. } => {
                 vec![canonical_key.clone()]
             }
             NormalizedLaunchTarget::FileSystem {
@@ -504,7 +564,42 @@ impl LaunchAllowlist {
                 }
                 keys
             }
-        };
+        }
+    }
+
+    /// Validates that `raw_path` belongs to an allowlisted app for safe read-only icon extraction.
+    pub fn authorize_icon_path(&self, raw_path: &str) -> Option<String> {
+        let norm_target = normalize_launch_target(raw_path).ok()?;
+        let lookup_keys = Self::build_lookup_keys(&norm_target);
+        for map in [
+            &self.installed,
+            &self.taskbar_pins,
+            &self.pinned_apps,
+            &self.running_apps,
+        ] {
+            for key in &lookup_keys {
+                if let Some(entry) = map.get(key).and_then(|bucket| bucket.first()) {
+                    return Some(entry.launch_path.clone());
+                }
+            }
+        }
+        None
+    }
+
+    pub fn authorize(
+        &self,
+        raw_path: &str,
+        raw_args: Option<&str>,
+    ) -> Result<AuthorizedLaunchEntry, String> {
+        let norm_target = normalize_launch_target(raw_path)?;
+        let norm_args = normalize_launch_args(raw_args)?;
+        let req_args = norm_args.as_deref();
+
+        if matches!(norm_target, NormalizedLaunchTarget::LauncherUri { .. }) && req_args.is_some() {
+            return Err(String::from("Launcher URIs do not accept extra arguments"));
+        }
+
+        let lookup_keys = Self::build_lookup_keys(&norm_target);
 
         for map in [
             &self.installed,
@@ -680,7 +775,7 @@ fn extract_apps_folder_icon_base64(aumid: &str) -> Option<String> {
     extract_shell_item_image_base64(&item, 48, None)
 }
 
-fn extract_shell_icon_base64(path: &str) -> Option<String> {
+pub(crate) fn extract_shell_icon_base64(path: &str) -> Option<String> {
     if let Some(aumid) = strip_apps_folder_prefix(path) {
         return extract_apps_folder_icon_base64(aumid);
     }
@@ -739,7 +834,7 @@ fn extract_hwnd_borrowed_icon_base64(hwnd: HWND) -> Option<String> {
 }
 
 pub(crate) fn get_or_extract_icon(
-    cache_opt: Option<&Mutex<HashMap<String, Option<String>>>>,
+    cache_opt: Option<&Mutex<BoundedIconCache>>,
     hwnd: Option<HWND>,
     exe_path: Option<&str>,
 ) -> Option<String> {
@@ -748,7 +843,7 @@ pub(crate) fn get_or_extract_icon(
         .map(|p| p.to_ascii_lowercase());
 
     if let (Some(cache), Some(key)) = (cache_opt, cache_key.as_ref()) {
-        if let Ok(guard) = cache.lock() {
+        if let Ok(mut guard) = cache.lock() {
             if let Some(cached) = guard.get(key) {
                 if cached.is_some() {
                     return cached.clone();
@@ -763,9 +858,6 @@ pub(crate) fn get_or_extract_icon(
 
     if let (Some(cache), Some(key)) = (cache_opt, cache_key) {
         if let Ok(mut guard) = cache.lock() {
-            if guard.len() >= ICON_CACHE_LIMIT {
-                guard.clear();
-            }
             guard.insert(key, extracted.clone());
         }
     }
@@ -807,10 +899,16 @@ pub(crate) fn extract_icon_from_location(icon_path: &str, icon_index: i32) -> Op
     hicon_to_png_data_uri(large_icon, 48)
 }
 
-pub(crate) fn parse_taskbar_lnk_pin(
+pub(crate) struct ParsedLnkMetadata {
+    pub pin: WindowsPinnedApp,
+    pub icon_location: Option<(String, i32)>,
+}
+
+pub(crate) fn parse_taskbar_lnk_pin_ex(
     lnk_path: &Path,
-    icon_cache: Option<&Mutex<HashMap<String, Option<String>>>>,
-) -> Option<WindowsPinnedApp> {
+    icon_cache: Option<&Mutex<BoundedIconCache>>,
+    extract_icon: bool,
+) -> Option<ParsedLnkMetadata> {
     let lnk_str = lnk_path.to_str()?;
     let stem = lnk_path
         .file_stem()
@@ -865,45 +963,58 @@ pub(crate) fn parse_taskbar_lnk_pin(
     let (launch_path, app_key) =
         resolve_pin_target_and_key(&target_path, aumid.as_deref(), &display_name)?;
 
-    let cache_key = launch_path.to_ascii_lowercase();
-    let cached_icon = icon_cache.and_then(|cache| {
-        cache
-            .lock()
-            .ok()
-            .and_then(|g| g.get(&cache_key).cloned())
-            .flatten()
-    });
+    let icon_location = (!icon_loc.is_empty()).then(|| (icon_loc.clone(), icon_index));
 
-    let icon_base64 = cached_icon.or_else(|| {
-        let extracted = extract_icon_from_location(&icon_loc, icon_index)
-            .or_else(|| extract_shell_icon_base64(lnk_str))
-            .or_else(|| {
-                if !target_path.is_empty() {
-                    extract_shell_icon_base64(&target_path)
-                } else {
-                    extract_shell_icon_base64(&launch_path)
-                }
-            });
+    let icon_base64 = if extract_icon {
+        let cache_key = launch_path.to_ascii_lowercase();
+        let cached_icon = icon_cache.and_then(|cache| {
+            cache
+                .lock()
+                .ok()
+                .and_then(|mut g| g.get(&cache_key).cloned())
+                .flatten()
+        });
 
-        if let Some(cache) = icon_cache {
-            if let Ok(mut guard) = cache.lock() {
-                if guard.len() >= ICON_CACHE_LIMIT {
-                    guard.clear();
+        cached_icon.or_else(|| {
+            let extracted = extract_icon_from_location(&icon_loc, icon_index)
+                .or_else(|| extract_shell_icon_base64(lnk_str))
+                .or_else(|| {
+                    if !target_path.is_empty() {
+                        extract_shell_icon_base64(&target_path)
+                    } else {
+                        extract_shell_icon_base64(&launch_path)
+                    }
+                });
+
+            if let Some(cache) = icon_cache {
+                if let Ok(mut guard) = cache.lock() {
+                    guard.insert(cache_key, extracted.clone());
                 }
-                guard.insert(cache_key, extracted.clone());
             }
-        }
-        extracted
-    });
+            extracted
+        })
+    } else {
+        None
+    };
 
-    Some(WindowsPinnedApp {
-        id: format!("winpin-{app_key}"),
-        app_key,
-        name: display_name,
-        launch_path,
-        args,
-        icon_base64,
+    Some(ParsedLnkMetadata {
+        pin: WindowsPinnedApp {
+            id: format!("winpin-{app_key}"),
+            app_key,
+            name: display_name,
+            launch_path,
+            args,
+            icon_base64,
+        },
+        icon_location,
     })
+}
+
+pub(crate) fn parse_taskbar_lnk_pin(
+    lnk_path: &Path,
+    icon_cache: Option<&Mutex<BoundedIconCache>>,
+) -> Option<WindowsPinnedApp> {
+    parse_taskbar_lnk_pin_ex(lnk_path, icon_cache, true).map(|meta| meta.pin)
 }
 
 /// Deduplicates Windows pins while strictly preserving caller's ordered array.
@@ -1623,5 +1734,95 @@ mod tests {
             .is_err());
         assert!(allowlist.authorize("javascript:alert(1)", None).is_err());
         assert!(allowlist.authorize(r"C:\Temp\random.exe", None).is_err());
+    }
+
+    #[test]
+    fn bounded_icon_cache_evicts_least_recently_used_entry_and_respects_capacity() {
+        let mut cache = BoundedIconCache::with_capacity(3);
+        cache.insert("a".into(), Some("icon-a".into()));
+        cache.insert("b".into(), Some("icon-b".into()));
+        cache.insert("c".into(), Some("icon-c".into()));
+
+        // Access "a" so "b" becomes least recently used.
+        assert_eq!(cache.get("a"), Some(&Some("icon-a".to_string())));
+
+        cache.insert("d".into(), Some("icon-d".into()));
+        assert_eq!(cache.len(), 3);
+        assert_eq!(cache.get("b"), None);
+        assert_eq!(cache.get("a"), Some(&Some("icon-a".to_string())));
+        assert_eq!(cache.get("c"), Some(&Some("icon-c".to_string())));
+        assert_eq!(cache.get("d"), Some(&Some("icon-d".to_string())));
+
+        // Updating existing entry keeps length unchanged.
+        cache.insert("c".into(), Some("icon-c-v2".into()));
+        assert_eq!(cache.len(), 3);
+        assert_eq!(cache.get("c"), Some(&Some("icon-c-v2".to_string())));
+    }
+
+    #[test]
+    fn launch_allowlist_icon_path_authorizes_indexed_apps_and_rejects_arbitrary_paths() {
+        let mut allowlist = LaunchAllowlist::default();
+        allowlist.replace_installed_apps(&[
+            InstalledApp {
+                id: "app-0".into(),
+                name: "Dev Tool".into(),
+                launch_path: r"C:\Tools\devtool.exe".into(),
+                args: Some("--profile=work".into()),
+                icon_base64: None,
+                source: "startMenu".into(),
+            },
+            InstalledApp {
+                id: "app-1".into(),
+                name: "Calculator".into(),
+                launch_path: r"shell:AppsFolder\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App"
+                    .into(),
+                args: None,
+                icon_base64: None,
+                source: "appsFolder".into(),
+            },
+            InstalledApp {
+                id: "app-2".into(),
+                name: "Counter-Strike 2".into(),
+                launch_path: "steam://rungameid/730".into(),
+                args: None,
+                icon_base64: None,
+                source: "startMenuUrl".into(),
+            },
+        ]);
+
+        // Authorized even when shortcut has args, or is AppsFolder / safe launcher URI.
+        assert_eq!(
+            allowlist
+                .authorize_icon_path("c:/tools/devtool.exe")
+                .as_deref(),
+            Some(r"C:\Tools\devtool.exe")
+        );
+        assert!(allowlist
+            .authorize_icon_path(r"SHELL:APPSFOLDER\microsoft.windowscalculator_8wekyb3d8bbwe!app")
+            .is_some());
+        assert_eq!(
+            allowlist
+                .authorize_icon_path("STEAM://RUNGAMEID/730")
+                .as_deref(),
+            Some("steam://rungameid/730")
+        );
+
+        // Rejects arbitrary executables, UNC shares, traversal, scripts, and unindexed URIs.
+        assert!(allowlist
+            .authorize_icon_path(r"C:\Windows\System32\cmd.exe")
+            .is_none());
+        assert!(allowlist
+            .authorize_icon_path(r"\\evil-host\share\secret.exe")
+            .is_none());
+        assert!(allowlist
+            .authorize_icon_path(r"C:\Tools\..\Windows\notepad.exe")
+            .is_none());
+        assert!(allowlist
+            .authorize_icon_path("https://evil.example/icon.png")
+            .is_none());
+        assert!(allowlist
+            .authorize_icon_path("steam://rungameid/999")
+            .is_none());
+        assert!(allowlist.authorize_icon_path("   ").is_none());
     }
 }

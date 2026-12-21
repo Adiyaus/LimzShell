@@ -113,7 +113,10 @@ export const useShellStore = create<ShellState>((set) => ({
   togglePillExpanded: () =>
     set((state) => ({ isPillExpanded: !state.isPillExpanded })),
   setActivePillTab: (tab) => set({ activePillTab: tab }),
-  setMedia: (media) => set({ media }),
+  setMedia: (media) =>
+    set({
+      media: media.hasSession ? media : { ...media, thumbnailBase64: null },
+    }),
   setStashItems: (stashItems) => set({ stashItems }),
   setClipboardItems: (clipboardItems) => set({ clipboardItems }),
   setBatteryDevices: (batteryDevices) => set({ batteryDevices }),

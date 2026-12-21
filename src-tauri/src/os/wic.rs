@@ -328,22 +328,26 @@ pub fn build_bmp_from_dib(dib_bytes: &[u8]) -> Option<Vec<u8>> {
     Some(bmp)
 }
 
-/// Decodes a `CF_DIB` buffer via WIC and produces a compact PNG thumbnail data URI (`<= max_dim`).
-pub fn dib_bytes_to_thumbnail_data_uri(dib_bytes: &[u8], max_dim: u32) -> Option<String> {
-    let bmp = build_bmp_from_dib(dib_bytes)?;
+/// Decodes an encoded image byte buffer (PNG, JPEG, BMP, GIF, WEBP, etc.) via WIC
+/// and returns a compact PNG thumbnail data URI clamped inside `max_dim x max_dim`.
+pub fn image_bytes_to_thumbnail_data_uri(image_bytes: &[u8], max_dim: u32) -> Option<String> {
+    if image_bytes.is_empty() || max_dim == 0 {
+        return None;
+    }
+    let byte_len = u32::try_from(image_bytes.len()).ok()?;
     let factory = create_wic_factory()?;
     unsafe {
         let stream = CreateStreamOnHGlobal(HGLOBAL::default(), true).ok()?;
         let mut written = 0u32;
         stream
             .Write(
-                bmp.as_ptr() as *const _,
-                u32::try_from(bmp.len()).ok()?,
+                image_bytes.as_ptr() as *const _,
+                byte_len,
                 Some(&mut written),
             )
             .ok()
             .ok()?;
-        if written as usize != bmp.len() {
+        if written as usize != image_bytes.len() {
             return None;
         }
         stream.Seek(0, STREAM_SEEK_SET, None).ok()?;
@@ -354,6 +358,12 @@ pub fn dib_bytes_to_thumbnail_data_uri(dib_bytes: &[u8], max_dim: u32) -> Option
         let source: IWICBitmapSource = frame.cast().ok()?;
         encode_wic_source_to_png_data_uri(&factory, &source, max_dim)
     }
+}
+
+/// Decodes a `CF_DIB` buffer via WIC and produces a compact PNG thumbnail data URI (`<= max_dim`).
+pub fn dib_bytes_to_thumbnail_data_uri(dib_bytes: &[u8], max_dim: u32) -> Option<String> {
+    let bmp = build_bmp_from_dib(dib_bytes)?;
+    image_bytes_to_thumbnail_data_uri(&bmp, max_dim)
 }
 
 /// Converts a Win32 `HICON` into a PNG data URI via WIC. Does not destroy `hicon`.
@@ -617,5 +627,35 @@ mod tests {
             detect_bgra_pixel_format(&[200, 100, 50, 128]),
             GUID_WICPixelFormat32bppBGRA
         );
+    }
+
+    #[test]
+    fn image_bytes_to_thumbnail_data_uri_downscales_large_image_within_max_dim() {
+        assert!(image_bytes_to_thumbnail_data_uri(&[], 160).is_none());
+        assert!(image_bytes_to_thumbnail_data_uri(b"not-an-image", 160).is_none());
+
+        // Build a valid 320x240 24bpp BMP (each row = 320 * 3 = 960 bytes, already 4-byte aligned).
+        let width = 320i32;
+        let height = 240i32;
+        let row_bytes = (width as usize) * 3;
+        let mut dib = vec![0u8; 40 + row_bytes * (height as usize)];
+        dib[0..4].copy_from_slice(&40u32.to_le_bytes());
+        dib[4..8].copy_from_slice(&width.to_le_bytes());
+        dib[8..12].copy_from_slice(&height.to_le_bytes());
+        dib[12..14].copy_from_slice(&1u16.to_le_bytes());
+        dib[14..16].copy_from_slice(&24u16.to_le_bytes());
+        dib[16..20].copy_from_slice(&0u32.to_le_bytes());
+        let bmp = build_bmp_from_dib(&dib).expect("320x240 DIB should wrap to BMP");
+
+        let uri = image_bytes_to_thumbnail_data_uri(&bmp, 160)
+            .expect("WIC should decode and downscale 320x240 BMP");
+        assert!(uri.starts_with("data:image/png;base64,"));
+        let b64 = uri.trim_start_matches("data:image/png;base64,");
+        let png = BASE64_STANDARD.decode(b64).expect("valid base64 PNG");
+        assert!(png.starts_with(&[0x89, 0x50, 0x4E, 0x47]));
+        // PNG IHDR width/height live at bytes 16..24 (big-endian u32).
+        let out_w = u32::from_be_bytes(png[16..20].try_into().unwrap());
+        let out_h = u32::from_be_bytes(png[20..24].try_into().unwrap());
+        assert_eq!((out_w, out_h), (160, 120));
     }
 }

@@ -21,17 +21,17 @@ use windows::Win32::UI::Shell::{
 };
 
 use crate::commands::system::{
-    expand_windows_env_vars, extract_icon_from_location, extract_shell_item_image_base64,
-    get_or_extract_icon, is_safe_launcher_uri, parse_taskbar_lnk_pin, strip_apps_folder_prefix,
-    strip_windows_verbatim_prefix, update_installed_apps_allowlist, wide_buf_to_string,
-    AppsSharedState,
+    expand_windows_env_vars, extract_icon_from_location, extract_shell_icon_base64,
+    extract_shell_item_image_base64, is_safe_launcher_uri, parse_taskbar_lnk_pin_ex,
+    strip_apps_folder_prefix, strip_windows_verbatim_prefix, update_installed_apps_allowlist,
+    wide_buf_to_string, AppsSharedState, BoundedIconCache,
 };
 use crate::models::InstalledApp;
 use crate::os::wic;
 
 pub const INSTALLED_APPS_UPDATED_EVENT: &str = "installed-apps-updated";
+pub const MAX_ICON_BATCH_SIZE: usize = 32;
 const MAX_START_MENU_DEPTH: usize = 6;
-const ICON_CACHE_LIMIT: usize = 512;
 const APP_INDEX_TTL: Duration = Duration::from_secs(5 * 60);
 const APP_PATHS_SUBKEY: PCWSTR = w!("SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths");
 
@@ -64,13 +64,39 @@ const BILINGUAL_ALIAS_GROUPS: &[&[&str]] = &[
     &["berkas", "penjelajah berkas", "file explorer"],
 ];
 
+#[derive(Debug, Clone)]
+struct AppIconHint {
+    icon_location: Option<(String, i32)>,
+    lnk_path: Option<PathBuf>,
+}
+
 #[derive(Default)]
 pub struct SearchAppsState {
     apps: Mutex<Vec<InstalledApp>>,
+    icon_hints: Mutex<HashMap<String, AppIconHint>>,
     loaded: AtomicBool,
     refreshing: AtomicBool,
     last_indexed_at: Mutex<Option<Instant>>,
     scan_lock: tokio::sync::Mutex<()>,
+}
+
+/// Deduplicates requested icon paths case-insensitively and clamps to `max_batch`.
+pub fn prepare_icon_batch_requests(paths: &[String], max_batch: usize) -> Vec<String> {
+    let mut out = Vec::with_capacity(paths.len().min(max_batch));
+    let mut seen = HashSet::new();
+    for raw in paths {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if seen.insert(trimmed.to_ascii_lowercase()) {
+            out.push(trimmed.to_string());
+            if out.len() >= max_batch {
+                break;
+            }
+        }
+    }
+    out
 }
 
 struct SearchRegKeyGuard(HKEY);
@@ -370,7 +396,6 @@ fn format_app_path_display_name(subkey_name: &str, exe_path: &str) -> String {
 }
 
 fn collect_registry_app_paths_candidates(
-    icon_cache: Option<&Mutex<HashMap<String, Option<String>>>>,
     pre_indexed_exes: &HashSet<String>,
 ) -> Vec<AppIndexCandidate> {
     let mut out = Vec::new();
@@ -450,12 +475,11 @@ fn collect_registry_app_paths_candidates(
             if pre_indexed_exes.contains(&exe_key) || !seen_exes.insert(exe_key) {
                 continue;
             }
-            let icon_base64 = get_or_extract_icon(icon_cache, None, Some(&clean_exe));
             out.push(AppIndexCandidate {
                 name: display_name,
                 launch_path: clean_exe,
                 args: None,
-                icon_base64,
+                icon_base64: None,
                 source: "appPaths",
                 dedup_target_hint: None,
             });
@@ -517,52 +541,9 @@ fn read_shell_item2_string_prop(item2: &IShellItem2, key: &PROPERTYKEY) -> Optio
         .filter(|s| !s.is_empty())
 }
 
-#[derive(Default)]
-struct PreIndexedIconKeys {
-    names: HashSet<String>,
-    targets: HashSet<String>,
-    exes: HashSet<String>,
-}
-
-impl PreIndexedIconKeys {
-    fn from_candidates(candidates: &[AppIndexCandidate]) -> Self {
-        let mut keys = Self::default();
-        for c in candidates {
-            if c.icon_base64.is_none() {
-                continue;
-            }
-            keys.names.insert(c.name.trim().to_ascii_lowercase());
-            let args_norm = c.args.as_deref().unwrap_or("").trim().to_ascii_lowercase();
-            let launch_norm = c.launch_path.trim().to_ascii_lowercase();
-            keys.targets.insert(format!("{launch_norm}::{args_norm}"));
-            if args_norm.is_empty() && strip_apps_folder_prefix(&launch_norm).is_none() {
-                keys.exes.insert(launch_norm);
-            }
-        }
-        keys
-    }
-
-    fn has_icon_for(&self, name: &str, launch_path: &str, target_hint: Option<&str>) -> bool {
-        if self.names.contains(&name.trim().to_ascii_lowercase()) {
-            return true;
-        }
-        let target_key = format!("{}::", launch_path.trim().to_ascii_lowercase());
-        if self.targets.contains(&target_key) {
-            return true;
-        }
-        if let Some(hint) = target_hint {
-            if self.exes.contains(&hint.trim().to_ascii_lowercase()) {
-                return true;
-            }
-        }
-        false
-    }
-}
-
 /// Enumerates UWP, MSIX, and inbox Windows 11 apps from `FOLDERID_AppsFolder` without blocking startup on COM failures.
 fn collect_apps_folder_candidates(
-    icon_cache: Option<&Mutex<HashMap<String, Option<String>>>>,
-    pre_indexed_with_icon: Option<&PreIndexedIconKeys>,
+    icon_cache: Option<&Mutex<BoundedIconCache>>,
     max_icon_extracts: Option<usize>,
 ) -> Vec<AppIndexCandidate> {
     unsafe {
@@ -584,7 +565,12 @@ fn collect_apps_folder_candidates(
         return Vec::new();
     };
 
-    let wic_factory = wic::create_wic_factory();
+    let skip_all_icons = max_icon_extracts == Some(0);
+    let wic_factory = if skip_all_icons {
+        None
+    } else {
+        wic::create_wic_factory()
+    };
     let mut extracted_count = 0usize;
     let mut candidates = Vec::new();
     let mut batch: [Option<IShellItem>; 1] = [None];
@@ -641,10 +627,7 @@ fn collect_apps_folder_candidates(
             continue;
         }
 
-        let already_has_icon = pre_indexed_with_icon
-            .is_some_and(|keys| keys.has_icon_for(&name, &launch_path, target_hint.as_deref()));
-
-        let icon_base64 = if already_has_icon {
+        let icon_base64 = if skip_all_icons {
             None
         } else {
             let cache_key = launch_path.to_ascii_lowercase();
@@ -652,7 +635,7 @@ fn collect_apps_folder_candidates(
                 cache
                     .lock()
                     .ok()
-                    .and_then(|g| g.get(&cache_key).cloned())
+                    .and_then(|mut g| g.get(&cache_key).cloned())
                     .flatten()
             });
 
@@ -664,9 +647,6 @@ fn collect_apps_folder_candidates(
                 let extracted = extract_shell_item_image_base64(&item, 48, wic_factory.as_ref());
                 if let Some(cache) = icon_cache {
                     if let Ok(mut guard) = cache.lock() {
-                        if guard.len() >= ICON_CACHE_LIMIT {
-                            guard.clear();
-                        }
                         guard.insert(cache_key, extracted.clone());
                     }
                 }
@@ -874,7 +854,7 @@ pub fn filter_installed_apps_by_query<'a>(
     scored.into_iter().map(|(_, app)| app).collect()
 }
 
-fn collect_installed_apps(app: &AppHandle) -> Vec<InstalledApp> {
+fn collect_installed_apps() -> (Vec<InstalledApp>, HashMap<String, AppIconHint>) {
     let started = Instant::now();
     let mut lnk_paths = Vec::new();
     let mut url_paths = Vec::new();
@@ -909,28 +889,31 @@ fn collect_installed_apps(app: &AppHandle) -> Vec<InstalledApp> {
             )
     });
 
-    let apps_state = app.try_state::<AppsSharedState>();
-    let icon_cache = apps_state.as_ref().map(|s| &s.icon_cache);
-
     let mut candidates = Vec::new();
+    let mut icon_hints: HashMap<String, AppIconHint> = HashMap::new();
     let mut lnk_count = 0usize;
     for lnk in lnk_paths {
         let stem = lnk.file_stem().and_then(|s| s.to_str()).unwrap_or("");
         if is_noise_shortcut_name(stem) {
             continue;
         }
-        let Some(parsed) = parse_taskbar_lnk_pin(&lnk, icon_cache) else {
+        let Some(parsed) = parse_taskbar_lnk_pin_ex(&lnk, None, false) else {
             continue;
         };
-        if is_noise_executable_target(&parsed.launch_path, parsed.args.as_deref()) {
+        if is_noise_executable_target(&parsed.pin.launch_path, parsed.pin.args.as_deref()) {
             continue;
         }
+        let hint_key = parsed.pin.launch_path.trim().to_ascii_lowercase();
+        icon_hints.entry(hint_key).or_insert_with(|| AppIconHint {
+            icon_location: parsed.icon_location,
+            lnk_path: Some(lnk),
+        });
         lnk_count += 1;
         candidates.push(AppIndexCandidate {
-            name: parsed.name,
-            launch_path: parsed.launch_path,
-            args: parsed.args,
-            icon_base64: parsed.icon_base64,
+            name: parsed.pin.name,
+            launch_path: parsed.pin.launch_path,
+            args: parsed.pin.args,
+            icon_base64: None,
             source: "startMenu",
             dedup_target_hint: None,
         });
@@ -948,23 +931,26 @@ fn collect_installed_apps(app: &AppHandle) -> Vec<InstalledApp> {
         let Some(parsed) = parse_start_menu_url_shortcut(&contents) else {
             continue;
         };
-        let icon_base64 = parsed
-            .icon_file
-            .as_deref()
-            .and_then(|icon_path| extract_icon_from_location(icon_path, parsed.icon_index));
+        if let Some(icon_file) = parsed.icon_file {
+            icon_hints
+                .entry(parsed.url.trim().to_ascii_lowercase())
+                .or_insert(AppIconHint {
+                    icon_location: Some((icon_file, parsed.icon_index)),
+                    lnk_path: None,
+                });
+        }
         url_count += 1;
         candidates.push(AppIndexCandidate {
             name: stem.trim().to_string(),
             launch_path: parsed.url,
             args: None,
-            icon_base64,
+            icon_base64: None,
             source: "startMenuUrl",
             dedup_target_hint: None,
         });
     }
 
-    let pre_indexed = PreIndexedIconKeys::from_candidates(&candidates);
-    let apps_folder = collect_apps_folder_candidates(icon_cache, Some(&pre_indexed), None);
+    let apps_folder = collect_apps_folder_candidates(None, Some(0));
     let apps_folder_count = apps_folder.len();
     candidates.extend(apps_folder);
 
@@ -979,14 +965,14 @@ fn collect_installed_apps(app: &AppHandle) -> Vec<InstalledApp> {
             indexed_exes.insert(hint.trim().to_ascii_lowercase());
         }
     }
-    let app_paths = collect_registry_app_paths_candidates(icon_cache, &indexed_exes);
+    let app_paths = collect_registry_app_paths_candidates(&indexed_exes);
     let app_paths_count = app_paths.len();
     candidates.extend(app_paths);
 
     let merged = merge_and_deduplicate_apps(candidates);
     tracing::info!(
         target: "limzshell::search",
-        "Indexed {} apps in {}ms (lnk={}, url={}, apps_folder={}, app_paths={})",
+        "Indexed {} apps (lazy icons) in {}ms (lnk={}, url={}, apps_folder={}, app_paths={})",
         merged.len(),
         started.elapsed().as_millis(),
         lnk_count,
@@ -994,14 +980,21 @@ fn collect_installed_apps(app: &AppHandle) -> Vec<InstalledApp> {
         apps_folder_count,
         app_paths_count
     );
-    merged
+    (merged, icon_hints)
 }
 
-fn store_indexed_apps(app: &AppHandle, apps: Vec<InstalledApp>) {
+fn store_indexed_apps(
+    app: &AppHandle,
+    apps: Vec<InstalledApp>,
+    icon_hints: HashMap<String, AppIconHint>,
+) {
     update_installed_apps_allowlist(app, &apps);
     if let Some(state) = app.try_state::<SearchAppsState>() {
         if let Ok(mut guard) = state.apps.lock() {
             *guard = apps;
+        }
+        if let Ok(mut hints_guard) = state.icon_hints.lock() {
+            *hints_guard = icon_hints;
         }
         if let Ok(mut ts_guard) = state.last_indexed_at.lock() {
             *ts_guard = Some(Instant::now());
@@ -1023,11 +1016,8 @@ fn spawn_background_apps_refresh(app: AppHandle) {
             Some(state) => Some(state.scan_lock.lock().await),
             None => None,
         };
-        let scan_app = app.clone();
-        if let Ok(apps) =
-            tokio::task::spawn_blocking(move || collect_installed_apps(&scan_app)).await
-        {
-            store_indexed_apps(&app, apps.clone());
+        if let Ok((apps, hints)) = tokio::task::spawn_blocking(collect_installed_apps).await {
+            store_indexed_apps(&app, apps.clone(), hints);
             let _ = app.emit_to("bottom-dock", INSTALLED_APPS_UPDATED_EVENT, &apps);
         }
         if let Some(state) = state_opt.as_ref() {
@@ -1051,16 +1041,13 @@ pub fn start_installed_apps_prewarm(app: &AppHandle) {
                 return;
             }
         }
-        let scan_app = app_handle.clone();
-        if let Ok(apps) =
-            tokio::task::spawn_blocking(move || collect_installed_apps(&scan_app)).await
-        {
-            store_indexed_apps(&app_handle, apps);
+        if let Ok((apps, hints)) = tokio::task::spawn_blocking(collect_installed_apps).await {
+            store_indexed_apps(&app_handle, apps, hints);
         }
     });
 }
 
-/// Returns cached installed apps immediately and triggers a non-blocking TTL refresh when stale.
+/// Returns cached installed apps metadata (`iconBase64: None`) immediately and refreshes asynchronously when stale.
 #[tauri::command]
 pub async fn get_installed_apps(
     app: AppHandle,
@@ -1103,14 +1090,99 @@ pub async fn get_installed_apps(
         }
     }
 
-    let scan_app = app.clone();
-    let apps = tokio::task::spawn_blocking(move || collect_installed_apps(&scan_app))
+    let (apps, hints) = tokio::task::spawn_blocking(collect_installed_apps)
         .await
         .map_err(|e| format!("Failed to index Start Menu apps: {e}"))?;
 
-    store_indexed_apps(&app, apps.clone());
+    store_indexed_apps(&app, apps.clone(), hints);
 
     Ok(apps)
+}
+
+/// Lazily resolves PNG data URI icons for up to `MAX_ICON_BATCH_SIZE` allowlisted app paths/AUMIDs.
+#[tauri::command]
+pub async fn get_app_icons_batch(
+    app: AppHandle,
+    paths: Vec<String>,
+) -> Result<HashMap<String, String>, String> {
+    let requested = prepare_icon_batch_requests(&paths, MAX_ICON_BATCH_SIZE);
+    if requested.is_empty() {
+        return Ok(HashMap::new());
+    }
+
+    tokio::task::spawn_blocking(move || {
+        let Some(apps_state) = app.try_state::<AppsSharedState>() else {
+            return HashMap::new();
+        };
+        let search_state = app.try_state::<SearchAppsState>();
+        let mut results = HashMap::with_capacity(requested.len());
+
+        for req_path in requested {
+            let authorized_path = apps_state
+                .launch_allowlist
+                .lock()
+                .ok()
+                .and_then(|guard| guard.authorize_icon_path(&req_path));
+            let Some(canonical_path) = authorized_path else {
+                continue;
+            };
+
+            let cache_key = canonical_path.to_ascii_lowercase();
+            let cached_hit = apps_state
+                .icon_cache
+                .lock()
+                .ok()
+                .and_then(|mut guard| guard.get(&cache_key).cloned());
+            if let Some(cached_opt) = cached_hit {
+                if let Some(uri) = cached_opt {
+                    results.insert(req_path, uri);
+                }
+                continue;
+            }
+
+            let req_lower = req_path.to_ascii_lowercase();
+            let hint = search_state.as_ref().and_then(|state| {
+                state.icon_hints.lock().ok().and_then(|guard| {
+                    guard
+                        .get(&cache_key)
+                        .or_else(|| guard.get(&req_lower))
+                        .cloned()
+                })
+            });
+
+            let extracted = hint
+                .as_ref()
+                .and_then(|h| {
+                    h.icon_location
+                        .as_ref()
+                        .and_then(|(loc, idx)| extract_icon_from_location(loc, *idx))
+                        .or_else(|| {
+                            h.lnk_path
+                                .as_deref()
+                                .and_then(|p| p.to_str())
+                                .and_then(extract_shell_icon_base64)
+                        })
+                })
+                .or_else(|| {
+                    if is_safe_launcher_uri(&canonical_path) {
+                        None
+                    } else {
+                        extract_shell_icon_base64(&canonical_path)
+                    }
+                });
+
+            if let Ok(mut guard) = apps_state.icon_cache.lock() {
+                guard.insert(cache_key, extracted.clone());
+            }
+            if let Some(uri) = extracted {
+                results.insert(req_path, uri);
+            }
+        }
+
+        results
+    })
+    .await
+    .map_err(|e| format!("Failed to resolve batch app icons: {e}"))
 }
 
 #[cfg(test)]
@@ -1368,7 +1440,7 @@ mod tests {
 
     #[test]
     fn apps_folder_com_enumeration_succeeds_and_produces_valid_entries() {
-        let entries = collect_apps_folder_candidates(None, None, Some(8));
+        let entries = collect_apps_folder_candidates(None, Some(8));
         let mut icons_found = 0usize;
         for entry in &entries {
             assert!(!entry.name.trim().is_empty());
@@ -1391,5 +1463,24 @@ mod tests {
             icons_found > 0,
             "IShellItemImageFactory::GetImage should extract PNG icons for AppsFolder items"
         );
+    }
+
+    #[test]
+    fn prepare_icon_batch_requests_deduplicates_case_insensitively_and_clamps_to_max() {
+        let mut raw = vec![
+            String::from("   "),
+            String::from("C:\\Apps\\Alpha.exe"),
+            String::from("c:\\apps\\alpha.exe"),
+            String::from("  C:\\Apps\\Beta.exe  "),
+        ];
+        for idx in 0..40 {
+            raw.push(format!("C:\\Apps\\App{idx}.exe"));
+        }
+
+        let batch = prepare_icon_batch_requests(&raw, MAX_ICON_BATCH_SIZE);
+        assert_eq!(batch.len(), MAX_ICON_BATCH_SIZE);
+        assert_eq!(batch[0], "C:\\Apps\\Alpha.exe");
+        assert_eq!(batch[1], "C:\\Apps\\Beta.exe");
+        assert_eq!(batch[2], "C:\\Apps\\App0.exe");
     }
 }

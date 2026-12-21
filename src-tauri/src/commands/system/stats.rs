@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::mem::size_of;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
 use tauri::{AppHandle, Emitter, Manager};
@@ -27,23 +27,116 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use crate::models::ProcessUsage;
 use crate::models::{AppResourceUsage, RunningApp, SystemStats, WindowInfo};
 
-use super::apps::{get_or_extract_icon, normalize_app_key};
+use super::apps::{get_or_extract_icon, normalize_app_key, BoundedIconCache};
 use super::{AppsSharedState, HandleGuard};
 
 pub const RUNNING_APPS_CHANGED_EVENT: &str = "running-apps-changed";
 const APPS_POLL_INTERVAL_MS: u64 = 1500;
+const PROCESS_TABLE_IDLE_COOLDOWN: Duration = Duration::from_secs(10);
 
-pub struct SystemSharedState {
-    sys: Mutex<System>,
+/// Decides whether the lazy `sysinfo::System` process table should be dropped after idle cooldown.
+pub fn should_release_process_table(
+    has_process_table: bool,
+    include_processes: bool,
+    last_used_at: Option<Instant>,
+    now: Instant,
+    cooldown: Duration,
+) -> bool {
+    if !has_process_table || include_processes {
+        return false;
+    }
+    match last_used_at {
+        None => true,
+        Some(ts) => now.saturating_duration_since(ts) >= cooldown,
+    }
 }
 
-impl Default for SystemSharedState {
-    fn default() -> Self {
+struct SystemMetricsInner {
+    sys: System,
+    proc_sys: Option<System>,
+    last_proc_query_at: Option<Instant>,
+}
+
+impl SystemMetricsInner {
+    fn new() -> Self {
         let mut sys = System::new();
         sys.refresh_cpu_usage();
         sys.refresh_memory();
         Self {
-            sys: Mutex::new(sys),
+            sys,
+            proc_sys: None,
+            last_proc_query_at: None,
+        }
+    }
+
+    fn sample(
+        &mut self,
+        include_processes: bool,
+        now: Instant,
+    ) -> (f32, u64, u64, f32, Vec<ProcessSample>) {
+        self.sys.refresh_memory();
+        self.sys.refresh_cpu_usage();
+
+        let samples = if include_processes {
+            let proc_sys = self.proc_sys.get_or_insert_with(System::new);
+            proc_sys.refresh_processes_specifics(
+                ProcessesToUpdate::All,
+                true,
+                ProcessRefreshKind::nothing().with_cpu().with_memory(),
+            );
+            self.last_proc_query_at = Some(now);
+
+            let cpu_count = self.sys.cpus().len().max(1) as f32;
+            proc_sys
+                .processes()
+                .iter()
+                .map(|(pid, proc_info)| ProcessSample {
+                    pid: pid.as_u32(),
+                    name: proc_info.name().to_string_lossy().into_owned(),
+                    cpu_percent: (proc_info.cpu_usage() / cpu_count).max(0.0),
+                    memory_bytes: proc_info.memory(),
+                })
+                .collect()
+        } else {
+            if should_release_process_table(
+                self.proc_sys.is_some(),
+                false,
+                self.last_proc_query_at,
+                now,
+                PROCESS_TABLE_IDLE_COOLDOWN,
+            ) {
+                self.proc_sys = None;
+                self.last_proc_query_at = None;
+            }
+            Vec::new()
+        };
+
+        let memory_total_mb = self.sys.total_memory() / (1024 * 1024);
+        let memory_used_mb = self.sys.used_memory() / (1024 * 1024);
+        let memory_usage_percent = if memory_total_mb > 0 {
+            (memory_used_mb as f32 / memory_total_mb as f32) * 100.0
+        } else {
+            0.0
+        };
+
+        (
+            self.sys.global_cpu_usage(),
+            memory_used_mb,
+            memory_total_mb,
+            memory_usage_percent,
+            samples,
+        )
+    }
+}
+
+pub struct SystemSharedState {
+    inner: Mutex<SystemMetricsInner>,
+}
+
+impl Default for SystemSharedState {
+    fn default() -> Self {
+        Self {
+            inner: Mutex::new(SystemMetricsInner::new()),
         }
     }
 }
@@ -358,7 +451,7 @@ pub(super) fn collect_running_apps(app: Option<&AppHandle>) -> Vec<RunningApp> {
     struct EnumContext<'a> {
         current_pid: u32,
         foreground: HWND,
-        icon_cache: Option<&'a Mutex<HashMap<String, Option<String>>>>,
+        icon_cache: Option<&'a Mutex<BoundedIconCache>>,
         apps: Vec<RunningApp>,
     }
 
@@ -551,47 +644,29 @@ pub async fn get_system_stats(
         let state = app
             .try_state::<SystemSharedState>()
             .ok_or_else(|| String::from("System state is not initialized"))?;
-        let mut sys = state
-            .sys
-            .lock()
-            .map_err(|_| String::from("System state lock poisoned"))?;
-
-        sys.refresh_memory();
-        sys.refresh_cpu_usage();
+        let (
+            cpu_usage_percent,
+            memory_used_mb,
+            memory_total_mb,
+            memory_usage_percent,
+            process_samples,
+        ) = {
+            let mut inner = state
+                .inner
+                .lock()
+                .map_err(|_| String::from("System state lock poisoned"))?;
+            inner.sample(include_procs, Instant::now())
+        };
 
         let running_apps = if include_procs {
-            sys.refresh_processes_specifics(
-                ProcessesToUpdate::All,
-                true,
-                ProcessRefreshKind::nothing().with_cpu().with_memory(),
-            );
-            let cpu_count = sys.cpus().len().max(1) as f32;
-            let samples: Vec<ProcessSample> = sys
-                .processes()
-                .iter()
-                .map(|(pid, proc_info)| ProcessSample {
-                    pid: pid.as_u32(),
-                    name: proc_info.name().to_string_lossy().into_owned(),
-                    cpu_percent: (proc_info.cpu_usage() / cpu_count).max(0.0),
-                    memory_bytes: proc_info.memory(),
-                })
-                .collect();
             let open_apps = collect_running_apps(Some(&app));
-            aggregate_running_app_usage(&open_apps, &samples)
+            aggregate_running_app_usage(&open_apps, &process_samples)
         } else {
             Vec::new()
         };
 
-        let memory_total_mb = sys.total_memory() / (1024 * 1024);
-        let memory_used_mb = sys.used_memory() / (1024 * 1024);
-        let memory_usage_percent = if memory_total_mb > 0 {
-            (memory_used_mb as f32 / memory_total_mb as f32) * 100.0
-        } else {
-            0.0
-        };
-
         Ok(SystemStats {
-            cpu_usage_percent: sys.global_cpu_usage(),
+            cpu_usage_percent,
             memory_used_mb,
             memory_total_mb,
             memory_usage_percent,
@@ -988,5 +1063,91 @@ mod tests {
             grouped[1].icon_base64.as_deref(),
             Some("data:image/png;base64,chrome")
         );
+    }
+
+    #[test]
+    fn should_release_process_table_respects_active_flag_and_idle_cooldown() {
+        let t0 = Instant::now();
+        let cooldown = Duration::from_secs(10);
+
+        // Not allocated -> never needs release
+        assert!(!should_release_process_table(
+            false,
+            false,
+            Some(t0),
+            t0 + Duration::from_secs(30),
+            cooldown
+        ));
+        // Actively querying processes -> keep table
+        assert!(!should_release_process_table(
+            true,
+            true,
+            Some(t0),
+            t0 + Duration::from_secs(30),
+            cooldown
+        ));
+        // Idle within cooldown -> keep warm
+        assert!(!should_release_process_table(
+            true,
+            false,
+            Some(t0),
+            t0 + Duration::from_secs(9),
+            cooldown
+        ));
+        // Idle at/past cooldown -> release
+        assert!(should_release_process_table(
+            true,
+            false,
+            Some(t0),
+            t0 + Duration::from_secs(10),
+            cooldown
+        ));
+        // Missing timestamp -> release defensively
+        assert!(should_release_process_table(
+            true, false, None, t0, cooldown
+        ));
+    }
+
+    #[test]
+    fn system_metrics_inner_releases_idle_process_table_without_disturbing_cpu_or_memory() {
+        let mut metrics = SystemMetricsInner::new();
+        assert!(metrics.proc_sys.is_none());
+        assert!(metrics.sys.processes().is_empty());
+
+        let t0 = Instant::now();
+        let (cpu_active, mem_used, mem_total, mem_pct, samples) = metrics.sample(true, t0);
+        assert!(metrics.proc_sys.is_some());
+        assert!(metrics.sys.processes().is_empty());
+        assert!(!samples.is_empty());
+        assert!(mem_total > 0);
+        assert!(mem_used <= mem_total);
+        assert!(cpu_active.is_finite() && cpu_active >= 0.0);
+        assert!(mem_pct.is_finite() && (0.0..=100.0).contains(&mem_pct));
+
+        // Idle within cooldown keeps process table warm.
+        let (_, _, _, _, idle_warm_samples) = metrics.sample(false, t0 + Duration::from_secs(4));
+        assert!(idle_warm_samples.is_empty());
+        assert!(metrics.proc_sys.is_some());
+
+        // Idle past cooldown releases process table completely while CPU/RAM remain valid.
+        let (cpu_after, mem_used_after, mem_total_after, _, idle_released_samples) = metrics
+            .sample(
+                false,
+                t0 + PROCESS_TABLE_IDLE_COOLDOWN + Duration::from_secs(1),
+            );
+        assert!(idle_released_samples.is_empty());
+        assert!(metrics.proc_sys.is_none());
+        assert!(metrics.sys.processes().is_empty());
+        assert_eq!(mem_total_after, mem_total);
+        assert!(mem_used_after > 0);
+        assert!(cpu_after.is_finite() && cpu_after >= 0.0);
+
+        // Re-opening System Monitor cleanly rebuilds process table.
+        let (_, _, _, _, reopened_samples) = metrics.sample(
+            true,
+            t0 + PROCESS_TABLE_IDLE_COOLDOWN + Duration::from_secs(2),
+        );
+        assert!(metrics.proc_sys.is_some());
+        assert!(!reopened_samples.is_empty());
     }
 }

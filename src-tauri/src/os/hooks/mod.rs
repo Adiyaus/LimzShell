@@ -3,6 +3,7 @@ use std::sync::mpsc;
 
 use tauri::{AppHandle, Emitter};
 
+use crate::commands::preview::purge_window_preview_cache;
 use crate::os::taskbar;
 
 mod keyboard;
@@ -30,6 +31,7 @@ use worker::spawn_hook_worker_thread;
 pub fn close_all_overlays(app: &AppHandle) {
     HOOK_STATE.reset_all();
     clear_switcher_backend_state();
+    purge_window_preview_cache(app);
 
     let _ = app.emit_to("bottom-dock", SEARCH_CLOSE_EVENT, ());
     let _ = app.emit_to("bottom-dock", SWITCHER_CANCEL_EVENT, ());
@@ -130,6 +132,7 @@ pub fn dismiss_switcher_on_blur(app: &AppHandle) {
         return;
     }
     set_switcher_overlay_state(false, false);
+    purge_window_preview_cache(app);
     let _ = app.emit_to("bottom-dock", SWITCHER_CANCEL_EVENT, ());
     taskbar::sync_overlay_autohide_override(app);
 }

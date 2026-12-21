@@ -17,8 +17,11 @@ use windows::Storage::Streams::DataReader;
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
 
 use crate::models::MediaState;
+use crate::os::wic;
 
 pub const MEDIA_CHANGED_EVENT: &str = "media-changed";
+pub const MEDIA_THUMBNAIL_MAX_DIM: u32 = 160;
+pub const MAX_THUMBNAIL_FALLBACK_BYTES: usize = 256 * 1024;
 const MAX_THUMBNAIL_BYTES: u64 = 4 * 1024 * 1024;
 const TICKS_PER_SECOND: f64 = 10_000_000.0;
 const UNIX_EPOCH_FILETIME_100NS: i64 = 116_444_736_000_000_000;
@@ -138,6 +141,40 @@ pub fn detect_image_mime<'a>(bytes: &[u8], content_type_hint: Option<&'a str>) -
         }
     }
     "image/png"
+}
+
+/// Downscales raw album art bytes to `<= 160x160` via `downscale`, falling back to raw base64
+/// only when `bytes.len() <= MAX_THUMBNAIL_FALLBACK_BYTES` (256 KB).
+pub fn encode_thumbnail_bytes_with_downscaler<F>(
+    bytes: &[u8],
+    content_type_hint: Option<&str>,
+    downscale: F,
+) -> Option<String>
+where
+    F: FnOnce(&[u8], u32) -> Option<String>,
+{
+    if bytes.is_empty() || (bytes.len() as u64) > MAX_THUMBNAIL_BYTES {
+        return None;
+    }
+    if let Some(scaled) = downscale(bytes, MEDIA_THUMBNAIL_MAX_DIM) {
+        return Some(scaled);
+    }
+    if bytes.len() > MAX_THUMBNAIL_FALLBACK_BYTES {
+        return None;
+    }
+    let mime = detect_image_mime(bytes, content_type_hint);
+    Some(format!(
+        "data:{mime};base64,{}",
+        BASE64_STANDARD.encode(bytes)
+    ))
+}
+
+/// Ensures inactive media sessions never retain album art payloads.
+pub fn sanitize_media_state(mut state: MediaState) -> MediaState {
+    if !state.has_session {
+        state.thumbnail_base64 = None;
+    }
+    state
 }
 
 pub fn compute_timeline_secs(
@@ -276,11 +313,11 @@ fn read_thumbnail_data_uri(
         return None;
     }
 
-    let mime = detect_image_mime(&bytes, Some(&content_type));
-    Some(format!(
-        "data:{mime};base64,{}",
-        BASE64_STANDARD.encode(&bytes)
-    ))
+    encode_thumbnail_bytes_with_downscaler(
+        &bytes,
+        Some(&content_type),
+        wic::image_bytes_to_thumbnail_data_uri,
+    )
 }
 
 fn read_session_snapshot(
@@ -399,8 +436,9 @@ fn read_session_snapshot(
 fn update_shared_and_emit(
     app: &AppHandle,
     shared: &Arc<MediaSharedState>,
-    next: CachedMediaSnapshot,
+    mut next: CachedMediaSnapshot,
 ) {
+    next.state = sanitize_media_state(next.state);
     let mut should_emit = false;
     if let Ok(mut guard) = shared.snapshot.lock() {
         if guard.state != next.state {
@@ -748,5 +786,63 @@ mod tests {
             Some(String::from("MSEdge"))
         );
         assert_eq!(format_source_app_name("   "), None);
+    }
+
+    #[test]
+    fn encode_thumbnail_bytes_downscales_and_enforces_fallback_size_cap() {
+        assert_eq!(
+            encode_thumbnail_bytes_with_downscaler(&[], None, |_, _| None),
+            None
+        );
+
+        let large_raw = vec![0xFFu8; 512 * 1024];
+        let scaled = encode_thumbnail_bytes_with_downscaler(&large_raw, None, |bytes, max_dim| {
+            assert_eq!(bytes.len(), 512 * 1024);
+            assert_eq!(max_dim, MEDIA_THUMBNAIL_MAX_DIM);
+            Some(String::from("data:image/png;base64,scaled"))
+        });
+        assert_eq!(scaled.as_deref(), Some("data:image/png;base64,scaled"));
+
+        // Safe fallback when WIC fails on small image (<= 256 KB).
+        let small_png = vec![0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
+        let fallback = encode_thumbnail_bytes_with_downscaler(&small_png, None, |_, _| None);
+        assert!(fallback
+            .as_deref()
+            .is_some_and(|u| u.starts_with("data:image/png;base64,")));
+
+        // Oversized raw blob (> 256 KB) must be dropped when WIC decode fails.
+        let oversized_raw = vec![0xFFu8; MAX_THUMBNAIL_FALLBACK_BYTES + 1];
+        assert_eq!(
+            encode_thumbnail_bytes_with_downscaler(&oversized_raw, Some("image/jpeg"), |_, _| None),
+            None
+        );
+    }
+
+    #[test]
+    fn sanitize_media_state_clears_thumbnail_when_no_session() {
+        let stale = MediaState {
+            has_session: false,
+            is_playing: false,
+            title: String::from("Old Track"),
+            artist: String::from("Artist"),
+            album: None,
+            thumbnail_base64: Some(String::from("data:image/png;base64,stale")),
+            position_secs: 10.0,
+            duration_secs: 100.0,
+            source_app: Some(String::from("Spotify")),
+        };
+        let cleaned = sanitize_media_state(stale);
+        assert!(!cleaned.has_session);
+        assert_eq!(cleaned.thumbnail_base64, None);
+
+        let active = MediaState {
+            has_session: true,
+            thumbnail_base64: Some(String::from("data:image/png;base64,live")),
+            ..MediaState::default()
+        };
+        assert_eq!(
+            sanitize_media_state(active).thumbnail_base64.as_deref(),
+            Some("data:image/png;base64,live")
+        );
     }
 }

@@ -1,5 +1,6 @@
 use tauri::{AppHandle, Emitter};
 
+use crate::commands::preview::purge_window_preview_cache;
 use crate::commands::system::{activate_window_hwnd, collect_running_apps_ordered};
 use crate::models::RunningApp;
 use crate::os::{hooks, taskbar};
@@ -11,6 +12,7 @@ pub fn hide_window_switcher(app: AppHandle, from_blur: Option<bool>) -> Result<(
         return Ok(());
     }
     hooks::set_switcher_overlay_state(false, false);
+    purge_window_preview_cache(&app);
     let _ = app.emit_to("bottom-dock", hooks::SWITCHER_CANCEL_EVENT, ());
     taskbar::sync_overlay_autohide_override(&app);
     Ok(())
@@ -34,6 +36,7 @@ pub fn sync_switcher_selection(
 #[tauri::command]
 pub async fn commit_switcher_window(app: AppHandle, hwnd: isize) -> Result<(), String> {
     hooks::set_switcher_overlay_state(false, false);
+    purge_window_preview_cache(&app);
     let _ = app.emit_to("bottom-dock", hooks::SWITCHER_CANCEL_EVENT, ());
     let res = activate_window_hwnd(&app, hwnd);
     taskbar::sync_overlay_autohide_override(&app);

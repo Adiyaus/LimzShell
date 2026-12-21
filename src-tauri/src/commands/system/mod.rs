@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -20,8 +19,8 @@ pub mod stats;
 
 pub use apps::*;
 pub(crate) use apps::{
-    extract_icon_from_location, extract_shell_item_image_base64, get_or_extract_icon,
-    parse_taskbar_lnk_pin, resolve_app_icon_for_exe, update_installed_apps_allowlist,
+    extract_icon_from_location, extract_shell_icon_base64, extract_shell_item_image_base64,
+    parse_taskbar_lnk_pin_ex, resolve_app_icon_for_exe, update_installed_apps_allowlist,
 };
 
 pub use autostart::*;
@@ -36,7 +35,7 @@ pub(crate) use stats::{
 
 #[derive(Default)]
 pub struct AppsSharedState {
-    pub(crate) icon_cache: Mutex<HashMap<String, Option<String>>>,
+    pub(crate) icon_cache: Mutex<BoundedIconCache>,
     pub(super) last_apps: Mutex<Vec<RunningApp>>,
     pub(super) refresh_notify: Arc<Notify>,
     pub(crate) launch_allowlist: Mutex<LaunchAllowlist>,

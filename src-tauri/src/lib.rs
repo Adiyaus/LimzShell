@@ -110,6 +110,7 @@ pub fn run() {
             commands::system::list_available_monitors,
             commands::weather::get_accurate_location,
             commands::search::get_installed_apps,
+            commands::search::get_app_icons_batch,
             commands::search::launch_search_app,
             commands::search::execute_system_command,
             commands::search::copy_search_result,

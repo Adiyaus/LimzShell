@@ -104,6 +104,19 @@ impl WindowPreviewCache {
             guard.remove(&hwnd);
         }
     }
+
+    pub fn clear_and_shrink(&self) {
+        if let Ok(mut guard) = self.entries.lock() {
+            guard.clear();
+            guard.shrink_to_fit();
+        }
+    }
+}
+
+pub(crate) fn purge_window_preview_cache(app: &AppHandle) {
+    if let Some(cache) = app.try_state::<WindowPreviewCache>() {
+        cache.clear_and_shrink();
+    }
 }
 
 struct ScreenDcGuard(HDC);
@@ -559,5 +572,41 @@ mod tests {
         let mut rendered = vec![0u8; 4096];
         rendered[2048] = 0x12;
         assert!(sample_buffer_has_content(&rendered));
+    }
+
+    #[test]
+    fn preview_cache_clear_and_shrink_drops_all_entries_and_releases_capacity() {
+        let cache = WindowPreviewCache::with_ttl(Duration::from_millis(40));
+        for idx in 1..=10isize {
+            cache.insert_preview(WindowPreview {
+                hwnd: idx,
+                title: format!("Window {idx}"),
+                is_minimized: false,
+                thumbnail_base64: Some(format!("data:image/jpeg;base64,thumb-{idx}")),
+            });
+        }
+        assert!(cache.get_fresh(1).is_some());
+        assert!(cache.get(10).is_some());
+
+        cache.clear_and_shrink();
+
+        {
+            let guard = cache.entries.lock().unwrap();
+            assert!(guard.is_empty());
+            assert_eq!(guard.capacity(), 0);
+        }
+        assert_eq!(cache.get(1), None);
+        assert_eq!(cache.get_fresh(10), None);
+
+        // Cache remains reusable with TTL eviction intact after purge.
+        cache.insert_preview(WindowPreview {
+            hwnd: 77,
+            title: String::from("Reopened"),
+            is_minimized: false,
+            thumbnail_base64: Some(String::from("data:image/jpeg;base64,fresh")),
+        });
+        assert!(cache.get_fresh(77).is_some());
+        std::thread::sleep(Duration::from_millis(55));
+        assert_eq!(cache.get_fresh(77), None);
     }
 }

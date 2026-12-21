@@ -1,10 +1,13 @@
+use std::fs::OpenOptions;
+use std::io::Write as _;
 use std::mem::size_of;
+use std::path::Path;
 use std::slice;
 
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine as _;
 use windows::core::{Interface, PCWSTR, PWSTR, VARIANT};
-use windows::Win32::Foundation::{GENERIC_READ, HGLOBAL, HWND};
+use windows::Win32::Foundation::{GENERIC_READ, HGLOBAL, HWND, S_FALSE, S_OK};
 use windows::Win32::Graphics::Gdi::{
     GetDC, GetDIBits, GetObjectW, ReleaseDC, BITMAP, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
     DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ,
@@ -20,11 +23,13 @@ use windows::Win32::System::Com::StructuredStorage::{
     CreateStreamOnHGlobal, GetHGlobalFromStream, IPropertyBag2, PROPBAG2,
 };
 use windows::Win32::System::Com::{
-    CoCreateInstance, CoInitializeEx, IStream, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
-    STREAM_SEEK_SET,
+    CoCreateInstance, CoInitializeEx, CoUninitialize, IStream, CLSCTX_INPROC_SERVER,
+    COINIT_MULTITHREADED, STREAM_SEEK_SET,
 };
 use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
 use windows::Win32::UI::WindowsAndMessaging::HICON;
+
+use crate::models::DropzoneImageFormat;
 
 /// Converts a Rust string to a null-terminated UTF-16 buffer for Win32 `PCWSTR` APIs.
 pub fn to_wide_null(value: &str) -> Vec<u16> {
@@ -55,10 +60,43 @@ pub fn compute_thumbnail_dimensions(src_w: u32, src_h: u32, max_dim: u32) -> (u3
     compute_preview_dimensions(src_w, src_h, max_dim, max_dim).unwrap_or((1, 1))
 }
 
-unsafe fn read_stream_bytes(stream: &IStream) -> Option<Vec<u8>> {
+/// Computes aspect-preserving downscale dimensions when `max_edge` is set; never upscales smaller images.
+pub fn compute_downscale_dimensions(
+    src_w: u32,
+    src_h: u32,
+    max_edge: Option<u32>,
+) -> Option<(u32, u32)> {
+    if src_w == 0 || src_h == 0 {
+        return None;
+    }
+    match max_edge {
+        Some(limit) if limit > 0 => compute_preview_dimensions(src_w, src_h, limit, limit),
+        Some(_) => None,
+        None => Some((src_w, src_h)),
+    }
+}
+
+struct WicComGuard(bool);
+
+impl Drop for WicComGuard {
+    fn drop(&mut self) {
+        if self.0 {
+            unsafe {
+                CoUninitialize();
+            }
+        }
+    }
+}
+
+fn enter_wic_com_mta() -> WicComGuard {
+    let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+    WicComGuard(hr == S_OK || hr == S_FALSE)
+}
+
+unsafe fn read_stream_bytes_with_limit(stream: &IStream, max_bytes: usize) -> Option<Vec<u8>> {
     let hglobal = GetHGlobalFromStream(stream).ok()?;
     let byte_len = GlobalSize(hglobal);
-    if byte_len == 0 || byte_len > 4 * 1024 * 1024 {
+    if byte_len == 0 || byte_len > max_bytes {
         return None;
     }
     let ptr = GlobalLock(hglobal) as *const u8;
@@ -71,6 +109,10 @@ unsafe fn read_stream_bytes(stream: &IStream) -> Option<Vec<u8>> {
         return None;
     }
     Some(bytes)
+}
+
+unsafe fn read_stream_bytes(stream: &IStream) -> Option<Vec<u8>> {
+    read_stream_bytes_with_limit(stream, 4 * 1024 * 1024)
 }
 
 fn ensure_com_mta() {
@@ -502,6 +544,151 @@ pub fn hbitmap_to_png_data_uri(hbitmap: HBITMAP, max_dim: u32) -> Option<String>
     hbitmap_to_png_data_uri_with_factory(None, hbitmap, max_dim)
 }
 
+const MAX_ENCODED_IMAGE_OUTPUT_BYTES: usize = 100 * 1024 * 1024;
+
+/// Decodes a local image via WIC, optionally downscales proportionally, encodes to PNG or JPEG,
+/// and writes atomically to `dst_path` using `create_new(true)` (never overwrites existing files).
+pub fn convert_and_resize_image_file(
+    src_path: &Path,
+    dst_path: &Path,
+    format: DropzoneImageFormat,
+    max_edge: Option<u32>,
+    jpeg_quality: f32,
+) -> Result<u64, String> {
+    let src_str = src_path
+        .to_str()
+        .ok_or_else(|| String::from("Source image path is not valid UTF-8"))?;
+    let _com_guard = enter_wic_com_mta();
+    let factory: IWICImagingFactory =
+        unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER) }
+            .map_err(|e| format!("Failed to initialize WIC imaging factory: {e}"))?;
+
+    let wide_src = to_wide_null(src_str);
+    let encoded_bytes = unsafe {
+        let decoder = factory
+            .CreateDecoderFromFilename(
+                PCWSTR(wide_src.as_ptr()),
+                None,
+                GENERIC_READ,
+                WICDecodeMetadataCacheOnDemand,
+            )
+            .map_err(|e| format!("Failed to decode image '{}': {e}", src_path.display()))?;
+        let src_frame = decoder
+            .GetFrame(0)
+            .map_err(|e| format!("Failed to read image frame: {e}"))?;
+        let source: IWICBitmapSource = src_frame
+            .cast()
+            .map_err(|e| format!("Failed to cast WIC source: {e}"))?;
+
+        let mut src_w = 0u32;
+        let mut src_h = 0u32;
+        source
+            .GetSize(&mut src_w, &mut src_h)
+            .map_err(|e| format!("Failed to query image dimensions: {e}"))?;
+        let (target_w, target_h) = compute_downscale_dimensions(src_w, src_h, max_edge)
+            .ok_or_else(|| String::from("Image has invalid dimensions"))?;
+
+        let scaled_source: IWICBitmapSource = if target_w != src_w || target_h != src_h {
+            let scaler = factory
+                .CreateBitmapScaler()
+                .map_err(|e| format!("Failed to create WIC scaler: {e}"))?;
+            scaler
+                .Initialize(&source, target_w, target_h, WICBitmapInterpolationModeFant)
+                .map_err(|e| format!("Failed to initialize WIC scaler: {e}"))?;
+            scaler
+                .cast()
+                .map_err(|e| format!("Failed to cast scaled source: {e}"))?
+        } else {
+            source
+        };
+
+        let (container_guid, target_pixel_fmt) = match format {
+            DropzoneImageFormat::Png => (GUID_ContainerFormatPng, GUID_WICPixelFormat32bppBGRA),
+            DropzoneImageFormat::Jpeg => (GUID_ContainerFormatJpeg, GUID_WICPixelFormat24bppBGR),
+        };
+
+        let converter = factory
+            .CreateFormatConverter()
+            .map_err(|e| format!("Failed to create WIC format converter: {e}"))?;
+        converter
+            .Initialize(
+                &scaled_source,
+                &target_pixel_fmt,
+                WICBitmapDitherTypeNone,
+                None,
+                0.0,
+                WICBitmapPaletteTypeMedianCut,
+            )
+            .map_err(|e| format!("Failed to convert image pixel format: {e}"))?;
+
+        let stream = CreateStreamOnHGlobal(HGLOBAL::default(), true)
+            .map_err(|e| format!("Failed to allocate WIC output stream: {e}"))?;
+        let encoder = factory
+            .CreateEncoder(&container_guid, std::ptr::null())
+            .map_err(|e| format!("Failed to create WIC encoder: {e}"))?;
+        encoder
+            .Initialize(&stream, WICBitmapEncoderNoCache)
+            .map_err(|e| format!("Failed to initialize WIC encoder: {e}"))?;
+
+        let mut frame_opt: Option<IWICBitmapFrameEncode> = None;
+        let mut prop_bag_opt: Option<IPropertyBag2> = None;
+        encoder
+            .CreateNewFrame(&mut frame_opt, &mut prop_bag_opt)
+            .map_err(|e| format!("Failed to create WIC encoder frame: {e}"))?;
+        let frame = frame_opt.ok_or_else(|| String::from("WIC encoder returned empty frame"))?;
+
+        if format == DropzoneImageFormat::Jpeg {
+            if let Some(ref bag) = prop_bag_opt {
+                let mut prop_name = to_wide_null("ImageQuality");
+                let prop_bag = PROPBAG2 {
+                    pstrName: PWSTR(prop_name.as_mut_ptr()),
+                    ..Default::default()
+                };
+                let prop_val = VARIANT::from(jpeg_quality.clamp(0.1, 1.0));
+                let _ = bag.Write(1, &prop_bag, &prop_val);
+            }
+        }
+
+        frame
+            .Initialize(prop_bag_opt.as_ref())
+            .map_err(|e| format!("Failed to initialize WIC output frame: {e}"))?;
+        frame
+            .SetSize(target_w, target_h)
+            .map_err(|e| format!("Failed to set WIC output size: {e}"))?;
+        let mut fmt_mut = target_pixel_fmt;
+        let _ = frame.SetPixelFormat(&mut fmt_mut);
+
+        let converted_source: IWICBitmapSource = converter
+            .cast()
+            .map_err(|e| format!("Failed to cast converted WIC source: {e}"))?;
+        frame
+            .WriteSource(&converted_source, std::ptr::null())
+            .map_err(|e| format!("Failed to write pixels to WIC encoder: {e}"))?;
+        frame
+            .Commit()
+            .map_err(|e| format!("Failed to commit WIC frame: {e}"))?;
+        encoder
+            .Commit()
+            .map_err(|e| format!("Failed to commit WIC encoder: {e}"))?;
+
+        read_stream_bytes_with_limit(&stream, MAX_ENCODED_IMAGE_OUTPUT_BYTES).ok_or_else(|| {
+            String::from("Encoded image exceeded size limit or produced empty output")
+        })?
+    };
+
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(dst_path)
+        .map_err(|e| format!("Failed to create output file '{}': {e}", dst_path.display()))?;
+    if let Err(err) = file.write_all(&encoded_bytes) {
+        drop(file);
+        let _ = std::fs::remove_file(dst_path);
+        return Err(format!("Failed to write output image: {err}"));
+    }
+    Ok(encoded_bytes.len() as u64)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -627,6 +814,95 @@ mod tests {
             detect_bgra_pixel_format(&[200, 100, 50, 128]),
             GUID_WICPixelFormat32bppBGRA
         );
+    }
+
+    #[test]
+    fn compute_downscale_dimensions_never_upscales_and_preserves_aspect() {
+        assert_eq!(
+            compute_downscale_dimensions(800, 600, None),
+            Some((800, 600))
+        );
+        assert_eq!(
+            compute_downscale_dimensions(800, 600, Some(1280)),
+            Some((800, 600))
+        );
+        assert_eq!(
+            compute_downscale_dimensions(1920, 1080, Some(1280)),
+            Some((1280, 720))
+        );
+        assert_eq!(
+            compute_downscale_dimensions(1080, 1920, Some(800)),
+            Some((450, 800))
+        );
+        assert_eq!(compute_downscale_dimensions(0, 100, Some(800)), None);
+    }
+
+    #[test]
+    fn convert_and_resize_image_file_roundtrips_png_jpeg_and_blocks_overwrite() {
+        use crate::models::DropzoneImageFormat;
+
+        let dir = std::env::temp_dir().join(format!(
+            "limzshell_wic_dropzone_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let width = 320i32;
+        let height = 240i32;
+        let row_bytes = (width as usize) * 3;
+        let mut dib = vec![0u8; 40 + row_bytes * (height as usize)];
+        dib[0..4].copy_from_slice(&40u32.to_le_bytes());
+        dib[4..8].copy_from_slice(&width.to_le_bytes());
+        dib[8..12].copy_from_slice(&height.to_le_bytes());
+        dib[12..14].copy_from_slice(&1u16.to_le_bytes());
+        dib[14..16].copy_from_slice(&24u16.to_le_bytes());
+        dib[16..20].copy_from_slice(&0u32.to_le_bytes());
+        let bmp = build_bmp_from_dib(&dib).expect("valid 320x240 BMP");
+
+        let src_path = dir.join("sample.bmp");
+        std::fs::write(&src_path, &bmp).unwrap();
+
+        let png_dst = dir.join("sample_160.png");
+        let png_bytes = convert_and_resize_image_file(
+            &src_path,
+            &png_dst,
+            DropzoneImageFormat::Png,
+            Some(160),
+            0.90,
+        )
+        .expect("PNG convert+resize should succeed");
+        assert!(png_bytes > 0);
+        let raw_png = std::fs::read(&png_dst).unwrap();
+        assert!(raw_png.starts_with(&[0x89, 0x50, 0x4E, 0x47]));
+        let out_w = u32::from_be_bytes(raw_png[16..20].try_into().unwrap());
+        let out_h = u32::from_be_bytes(raw_png[20..24].try_into().unwrap());
+        assert_eq!((out_w, out_h), (160, 120));
+
+        // Must never overwrite existing file
+        assert!(convert_and_resize_image_file(
+            &src_path,
+            &png_dst,
+            DropzoneImageFormat::Png,
+            Some(160),
+            0.90,
+        )
+        .is_err());
+
+        let jpg_dst = dir.join("sample_160.jpg");
+        let jpg_bytes = convert_and_resize_image_file(
+            &src_path,
+            &jpg_dst,
+            DropzoneImageFormat::Jpeg,
+            Some(160),
+            0.90,
+        )
+        .expect("JPEG convert+resize should succeed");
+        assert!(jpg_bytes > 0);
+        let raw_jpg = std::fs::read(&jpg_dst).unwrap();
+        assert!(raw_jpg.starts_with(&[0xFF, 0xD8, 0xFF]));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

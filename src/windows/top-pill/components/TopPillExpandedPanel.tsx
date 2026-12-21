@@ -9,6 +9,9 @@ import {
   copyClipboardHistoryItem,
   copyStashItemToClipboard,
   deleteClipboardHistoryItem,
+  invokeDropzoneProcessImages,
+  invokeDropzoneRevealPath,
+  invokeDropzoneZipFiles,
   invokeMediaAction,
   invokeSeekMediaPosition,
   openStashItemInOs,
@@ -333,6 +336,9 @@ export function TopPillExpandedPanel({
                   onRemoveItem={removeStashItemById}
                   onClearAll={clearAllStashItems}
                   onStartDragOut={onStartDragOut}
+                  onZipFiles={invokeDropzoneZipFiles}
+                  onProcessImages={invokeDropzoneProcessImages}
+                  onRevealPath={invokeDropzoneRevealPath}
                   onCopyClipboardItem={copyClipboardHistoryItem}
                   onTogglePinClipboardItem={togglePinClipboardHistoryItem}
                   onDeleteClipboardItem={deleteClipboardHistoryItem}

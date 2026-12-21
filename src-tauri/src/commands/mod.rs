@@ -1,5 +1,6 @@
 pub mod battery;
 pub mod controls;
+pub mod dropzone;
 pub mod media;
 pub mod notifications;
 pub mod preview;

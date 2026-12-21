@@ -85,6 +85,32 @@ pub struct StashItem {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "lowercase")]
+pub enum DropzoneImageFormat {
+    Png,
+    Jpeg,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "lowercase")]
+pub enum DropzoneResizePreset {
+    Original,
+    Max1920,
+    Max1280,
+    Max800,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct DropzoneActionResult {
+    pub action: String,
+    pub output_paths: Vec<String>,
+    pub summary: String,
+    #[ts(type = "number")]
+    pub total_bytes: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub enum ClipboardItemKind {
     Text,
@@ -726,6 +752,20 @@ mod tests {
         .unwrap();
         assert!(stash.get("isDir").is_some());
         assert!(stash.get("thumbnailBase64").is_some());
+
+        let dz_fmt = serde_json::to_value(DropzoneImageFormat::Jpeg).unwrap();
+        assert_eq!(dz_fmt, "jpeg");
+        let dz_resize = serde_json::to_value(DropzoneResizePreset::Max1280).unwrap();
+        assert_eq!(dz_resize, "max1280");
+        let dz_res = serde_json::to_value(DropzoneActionResult {
+            action: "zip".into(),
+            output_paths: vec!["C:\\Archive.zip".into()],
+            summary: "Zipped 1 file into Archive.zip".into(),
+            total_bytes: 512,
+        })
+        .unwrap();
+        assert!(dz_res.get("outputPaths").is_some());
+        assert!(dz_res.get("totalBytes").is_some());
 
         let app = serde_json::to_value(RunningApp {
             hwnd: 42,

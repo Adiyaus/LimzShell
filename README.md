@@ -59,9 +59,10 @@ LimzShell replaces the native Windows 11 taskbar with a cohesive, ultra-responsi
 ## Features
 
 ### Top Pill Hub
-- **Compact Idle Telemetry:** Live clock, date, animated media equalizer, and real-time charging/battery indicator.
-- **5-Tab Expandable Surface:** Morphs cleanly into **Media Controls**, **Pomodoro Timer**, **File & Clipboard Stash**, **Battery Telemetry**, and **Notification Alerts**.
-- **Per-Monitor Fullscreen & Game Auto-Hide:** Completely hides the Top Pill during exclusive and borderless fullscreen games on the primary monitor (with transition hysteresis), without affecting overlays when fullscreen video plays on a secondary monitor.
+- **Compact Idle Telemetry:** Live clock, date, animated media equalizer, Keep-Awake Caffeine indicator, passive Mic/Camera privacy dots, and real-time charging/battery status.
+- **5-Tab Expandable Surface:** Morphs cleanly into **Media Controls** (with interactive WinRT SMTC Seek Bar), **Pomodoro Timer**, **File Stash & Smart Dropzone / Clipboard History**, **Battery Telemetry**, and **Notification Alerts**.
+- **Smart Dropzone (100% Local):** Drop files or folders onto Top Pill to copy paths in one click, compress into a collision-safe `.zip` archive, or convert and proportionally downscale images (`PNG`/`JPG`, `Orig`/`1920`/`1280`/`800`) via native Windows Imaging Component (WIC) with instant **Reveal** and **Copy Path** actions.
+- **Per-Monitor Fullscreen & Game Auto-Hide:** Completely hides the Top Pill during exclusive and borderless fullscreen games on the active target monitor (with transition hysteresis), without affecting overlays when fullscreen video plays on another monitor.
 
 ### 3-Island Bottom Dock
 - **Left Island (System & Weather):** Live CPU/RAM usage and local weather with support for automatic geolocation or privacy-first manual city entry.
@@ -71,6 +72,14 @@ LimzShell replaces the native Windows 11 taskbar with a cohesive, ultra-responsi
   - **Smart App Indexer:** Indexes Start Menu `.lnk` shortcuts, trusted Start Menu `.url` launchers (e.g., Steam games), `shell:AppsFolder`, and Registry `App Paths` with precision noise filtering and automatic background refresh.
   - **Custom `Alt+Tab` Window Switcher:** Fast visual switcher backed by hardened low-level keyboard hooks.
 - **Right Island (Control Center & Settings):** Quick toggles, per-app Audio Mixer, Customization controls, General preferences, and one-click Diagnostics export.
+
+### What's New in `v1.5.0`
+- **Top Pill Smart Dropzone:** Instant **Copy Path(s)**, **Zip Files** (anti zip-slip, collision-safe naming, 100-file / 250 MB safety limits), and contextual **Image Convert / Resize** (`PNG`/`JPG` + `Orig`/`1920`/`1280`/`800` via native WIC) with **Reveal in Explorer** and **Copy Path** feedback, running 100% locally in Rust `spawn_blocking`.
+- **Hardened Audio Mixer, Global Mic Mute HUD & Privacy Dots:** Per-app WASAPI volume mixer with stable session deduplication, one-click global microphone mute synced across console/communications endpoints with Top Pill Hardware HUD feedback, and 100% passive Win32 registry-based Mic/Camera privacy indicator dots.
+- **Interactive Media Seek Bar:** Scrub directly through active WinRT SMTC media playback with live elapsed/remaining timestamps and optimistic seek smoothing.
+- **Curated Accent Color Presets:** Personalize active indicators, focus rings, and interactive highlights across both windows via **Settings -> Customization -> Accent Color** (`Indigo`, `Emerald`, `Amber`, `Rose`, `Ice`).
+- **Keep-Awake Caffeine Toggle:** Prevent display/system sleep for `30m`, `1h`, `2h`, or `Indefinite` directly from the Control Center, backed by Win32 `SetThreadExecutionState` with clean automatic release on expiry or exit.
+- **Type-Safe IPC Pipeline (`ts-rs`):** Deterministic Rust -> TypeScript IPC contract generation (`npm run generate:ipc`) enforced automatically by `npm run check:ipc` and CI.
 
 ### Ergonomics & Reliability (`v1.4.0`)
 - **Multi-Monitor Target Selection:** Choose the active display for Top Pill, Bottom Dock, work-area reservation, and fullscreen detection directly in **Settings -> Customization -> Target Monitor**, with automatic Primary fallback and full work-area restoration when switching monitors.
@@ -84,7 +93,7 @@ LimzShell replaces the native Windows 11 taskbar with a cohesive, ultra-responsi
 ## Installation
 
 ### Download Installer (Recommended)
-1. Download **`LimzShell_1.4.0_x64-setup.exe`** from the [**Latest Release**](https://github.com/Adiyaus/LimzShell/releases/latest).
+1. Download **`LimzShell_1.5.0_x64-setup.exe`** from the [**Latest Release**](https://github.com/Adiyaus/LimzShell/releases/latest).
 2. Run the NSIS installer. *(If Windows SmartScreen appears on unsigned community builds, click **More info -> Run anyway**.)*
 3. **Upgrading from an earlier version:** Launch LimzShell once after installing so the startup task automatically migrates to the new production binary path.
 

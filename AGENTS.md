@@ -1,6 +1,6 @@
-# LimzShell - Architecture Invariants & Guardrails (v1.2)
+# LimzShell - Architecture Invariants & Guardrails (v1.5.0)
 
-Mandatory engineering guide for LimzShell (`v1.2+`). Follow every invariant below unless an explicit architectural migration is approved.
+Mandatory engineering guide for LimzShell (`v1.5.0+`). Follow every invariant below unless an explicit architectural migration is approved.
 
 ---
 
@@ -56,7 +56,7 @@ npm run tauri build
   * `src/types/ipc.ts` (entry point re-exporting `src/types/ipc.generated.ts`) & `src/styles/globals.css`
   * `src/windows/top-pill/`:
     * `TopPillApp.tsx` (orchestrator), `main.tsx`, `topPillActions.ts`
-    * `pomodoro.ts`, `mediaSeekHelpers.ts`, `topPillHelpers.ts`, `topPillStateMachine.ts` (+ `*.test.ts`)
+    * `pomodoro.ts`, `mediaSeekHelpers.ts`, `dropzoneHelpers.ts`, `topPillHelpers.ts`, `topPillStateMachine.ts` (+ `*.test.ts`)
     * `hooks/` -> `useTopPillEvents.ts`, `useTopPillLayout.ts`, `usePomodoroTimer.ts`
     * `components/` -> `TopPillIdleView.tsx`, `TopPillHudBanner.tsx`, `TopPillExpandedPanel.tsx`, `MediaView.tsx`, `PomodoroView.tsx`, `StashView.tsx`, `StashClipboardTab.tsx`, `BatteryView.tsx`, `NotificationsView.tsx`
   * `src/windows/bottom-dock/`:
@@ -69,7 +69,7 @@ npm run tauri build
   * `main.rs`, `lib.rs` (Tauri builder, single-instance mutex, IPC handler registry)
   * `bin/limzshell-watchdog.rs` (detached taskbar/workarea failsafe daemon)
   * `models/mod.rs` (shared serde IPC structs & sanitization helpers)
-  * `commands/` -> `battery.rs`, `media.rs`, `notifications.rs`, `preview.rs`, `stash.rs`, `updater.rs`, `weather.rs`
+  * `commands/` -> `battery.rs`, `dropzone.rs`, `media.rs`, `notifications.rs`, `preview.rs`, `stash.rs`, `updater.rs`, `weather.rs`
     * `commands/controls/` -> `mod.rs`, `audio.rs`, `brightness.rs`, `connectivity.rs`
     * `commands/search/` -> `mod.rs`, `indexer.rs`, `system_commands.rs`, `switcher.rs`
     * `commands/system/` -> `mod.rs`, `apps.rs`, `autostart.rs`, `autostart_task.rs`, `customization.rs`, `stats.rs`
@@ -90,6 +90,7 @@ npm run tauri build
   * `launch_app` (`commands/system/apps.rs`) MUST validate normalized paths/AUMIDs, exact argument pairs, and safe launcher URIs (`steam://`, `com.epicgames.launcher://` with `args: None` parsed from trusted Start Menu `.url` files) against `LaunchAllowlist` (Start Menu `.lnk`/`.url`, `AppsFolder`, Registry App Paths, Windows Taskbar pins, validated `pinnedApps`, and running desktop window executables with `args: None`). Reject unindexed paths, scripts, UNC shares, and injected arguments.
   * `get_app_icons_batch` (`commands/search/indexer.rs`) MUST clamp batch requests to `MAX_ICON_BATCH_SIZE = 32` and validate every path/AUMID against `LaunchAllowlist::authorize_icon_path` so unindexed paths, UNC shares, and traversal inputs are silently ignored without touching disk.
   * `open_stash_item` (`commands/stash.rs`) MUST verify the target exists in `StashSharedState`, reject non-`http(s)` URI schemes, reject UNC/traversal paths, and block direct shell execution of dangerous executable/script extensions.
+  * `commands/dropzone.rs` (`dropzone_zip_files`, `dropzone_process_images`, `dropzone_reveal_path`) and `os::wic::convert_and_resize_image_file` MUST run all filesystem, zip compression, WIC image resize/encode (with RAII COM MTA guard), and `SHOpenFolderAndSelectItems` reveal work inside `tokio::task::spawn_blocking`, reject UNC/device-namespace/traversal paths, sanitize zip entry names against zip-slip, enforce `MAX_DROPZONE_ZIP_FILES = 100`, `MAX_DROPZONE_ZIP_BYTES = 250 MB`, and `MAX_DROPZONE_IMAGE_BYTES = 50 MB`, and write strictly via collision-safe non-overwriting output paths (`OpenOptions::create_new(true)`).
 * **Passive Privacy Monitor & Global Mic Mute (`os/privacy.rs`, `commands/controls/audio.rs`):**
   * Webcam and microphone activity detection MUST remain 100% passive via `HKCU\Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\{microphone,webcam}` (including `NonPackaged`, active iff `LastUsedTimeStart > 0 && LastUsedTimeStop == 0`). **NEVER** open physical camera devices (`DirectShow` / `MediaFoundation`).
   * `limzshell-privacy` runs on a single cancellable worker thread (`1500ms` `recv_timeout`, diff-only `privacy-status-changed` emit, `get_privacy_status` command) and stops cleanly via `os::privacy::shutdown_privacy_monitor()` inside `os::taskbar::shutdown_and_restore`.

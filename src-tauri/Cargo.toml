@@ -1,6 +1,6 @@
 [package]
 name = "limzshell"
-version = "1.4.1"
+version = "1.5.0"
 description = "LimzShell - Modern Windows 11 desktop shell overlay"
 authors = ["LimzShell"]
 edition = "2021"
@@ -30,6 +30,7 @@ ts-rs = { version = "12", features = ["serde-compat"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
 sysinfo = "0.33"
 base64 = "0.23"
+zip = { version = "2", default-features = false, features = ["deflate"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 tracing-appender = "0.2"

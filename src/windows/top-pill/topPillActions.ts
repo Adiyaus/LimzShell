@@ -1,5 +1,10 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { MediaState } from "@/types/ipc";
+import type {
+  DropzoneActionResult,
+  DropzoneImageFormat,
+  DropzoneResizePreset,
+  MediaState,
+} from "@/types/ipc";
 
 export function invokeMediaAction(
   command: "media_play_pause" | "media_next" | "media_previous",
@@ -50,4 +55,26 @@ export function deleteClipboardHistoryItem(id: string): void {
 
 export function clearAllClipboardHistory(): void {
   void invoke("clear_clipboard_history").catch(() => {});
+}
+
+export async function invokeDropzoneZipFiles(
+  paths: string[],
+): Promise<DropzoneActionResult> {
+  return invoke<DropzoneActionResult>("dropzone_zip_files", { paths });
+}
+
+export async function invokeDropzoneProcessImages(
+  paths: string[],
+  format: DropzoneImageFormat,
+  resize: DropzoneResizePreset,
+): Promise<DropzoneActionResult> {
+  return invoke<DropzoneActionResult>("dropzone_process_images", {
+    paths,
+    format,
+    resize,
+  });
+}
+
+export async function invokeDropzoneRevealPath(path: string): Promise<void> {
+  await invoke<void>("dropzone_reveal_path", { path });
 }

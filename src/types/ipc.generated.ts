@@ -13,6 +13,12 @@ export type BatteryDevice = { id: string, name: string, percentage: number, isCh
 
 export type StashItem = { id: string, name: string, path: string, extension: string, isDir: boolean, sizeBytes: number, mimeHint: string | null, thumbnailBase64: string | null, addedAtMs: number, };
 
+export type DropzoneImageFormat = "png" | "jpeg";
+
+export type DropzoneResizePreset = "original" | "max1920" | "max1280" | "max800";
+
+export type DropzoneActionResult = { action: string, outputPaths: Array<string>, summary: string, totalBytes: number, };
+
 export type ClipboardItemKind = "text" | "image" | "files";
 
 export type ClipboardItem = { id: string, kind: ClipboardItemKind, previewText: string, thumbnailBase64: string | null, timestamp: number, pinned: boolean, };

@@ -171,17 +171,17 @@ export function RightIsland({
               height: sizeMetrics.sidePillHeightPx,
               fontSize: sizeMetrics.sideTextPx,
             }}
-            className={`ui-transition relative flex items-center gap-2 rounded-full px-3 ${
+            className={`ui-transition relative flex items-center gap-2 rounded-[var(--shell-radius-pill)] px-3 ${
               isControlsGroupActive
-                ? "text-[#F8FAFC]"
-                : "text-[#CBD5E1] hover:bg-white/[0.06] hover:text-[#F8FAFC]"
+                ? "text-[var(--shell-text-primary)]"
+                : "text-[var(--shell-text-body)] hover:bg-[var(--shell-hover-bg)] hover:text-[var(--shell-text-primary)]"
             }`}
           >
             {isControlsGroupActive && (
               <motion.span
                 layoutId="right-island-active-pill"
                 transition={springs.indicatorTransition}
-                className="surface-selected pointer-events-none absolute inset-0 rounded-full"
+                className="surface-selected pointer-events-none absolute inset-0 rounded-[var(--shell-radius-pill)]"
               >
                 <span className="active-indicator-h absolute inset-x-3.5 bottom-0" />
               </motion.span>
@@ -189,30 +189,30 @@ export function RightIsland({
 
             <span className="relative z-10 flex items-center gap-2">
               {controls.wifiConnected ? (
-                <IconWifi active={isControlsGroupActive} className="h-[17px] w-[17px] text-[#F8FAFC]" />
+                <IconWifi active={isControlsGroupActive} className="h-[17px] w-[17px] text-[var(--shell-text-primary)]" />
               ) : controls.wifiEnabled ? (
-                <IconWifi className="h-[17px] w-[17px] text-[#949BA8]" />
+                <IconWifi className="h-[17px] w-[17px] text-[var(--shell-text-secondary)]" />
               ) : (
-                <IconWifiOff className="h-[17px] w-[17px] text-[#646B78]" />
+                <IconWifiOff className="h-[17px] w-[17px] text-[var(--shell-icon-muted)]" />
               )}
 
               {controls.bluetoothEnabled ? (
-                <IconBluetooth active={isControlsGroupActive} className="h-[17px] w-[17px] text-[#F8FAFC]" />
+                <IconBluetooth active={isControlsGroupActive} className="h-[17px] w-[17px] text-[var(--shell-text-primary)]" />
               ) : (
-                <IconBluetoothOff className="h-[17px] w-[17px] text-[#646B78]" />
+                <IconBluetoothOff className="h-[17px] w-[17px] text-[var(--shell-icon-muted)]" />
               )}
 
               {dndEnabled && (
                 <IconMoon active className="h-[16px] w-[16px] text-[var(--accent-primary)]" />
               )}
 
-              <span className="h-3.5 w-px bg-white/[0.09]" aria-hidden="true" />
+              <span className="h-3.5 w-px bg-[var(--shell-divider-zone)]" aria-hidden="true" />
 
               <span className="flex items-center gap-1.5 tabular-nums">
                 {controls.isMuted ? (
-                  <IconVolumeMute active className="h-[17px] w-[17px] text-[#F87171]" />
+                  <IconVolumeMute active className="h-[17px] w-[17px] text-[var(--semantic-crimson)]" />
                 ) : (
-                  <IconVolumeHigh className="h-[17px] w-[17px] text-[#949BA8]" />
+                  <IconVolumeHigh className="h-[17px] w-[17px] text-[var(--shell-text-secondary)]" />
                 )}
                 <span className="font-medium tracking-[-0.015em]">
                   {controls.isMuted ? "0%" : `${controls.volumePercent}%`}
@@ -221,18 +221,18 @@ export function RightIsland({
 
               {laptopBattery && (
                 <>
-                  <span className="h-3.5 w-px bg-white/[0.09]" aria-hidden="true" />
+                  <span className="h-3.5 w-px bg-[var(--shell-divider-zone)]" aria-hidden="true" />
                   <span className="flex items-center gap-1.5 tabular-nums">
                     {laptopBattery.isCharging ? (
-                      <IconBatteryCharging active className="h-[17px] w-[17px] text-[#34D399]" />
+                      <IconBatteryCharging active className="h-[17px] w-[17px] text-[var(--semantic-emerald)]" />
                     ) : (
                       <IconBattery
                         active={laptopBattery.percentage <= 20}
-                        glowColor="rgba(248, 113, 113, 0.45)"
+                        glowColor="var(--semantic-crimson-border)"
                         className={`h-[17px] w-[17px] ${
                           laptopBattery.percentage <= 20
-                            ? "text-[#F87171]"
-                            : "text-[#949BA8]"
+                            ? "text-[var(--semantic-crimson)]"
+                            : "text-[var(--shell-text-secondary)]"
                         }`}
                       />
                     )}
@@ -245,7 +245,7 @@ export function RightIsland({
             </span>
           </motion.button>
 
-          <span aria-hidden="true" className="h-4 w-px shrink-0 bg-white/[0.09]" />
+          <span aria-hidden="true" className="h-4 w-px shrink-0 bg-[var(--shell-divider-zone)]" />
 
           {/* Shell & Taskbar Settings Trigger */}
           <motion.button
@@ -258,17 +258,17 @@ export function RightIsland({
               width: sizeMetrics.sideGearSizePx,
               height: sizeMetrics.sideGearSizePx,
             }}
-            className={`ui-transition relative flex items-center justify-center rounded-full ${
+            className={`ui-transition relative flex items-center justify-center rounded-[var(--shell-radius-pill)] ${
               mode === "shell"
-                ? "text-[#F8FAFC]"
-                : "text-[#949BA8] hover:bg-white/[0.06] hover:text-[#F8FAFC]"
+                ? "text-[var(--shell-text-primary)]"
+                : "text-[var(--shell-text-secondary)] hover:bg-[var(--shell-hover-bg)] hover:text-[var(--shell-text-primary)]"
             }`}
           >
             {mode === "shell" && (
               <motion.span
                 layoutId="right-island-active-pill"
                 transition={springs.indicatorTransition}
-                className="surface-selected pointer-events-none absolute inset-0 rounded-full"
+                className="surface-selected pointer-events-none absolute inset-0 rounded-[var(--shell-radius-pill)]"
               >
                 <span className="active-indicator-h absolute inset-x-3 bottom-0" />
               </motion.span>

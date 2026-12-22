@@ -95,25 +95,25 @@ function StashFileIcon({ item }: { item: StashItem }) {
     );
   }
   if (item.isDir) {
-    return <IconFolder className="h-[19px] w-[19px] text-[#FBBF24]" />;
+    return <IconFolder className="h-[19px] w-[19px] text-[var(--semantic-amber)]" />;
   }
   const mime = item.mimeHint ?? "";
   if (mime.startsWith("image/")) {
-    return <IconFileImage className="h-[19px] w-[19px] text-[#949BA8]" />;
+    return <IconFileImage className="h-[19px] w-[19px] text-[var(--shell-text-secondary)]" />;
   }
   if (mime.startsWith("audio/")) {
-    return <IconMusicNote className="h-[19px] w-[19px] text-[#949BA8]" />;
+    return <IconMusicNote className="h-[19px] w-[19px] text-[var(--shell-text-secondary)]" />;
   }
   if (mime.startsWith("video/")) {
-    return <IconFilm className="h-[19px] w-[19px] text-[#949BA8]" />;
+    return <IconFilm className="h-[19px] w-[19px] text-[var(--shell-text-secondary)]" />;
   }
   if (mime === "application/zip") {
-    return <IconFileArchive className="h-[19px] w-[19px] text-[#949BA8]" />;
+    return <IconFileArchive className="h-[19px] w-[19px] text-[var(--shell-text-secondary)]" />;
   }
   if (mime.startsWith("text/") || mime === "application/pdf" || mime === "application/json") {
-    return <IconFileText className="h-[19px] w-[19px] text-[#949BA8]" />;
+    return <IconFileText className="h-[19px] w-[19px] text-[var(--shell-text-secondary)]" />;
   }
-  return <IconFile className="h-[19px] w-[19px] text-[#949BA8]" />;
+  return <IconFile className="h-[19px] w-[19px] text-[var(--shell-text-secondary)]" />;
 }
 
 export function StashView({
@@ -274,7 +274,7 @@ export function StashView({
 
   return (
     <div className="flex flex-col gap-1.5">
-      <div className="flex items-center justify-between gap-2 border-b border-white/[0.065] pb-1.5">
+      <div className="flex items-center justify-between gap-2 border-b border-[var(--shell-divider)] pb-1.5">
         <div role="tablist" aria-label="Stash views" className="inline-flex items-center gap-3.5">
           {(
             [
@@ -301,13 +301,15 @@ export function StashView({
                 aria-selected={active}
                 onClick={() => onSubTabChange(id)}
                 className={`ui-transition relative flex h-7 items-center gap-1.5 px-1 text-[13px] font-medium ${
-                  active ? "text-[#F8FAFC]" : "text-[#949BA8] hover:text-[#CBD5E1]"
+                  active
+                    ? "text-[var(--shell-text-primary)]"
+                    : "text-[var(--shell-text-secondary)] hover:text-[var(--shell-text-body)]"
                 }`}
               >
                 <Icon active={active} className="h-[16px] w-[16px]" />
                 <span>{label}</span>
                 {count > 0 && (
-                  <span className="text-[11.5px] text-[#949BA8] tabular-nums">
+                  <span className="text-[11.5px] text-[var(--shell-text-secondary)] tabular-nums">
                     {count}
                   </span>
                 )}
@@ -334,7 +336,7 @@ export function StashView({
             }}
             disabled={busyAction !== null}
             title="Clear all stashed files"
-            className="ui-transition flex h-7 items-center gap-1.5 rounded-[8px] px-2.5 text-[12.5px] font-medium text-[#949BA8] hover:bg-white/[0.06] hover:text-[#F87171] disabled:opacity-40"
+            className="ui-transition flex h-7 items-center gap-1.5 rounded-[var(--shell-radius-inner)] px-2.5 text-[12.5px] font-medium text-[var(--shell-text-secondary)] hover:bg-[var(--shell-hover-bg)] hover:text-[var(--semantic-crimson)] disabled:opacity-40"
           >
             <IconTrash className="h-3.5 w-3.5" />
             <span>Clear</span>
@@ -348,7 +350,7 @@ export function StashView({
             onClick={onClearClipboardHistory}
             disabled={!hasUnpinnedClipboard}
             title="Clear unpinned clipboard history"
-            className="ui-transition flex h-7 items-center gap-1.5 rounded-[8px] px-2.5 text-[12.5px] font-medium text-[#949BA8] hover:bg-white/[0.06] hover:text-[#F87171] disabled:opacity-35"
+            className="ui-transition flex h-7 items-center gap-1.5 rounded-[var(--shell-radius-inner)] px-2.5 text-[12.5px] font-medium text-[var(--shell-text-secondary)] hover:bg-[var(--shell-hover-bg)] hover:text-[var(--semantic-crimson)] disabled:opacity-35"
           >
             <IconTrash className="h-3.5 w-3.5" />
             <span>Clear</span>
@@ -359,9 +361,9 @@ export function StashView({
       {activeSubTab === "files" ? (
         items.length === 0 ? (
           <div className="flex flex-col items-center justify-center py-4 text-center">
-            <IconUploadCloud className="mb-2 h-5 w-5 text-[#949BA8]" />
-            <p className="text-[14px] font-medium text-[#F8FAFC]">Drop files onto Top Pill</p>
-            <p className="mt-0.5 text-[13px] text-[#949BA8]">
+            <IconUploadCloud className="mb-2 h-5 w-5 text-[var(--shell-text-secondary)]" />
+            <p className="text-[14px] font-medium text-[var(--shell-text-primary)]">Drop files onto Top Pill</p>
+            <p className="mt-0.5 text-[13px] text-[var(--shell-text-secondary)]">
               Stage, zip, convert images, or drag out
             </p>
           </div>
@@ -371,7 +373,7 @@ export function StashView({
             <div
               role="toolbar"
               aria-label="Dropzone quick actions"
-              className="flex items-center gap-1.5 border-b border-white/[0.055] pb-1.5"
+              className="flex items-center gap-1.5 border-b border-[var(--shell-divider)] pb-1.5"
             >
               <motion.button
                 type="button"
@@ -379,16 +381,16 @@ export function StashView({
                 onClick={() => void handleCopyAllPaths()}
                 disabled={busyAction !== null}
                 aria-label={getDropzoneCopyPathsLabel(items.length)}
-                className="oled-interactive flex h-7 items-center gap-1.5 rounded-[8px] px-2.5 text-[12px] font-medium text-[#CBD5E1] hover:text-[#F8FAFC] disabled:opacity-45"
+                className="oled-interactive flex h-7 items-center gap-1.5 rounded-[var(--shell-radius-inner)] px-2.5 text-[12px] font-medium text-[var(--shell-text-body)] hover:text-[var(--shell-text-primary)] disabled:opacity-45"
               >
                 {copiedKey === "dropzone:all-paths" ? (
                   <>
-                    <IconCheck className="h-3.5 w-3.5 text-[#34D399]" />
-                    <span className="text-[#34D399]">Copied</span>
+                    <IconCheck className="h-3.5 w-3.5 text-[var(--semantic-emerald)]" />
+                    <span className="text-[var(--semantic-emerald)]">Copied</span>
                   </>
                 ) : (
                   <>
-                    <IconLink className="h-3.5 w-3.5 text-[#949BA8]" />
+                    <IconLink className="h-3.5 w-3.5 text-[var(--shell-text-secondary)]" />
                     <span>{getDropzoneCopyPathsLabel(items.length)}</span>
                   </>
                 )}
@@ -401,9 +403,9 @@ export function StashView({
                 disabled={busyAction !== null}
                 aria-busy={busyAction === "zip"}
                 aria-label="Zip staged files"
-                className="oled-interactive flex h-7 items-center gap-1.5 rounded-[8px] px-2.5 text-[12px] font-medium text-[#CBD5E1] hover:text-[#F8FAFC] disabled:opacity-45"
+                className="oled-interactive flex h-7 items-center gap-1.5 rounded-[var(--shell-radius-inner)] px-2.5 text-[12px] font-medium text-[var(--shell-text-body)] hover:text-[var(--shell-text-primary)] disabled:opacity-45"
               >
-                <IconFileArchive className="h-3.5 w-3.5 text-[#949BA8]" />
+                <IconFileArchive className="h-3.5 w-3.5 text-[var(--shell-text-secondary)]" />
                 <span>{busyAction === "zip" ? "Zipping..." : "Zip"}</span>
               </motion.button>
 
@@ -415,10 +417,10 @@ export function StashView({
                   disabled={busyAction !== null}
                   aria-expanded={showImageControls}
                   aria-label={`Convert or resize ${imageItems.length} image${imageItems.length === 1 ? "" : "s"}`}
-                  className={`ui-transition flex h-7 items-center gap-1.5 rounded-[8px] border px-2.5 text-[12px] font-medium disabled:opacity-45 ${
+                  className={`ui-transition flex h-7 items-center gap-1.5 rounded-[var(--shell-radius-inner)] border px-2.5 text-[12px] font-medium disabled:opacity-45 ${
                     showImageControls
-                      ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[#F8FAFC]"
-                      : "border-white/[0.065] bg-white/[0.035] text-[#CBD5E1] hover:border-white/[0.13] hover:bg-white/[0.06] hover:text-[#F8FAFC]"
+                      ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--shell-text-primary)]"
+                      : "border-[var(--shell-divider)] bg-[var(--shell-interactive-bg)] text-[var(--shell-text-body)] hover:border-[var(--shell-border-strong)] hover:bg-[var(--shell-hover-bg)] hover:text-[var(--shell-text-primary)]"
                   }`}
                 >
                   <IconFileImage
@@ -432,12 +434,12 @@ export function StashView({
 
             {/* Contextual Image Convert / Resize Preset Strip */}
             {showImageControls && (
-              <div className="flex items-center justify-between gap-1.5 border-b border-white/[0.055] pb-1.5">
+              <div className="flex items-center justify-between gap-1.5 border-b border-[var(--shell-divider)] pb-1.5">
                 <div className="flex items-center gap-1.5">
                   <div
                     role="group"
                     aria-label="Output image format"
-                    className="recessed-well inline-flex items-center rounded-[8px] p-0.5"
+                    className="recessed-well inline-flex items-center rounded-[var(--shell-radius-inner)] p-0.5"
                   >
                     {IMAGE_FORMAT_OPTIONS.map((opt) => {
                       const active = imageFormat === opt.id;
@@ -448,10 +450,10 @@ export function StashView({
                           aria-pressed={active}
                           disabled={busyAction !== null}
                           onClick={() => setImageFormat(opt.id)}
-                          className={`ui-transition h-6 rounded-[6px] px-2 text-[11.5px] font-medium ${
+                          className={`ui-transition h-6 rounded-[var(--shell-radius-inner)] px-2 text-[11.5px] font-medium ${
                             active
-                              ? "bg-[var(--accent-soft)] text-[#F8FAFC]"
-                              : "text-[#949BA8] hover:text-[#CBD5E1]"
+                              ? "bg-[var(--accent-soft)] text-[var(--shell-text-primary)]"
+                              : "text-[var(--shell-text-secondary)] hover:text-[var(--shell-text-body)]"
                           }`}
                         >
                           {opt.label}
@@ -463,7 +465,7 @@ export function StashView({
                   <div
                     role="group"
                     aria-label="Max image dimension"
-                    className="recessed-well inline-flex items-center rounded-[8px] p-0.5"
+                    className="recessed-well inline-flex items-center rounded-[var(--shell-radius-inner)] p-0.5"
                   >
                     {IMAGE_RESIZE_OPTIONS.map((opt) => {
                       const active = imageResize === opt.id;
@@ -474,10 +476,10 @@ export function StashView({
                           aria-pressed={active}
                           disabled={busyAction !== null}
                           onClick={() => setImageResize(opt.id)}
-                          className={`ui-transition h-6 rounded-[6px] px-1.5 text-[11.5px] font-medium tabular-nums ${
+                          className={`ui-transition h-6 rounded-[var(--shell-radius-inner)] px-1.5 text-[11.5px] font-medium tabular-nums ${
                             active
-                              ? "bg-[var(--accent-soft)] text-[#F8FAFC]"
-                              : "text-[#949BA8] hover:text-[#CBD5E1]"
+                              ? "bg-[var(--accent-soft)] text-[var(--shell-text-primary)]"
+                              : "text-[var(--shell-text-secondary)] hover:text-[var(--shell-text-body)]"
                           }`}
                         >
                           {opt.label}
@@ -494,7 +496,7 @@ export function StashView({
                   disabled={busyAction !== null}
                   aria-busy={busyAction === "image"}
                   aria-label="Apply image conversion and resize"
-                  className="ui-transition flex h-7 shrink-0 items-center justify-center rounded-[8px] border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2.5 text-[12px] font-semibold text-[#F8FAFC] hover:brightness-110 disabled:opacity-45"
+                  className="ui-transition flex h-7 shrink-0 items-center justify-center rounded-[var(--shell-radius-inner)] border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2.5 text-[12px] font-semibold text-[var(--shell-text-primary)] hover:brightness-110 disabled:opacity-45"
                 >
                   {busyAction === "image" ? "Working..." : "Apply"}
                 </motion.button>
@@ -506,16 +508,16 @@ export function StashView({
               <div
                 role="status"
                 aria-live="polite"
-                className="flex items-center justify-between gap-2 border-b border-white/[0.055] pb-1.5 text-[12px]"
+                className="flex items-center justify-between gap-2 border-b border-[var(--shell-divider)] pb-1.5 text-[12px]"
               >
                 {feedback.kind === "success" ? (
                   <>
                     <div className="flex min-w-0 items-center gap-1.5">
-                      <IconCheck className="h-3.5 w-3.5 shrink-0 text-[#34D399]" />
-                      <span className="truncate font-medium text-[#F8FAFC]">
+                      <IconCheck className="h-3.5 w-3.5 shrink-0 text-[var(--semantic-emerald)]" />
+                      <span className="truncate font-medium text-[var(--shell-text-primary)]">
                         {formatDropzoneResultTitle(feedback.result)}
                       </span>
-                      <span className="shrink-0 text-[11.5px] text-[#949BA8] tabular-nums">
+                      <span className="shrink-0 text-[11.5px] text-[var(--shell-text-secondary)] tabular-nums">
                         {formatBytes(feedback.result.totalBytes)}
                       </span>
                     </div>
@@ -528,7 +530,7 @@ export function StashView({
                             void handleRevealOutput(feedback.result.outputPaths[0])
                           }
                           aria-label="Reveal output in Explorer"
-                          className="ui-transition h-6 rounded-[6px] px-2 text-[11.5px] font-medium text-[var(--accent-primary)] hover:bg-white/[0.06]"
+                          className="ui-transition h-6 rounded-[var(--shell-radius-inner)] px-2 text-[11.5px] font-medium text-[var(--accent-primary)] hover:bg-[var(--shell-hover-bg)]"
                         >
                           Reveal
                         </motion.button>
@@ -540,7 +542,7 @@ export function StashView({
                           void handleCopyOutputPaths(feedback.result.outputPaths)
                         }
                         aria-label="Copy output path"
-                        className="ui-transition h-6 rounded-[6px] px-2 text-[11.5px] font-medium text-[#CBD5E1] hover:bg-white/[0.06] hover:text-[#F8FAFC]"
+                        className="ui-transition h-6 rounded-[var(--shell-radius-inner)] px-2 text-[11.5px] font-medium text-[var(--shell-text-body)] hover:bg-[var(--shell-hover-bg)] hover:text-[var(--shell-text-primary)]"
                       >
                         {copiedKey === "dropzone:result-path" ? "Copied" : "Copy Path"}
                       </motion.button>
@@ -548,7 +550,7 @@ export function StashView({
                         type="button"
                         onClick={() => setFeedback(null)}
                         aria-label="Dismiss result"
-                        className="ui-transition flex h-6 w-6 items-center justify-center rounded-[6px] text-[#949BA8] hover:bg-white/[0.06] hover:text-[#F8FAFC]"
+                        className="ui-transition flex h-6 w-6 items-center justify-center rounded-[var(--shell-radius-inner)] text-[var(--shell-text-secondary)] hover:bg-[var(--shell-hover-bg)] hover:text-[var(--shell-text-primary)]"
                       >
                         <IconX className="h-3 w-3" />
                       </button>
@@ -556,14 +558,14 @@ export function StashView({
                   </>
                 ) : (
                   <>
-                    <span className="min-w-0 flex-1 truncate text-[#F87171]">
+                    <span className="min-w-0 flex-1 truncate text-[var(--semantic-crimson)]">
                       {feedback.message}
                     </span>
                     <button
                       type="button"
                       onClick={() => setFeedback(null)}
                       aria-label="Dismiss error"
-                      className="ui-transition flex h-6 w-6 shrink-0 items-center justify-center rounded-[6px] text-[#949BA8] hover:bg-white/[0.06] hover:text-[#F8FAFC]"
+                      className="ui-transition flex h-6 w-6 shrink-0 items-center justify-center rounded-[var(--shell-radius-inner)] text-[var(--shell-text-secondary)] hover:bg-[var(--shell-hover-bg)] hover:text-[var(--shell-text-primary)]"
                     >
                       <IconX className="h-3 w-3" />
                     </button>
@@ -574,7 +576,7 @@ export function StashView({
 
             <div
               data-pill-scrollable="true"
-              className={`pill-scroll flex ${fileListMaxHeightClass} flex-col divide-y divide-white/[0.05] overflow-y-auto pr-0.5`}
+              className={`pill-scroll flex ${fileListMaxHeightClass} flex-col divide-y divide-[var(--shell-divider)] overflow-y-auto pr-0.5`}
             >
               {items.map((item) => {
                 const copiedFile = copiedKey === `${item.id}:file`;
@@ -593,24 +595,24 @@ export function StashView({
                       };
                     }}
                     title="Drag out to another app"
-                    className="group ui-transition row-hover-selected relative flex cursor-grab items-center gap-2 rounded-[10px] py-1.5 pr-1.5 pl-3 active:cursor-grabbing"
+                    className="group ui-transition row-hover-selected relative flex cursor-grab items-center gap-2 rounded-[var(--shell-radius-sm)] py-1.5 pr-1.5 pl-3 active:cursor-grabbing"
                   >
                     <span
                       aria-hidden="true"
                       className="active-indicator-v pointer-events-none absolute top-1.5 bottom-1.5 left-0.5 opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100"
                     />
 
-                    <IconGrip className="h-4 w-4 shrink-0 text-[#646B78] group-hover:text-[#CBD5E1]" />
+                    <IconGrip className="h-4 w-4 shrink-0 text-[var(--shell-icon-muted)] group-hover:text-[var(--shell-text-body)]" />
 
                     <div className="flex h-6.5 w-6.5 shrink-0 items-center justify-center">
                       <StashFileIcon item={item} />
                     </div>
 
                     <div className="min-w-0 flex-1">
-                      <p className="truncate text-[14px] font-medium tracking-[-0.015em] text-[#F8FAFC]">
+                      <p className="truncate text-[14px] font-medium tracking-[-0.015em] text-[var(--shell-text-primary)]">
                         {item.name}
                       </p>
-                      <p className="truncate text-[12px] text-[#949BA8] tabular-nums">
+                      <p className="truncate text-[12px] text-[var(--shell-text-secondary)] tabular-nums">
                         {item.isDir ? "Folder" : formatBytes(item.sizeBytes)}
                         {item.extension && !item.isDir ? ` · .${item.extension}` : ""}
                       </p>
@@ -630,7 +632,7 @@ export function StashView({
                         onClick={() => onOpenItem(item.path)}
                         title="Open in OS"
                         aria-label={`Open ${item.name}`}
-                        className="ui-transition flex h-7 w-7 items-center justify-center rounded-[8px] text-[#949BA8] hover:bg-white/[0.08] hover:text-[#F8FAFC]"
+                        className="ui-transition flex h-7 w-7 items-center justify-center rounded-[var(--shell-radius-inner)] text-[var(--shell-text-secondary)] hover:bg-[var(--shell-active-bg)] hover:text-[var(--shell-text-primary)]"
                       >
                         <IconExternalLink className="h-3.5 w-3.5" />
                       </motion.button>
@@ -641,10 +643,10 @@ export function StashView({
                         onClick={() => void handleCopyFile(item, "file")}
                         title="Copy File"
                         aria-label={`Copy file ${item.name}`}
-                        className="ui-transition flex h-7 w-7 items-center justify-center rounded-[8px] text-[#949BA8] hover:bg-white/[0.08] hover:text-[#F8FAFC]"
+                        className="ui-transition flex h-7 w-7 items-center justify-center rounded-[var(--shell-radius-inner)] text-[var(--shell-text-secondary)] hover:bg-[var(--shell-active-bg)] hover:text-[var(--shell-text-primary)]"
                       >
                         {copiedFile ? (
-                          <IconCheck className="h-3.5 w-3.5 text-[#34D399]" />
+                          <IconCheck className="h-3.5 w-3.5 text-[var(--semantic-emerald)]" />
                         ) : (
                           <IconCopy className="h-3.5 w-3.5" />
                         )}
@@ -656,10 +658,10 @@ export function StashView({
                         onClick={() => void handleCopyFile(item, "path")}
                         title="Copy Path"
                         aria-label={`Copy path ${item.name}`}
-                        className="ui-transition flex h-7 w-7 items-center justify-center rounded-[8px] text-[#949BA8] hover:bg-white/[0.08] hover:text-[#F8FAFC]"
+                        className="ui-transition flex h-7 w-7 items-center justify-center rounded-[var(--shell-radius-inner)] text-[var(--shell-text-secondary)] hover:bg-[var(--shell-active-bg)] hover:text-[var(--shell-text-primary)]"
                       >
                         {copiedPath ? (
-                          <IconCheck className="h-3.5 w-3.5 text-[#34D399]" />
+                          <IconCheck className="h-3.5 w-3.5 text-[var(--semantic-emerald)]" />
                         ) : (
                           <IconLink className="h-3.5 w-3.5" />
                         )}
@@ -671,7 +673,7 @@ export function StashView({
                         onClick={() => onRemoveItem(item.id)}
                         title="Remove from Stash"
                         aria-label={`Remove ${item.name}`}
-                        className="ui-transition flex h-7 w-7 items-center justify-center rounded-[8px] text-[#949BA8] hover:bg-white/[0.08] hover:text-[#F87171]"
+                        className="ui-transition flex h-7 w-7 items-center justify-center rounded-[var(--shell-radius-inner)] text-[var(--shell-text-secondary)] hover:bg-[var(--shell-active-bg)] hover:text-[var(--semantic-crimson)]"
                       >
                         <IconX className="h-3.5 w-3.5" />
                       </motion.button>

@@ -90,8 +90,8 @@ function WindowsLauncherGlyph({
       }}
       className={`transition-colors ${
         active
-          ? "text-[#F8FAFC]"
-          : "text-[#949BA8] group-hover:text-[#F8FAFC]"
+          ? "text-[var(--shell-text-primary)]"
+          : "text-[var(--shell-text-secondary)] group-hover:text-[var(--shell-text-primary)]"
       }`}
     >
       <rect x="1.5" y="1.5" width="6.7" height="6.7" rx="1.6" fillOpacity={active ? 0.95 : 0.82} />
@@ -257,16 +257,16 @@ function DockAppButton({
         onTooltipChange(null);
         onHoverEnd(item);
       }}
-      className={`ui-transition relative flex items-center justify-center rounded-[14px] ${
+      className={`ui-transition relative flex items-center justify-center rounded-[var(--shell-radius-slot)] ${
         isDragging
-          ? "cursor-grabbing bg-white/[0.10] ring-1 ring-[var(--accent-border)]"
+          ? "cursor-grabbing bg-[var(--shell-active-bg)] ring-1 ring-[var(--accent-border)]"
           : item.isFocused
             ? "surface-selected cursor-pointer"
             : item.isRunning
               ? isPreviewActive
-                ? "cursor-pointer bg-white/[0.08]"
-                : "cursor-pointer bg-transparent hover:bg-white/[0.06]"
-              : "cursor-pointer bg-transparent hover:bg-white/[0.06]"
+                ? "cursor-pointer bg-[var(--shell-active-bg)]"
+                : "cursor-pointer bg-transparent hover:bg-[var(--shell-hover-bg)]"
+              : "cursor-pointer bg-transparent hover:bg-[var(--shell-hover-bg)]"
       }`}
       indicator={
         <span
@@ -276,8 +276,8 @@ function DockAppButton({
               ? "h-[3px] w-3 bg-[var(--accent-primary)] opacity-100 shadow-[var(--accent-glow)]"
               : item.isRunning
                 ? item.isMinimized
-                  ? "h-[3.5px] w-[3.5px] bg-[#949BA8] opacity-85"
-                  : "h-[4px] w-[4px] bg-[#CBD5E1] opacity-95"
+                  ? "h-[3.5px] w-[3.5px] bg-[var(--shell-text-secondary)] opacity-85"
+                  : "h-[4px] w-[4px] bg-[var(--shell-text-body)] opacity-95"
                 : "h-[3px] w-2 scale-x-0 bg-transparent opacity-0"
           }`}
         />
@@ -299,7 +299,11 @@ function DockAppButton({
         <IconAppWindow
           active={item.isFocused}
           style={{ width: iconSizePx - 4, height: iconSizePx - 4 }}
-          className={item.isFocused ? "text-[#F8FAFC]" : "text-[#949BA8]"}
+          className={
+            item.isFocused
+              ? "text-[var(--shell-text-primary)]"
+              : "text-[var(--shell-text-secondary)]"
+          }
         />
       )}
     </DockMotionButton>
@@ -537,10 +541,10 @@ export function CenterDock({
           onIconAction();
         }}
         onHoverLeave={() => onTooltipChange(null)}
-        className={`group ui-transition relative flex cursor-pointer items-center justify-center rounded-[14px] ${
+        className={`group ui-transition relative flex cursor-pointer items-center justify-center rounded-[var(--shell-radius-slot)] ${
           isSearchOpen
             ? "surface-selected"
-            : "bg-transparent hover:bg-white/[0.06]"
+            : "bg-transparent hover:bg-[var(--shell-hover-bg)]"
         }`}
         indicator={
           <span
@@ -559,7 +563,7 @@ export function CenterDock({
       {(pinnedItems.length > 0 || runningUnpinnedItems.length > 0) && (
         <span
           aria-hidden="true"
-          className="mb-1 h-4 w-px shrink-0 bg-white/[0.09]"
+          className="mb-1 h-4 w-px shrink-0 bg-[var(--shell-divider-zone)]"
         />
       )}
 
@@ -601,7 +605,7 @@ export function CenterDock({
                   width: sizeMetrics.dockButtonSizePx,
                   height: sizeMetrics.dockButtonSizePx,
                 }}
-                className="recessed-well pointer-events-none absolute top-0 left-0 rounded-[14px] border border-dashed border-[var(--accent-border)]"
+                className="recessed-well pointer-events-none absolute top-0 left-0 rounded-[var(--shell-radius-slot)] border border-dashed border-[var(--accent-border)]"
               />
             )}
             <motion.div
@@ -649,7 +653,7 @@ export function CenterDock({
       })}
 
       {pinnedItems.length > 0 && runningUnpinnedItems.length > 0 && (
-        <span className="mb-1 h-4 w-px shrink-0 bg-white/[0.09]" aria-hidden="true" />
+        <span className="mb-1 h-4 w-px shrink-0 bg-[var(--shell-divider-zone)]" aria-hidden="true" />
       )}
 
       {runningUnpinnedItems.map((item) => (
@@ -672,7 +676,7 @@ export function CenterDock({
       ))}
 
       {pinnedItems.length === 0 && runningUnpinnedItems.length === 0 && (
-        <span className="px-2.5 text-[13px] text-[#949BA8]">No open apps</span>
+        <span className="px-2.5 text-[13px] text-[var(--shell-text-secondary)]">No open apps</span>
       )}
     </div>
   );

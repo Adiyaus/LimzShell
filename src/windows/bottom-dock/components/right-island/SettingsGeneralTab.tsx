@@ -306,14 +306,14 @@ export function SettingsGeneralTab({
       animate={{ opacity: 1, scale: 1, y: 0 }}
       exit={{ opacity: 0, scale: 0.98, y: 2 }}
       transition={contentTransition}
-      className="pill-scroll max-h-[346px] divide-y divide-white/[0.065] overflow-y-auto pr-0.5"
+      className="pill-scroll max-h-[346px] divide-y divide-[var(--shell-divider)] overflow-y-auto pr-0.5"
     >
       <div className="flex items-center justify-between gap-2.5 py-2.5">
         <div className="min-w-0">
-          <p className="text-[13.5px] font-medium text-[#F8FAFC]">
+          <p className="text-[13.5px] font-medium text-[var(--shell-text-primary)]">
             Hide Windows Taskbar
           </p>
-          <p className="text-[12px] text-[#949BA8]">
+          <p className="text-[12px] text-[var(--shell-text-secondary)]">
             Multi-monitor replacement
           </p>
         </div>
@@ -331,10 +331,10 @@ export function SettingsGeneralTab({
 
       <div className="flex items-center justify-between gap-2.5 py-2.5">
         <div className="min-w-0">
-          <p className="text-[13.5px] font-medium text-[#F8FAFC]">
+          <p className="text-[13.5px] font-medium text-[var(--shell-text-primary)]">
             Custom Win Search &amp; Alt+Tab
           </p>
-          <p className="text-[12px] text-[#949BA8]">
+          <p className="text-[12px] text-[var(--shell-text-secondary)]">
             Keyboard hook overlays
           </p>
         </div>
@@ -352,10 +352,10 @@ export function SettingsGeneralTab({
 
       <div className="flex items-center justify-between gap-2.5 py-2.5">
         <div className="min-w-0">
-          <p className="text-[13.5px] font-medium text-[#F8FAFC]">
+          <p className="text-[13.5px] font-medium text-[var(--shell-text-primary)]">
             Launch at Windows Startup
           </p>
-          <p className="text-[12px] text-[#949BA8]">
+          <p className="text-[12px] text-[var(--shell-text-secondary)]">
             Auto-start on sign-in
           </p>
         </div>
@@ -367,7 +367,7 @@ export function SettingsGeneralTab({
       </div>
 
       <div className="py-2.5">
-        <p className="mb-2 text-[13.5px] font-medium text-[#F8FAFC]">
+        <p className="mb-2 text-[13.5px] font-medium text-[var(--shell-text-primary)]">
           Maximized Taskbar Mode
         </p>
         <SegmentedPills
@@ -385,17 +385,17 @@ export function SettingsGeneralTab({
             })
           }
         />
-        <p className="mt-2 text-[12px] leading-snug text-[#949BA8]">
+        <p className="mt-2 text-[12px] leading-snug text-[var(--shell-text-secondary)]">
           {describeMaximizedBehavior(taskbarSettings.maximizedBehavior)}
         </p>
       </div>
 
       <div className="py-2.5">
         <div className="mb-2 flex items-center justify-between gap-2">
-          <p className="text-[13.5px] font-medium text-[#F8FAFC]">
+          <p className="text-[13.5px] font-medium text-[var(--shell-text-primary)]">
             Weather Location
           </p>
-          <span className="text-[12px] text-[#949BA8]">
+          <span className="text-[12px] text-[var(--shell-text-secondary)]">
             {customization.weatherLocationMode === "manual"
               ? customization.weatherManualCity.trim()
                 ? "Manual"
@@ -410,7 +410,7 @@ export function SettingsGeneralTab({
           value={customization.weatherLocationMode}
           onChange={handleWeatherLocationModeChange}
         />
-        <p className="mt-2 text-[12px] leading-snug text-[#949BA8]">
+        <p className="mt-2 text-[12px] leading-snug text-[var(--shell-text-secondary)]">
           {customization.weatherLocationMode === "manual"
             ? "Queries Open-Meteo by city only; skips location lookup."
             : "Uses Windows Location / IP lookup and reverse geocoding."}
@@ -436,13 +436,13 @@ export function SettingsGeneralTab({
                   if (weatherCityNotice) setWeatherCityNotice(null);
                 }}
                 placeholder="Enter city (e.g. Bandung)"
-                className="recessed-well h-8 min-w-0 flex-1 rounded-full px-3 text-[13px] font-medium text-[#F8FAFC] outline-none placeholder:text-[#646B78] focus-visible:ring-1 focus-visible:ring-[var(--accent-ring)]"
+                className="recessed-well h-8 min-w-0 flex-1 rounded-[var(--shell-radius-pill)] px-3 text-[13px] font-medium text-[var(--shell-text-primary)] outline-none placeholder:text-[var(--shell-text-muted)] focus-visible:ring-1 focus-visible:ring-[var(--accent-ring)]"
               />
               <motion.button
                 type="submit"
                 whileTap={{ scale: 0.95 }}
                 disabled={savingWeatherCity || manualCityDraft.trim().length === 0}
-                className="oled-interactive h-8 shrink-0 rounded-full px-3 text-[12.5px] font-medium text-[#F8FAFC] disabled:opacity-40"
+                className="oled-interactive h-8 shrink-0 rounded-[var(--shell-radius-pill)] px-3 text-[12.5px] font-medium text-[var(--shell-text-primary)] disabled:opacity-40"
               >
                 {savingWeatherCity ? "..." : "Apply"}
               </motion.button>
@@ -451,14 +451,14 @@ export function SettingsGeneralTab({
               <p
                 className={`text-[12px] ${
                   weatherCityNotice.tone === "error"
-                    ? "text-[#F87171]"
-                    : "text-[#34D399]"
+                    ? "text-[var(--semantic-crimson)]"
+                    : "text-[var(--semantic-emerald)]"
                 }`}
               >
                 {weatherCityNotice.text}
               </p>
             ) : customization.weatherManualCity.trim().length === 0 ? (
-              <p className="text-[12px] text-[#FBBF24]">
+              <p className="text-[12px] text-[var(--semantic-amber)]">
                 Enter a city name to fetch manual weather.
               </p>
             ) : null}
@@ -467,25 +467,25 @@ export function SettingsGeneralTab({
       </div>
 
       {autostartNotice && (
-        <p className="py-2 text-[12px] text-[#FBBF24]">{autostartNotice}</p>
+        <p className="py-2 text-[12px] text-[var(--semantic-amber)]">{autostartNotice}</p>
       )}
 
       <div className="space-y-2 py-2.5">
         <div className="flex items-center justify-between gap-2">
-          <p className="text-[13.5px] font-medium text-[#F8FAFC]">Updates</p>
-          <span className="tabular-nums text-[12px] font-medium text-[#949BA8]">
+          <p className="text-[13.5px] font-medium text-[var(--shell-text-primary)]">Updates</p>
+          <span className="tabular-nums text-[12px] font-medium text-[var(--shell-text-secondary)]">
             {formatVersionTag(appVersion, "1.4.0")}
           </span>
         </div>
 
         {updatePhase === "idle" && (
-          <p className="text-[12px] leading-snug text-[#949BA8]">
+          <p className="text-[12px] leading-snug text-[var(--shell-text-secondary)]">
             Check GitHub Releases for signed updates.
           </p>
         )}
 
         {updatePhase === "upToDate" && (
-          <p className="text-[12px] leading-snug text-[#34D399]">
+          <p className="text-[12px] leading-snug text-[var(--semantic-emerald)]">
             You are up to date ({formatVersionTag(appVersion, "1.4.0")}).
           </p>
         )}
@@ -497,17 +497,17 @@ export function SettingsGeneralTab({
                 {formatVersionTag(updateInfo.latestVersion, appVersion)} available
               </span>
               {formatReleaseDate(updateInfo.releaseDate) && (
-                <span className="tabular-nums text-[#949BA8]">
+                <span className="tabular-nums text-[var(--shell-text-secondary)]">
                   {formatReleaseDate(updateInfo.releaseDate)}
                 </span>
               )}
             </div>
             {summarizeReleaseNotes(updateInfo.releaseNotes, 140) && (
-              <p className="line-clamp-2 text-[12px] leading-snug text-[#CBD5E1]">
+              <p className="line-clamp-2 text-[12px] leading-snug text-[var(--shell-text-body)]">
                 {summarizeReleaseNotes(updateInfo.releaseNotes, 140)}
               </p>
             )}
-            <p className="text-[11.5px] leading-snug text-[#949BA8]">
+            <p className="text-[11.5px] leading-snug text-[var(--shell-text-secondary)]">
               LimzShell will restart automatically after installing.
             </p>
           </div>
@@ -518,7 +518,7 @@ export function SettingsGeneralTab({
           updatePhase === "installing") && (
           <div className="space-y-1.5">
             <div className="flex items-center justify-between gap-2 text-[12px]">
-              <span className="text-[#CBD5E1]">
+              <span className="text-[var(--shell-text-body)]">
                 {describeUpdateProgress(updateProgress)}
               </span>
               {updatePhase === "downloading" &&
@@ -551,14 +551,14 @@ export function SettingsGeneralTab({
                 }}
               />
             </div>
-            <p className="text-[11.5px] leading-snug text-[#949BA8]">
+            <p className="text-[11.5px] leading-snug text-[var(--shell-text-secondary)]">
               LimzShell will restart automatically once ready.
             </p>
           </div>
         )}
 
         {updatePhase === "error" && (
-          <p className="text-[12px] leading-snug text-[#F87171]">
+          <p className="text-[12px] leading-snug text-[var(--semantic-crimson)]">
             {updateError ?? "Unable to check for updates."}
           </p>
         )}
@@ -573,7 +573,7 @@ export function SettingsGeneralTab({
                 onClick={() => {
                   void handleInstallUpdate();
                 }}
-                className="ui-transition flex flex-1 cursor-pointer items-center justify-center rounded-[10px] border border-[var(--accent-border)] bg-[var(--accent-soft)] px-3 py-1.5 text-[12.5px] font-medium text-[#F8FAFC] hover:brightness-110 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent-ring)] disabled:cursor-not-allowed disabled:opacity-45"
+                className="ui-transition flex flex-1 cursor-pointer items-center justify-center rounded-[var(--shell-radius-sm)] border border-[var(--accent-border)] bg-[var(--accent-soft)] px-3 py-1.5 text-[12.5px] font-medium text-[var(--shell-text-primary)] hover:brightness-110 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent-ring)] disabled:cursor-not-allowed disabled:opacity-45"
               >
                 Download &amp; Install
               </motion.button>
@@ -586,7 +586,7 @@ export function SettingsGeneralTab({
                 onClick={() => {
                   void handleCheckForUpdates();
                 }}
-                className="oled-interactive flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-[10px] text-[#949BA8] hover:text-[#F8FAFC] disabled:cursor-not-allowed disabled:opacity-45"
+                className="oled-interactive flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-[var(--shell-radius-sm)] text-[var(--shell-text-secondary)] hover:text-[var(--shell-text-primary)] disabled:cursor-not-allowed disabled:opacity-45"
               >
                 <IconRefresh className="h-3.5 w-3.5" />
               </motion.button>
@@ -599,7 +599,7 @@ export function SettingsGeneralTab({
               onClick={() => {
                 void handleCheckForUpdates();
               }}
-              className="oled-interactive flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-[10px] px-3 py-1.5 text-[12.5px] font-medium text-[#CBD5E1] hover:text-[#F8FAFC] disabled:cursor-not-allowed disabled:opacity-45"
+              className="oled-interactive flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-[var(--shell-radius-sm)] px-3 py-1.5 text-[12.5px] font-medium text-[var(--shell-text-body)] hover:text-[var(--shell-text-primary)] disabled:cursor-not-allowed disabled:opacity-45"
             >
               <IconRefresh
                 className={`h-3.5 w-3.5 ${
@@ -625,9 +625,9 @@ export function SettingsGeneralTab({
       </div>
 
       <div className="space-y-2.5 pt-2.5">
-        <div className="flex items-center justify-between text-[12px] text-[#949BA8]">
+        <div className="flex items-center justify-between text-[12px] text-[var(--shell-text-secondary)]">
           <span>Emergency Restore</span>
-          <kbd className="recessed-well rounded-[6px] px-2 py-0.5 font-mono text-[11px] text-[#CBD5E1]">
+          <kbd className="recessed-well rounded-[var(--shell-radius-inner)] px-2 py-0.5 font-mono text-[11px] text-[var(--shell-text-body)]">
             Ctrl + Alt + Shift + R
           </kbd>
         </div>
@@ -639,12 +639,12 @@ export function SettingsGeneralTab({
           onClick={() => {
             void handleCopyDiagnostics();
           }}
-          className={`oled-interactive flex w-full items-center justify-center gap-2 rounded-[10px] px-3 py-2 text-[13px] font-medium disabled:opacity-50 ${
+          className={`oled-interactive flex w-full items-center justify-center gap-2 rounded-[var(--shell-radius-sm)] px-3 py-2 text-[13px] font-medium disabled:opacity-50 ${
             diagStatus === "copied"
-              ? "text-[#34D399]"
+              ? "text-[var(--semantic-emerald)]"
               : diagStatus === "error"
-                ? "text-[#F87171]"
-                : "text-[#CBD5E1] hover:text-[#F8FAFC]"
+                ? "text-[var(--semantic-crimson)]"
+                : "text-[var(--shell-text-body)] hover:text-[var(--shell-text-primary)]"
           }`}
         >
           {diagStatus === "copied" ? (
@@ -670,7 +670,7 @@ export function SettingsGeneralTab({
           type="button"
           whileTap={{ scale: 0.96 }}
           onClick={onQuitLimzShell}
-          className="oled-interactive flex w-full cursor-pointer items-center justify-center gap-2 rounded-[10px] border border-transparent px-3 py-2 text-[13px] font-medium text-[#F87171] hover:border-[#F87171]/25 hover:bg-[#F87171]/14 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#F87171]/55"
+          className="oled-interactive flex w-full cursor-pointer items-center justify-center gap-2 rounded-[var(--shell-radius-sm)] border border-transparent px-3 py-2 text-[13px] font-medium text-[var(--semantic-crimson)] hover:border-[var(--semantic-crimson-border)] hover:bg-[var(--semantic-crimson-soft)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--semantic-crimson-border)]"
         >
           <IconPower className="h-4 w-4" />
           <span>Restore Taskbar &amp; Quit LimzShell</span>

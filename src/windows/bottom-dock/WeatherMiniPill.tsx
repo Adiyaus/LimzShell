@@ -350,44 +350,44 @@ export function WeatherGlyph({
       return (
         <IconSun
           active={active}
-          glowColor="rgba(251, 191, 36, 0.48)"
-          className={`text-[#FBBF24] ${className ?? ""}`}
+          glowColor="var(--semantic-amber-border)"
+          className={`text-[var(--semantic-amber)] ${className ?? ""}`}
         />
       );
     case "moon":
       return (
         <IconWeatherMoon
           active={active}
-          className={`text-[#CBD5E1] ${className ?? ""}`}
+          className={`text-[var(--shell-text-body)] ${className ?? ""}`}
         />
       );
     case "rain":
       return (
         <IconWeatherRain
           active={active}
-          className={`text-[#CBD5E1] ${className ?? ""}`}
+          className={`text-[var(--shell-text-body)] ${className ?? ""}`}
         />
       );
     case "snow":
       return (
         <IconWeatherSnow
           active={active}
-          className={`text-[#CBD5E1] ${className ?? ""}`}
+          className={`text-[var(--shell-text-body)] ${className ?? ""}`}
         />
       );
     case "storm":
       return (
         <IconWeatherStorm
           active={active}
-          glowColor="rgba(251, 191, 36, 0.48)"
-          className={`text-[#FBBF24] ${className ?? ""}`}
+          glowColor="var(--semantic-amber-border)"
+          className={`text-[var(--semantic-amber)] ${className ?? ""}`}
         />
       );
     default:
       return (
         <IconWeatherCloud
           active={active}
-          className={`text-[#949BA8] ${className ?? ""}`}
+          className={`text-[var(--shell-text-secondary)] ${className ?? ""}`}
         />
       );
   }
@@ -515,7 +515,7 @@ export function WeatherPanel({
               }}
               placeholder="City name..."
               aria-label="Manual city name"
-              className="recessed-well h-7.5 min-w-0 flex-1 rounded-full px-3 text-[13px] font-medium text-[#F8FAFC] outline-none placeholder:text-[#949BA8] focus-visible:ring-1 focus-visible:ring-[var(--accent-ring)]"
+              className="recessed-well h-7.5 min-w-0 flex-1 rounded-[var(--shell-radius-pill)] px-3 text-[13px] font-medium text-[var(--shell-text-primary)] outline-none placeholder:text-[var(--shell-text-secondary)] focus-visible:ring-1 focus-visible:ring-[var(--accent-ring)]"
             />
             <motion.button
               type="submit"
@@ -523,7 +523,7 @@ export function WeatherPanel({
               disabled={searchingCity || cityInput.trim().length === 0}
               title="Pin city"
               aria-label="Pin city"
-              className="ui-transition flex h-7 w-7 shrink-0 items-center justify-center rounded-[8px] text-[#34D399] hover:bg-white/[0.06] disabled:opacity-40"
+              className="ui-transition flex h-7 w-7 shrink-0 items-center justify-center rounded-[var(--shell-radius-inner)] text-[var(--semantic-emerald)] hover:bg-[var(--shell-hover-bg)] disabled:opacity-40"
             >
               <IconCheck className="h-4 w-4" />
             </motion.button>
@@ -532,7 +532,7 @@ export function WeatherPanel({
               whileTap={{ scale: 0.95 }}
               onClick={handleUseAutoLocation}
               title="Revert to automatic location detection"
-              className="ui-transition h-7 shrink-0 rounded-[8px] px-2 text-[12px] font-medium text-[#949BA8] hover:bg-white/[0.06] hover:text-[#F8FAFC]"
+              className="ui-transition h-7 shrink-0 rounded-[var(--shell-radius-inner)] px-2 text-[12px] font-medium text-[var(--shell-text-secondary)] hover:bg-[var(--shell-hover-bg)] hover:text-[var(--shell-text-primary)]"
             >
               Auto
             </motion.button>
@@ -542,7 +542,7 @@ export function WeatherPanel({
               onClick={cancelCityEdit}
               title="Cancel"
               aria-label="Cancel city edit"
-              className="ui-transition flex h-7 w-7 shrink-0 items-center justify-center rounded-[8px] text-[#949BA8] hover:bg-white/[0.06] hover:text-[#F8FAFC]"
+              className="ui-transition flex h-7 w-7 shrink-0 items-center justify-center rounded-[var(--shell-radius-inner)] text-[var(--shell-text-secondary)] hover:bg-[var(--shell-hover-bg)] hover:text-[var(--shell-text-primary)]"
             >
               <IconX className="h-4 w-4" />
             </motion.button>
@@ -552,19 +552,21 @@ export function WeatherPanel({
             type="button"
             onClick={startCityEdit}
             title={`${config.city} (${sourceHint}) · click to change city`}
-            className="group ui-transition flex min-w-0 items-center gap-1.5 rounded-[8px] px-1.5 py-0.5 text-left text-[14px] font-semibold tracking-[-0.015em] text-[#F8FAFC] hover:bg-white/[0.06]"
+            className="group ui-transition flex min-w-0 items-center gap-1.5 rounded-[var(--shell-radius-inner)] px-1.5 py-0.5 text-left text-[14px] font-semibold tracking-[-0.015em] text-[var(--shell-text-primary)] hover:bg-[var(--shell-hover-bg)]"
           >
             <IconMapPin
               active={config.source === "manual"}
-              glowColor="rgba(251, 191, 36, 0.45)"
+              glowColor="var(--semantic-amber-border)"
               className={`h-[18px] w-[18px] shrink-0 ${
-                config.source === "manual" ? "text-[#FBBF24]" : "text-[#949BA8]"
+                config.source === "manual"
+                  ? "text-[var(--semantic-amber)]"
+                  : "text-[var(--shell-text-secondary)]"
               }`}
             />
             <span className="truncate">
               {manualCityMissing ? "Set city..." : config.city}
             </span>
-            <IconPencil className="h-3.5 w-3.5 shrink-0 text-[#949BA8] opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-visible:opacity-100" />
+            <IconPencil className="h-3.5 w-3.5 shrink-0 text-[var(--shell-text-secondary)] opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-visible:opacity-100" />
           </button>
         )}
 
@@ -577,7 +579,7 @@ export function WeatherPanel({
               disabled={refreshing}
               title="Detect location & refresh weather"
               aria-label="Detect location and refresh weather"
-              className="ui-transition flex h-7 w-7 items-center justify-center rounded-[8px] text-[#949BA8] hover:bg-white/[0.06] hover:text-[#F8FAFC] disabled:opacity-45"
+              className="ui-transition flex h-7 w-7 items-center justify-center rounded-[var(--shell-radius-inner)] text-[var(--shell-text-secondary)] hover:bg-[var(--shell-hover-bg)] hover:text-[var(--shell-text-primary)] disabled:opacity-45"
             >
               <IconRefresh className={`h-4 w-4 ${refreshing ? "animate-spin" : ""}`} />
             </motion.button>
@@ -591,17 +593,17 @@ export function WeatherPanel({
       </div>
 
       {editingCity && cityError && (
-        <p className="mb-2 text-[12px] text-[#F87171]">{cityError}</p>
+        <p className="mb-2 text-[12px] text-[var(--semantic-crimson)]">{cityError}</p>
       )}
 
       {config.enabled ? (
-        <div className="border-t border-white/[0.065]">
+        <div className="border-t border-[var(--shell-divider)]">
           <div className="flex items-center justify-between py-3">
             <div>
-              <p className="text-[26px] leading-none font-semibold tracking-[-0.03em] text-[#F8FAFC] tabular-nums">
+              <p className="text-[26px] leading-none font-semibold tracking-[-0.03em] text-[var(--shell-text-primary)] tabular-nums">
                 {reading ? `${reading.temperatureC}°` : "--°"}
               </p>
-              <p className="mt-1.5 text-[13px] text-[#949BA8]">
+              <p className="mt-1.5 text-[13px] text-[var(--shell-text-secondary)]">
                 {manualCityMissing
                   ? "Manual city not set"
                   : reading
@@ -612,24 +614,24 @@ export function WeatherPanel({
             {reading ? (
               <WeatherGlyph kind={reading.iconKind} active className="h-8 w-8" />
             ) : (
-              <IconWeatherCloud className="h-8 w-8 text-[#949BA8]" />
+              <IconWeatherCloud className="h-8 w-8 text-[var(--shell-text-secondary)]" />
             )}
           </div>
 
-          <div className="border-t border-white/[0.065] pt-2.5">
+          <div className="border-t border-[var(--shell-divider)] pt-2.5">
             <p className="section-label mb-1.5">Hourly</p>
             {reading && reading.hourly.length > 0 ? (
               <div className="grid grid-cols-6 gap-1">
                 {reading.hourly.map((slot) => (
                   <div
                     key={slot.timeIso}
-                    className="ui-transition flex flex-col items-center rounded-[10px] py-1.5 text-center hover:bg-white/[0.055]"
+                    className="ui-transition flex flex-col items-center rounded-[var(--shell-radius-sm)] py-1.5 text-center hover:bg-[var(--shell-hover-bg)]"
                   >
-                    <span className="text-[11px] text-[#949BA8] tabular-nums">
+                    <span className="text-[11px] text-[var(--shell-text-secondary)] tabular-nums">
                       {slot.hourLabel}
                     </span>
                     <WeatherGlyph kind={slot.iconKind} className="my-1.5 h-[18px] w-[18px]" />
-                    <span className="text-[13px] font-semibold text-[#F8FAFC] tabular-nums">
+                    <span className="text-[13px] font-semibold text-[var(--shell-text-primary)] tabular-nums">
                       {slot.temperatureC}°
                     </span>
                     <span className="mt-0.5 flex h-3.5 items-center justify-center gap-0.5 text-[10.5px] text-[var(--accent-primary)] tabular-nums">
@@ -639,14 +641,14 @@ export function WeatherPanel({
                           <span>{slot.precipitationProbability}%</span>
                         </>
                       ) : (
-                        <span className="text-[#646B78]">·</span>
+                        <span className="text-[var(--shell-text-muted)]">·</span>
                       )}
                     </span>
                   </div>
                 ))}
               </div>
             ) : (
-              <p className="py-3 text-center text-[13px] text-[#949BA8]">
+              <p className="py-3 text-center text-[13px] text-[var(--shell-text-secondary)]">
                 {manualCityMissing
                   ? "Enter a city above or in Shell Settings"
                   : "Loading hourly forecast..."}
@@ -655,7 +657,7 @@ export function WeatherPanel({
           </div>
         </div>
       ) : (
-        <p className="border-t border-white/[0.065] py-5 text-center text-[13px] text-[#949BA8]">
+        <p className="border-t border-[var(--shell-divider)] py-5 text-center text-[13px] text-[var(--shell-text-secondary)]">
           Weather widget disabled
         </p>
       )}

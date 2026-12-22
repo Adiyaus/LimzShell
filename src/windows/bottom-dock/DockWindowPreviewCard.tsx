@@ -75,7 +75,7 @@ export function DockWindowPreviewShelf({
       onMouseLeave={onMouseLeave}
       className="px-3.5 pt-3 pb-3"
     >
-      <div className="mb-2 flex items-center justify-between gap-2 border-b border-white/[0.065] pb-2">
+      <div className="mb-2 flex items-center justify-between gap-2 border-b border-[var(--shell-divider)] pb-2">
         <div className="flex min-w-0 items-center gap-2">
           {fallbackIcon ? (
             <img
@@ -87,13 +87,13 @@ export function DockWindowPreviewShelf({
               className="h-4 w-4 shrink-0 object-contain"
             />
           ) : (
-            <IconAppWindow className="h-4 w-4 shrink-0 text-[#949BA8]" />
+            <IconAppWindow className="h-4 w-4 shrink-0 text-[var(--shell-text-secondary)]" />
           )}
-          <span className="truncate text-[13.5px] font-semibold tracking-[-0.015em] text-[#F8FAFC]">
+          <span className="truncate text-[13.5px] font-semibold tracking-[-0.015em] text-[var(--shell-text-primary)]">
             {cleanAppName}
           </span>
         </div>
-        <span className="shrink-0 text-[12px] text-[#949BA8] tabular-nums">
+        <span className="shrink-0 text-[12px] text-[var(--shell-text-secondary)] tabular-nums">
           {visibleWindows.length} {visibleWindows.length === 1 ? "window" : "windows"}
         </span>
       </div>
@@ -139,7 +139,7 @@ export function DockWindowPreviewShelf({
                         onFocusWindow(win.hwnd);
                       }
                     }}
-                    className={`group ui-transition flex cursor-pointer flex-col overflow-hidden rounded-[12px] p-1.5 hover:bg-white/[0.055] ${
+                    className={`group ui-transition flex cursor-pointer flex-col overflow-hidden rounded-[var(--shell-radius-control)] p-1.5 hover:bg-[var(--shell-hover-bg)] ${
                       isMulti ? "w-[204px]" : "w-[248px]"
                     }`}
                   >
@@ -155,9 +155,9 @@ export function DockWindowPreviewShelf({
                             className="h-4 w-4 shrink-0 object-contain"
                           />
                         ) : (
-                          <IconAppWindow className="h-4 w-4 shrink-0 text-[#949BA8]" />
+                          <IconAppWindow className="h-4 w-4 shrink-0 text-[var(--shell-text-secondary)]" />
                         )}
-                        <span className="truncate text-[13px] font-medium text-[#CBD5E1] group-hover:text-[#F8FAFC]">
+                        <span className="truncate text-[13px] font-medium text-[var(--shell-text-body)] group-hover:text-[var(--shell-text-primary)]">
                           {title}
                         </span>
                       </div>
@@ -171,14 +171,14 @@ export function DockWindowPreviewShelf({
                           e.stopPropagation();
                           onCloseWindow(win.hwnd);
                         }}
-                        className="ui-transition flex h-5.5 w-5.5 shrink-0 items-center justify-center rounded-[6px] text-[#949BA8] opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 hover:bg-white/[0.08] hover:text-[#F87171] focus-visible:opacity-100"
+                        className="ui-transition flex h-5.5 w-5.5 shrink-0 items-center justify-center rounded-[var(--shell-radius-inner)] text-[var(--shell-text-secondary)] opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 hover:bg-[var(--shell-active-bg)] hover:text-[var(--semantic-crimson)] focus-visible:opacity-100"
                       >
                         <IconX className="h-3.5 w-3.5" />
                       </motion.button>
                     </div>
 
                     <div
-                      className={`recessed-well relative flex w-full items-center justify-center overflow-hidden rounded-[6px] ${
+                      className={`recessed-well relative flex w-full items-center justify-center overflow-hidden rounded-[var(--shell-radius-inner)] ${
                         isMulti ? "h-[112px]" : "h-[134px]"
                       }`}
                     >
@@ -191,7 +191,7 @@ export function DockWindowPreviewShelf({
                           initial={{ opacity: 0 }}
                           animate={{ opacity: 1 }}
                           transition={{ duration: 0.14, ease: [0.22, 1, 0.36, 1] }}
-                          className="h-full w-full rounded-[6px] object-contain"
+                          className="h-full w-full rounded-[var(--shell-radius-inner)] object-contain"
                         />
                       ) : loading ? (
                         <div className="flex h-full w-full flex-col items-center justify-center gap-1.5">
@@ -205,9 +205,9 @@ export function DockWindowPreviewShelf({
                               className="h-7.5 w-7.5 object-contain opacity-65"
                             />
                           ) : (
-                            <IconAppWindow className="h-7.5 w-7.5 text-[#646B78]" />
+                            <IconAppWindow className="h-7.5 w-7.5 text-[var(--shell-icon-muted)]" />
                           )}
-                          <span className="text-[12px] text-[#949BA8]">Capturing preview...</span>
+                          <span className="text-[12px] text-[var(--shell-text-secondary)]">Capturing preview...</span>
                         </div>
                       ) : (
                         <div className="flex flex-col items-center gap-1.5">
@@ -223,9 +223,9 @@ export function DockWindowPreviewShelf({
                               }`}
                             />
                           ) : (
-                            <IconAppWindow className="h-7.5 w-7.5 text-[#646B78]" />
+                            <IconAppWindow className="h-7.5 w-7.5 text-[var(--shell-icon-muted)]" />
                           )}
-                          <span className="text-[12px] text-[#949BA8]">
+                          <span className="text-[12px] text-[var(--shell-text-secondary)]">
                             {isMinimized ? "Minimized" : "Preview unavailable"}
                           </span>
                         </div>

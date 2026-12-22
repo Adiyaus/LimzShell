@@ -71,8 +71,8 @@ export function DockContextMenu({
       onClick={(e) => e.stopPropagation()}
       className="absolute z-40"
     >
-      <GlassSurface className="w-52 rounded-[14px] p-1.5 text-[13px]">
-        <div className="mb-1 truncate border-b border-white/[0.065] px-2.5 py-1.5 text-[12px] font-medium text-[#949BA8]">
+      <GlassSurface className="w-52 rounded-[var(--shell-radius-control)] p-1.5 text-[13px]">
+        <div className="mb-1 truncate border-b border-[var(--shell-divider)] px-2.5 py-1.5 text-[12px] font-medium text-[var(--shell-text-secondary)]">
           {item ? item.name.split(" · ")[0] : "Center Dock"}
         </div>
 
@@ -81,16 +81,16 @@ export function DockContextMenu({
             <button
               type="button"
               onClick={() => onTogglePin(item)}
-              className="ui-transition flex w-full items-center gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-[#CBD5E1] hover:bg-white/[0.06] hover:text-[#F8FAFC]"
+              className="ui-transition flex w-full items-center gap-2 rounded-[var(--shell-radius-inner)] px-2.5 py-1.5 text-left text-[var(--shell-text-body)] hover:bg-[var(--shell-hover-bg)] hover:text-[var(--shell-text-primary)]"
             >
               {item.isPinned ? (
                 <>
-                  <IconPinOff className="h-4 w-4 text-[#949BA8]" />
+                  <IconPinOff className="h-4 w-4 text-[var(--shell-text-secondary)]" />
                   <span>Unpin from Dock</span>
                 </>
               ) : (
                 <>
-                  <IconPin className="h-4 w-4 text-[#949BA8]" />
+                  <IconPin className="h-4 w-4 text-[var(--shell-text-secondary)]" />
                   <span>Pin to Dock</span>
                 </>
               )}
@@ -102,19 +102,19 @@ export function DockContextMenu({
                   type="button"
                   disabled={!canMoveLeft}
                   onClick={() => onMovePinnedApp(item.appKey, "left")}
-                  className="ui-transition flex flex-1 items-center justify-center gap-1 rounded-[8px] px-2 py-1 text-[12px] font-medium text-[#CBD5E1] hover:bg-white/[0.06] hover:text-[#F8FAFC] disabled:opacity-35 disabled:hover:bg-transparent"
+                  className="ui-transition flex flex-1 items-center justify-center gap-1 rounded-[var(--shell-radius-inner)] px-2 py-1 text-[12px] font-medium text-[var(--shell-text-body)] hover:bg-[var(--shell-hover-bg)] hover:text-[var(--shell-text-primary)] disabled:opacity-35 disabled:hover:bg-transparent"
                 >
-                  <IconArrowLeft className="h-3.5 w-3.5 text-[#949BA8]" />
+                  <IconArrowLeft className="h-3.5 w-3.5 text-[var(--shell-text-secondary)]" />
                   <span>Move Left</span>
                 </button>
                 <button
                   type="button"
                   disabled={!canMoveRight}
                   onClick={() => onMovePinnedApp(item.appKey, "right")}
-                  className="ui-transition flex flex-1 items-center justify-center gap-1 rounded-[8px] px-2 py-1 text-[12px] font-medium text-[#CBD5E1] hover:bg-white/[0.06] hover:text-[#F8FAFC] disabled:opacity-35 disabled:hover:bg-transparent"
+                  className="ui-transition flex flex-1 items-center justify-center gap-1 rounded-[var(--shell-radius-inner)] px-2 py-1 text-[12px] font-medium text-[var(--shell-text-body)] hover:bg-[var(--shell-hover-bg)] hover:text-[var(--shell-text-primary)] disabled:opacity-35 disabled:hover:bg-transparent"
                 >
                   <span>Move Right</span>
-                  <IconArrowRight className="h-3.5 w-3.5 text-[#949BA8]" />
+                  <IconArrowRight className="h-3.5 w-3.5 text-[var(--shell-text-secondary)]" />
                 </button>
               </div>
             )}
@@ -122,9 +122,9 @@ export function DockContextMenu({
             <button
               type="button"
               onClick={() => onOpenNewInstance(item)}
-              className="ui-transition flex w-full items-center gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-[#CBD5E1] hover:bg-white/[0.06] hover:text-[#F8FAFC]"
+              className="ui-transition flex w-full items-center gap-2 rounded-[var(--shell-radius-inner)] px-2.5 py-1.5 text-left text-[var(--shell-text-body)] hover:bg-[var(--shell-hover-bg)] hover:text-[var(--shell-text-primary)]"
             >
-              <IconPlusSquare className="h-4 w-4 text-[#949BA8]" />
+              <IconPlusSquare className="h-4 w-4 text-[var(--shell-text-secondary)]" />
               <span>Open New Instance</span>
             </button>
 
@@ -132,14 +132,14 @@ export function DockContextMenu({
               <button
                 type="button"
                 onClick={() => onCloseWindow(item)}
-                className="ui-transition flex w-full items-center gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-[#F87171] hover:bg-[#F87171]/12"
+                className="ui-transition flex w-full items-center gap-2 rounded-[var(--shell-radius-inner)] px-2.5 py-1.5 text-left text-[var(--semantic-crimson)] hover:bg-[var(--semantic-crimson-soft)]"
               >
                 <IconXCircle className="h-4 w-4" />
                 <span>Close Window</span>
               </button>
             )}
 
-            <div className="my-1 h-px bg-white/[0.065]" />
+            <div className="my-1 h-px bg-[var(--shell-divider)]" />
           </>
         )}
 
@@ -147,29 +147,29 @@ export function DockContextMenu({
           type="button"
           disabled={syncingPins}
           onClick={onSyncWindowsPins}
-          className="ui-transition flex w-full items-center gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-[#CBD5E1] hover:bg-white/[0.06] hover:text-[#F8FAFC] disabled:opacity-50"
+          className="ui-transition flex w-full items-center gap-2 rounded-[var(--shell-radius-inner)] px-2.5 py-1.5 text-left text-[var(--shell-text-body)] hover:bg-[var(--shell-hover-bg)] hover:text-[var(--shell-text-primary)] disabled:opacity-50"
         >
           <IconRefresh
-            className={`h-4 w-4 text-[#949BA8] ${syncingPins ? "animate-spin" : ""}`}
+            className={`h-4 w-4 text-[var(--shell-text-secondary)] ${syncingPins ? "animate-spin" : ""}`}
           />
           <span>Sync Windows Pins</span>
         </button>
 
-        <div className="my-1 h-px bg-white/[0.065]" />
+        <div className="my-1 h-px bg-[var(--shell-divider)]" />
 
         <button
           type="button"
           onClick={onOpenShellSettings}
-          className="ui-transition flex w-full items-center gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-[#CBD5E1] hover:bg-white/[0.06] hover:text-[#F8FAFC]"
+          className="ui-transition flex w-full items-center gap-2 rounded-[var(--shell-radius-inner)] px-2.5 py-1.5 text-left text-[var(--shell-text-body)] hover:bg-[var(--shell-hover-bg)] hover:text-[var(--shell-text-primary)]"
         >
-          <IconSettings className="h-4 w-4 text-[#949BA8]" />
+          <IconSettings className="h-4 w-4 text-[var(--shell-text-secondary)]" />
           <span>Shell &amp; Taskbar</span>
         </button>
 
         <button
           type="button"
           onClick={onQuitLimzShell}
-          className="ui-transition flex w-full items-center gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-[#F87171] hover:bg-[#F87171]/12"
+          className="ui-transition flex w-full items-center gap-2 rounded-[var(--shell-radius-inner)] px-2.5 py-1.5 text-left text-[var(--semantic-crimson)] hover:bg-[var(--semantic-crimson-soft)]"
         >
           <IconPower className="h-4 w-4" />
           <span>Restore &amp; Quit</span>

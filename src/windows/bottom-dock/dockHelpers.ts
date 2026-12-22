@@ -6,8 +6,10 @@ import type {
   MaximizedDockBehavior,
   PinnedAppConfig,
   RunningApp,
+  ShellShapeProfile,
   ShellSizePreset,
 } from "../../types/ipc.ts";
+import { resolveShapeBorderRadius } from "../../stores/shellCustomization.ts";
 
 export const BOTTOM_DOCK_CANVAS_MAX_WIDTH = 1380;
 export const BOTTOM_DOCK_CANVAS_MAX_HEIGHT = 560;
@@ -338,14 +340,24 @@ export function computeIslandTargetMetrics(params: {
   expandedContentHeight: number;
   idleRadius?: number;
   expandedRadius?: number;
+  shapeProfile?: ShellShapeProfile;
 }): { width: number; height: number; borderRadius: number } {
   const idleH = Math.max(40, Math.round(params.idleHeight ?? ISLAND_IDLE_HEIGHT));
   const idleW = Math.max(
     48,
     Math.ceil(Number.isFinite(params.idleWidth) ? params.idleWidth : 120),
   );
-  const idleR = params.idleRadius ?? ISLAND_IDLE_RADIUS;
-  const expandedR = params.expandedRadius ?? ISLAND_EXPANDED_RADIUS;
+  const shape = params.shapeProfile ?? "pill";
+  const idleR = resolveShapeBorderRadius(
+    shape,
+    params.idleRadius ?? ISLAND_IDLE_RADIUS,
+    "dock",
+  );
+  const expandedR = resolveShapeBorderRadius(
+    shape,
+    params.expandedRadius ?? ISLAND_EXPANDED_RADIUS,
+    "panel",
+  );
 
   if (!params.isExpanded) {
     return { width: idleW, height: idleH, borderRadius: idleR };

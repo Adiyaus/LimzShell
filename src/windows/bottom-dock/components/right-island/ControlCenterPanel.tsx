@@ -108,7 +108,7 @@ export function ControlCenterPanel({
   return (
     <div>
       <div className="mb-2.5 flex items-center justify-between gap-2">
-        <span className="text-[14px] font-semibold tracking-[-0.015em] text-[#F8FAFC]">
+        <span className="text-[14px] font-semibold tracking-[-0.015em] text-[var(--shell-text-primary)]">
           Control Center
         </span>
         <div className="flex items-center gap-1">
@@ -130,14 +130,14 @@ export function ControlCenterPanel({
                 ? `${micStatus.deviceName ?? "Microphone"} · ${formatMicStatusLabel(micStatus)}`
                 : "No microphone detected"
             }
-            className={`ui-transition flex h-7 items-center gap-1.5 rounded-[8px] px-2 text-[12px] font-medium disabled:cursor-not-allowed disabled:opacity-40 ${
+            className={`ui-transition flex h-7 items-center gap-1.5 rounded-[var(--shell-radius-inner)] px-2 text-[12px] font-medium disabled:cursor-not-allowed disabled:opacity-40 ${
               micStatus.available && micStatus.muted
-                ? "bg-[#F87171]/15 text-[#F87171] hover:bg-[#F87171]/22"
-                : "text-[#CBD5E1] hover:bg-white/[0.06] hover:text-[#F8FAFC]"
+                ? "bg-[var(--semantic-crimson-soft)] text-[var(--semantic-crimson)] hover:brightness-105"
+                : "text-[var(--shell-text-body)] hover:bg-[var(--shell-hover-bg)] hover:text-[var(--shell-text-primary)]"
             }`}
           >
             {micStatus.muted ? (
-              <IconMicOff active className="h-[15px] w-[15px] shrink-0 text-[#F87171]" />
+              <IconMicOff active className="h-[15px] w-[15px] shrink-0 text-[var(--semantic-crimson)]" />
             ) : (
               <IconMic className="h-[15px] w-[15px] shrink-0" />
             )}
@@ -149,7 +149,7 @@ export function ControlCenterPanel({
             onClick={() => onOpenSubView("shell")}
             title="Shell & Taskbar Settings"
             aria-label="Shell & Taskbar Settings"
-            className="ui-transition flex h-7 w-7 items-center justify-center rounded-[8px] text-[#949BA8] hover:bg-white/[0.06] hover:text-[#F8FAFC]"
+            className="ui-transition flex h-7 w-7 items-center justify-center rounded-[var(--shell-radius-inner)] text-[var(--shell-text-secondary)] hover:bg-[var(--shell-hover-bg)] hover:text-[var(--shell-text-primary)]"
           >
             <IconSettings className="h-[18px] w-[18px]" />
           </motion.button>
@@ -157,10 +157,10 @@ export function ControlCenterPanel({
       </div>
 
       {/* Zone 1: Flat Quick-Toggle Row (Wi-Fi, Bluetooth, DND) */}
-      <div className="grid grid-cols-3 gap-1.5 border-t border-white/[0.065] py-2.5">
+      <div className="grid grid-cols-3 gap-1.5 border-t border-[var(--shell-divider)] py-2.5">
         <div
-          className={`group ui-transition relative flex items-center rounded-[10px] ${
-            controls.wifiEnabled ? "surface-selected" : "hover:bg-white/[0.055]"
+          className={`group ui-transition relative flex items-center rounded-[var(--shell-radius-sm)] ${
+            controls.wifiEnabled ? "surface-selected" : "hover:bg-[var(--shell-hover-bg)]"
           }`}
         >
           {controls.wifiEnabled && (
@@ -177,19 +177,21 @@ export function ControlCenterPanel({
             className="flex min-w-0 flex-1 items-center gap-2 py-2 pr-1 pl-2 text-left"
           >
             {controls.wifiEnabled ? (
-              <IconWifi active className="h-[19px] w-[19px] shrink-0 text-[#F8FAFC]" />
+              <IconWifi active className="h-[19px] w-[19px] shrink-0 text-[var(--shell-text-primary)]" />
             ) : (
-              <IconWifiOff className="h-[19px] w-[19px] shrink-0 text-[#949BA8]" />
+              <IconWifiOff className="h-[19px] w-[19px] shrink-0 text-[var(--shell-text-secondary)]" />
             )}
             <div className="min-w-0">
               <p
                 className={`truncate text-[13.5px] leading-tight font-medium ${
-                  controls.wifiEnabled ? "text-[#F8FAFC]" : "text-[#949BA8]"
+                  controls.wifiEnabled
+                    ? "text-[var(--shell-text-primary)]"
+                    : "text-[var(--shell-text-secondary)]"
                 }`}
               >
                 Wi-Fi
               </p>
-              <p className="truncate text-[11.5px] text-[#949BA8]">
+              <p className="truncate text-[11.5px] text-[var(--shell-text-secondary)]">
                 {controls.wifiConnected
                   ? controls.networkLabel
                   : controls.wifiEnabled
@@ -204,15 +206,15 @@ export function ControlCenterPanel({
             onClick={() => onOpenSubView("wifi")}
             title="Show Wi-Fi networks"
             aria-label="Show Wi-Fi networks"
-            className="ui-transition flex h-7 w-5 shrink-0 items-center justify-center rounded-[6px] text-[#949BA8] opacity-75 hover:bg-white/[0.06] hover:text-[#F8FAFC] hover:opacity-100"
+            className="ui-transition flex h-7 w-5 shrink-0 items-center justify-center rounded-[var(--shell-radius-inner)] text-[var(--shell-text-secondary)] opacity-75 hover:bg-[var(--shell-hover-bg)] hover:text-[var(--shell-text-primary)] hover:opacity-100"
           >
             <IconChevronRight className="h-3.5 w-3.5" />
           </motion.button>
         </div>
 
         <div
-          className={`group ui-transition relative flex items-center rounded-[10px] ${
-            controls.bluetoothEnabled ? "surface-selected" : "hover:bg-white/[0.055]"
+          className={`group ui-transition relative flex items-center rounded-[var(--shell-radius-sm)] ${
+            controls.bluetoothEnabled ? "surface-selected" : "hover:bg-[var(--shell-hover-bg)]"
           }`}
         >
           {controls.bluetoothEnabled && (
@@ -229,19 +231,21 @@ export function ControlCenterPanel({
             className="flex min-w-0 flex-1 items-center gap-2 py-2 pr-1 pl-2 text-left"
           >
             {controls.bluetoothEnabled ? (
-              <IconBluetooth active className="h-[19px] w-[19px] shrink-0 text-[#F8FAFC]" />
+              <IconBluetooth active className="h-[19px] w-[19px] shrink-0 text-[var(--shell-text-primary)]" />
             ) : (
-              <IconBluetoothOff className="h-[19px] w-[19px] shrink-0 text-[#949BA8]" />
+              <IconBluetoothOff className="h-[19px] w-[19px] shrink-0 text-[var(--shell-text-secondary)]" />
             )}
             <div className="min-w-0">
               <p
                 className={`truncate text-[13.5px] leading-tight font-medium ${
-                  controls.bluetoothEnabled ? "text-[#F8FAFC]" : "text-[#949BA8]"
+                  controls.bluetoothEnabled
+                    ? "text-[var(--shell-text-primary)]"
+                    : "text-[var(--shell-text-secondary)]"
                 }`}
               >
                 BT
               </p>
-              <p className="truncate text-[11.5px] text-[#949BA8]">
+              <p className="truncate text-[11.5px] text-[var(--shell-text-secondary)]">
                 {controls.bluetoothEnabled ? "On" : "Off"}
               </p>
             </div>
@@ -252,7 +256,7 @@ export function ControlCenterPanel({
             onClick={() => onOpenSubView("bluetooth")}
             title="Show paired Bluetooth devices"
             aria-label="Show paired Bluetooth devices"
-            className="ui-transition flex h-7 w-5 shrink-0 items-center justify-center rounded-[6px] text-[#949BA8] opacity-75 hover:bg-white/[0.06] hover:text-[#F8FAFC] hover:opacity-100"
+            className="ui-transition flex h-7 w-5 shrink-0 items-center justify-center rounded-[var(--shell-radius-inner)] text-[var(--shell-text-secondary)] opacity-75 hover:bg-[var(--shell-hover-bg)] hover:text-[var(--shell-text-primary)] hover:opacity-100"
           >
             <IconChevronRight className="h-3.5 w-3.5" />
           </motion.button>
@@ -264,8 +268,8 @@ export function ControlCenterPanel({
           onClick={onToggleDnd}
           aria-pressed={dndEnabled}
           title={dndEnabled ? "Disable Do Not Disturb" : "Enable Do Not Disturb"}
-          className={`ui-transition relative flex items-center gap-2 rounded-[10px] px-2.5 py-2 text-left ${
-            dndEnabled ? "surface-selected" : "hover:bg-white/[0.055]"
+          className={`ui-transition relative flex items-center gap-2 rounded-[var(--shell-radius-sm)] px-2.5 py-2 text-left ${
+            dndEnabled ? "surface-selected" : "hover:bg-[var(--shell-hover-bg)]"
           }`}
         >
           {dndEnabled && (
@@ -277,18 +281,22 @@ export function ControlCenterPanel({
           <IconMoon
             active={dndEnabled}
             className={`h-[19px] w-[19px] shrink-0 ${
-              dndEnabled ? "text-[#F8FAFC]" : "text-[#949BA8]"
+              dndEnabled
+                ? "text-[var(--shell-text-primary)]"
+                : "text-[var(--shell-text-secondary)]"
             }`}
           />
           <div className="min-w-0">
             <p
               className={`truncate text-[13.5px] leading-tight font-medium ${
-                dndEnabled ? "text-[#F8FAFC]" : "text-[#949BA8]"
+                dndEnabled
+                  ? "text-[var(--shell-text-primary)]"
+                  : "text-[var(--shell-text-secondary)]"
               }`}
             >
               DND
             </p>
-            <p className="truncate text-[11.5px] text-[#949BA8]">
+            <p className="truncate text-[11.5px] text-[var(--shell-text-secondary)]">
               {dndEnabled ? "Silent" : "Off"}
             </p>
           </div>
@@ -296,14 +304,16 @@ export function ControlCenterPanel({
       </div>
 
       {/* Zone 2: Recessed Pill Sliders (Display Brightness & Sound Volume) */}
-      <div className="space-y-3 border-t border-white/[0.065] pt-3">
+      <div className="space-y-3 border-t border-[var(--shell-divider)] pt-3">
         <div className="flex items-center gap-2.5">
-          <div className="flex w-[84px] shrink-0 items-center gap-2 text-[13.5px] font-medium text-[#CBD5E1]">
+          <div className="flex w-[84px] shrink-0 items-center gap-2 text-[13.5px] font-medium text-[var(--shell-text-body)]">
             <IconSun
               active={controls.brightnessSupported}
-              glowColor="rgba(251, 191, 36, 0.4)"
+              glowColor="var(--semantic-amber-border)"
               className={`h-[18px] w-[18px] shrink-0 ${
-                controls.brightnessSupported ? "text-[#F8FAFC]" : "text-[#949BA8]"
+                controls.brightnessSupported
+                  ? "text-[var(--shell-text-primary)]"
+                  : "text-[var(--shell-text-secondary)]"
               }`}
             />
             <span>Display</span>
@@ -315,14 +325,14 @@ export function ControlCenterPanel({
                 value={controls.brightnessPercent}
                 onChange={onBrightnessChange}
                 ariaLabel="Display Brightness"
-                accentClass="bg-[#F8FAFC]"
+                accentClass="bg-[var(--shell-text-primary)]"
               />
             ) : (
               <div className="recessed-well h-[8px] w-full rounded-full opacity-45" />
             )}
           </div>
 
-          <span className="w-[56px] shrink-0 text-right text-[13.5px] font-semibold text-[#F8FAFC] tabular-nums">
+          <span className="w-[56px] shrink-0 text-right text-[13.5px] font-semibold text-[var(--shell-text-primary)] tabular-nums">
             {controls.brightnessSupported && controls.brightnessPercent !== null
               ? `${controls.brightnessPercent}%`
               : "N/A"}
@@ -335,10 +345,10 @@ export function ControlCenterPanel({
             whileTap={{ scale: 0.95 }}
             onClick={onToggleMute}
             title={controls.isMuted ? "Unmute Sound" : "Mute Sound"}
-            className="ui-transition flex w-[84px] shrink-0 items-center gap-2 text-left text-[13.5px] font-medium text-[#CBD5E1] hover:text-[#F8FAFC]"
+            className="ui-transition flex w-[84px] shrink-0 items-center gap-2 text-left text-[13.5px] font-medium text-[var(--shell-text-body)] hover:text-[var(--shell-text-primary)]"
           >
             {controls.isMuted ? (
-              <IconVolumeMute active className="h-[18px] w-[18px] shrink-0 text-[#F87171]" />
+              <IconVolumeMute active className="h-[18px] w-[18px] shrink-0 text-[var(--semantic-crimson)]" />
             ) : (
               <IconVolumeHigh active className="h-[18px] w-[18px] shrink-0 text-[var(--accent-primary)]" />
             )}
@@ -350,12 +360,16 @@ export function ControlCenterPanel({
               value={controls.isMuted ? 0 : controls.volumePercent}
               onChange={onVolumeChange}
               ariaLabel="Master Volume"
-              accentClass={controls.isMuted ? "bg-[#646B78]" : "bg-[var(--accent-primary)]"}
+              accentClass={
+                controls.isMuted
+                  ? "bg-[var(--shell-icon-muted)]"
+                  : "bg-[var(--accent-primary)]"
+              }
             />
           </div>
 
           <div className="flex w-[56px] shrink-0 items-center justify-end gap-0.5">
-            <span className="text-[13.5px] font-semibold text-[#F8FAFC] tabular-nums">
+            <span className="text-[13.5px] font-semibold text-[var(--shell-text-primary)] tabular-nums">
               {controls.isMuted ? "Mute" : `${controls.volumePercent}%`}
             </span>
             <motion.button
@@ -364,7 +378,7 @@ export function ControlCenterPanel({
               onClick={() => onOpenSubView("sound")}
               title="Sound Output & App Volume Mixer"
               aria-label="Open Sound Output and App Mixer"
-              className="ui-transition flex h-6 w-4.5 shrink-0 items-center justify-center rounded-[6px] text-[#949BA8] hover:bg-white/[0.06] hover:text-[#F8FAFC]"
+              className="ui-transition flex h-6 w-4.5 shrink-0 items-center justify-center rounded-[var(--shell-radius-inner)] text-[var(--shell-text-secondary)] hover:bg-[var(--shell-hover-bg)] hover:text-[var(--shell-text-primary)]"
             >
               <IconChevronRight className="h-3.5 w-3.5" />
             </motion.button>
@@ -373,18 +387,18 @@ export function ControlCenterPanel({
       </div>
 
       {/* Zone 3: Keep Awake (Caffeine) */}
-      <div className="mt-3 border-t border-white/[0.065] pt-2.5">
+      <div className="mt-3 border-t border-[var(--shell-divider)] pt-2.5">
         <div className="mb-1.5 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2 text-[13px] font-medium text-[#CBD5E1]">
+          <div className="flex items-center gap-2 text-[13px] font-medium text-[var(--shell-text-body)]">
             <IconCoffee
               active={caffeineStatus.active}
               className={`h-[17px] w-[17px] shrink-0 ${
                 caffeineStatus.active
                   ? "text-[var(--accent-primary)]"
-                  : "text-[#949BA8]"
+                  : "text-[var(--shell-text-secondary)]"
               }`}
             />
-            <span className={caffeineStatus.active ? "text-[#F8FAFC]" : ""}>
+            <span className={caffeineStatus.active ? "text-[var(--shell-text-primary)]" : ""}>
               Keep Awake
             </span>
           </div>
@@ -392,7 +406,7 @@ export function ControlCenterPanel({
             className={`text-[12px] font-medium tabular-nums ${
               caffeineStatus.active
                 ? "text-[var(--accent-primary)]"
-                : "text-[#949BA8]"
+                : "text-[var(--shell-text-secondary)]"
             }`}
           >
             {caffeineCountdown ?? "Off"}
@@ -409,19 +423,19 @@ export function ControlCenterPanel({
 
       {activePrivacySummary && (
         <div
-          className="mt-2.5 flex items-center gap-2 border-t border-white/[0.065] pt-2 text-[12px] text-[#CBD5E1]"
+          className="mt-2.5 flex items-center gap-2 border-t border-[var(--shell-divider)] pt-2 text-[12px] text-[var(--shell-text-body)]"
           title={activePrivacySummary}
         >
           <span className="inline-flex shrink-0 items-center gap-1" aria-hidden="true">
             {privacyStatus.cameraActive && (
-              <span className="h-[7px] w-[7px] rounded-full bg-[#34D399]" />
+              <span className="h-[7px] w-[7px] rounded-full bg-[var(--semantic-emerald)]" />
             )}
             {privacyStatus.micActive && (
               <span
                 className={
                   privacyStatus.micMuted
-                    ? "h-[7px] w-[7px] rounded-full border-[1.5px] border-[#F87171] bg-[#040507]"
-                    : "h-[7px] w-[7px] rounded-full bg-[#FB923C]"
+                    ? "h-[7px] w-[7px] rounded-full border-[1.5px] border-[var(--semantic-crimson)] bg-[var(--shell-ring-offset)]"
+                    : "h-[7px] w-[7px] rounded-full bg-[var(--semantic-orange)]"
                 }
               />
             )}
@@ -431,7 +445,7 @@ export function ControlCenterPanel({
       )}
 
       {(wifiNotice || btNotice) && (
-        <p className="mt-2.5 border-t border-white/[0.065] pt-2 text-[12px] text-[#FBBF24]">
+        <p className="mt-2.5 border-t border-[var(--shell-divider)] pt-2 text-[12px] text-[var(--semantic-amber)]">
           {wifiNotice ?? btNotice}
         </p>
       )}

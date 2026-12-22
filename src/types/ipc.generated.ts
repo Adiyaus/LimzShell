@@ -81,9 +81,15 @@ export type WeatherLocationMode = "auto" | "manual";
 
 export type AccentColorPreset = "indigo" | "emerald" | "amber" | "rose" | "ice";
 
+export type SurfaceThemePreset = "obsidian" | "liquid-glass" | "daylight-glass" | "cyber-hud" | "warm-studio";
+
+export type ShellShapeProfile = "pill" | "squircle" | "sharp";
+
+export type ShellBorderStyle = "subtle" | "crisp";
+
 export type MonitorInfo = { id: string, name: string, width: number, height: number, x: number, y: number, scaleFactor: number, isPrimary: boolean, };
 
-export type ShellCustomizationConfig = { topPillSize: ShellSizePreset, bottomDockSize: ShellSizePreset, edgeIndicatorMode: EdgeIndicatorMode, autoHidePillInFullscreen: boolean, topPillIdleAutoHide: boolean, bottomDockIdleAutoHide: boolean, cursorEdgePeekEnabled: boolean, cursorPeekDelayMs: 150 | 280 | 450, showIdleBattery: boolean, notificationExpandEnabled: boolean, notificationBannerDurationMs: 3000 | 4500 | 7000, suppressNativeToasts: boolean, hardwareHudEnabled: boolean, pomodoroChimeEnabled: boolean, pomodoroChimeVolume: PomodoroChimeVolume, animationStyle: ShellAnimationStyle, weatherLocationMode: WeatherLocationMode, weatherManualCity: string, targetMonitorId: string, accentColor: AccentColorPreset, };
+export type ShellCustomizationConfig = { topPillSize: ShellSizePreset, bottomDockSize: ShellSizePreset, edgeIndicatorMode: EdgeIndicatorMode, autoHidePillInFullscreen: boolean, topPillIdleAutoHide: boolean, bottomDockIdleAutoHide: boolean, cursorEdgePeekEnabled: boolean, cursorPeekDelayMs: 150 | 280 | 450, showIdleBattery: boolean, notificationExpandEnabled: boolean, notificationBannerDurationMs: 3000 | 4500 | 7000, suppressNativeToasts: boolean, hardwareHudEnabled: boolean, pomodoroChimeEnabled: boolean, pomodoroChimeVolume: PomodoroChimeVolume, animationStyle: ShellAnimationStyle, weatherLocationMode: WeatherLocationMode, weatherManualCity: string, targetMonitorId: string, accentColor: AccentColorPreset, surfaceTheme: SurfaceThemePreset, shapeProfile: ShellShapeProfile, borderStyle: ShellBorderStyle, };
 
 export type InstalledApp = { id: string, name: string, launchPath: string, args?: string, iconBase64: string | null, source: string, };
 

@@ -3,7 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { AnimatePresence, motion } from "framer-motion";
 import { ShellErrorBoundary } from "@/components/ShellErrorBoundary";
 import {
-  applyAccentColorToDocument,
+  applyShellAppearanceToDocument,
   resolveShellSpringPresets,
 } from "@/stores/shellCustomization";
 import { useShellStore } from "@/stores/useShellStore";
@@ -59,8 +59,13 @@ export function BottomDockApp() {
   const springPresets = resolveShellSpringPresets(customization.animationStyle);
 
   useEffect(() => {
-    applyAccentColorToDocument(customization.accentColor);
-  }, [customization.accentColor]);
+    applyShellAppearanceToDocument(customization);
+  }, [
+    customization.surfaceTheme,
+    customization.shapeProfile,
+    customization.borderStyle,
+    customization.accentColor,
+  ]);
 
   const telemetry = useDockTelemetryAndPins();
   const isDockVisibleForPoll = computeBottomDockVisibility({
@@ -272,14 +277,7 @@ export function BottomDockApp() {
                 : springPresets.edgeIndicator
             }
             aria-hidden="true"
-            className="pointer-events-none absolute bottom-0 left-1/2 h-[4px] w-[116px] -translate-x-1/2 rounded-full"
-            style={{
-              background:
-                "linear-gradient(180deg, rgba(13, 14, 18, 0.94), rgba(4, 5, 7, 0.94))",
-              border: "1px solid rgba(255, 255, 255, 0.14)",
-              boxShadow:
-                "inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 2px 8px rgba(0, 0, 0, 0.6)",
-            }}
+            className="shell-edge-indicator pointer-events-none absolute bottom-0 left-1/2 h-[4px] w-[116px] -translate-x-1/2"
           />
         )}
         {isDockVisible && (

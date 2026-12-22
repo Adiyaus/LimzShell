@@ -9,6 +9,9 @@ import {
 } from "@/components/icons/ShellIcons";
 import {
   ACCENT_COLOR_PRESETS,
+  SHELL_BORDER_STYLES,
+  SHELL_SHAPE_PROFILES,
+  SURFACE_THEME_PRESETS,
   isDefaultShellCustomization,
 } from "@/stores/shellCustomization";
 import type {
@@ -18,11 +21,19 @@ import type {
   NotificationBannerDurationMs,
   PomodoroChimeVolume,
   ShellAnimationStyle,
+  ShellBorderStyle,
   ShellCustomizationConfig,
+  ShellShapeProfile,
   ShellSizePreset,
 } from "@/types/ipc";
 import { PillSwitch } from "../../MorphingIslandShell";
 import { SegmentedPills } from "./SegmentedPills";
+
+const SHAPE_PROFILE_OPTIONS: ReadonlyArray<{ value: ShellShapeProfile; label: string }> =
+  SHELL_SHAPE_PROFILES.map((s) => ({ value: s.id, label: s.label }));
+
+const BORDER_STYLE_OPTIONS: ReadonlyArray<{ value: ShellBorderStyle; label: string }> =
+  SHELL_BORDER_STYLES.map((b) => ({ value: b.id, label: b.label }));
 
 const SIZE_PRESET_OPTIONS: ReadonlyArray<{ value: ShellSizePreset; label: string }> = [
   { value: "compact", label: "Compact" },
@@ -135,6 +146,10 @@ export function SettingsCustomizationTab({
     customization.targetMonitorId !== "primary" &&
     !monitors.some((m) => m.id === customization.targetMonitorId);
 
+  const activeThemeLabel =
+    SURFACE_THEME_PRESETS.find((t) => t.id === customization.surfaceTheme)?.label ??
+    "Obsidian";
+
   return (
     <motion.div
       key="shell-tab-customization"
@@ -142,17 +157,110 @@ export function SettingsCustomizationTab({
       animate={{ opacity: 1, scale: 1, y: 0 }}
       exit={{ opacity: 0, scale: 0.98, y: 2 }}
       transition={contentTransition}
-      className="pill-scroll max-h-[346px] divide-y divide-white/[0.065] overflow-y-auto pr-1"
+      className="pill-scroll max-h-[346px] divide-y divide-[var(--shell-divider)] overflow-y-auto pr-1"
     >
-      <div className="space-y-2.5 pb-3">
-        <p className="section-label">Appearance &amp; sizing</p>
+      <div className="space-y-3 pb-3">
+        <p className="section-label">Surface &amp; style</p>
 
         <div>
           <div className="mb-1.5 flex items-center justify-between">
-            <span className="text-[13.5px] font-medium text-[#CBD5E1]">
+            <span className="text-[13.5px] font-medium text-[var(--shell-text-body)]">
+              Surface Theme
+            </span>
+            <span className="text-[12px] text-[var(--shell-text-secondary)]">
+              {activeThemeLabel}
+            </span>
+          </div>
+          <div
+            role="group"
+            aria-label="Surface Theme Presets"
+            className="grid grid-cols-3 gap-1.5"
+          >
+            {SURFACE_THEME_PRESETS.map((theme) => {
+              const selected = customization.surfaceTheme === theme.id;
+              return (
+                <motion.button
+                  key={theme.id}
+                  type="button"
+                  whileTap={{ scale: 0.96 }}
+                  aria-pressed={selected}
+                  aria-label={`${theme.label} surface theme`}
+                  title={theme.label}
+                  onClick={() => onUpdateCustomization({ surfaceTheme: theme.id })}
+                  className={`ui-transition flex flex-col items-stretch gap-1 rounded-[var(--shell-radius-sm)] p-1.5 text-left ${
+                    selected
+                      ? "surface-selected text-[var(--shell-text-primary)] ring-1 ring-[var(--accent-primary)]"
+                      : "text-[var(--shell-text-secondary)] hover:bg-[var(--shell-hover-bg)] hover:text-[var(--shell-text-body)]"
+                  }`}
+                >
+                  <span
+                    aria-hidden="true"
+                    className="relative flex h-6 w-full items-center justify-between overflow-hidden rounded-[6px] px-2"
+                    style={{
+                      background: `${theme.previewSheen}, ${theme.previewSurface}`,
+                      border: `1px solid ${theme.previewBorder}`,
+                    }}
+                  >
+                    <span
+                      className="h-[3px] w-7 rounded-full opacity-90"
+                      style={{ backgroundColor: theme.previewInk }}
+                    />
+                    <span
+                      className="h-1.5 w-1.5 rounded-full"
+                      style={{ backgroundColor: "var(--accent-primary)" }}
+                    />
+                  </span>
+                  <span className="truncate px-0.5 text-[11px] leading-tight font-medium">
+                    {theme.label}
+                  </span>
+                </motion.button>
+              );
+            })}
+          </div>
+        </div>
+
+        <div>
+          <div className="mb-1.5 flex items-center justify-between">
+            <span className="text-[13.5px] font-medium text-[var(--shell-text-body)]">
+              Shape Profile
+            </span>
+            <span className="text-[12px] text-[var(--shell-text-secondary)] capitalize">
+              {customization.shapeProfile}
+            </span>
+          </div>
+          <SegmentedPills
+            ariaLabel="Shape Profile"
+            indicatorTransition={indicatorTransition}
+            options={SHAPE_PROFILE_OPTIONS}
+            value={customization.shapeProfile}
+            onChange={(shapeProfile) => onUpdateCustomization({ shapeProfile })}
+          />
+        </div>
+
+        <div>
+          <div className="mb-1.5 flex items-center justify-between">
+            <span className="text-[13.5px] font-medium text-[var(--shell-text-body)]">
+              Border Style
+            </span>
+            <span className="text-[12px] text-[var(--shell-text-secondary)] capitalize">
+              {customization.borderStyle}
+            </span>
+          </div>
+          <SegmentedPills
+            ariaLabel="Border Style"
+            indicatorTransition={indicatorTransition}
+            options={BORDER_STYLE_OPTIONS}
+            value={customization.borderStyle}
+            onChange={(borderStyle) => onUpdateCustomization({ borderStyle })}
+          />
+        </div>
+
+        <div>
+          <div className="mb-1.5 flex items-center justify-between">
+            <span className="text-[13.5px] font-medium text-[var(--shell-text-body)]">
               Accent Color
             </span>
-            <span className="text-[12px] text-[#949BA8] capitalize">
+            <span className="text-[12px] text-[var(--shell-text-secondary)] capitalize">
               {customization.accentColor}
             </span>
           </div>
@@ -174,16 +282,18 @@ export function SettingsCustomizationTab({
                   onClick={() =>
                     onUpdateCustomization({ accentColor: preset.id })
                   }
-                  className={`ui-transition flex flex-col items-center justify-center gap-1 rounded-[10px] py-1.5 text-[11px] font-medium ${
+                  className={`ui-transition flex flex-col items-center justify-center gap-1 rounded-[var(--shell-radius-sm)] py-1.5 text-[11px] font-medium ${
                     selected
-                      ? "bg-white/[0.08] text-[#F8FAFC] ring-1 ring-[var(--accent-primary)]"
-                      : "text-[#949BA8] hover:bg-white/[0.05] hover:text-[#CBD5E1]"
+                      ? "bg-[var(--shell-active-bg)] text-[var(--shell-text-primary)] ring-1 ring-[var(--accent-primary)]"
+                      : "text-[var(--shell-text-secondary)] hover:bg-[var(--shell-hover-bg)] hover:text-[var(--shell-text-body)]"
                   }`}
                 >
                   <span
                     aria-hidden="true"
                     className={`h-3.5 w-3.5 rounded-full transition-transform duration-150 ${
-                      selected ? "scale-110 ring-2 ring-white/80 ring-offset-1 ring-offset-[#07080B]" : ""
+                      selected
+                        ? "scale-110 ring-2 ring-[var(--shell-text-primary)] ring-offset-1 ring-offset-[var(--shell-ring-offset)]"
+                        : ""
                     }`}
                     style={{ backgroundColor: preset.swatchHex }}
                   />
@@ -193,12 +303,16 @@ export function SettingsCustomizationTab({
             })}
           </div>
         </div>
+      </div>
+
+      <div className="space-y-2.5 py-3">
+        <p className="section-label">Display &amp; sizing</p>
 
         <div>
           <div className="mb-1.5 flex items-center justify-between gap-2">
             <label
               htmlFor="target-display-select"
-              className="text-[13.5px] font-medium text-[#CBD5E1]"
+              className="text-[13.5px] font-medium text-[var(--shell-text-body)]"
             >
               Target Display
             </label>
@@ -211,7 +325,7 @@ export function SettingsCustomizationTab({
               }}
               aria-label="Refresh displays"
               title="Refresh displays"
-              className="ui-transition flex h-6 w-6 items-center justify-center rounded-[7px] text-[#949BA8] hover:bg-white/[0.06] hover:text-[#F8FAFC] disabled:opacity-45"
+              className="ui-transition flex h-6 w-6 items-center justify-center rounded-[var(--shell-radius-inner)] text-[var(--shell-text-secondary)] hover:bg-[var(--shell-hover-bg)] hover:text-[var(--shell-text-primary)] disabled:opacity-45"
             >
               <IconRefresh
                 aria-hidden="true"
@@ -226,15 +340,18 @@ export function SettingsCustomizationTab({
             onChange={(event) =>
               onUpdateCustomization({ targetMonitorId: event.target.value })
             }
-            className="recessed-well ui-transition w-full min-w-0 truncate rounded-[10px] border border-white/[0.08] px-2.5 py-1.5 text-[12.5px] font-medium text-[#F8FAFC] hover:border-white/[0.15]"
+            className="recessed-well ui-transition w-full min-w-0 truncate rounded-[var(--shell-radius-sm)] border border-[var(--shell-border)] px-2.5 py-1.5 text-[12.5px] font-medium text-[var(--shell-text-primary)] hover:border-[var(--shell-border-strong)]"
           >
-            <option value="primary" className="bg-[#07080B] text-[#F8FAFC]">
+            <option
+              value="primary"
+              className="bg-[var(--shell-option-bg)] text-[var(--shell-text-primary)]"
+            >
               Primary (Auto)
             </option>
             {savedTargetDisconnected && (
               <option
                 value={customization.targetMonitorId}
-                className="bg-[#07080B] text-[#FBBF24]"
+                className="bg-[var(--shell-option-bg)] text-[var(--semantic-amber)]"
               >
                 Saved Display (Disconnected)
               </option>
@@ -243,7 +360,7 @@ export function SettingsCustomizationTab({
               <option
                 key={monitor.id}
                 value={monitor.id}
-                className="bg-[#07080B] text-[#F8FAFC]"
+                className="bg-[var(--shell-option-bg)] text-[var(--shell-text-primary)]"
               >
                 {monitor.name} · {monitor.width}x{monitor.height}
                 {monitor.isPrimary ? " (Primary)" : ""}
@@ -251,12 +368,12 @@ export function SettingsCustomizationTab({
             ))}
           </select>
           {savedTargetDisconnected && (
-            <p className="mt-1 text-[11.5px] font-medium text-[#FBBF24]">
+            <p className="mt-1 text-[11.5px] font-medium text-[var(--semantic-amber)]">
               Disconnected (using Primary)
             </p>
           )}
           {monitorsError && (
-            <p className="mt-1 text-[11.5px] text-[#949BA8]">
+            <p className="mt-1 text-[11.5px] text-[var(--shell-text-secondary)]">
               Could not read displays. Click refresh to retry.
             </p>
           )}
@@ -264,10 +381,10 @@ export function SettingsCustomizationTab({
 
         <div>
           <div className="mb-1.5 flex items-center justify-between">
-            <span className="text-[13.5px] font-medium text-[#CBD5E1]">
+            <span className="text-[13.5px] font-medium text-[var(--shell-text-body)]">
               Top Pill Size
             </span>
-            <span className="text-[12px] text-[#949BA8] capitalize">
+            <span className="text-[12px] text-[var(--shell-text-secondary)] capitalize">
               {customization.topPillSize}
             </span>
           </div>
@@ -282,10 +399,10 @@ export function SettingsCustomizationTab({
 
         <div>
           <div className="mb-1.5 flex items-center justify-between">
-            <span className="text-[13.5px] font-medium text-[#CBD5E1]">
+            <span className="text-[13.5px] font-medium text-[var(--shell-text-body)]">
               Bottom Dock Size
             </span>
-            <span className="text-[12px] text-[#949BA8] capitalize">
+            <span className="text-[12px] text-[var(--shell-text-secondary)] capitalize">
               {customization.bottomDockSize}
             </span>
           </div>
@@ -299,7 +416,7 @@ export function SettingsCustomizationTab({
         </div>
 
         <div className="flex items-center justify-between gap-2 pt-0.5">
-          <span className="text-[13.5px] font-medium text-[#CBD5E1]">
+          <span className="text-[13.5px] font-medium text-[var(--shell-text-body)]">
             Show Battery in Idle Pill
           </span>
           <PillSwitch
@@ -318,7 +435,7 @@ export function SettingsCustomizationTab({
         <p className="section-label">Fullscreen &amp; edge behavior</p>
 
         <div>
-          <p className="mb-1.5 text-[13.5px] font-medium text-[#CBD5E1]">
+          <p className="mb-1.5 text-[13.5px] font-medium text-[var(--shell-text-body)]">
             Edge Indicator Line
           </p>
           <SegmentedPills
@@ -333,7 +450,7 @@ export function SettingsCustomizationTab({
         </div>
 
         <div className="flex items-center justify-between gap-2">
-          <span className="text-[13.5px] font-medium text-[#CBD5E1]">
+          <span className="text-[13.5px] font-medium text-[var(--shell-text-body)]">
             Auto-Hide Pill in Fullscreen
           </span>
           <PillSwitch
@@ -348,7 +465,7 @@ export function SettingsCustomizationTab({
         </div>
 
         <div className="flex items-center justify-between gap-2">
-          <span className="text-[13.5px] font-medium text-[#CBD5E1]">
+          <span className="text-[13.5px] font-medium text-[var(--shell-text-body)]">
             Auto-Hide Top Pill When Idle
           </span>
           <PillSwitch
@@ -363,7 +480,7 @@ export function SettingsCustomizationTab({
         </div>
 
         <div className="flex items-center justify-between gap-2">
-          <span className="text-[13.5px] font-medium text-[#CBD5E1]">
+          <span className="text-[13.5px] font-medium text-[var(--shell-text-body)]">
             Auto-Hide Bottom Dock When Idle
           </span>
           <PillSwitch
@@ -378,7 +495,7 @@ export function SettingsCustomizationTab({
         </div>
 
         <div className="flex items-center justify-between gap-2">
-          <span className="text-[13.5px] font-medium text-[#CBD5E1]">
+          <span className="text-[13.5px] font-medium text-[var(--shell-text-body)]">
             Cursor Edge Peek
           </span>
           <PillSwitch
@@ -393,7 +510,7 @@ export function SettingsCustomizationTab({
         </div>
 
         <div>
-          <p className="mb-1.5 text-[12.5px] font-medium text-[#949BA8]">
+          <p className="mb-1.5 text-[12.5px] font-medium text-[var(--shell-text-secondary)]">
             Edge Peek Delay
           </p>
           <SegmentedPills
@@ -413,7 +530,7 @@ export function SettingsCustomizationTab({
         <p className="section-label">Top Pill alerts &amp; HUD</p>
 
         <div className="flex items-center justify-between gap-2">
-          <span className="text-[13.5px] font-medium text-[#CBD5E1]">
+          <span className="text-[13.5px] font-medium text-[var(--shell-text-body)]">
             Expand Incoming Notifications
           </span>
           <PillSwitch
@@ -428,7 +545,7 @@ export function SettingsCustomizationTab({
         </div>
 
         <div>
-          <p className="mb-1.5 text-[12.5px] font-medium text-[#949BA8]">
+          <p className="mb-1.5 text-[12.5px] font-medium text-[var(--shell-text-secondary)]">
             Banner Duration
           </p>
           <SegmentedPills
@@ -444,7 +561,7 @@ export function SettingsCustomizationTab({
         </div>
 
         <div className="flex items-center justify-between gap-2">
-          <span className="text-[13.5px] font-medium text-[#CBD5E1]">
+          <span className="text-[13.5px] font-medium text-[var(--shell-text-body)]">
             Suppress Windows Toast Popups
           </span>
           <PillSwitch
@@ -459,7 +576,7 @@ export function SettingsCustomizationTab({
         </div>
 
         <div className="flex items-center justify-between gap-2">
-          <span className="text-[13.5px] font-medium text-[#CBD5E1]">
+          <span className="text-[13.5px] font-medium text-[var(--shell-text-body)]">
             Volume &amp; Brightness HUD
           </span>
           <PillSwitch
@@ -478,7 +595,7 @@ export function SettingsCustomizationTab({
         <p className="section-label">Pomodoro chime &amp; motion</p>
 
         <div className="flex items-center justify-between gap-2">
-          <span className="text-[13.5px] font-medium text-[#CBD5E1]">
+          <span className="text-[13.5px] font-medium text-[var(--shell-text-body)]">
             Pomodoro Completion Chime
           </span>
           <PillSwitch
@@ -494,16 +611,16 @@ export function SettingsCustomizationTab({
 
         <div>
           <div className="mb-1.5 flex items-center justify-between gap-2">
-            <span className="text-[12.5px] font-medium text-[#949BA8]">
+            <span className="text-[12.5px] font-medium text-[var(--shell-text-secondary)]">
               Chime Volume
             </span>
             <motion.button
               type="button"
               whileTap={{ scale: 0.95 }}
               onClick={onTestPomodoroChime}
-              className="ui-transition flex items-center gap-1 rounded-[8px] px-2 py-0.5 text-[12px] font-medium text-[#CBD5E1] hover:bg-white/[0.06] hover:text-[#F8FAFC]"
+              className="ui-transition flex items-center gap-1 rounded-[var(--shell-radius-inner)] px-2 py-0.5 text-[12px] font-medium text-[var(--shell-text-body)] hover:bg-[var(--shell-hover-bg)] hover:text-[var(--shell-text-primary)]"
             >
-              <IconBellRing active className="h-3.5 w-3.5 text-[#34D399]" />
+              <IconBellRing active className="h-3.5 w-3.5 text-[var(--semantic-emerald)]" />
               <span>Test Chime</span>
             </motion.button>
           </div>
@@ -520,7 +637,7 @@ export function SettingsCustomizationTab({
         </div>
 
         <div>
-          <p className="mb-1.5 text-[13.5px] font-medium text-[#CBD5E1]">
+          <p className="mb-1.5 text-[13.5px] font-medium text-[var(--shell-text-body)]">
             Motion Feel
           </p>
           <SegmentedPills
@@ -550,17 +667,17 @@ export function SettingsCustomizationTab({
               setResetConfirmed(false);
             }, 1500);
           }}
-          className={`ui-transition flex w-full items-center justify-center gap-2 rounded-[10px] px-3 py-2 text-[13px] font-medium ${
+          className={`ui-transition flex w-full items-center justify-center gap-2 rounded-[var(--shell-radius-sm)] px-3 py-2 text-[13px] font-medium ${
             resetConfirmed
-              ? "bg-[#34D399]/15 text-[#34D399]"
+              ? "bg-[var(--semantic-emerald-soft)] text-[var(--semantic-emerald)]"
               : isDefaultShellCustomization(customization)
-                ? "text-[#949BA8] hover:bg-white/[0.06] hover:text-[#F8FAFC]"
-                : "oled-interactive text-[#F8FAFC]"
+                ? "text-[var(--shell-text-secondary)] hover:bg-[var(--shell-hover-bg)] hover:text-[var(--shell-text-primary)]"
+                : "oled-interactive text-[var(--shell-text-primary)]"
           }`}
         >
           {resetConfirmed ? (
             <>
-              <IconCheck className="h-4 w-4 text-[#34D399]" />
+              <IconCheck className="h-4 w-4 text-[var(--semantic-emerald)]" />
               <span>Customization Reset to Defaults</span>
             </>
           ) : (

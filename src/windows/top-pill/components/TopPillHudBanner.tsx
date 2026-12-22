@@ -40,8 +40,8 @@ function HardwareHudIcon({
     return muted ? (
       <IconMicOff
         active
-        glowColor="rgba(248, 113, 113, 0.48)"
-        className="h-5 w-5 shrink-0 text-[#F87171]"
+        glowColor="var(--semantic-crimson-border)"
+        className="h-5 w-5 shrink-0 text-[var(--semantic-crimson)]"
       />
     ) : (
       <IconMic
@@ -54,8 +54,8 @@ function HardwareHudIcon({
     return (
       <IconSun
         active
-        glowColor="rgba(251, 191, 36, 0.45)"
-        className="h-5 w-5 shrink-0 text-[#FBBF24]"
+        glowColor="var(--semantic-amber-border)"
+        className="h-5 w-5 shrink-0 text-[var(--semantic-amber)]"
       />
     );
   }
@@ -63,18 +63,18 @@ function HardwareHudIcon({
     return (
       <IconVolumeMute
         active
-        glowColor="rgba(248, 113, 113, 0.48)"
-        className="h-5 w-5 shrink-0 text-[#F87171]"
+        glowColor="var(--semantic-crimson-border)"
+        className="h-5 w-5 shrink-0 text-[var(--semantic-crimson)]"
       />
     );
   }
   if (level <= 33) {
-    return <IconVolumeLow active className="h-5 w-5 shrink-0 text-[#F8FAFC]" />;
+    return <IconVolumeLow active className="h-5 w-5 shrink-0 text-[var(--shell-text-primary)]" />;
   }
   if (level <= 66) {
-    return <IconVolumeMid active className="h-5 w-5 shrink-0 text-[#F8FAFC]" />;
+    return <IconVolumeMid active className="h-5 w-5 shrink-0 text-[var(--shell-text-primary)]" />;
   }
-  return <IconVolumeHigh active className="h-5 w-5 shrink-0 text-[#F8FAFC]" />;
+  return <IconVolumeHigh active className="h-5 w-5 shrink-0 text-[var(--shell-text-primary)]" />;
 }
 
 export function TopPillDragDropContent({
@@ -86,10 +86,10 @@ export function TopPillDragDropContent({
     <>
       <IconUploadCloud active className="h-5 w-5 shrink-0 text-[var(--accent-primary)]" />
       <div className="text-left">
-        <p className="text-[14px] font-semibold tracking-[-0.015em] text-[#F8FAFC]">
+        <p className="text-[14px] font-semibold tracking-[-0.015em] text-[var(--shell-text-primary)]">
           Drop to File Stash
         </p>
-        <p className="text-[12.5px] text-[#CBD5E1] tabular-nums">
+        <p className="text-[12.5px] text-[var(--shell-text-body)] tabular-nums">
           {dragHoverCount > 1
             ? `${dragHoverCount} items ready to stage`
             : "Originals remain in source folder"}
@@ -121,21 +121,21 @@ export function TopPillPomodoroAlertContent({
         {isBreakFinished ? (
           <IconCheckCircle
             active
-            glowColor="rgba(52, 211, 153, 0.45)"
-            className="h-5 w-5 shrink-0 text-[#34D399]"
+            glowColor="var(--semantic-emerald-border)"
+            className="h-5 w-5 shrink-0 text-[var(--semantic-emerald)]"
           />
         ) : (
           <IconCoffee
             active
-            glowColor="rgba(251, 191, 36, 0.45)"
-            className="h-5 w-5 shrink-0 text-[#FBBF24]"
+            glowColor="var(--semantic-amber-border)"
+            className="h-5 w-5 shrink-0 text-[var(--semantic-amber)]"
           />
         )}
         <div className="min-w-0">
-          <p className="truncate text-[14px] font-semibold tracking-[-0.015em] text-[#F8FAFC]">
+          <p className="truncate text-[14px] font-semibold tracking-[-0.015em] text-[var(--shell-text-primary)]">
             {isBreakFinished ? "Break Finished" : "Focus Complete"}
           </p>
-          <p className="truncate text-[13px] text-[#949BA8] tabular-nums">
+          <p className="truncate text-[13px] text-[var(--shell-text-secondary)] tabular-nums">
             {isBreakFinished
               ? "Ready for 25m focus"
               : `#${alert.completedSessions} · ${nextSession.minutes}m break`}
@@ -148,8 +148,8 @@ export function TopPillPomodoroAlertContent({
           type="button"
           whileTap={{ scale: 0.95 }}
           onClick={onStartNext}
-          className={`ui-transition flex h-8 items-center gap-1.5 rounded-[12px] px-3 text-[13px] font-semibold text-[#040507] hover:brightness-105 ${
-            isBreakFinished ? "bg-[#34D399]" : "bg-[#FBBF24]"
+          className={`ui-transition flex h-8 items-center gap-1.5 rounded-[var(--shell-radius-control)] px-3 text-[13px] font-semibold text-[var(--shell-on-accent)] hover:brightness-105 ${
+            isBreakFinished ? "bg-[var(--semantic-emerald)]" : "bg-[var(--semantic-amber)]"
           }`}
         >
           <IconPlay className="h-3.5 w-3.5" />
@@ -160,7 +160,7 @@ export function TopPillPomodoroAlertContent({
           type="button"
           whileTap={{ scale: 0.95 }}
           onClick={onDismiss}
-          className="ui-transition h-8 rounded-[12px] px-2.5 text-[13px] font-medium text-[#949BA8] hover:bg-white/[0.06] hover:text-[#F8FAFC]"
+          className="ui-transition h-8 rounded-[var(--shell-radius-control)] px-2.5 text-[13px] font-medium text-[var(--shell-text-secondary)] hover:bg-[var(--shell-hover-bg)] hover:text-[var(--shell-text-primary)]"
         >
           Dismiss
         </motion.button>
@@ -182,23 +182,25 @@ export function TopPillIncomingNotificationContent({
         <IconBell
           active={notification.source === "internal"}
           className={`mt-1 h-5 w-5 shrink-0 ${
-            notification.source === "internal" ? "text-[var(--accent-primary)]" : "text-[#F8FAFC]"
+            notification.source === "internal"
+              ? "text-[var(--accent-primary)]"
+              : "text-[var(--shell-text-primary)]"
           }`}
         />
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-1.5">
-            <span className="truncate text-[12px] font-medium text-[#949BA8]">
+            <span className="truncate text-[12px] font-medium text-[var(--shell-text-secondary)]">
               {notification.appName}
             </span>
-            <span className="text-[11.5px] text-[#949BA8]">· now</span>
+            <span className="text-[11.5px] text-[var(--shell-text-secondary)]">· now</span>
           </div>
           {notification.title && (
-            <p className="truncate text-[14px] font-semibold tracking-[-0.015em] text-[#F8FAFC]">
+            <p className="truncate text-[14px] font-semibold tracking-[-0.015em] text-[var(--shell-text-primary)]">
               {notification.title}
             </p>
           )}
           {notification.body && (
-            <p className="mt-0.5 line-clamp-2 text-[13px] leading-snug text-[#CBD5E1]">
+            <p className="mt-0.5 line-clamp-2 text-[13px] leading-snug text-[var(--shell-text-body)]">
               {notification.body}
             </p>
           )}
@@ -214,7 +216,7 @@ export function TopPillIncomingNotificationContent({
         }}
         aria-label="Dismiss incoming notification"
         title="Dismiss"
-        className="ui-transition mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-[10px] text-[#949BA8] hover:bg-white/[0.06] hover:text-[#F8FAFC]"
+        className="ui-transition mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-[var(--shell-radius-sm)] text-[var(--shell-text-secondary)] hover:bg-[var(--shell-hover-bg)] hover:text-[var(--shell-text-primary)]"
       >
         <IconX className="h-3.5 w-3.5" />
       </motion.button>
@@ -234,13 +236,13 @@ export function TopPillHardwareHudContent({
       <div className="flex w-full items-center justify-between gap-3">
         <div className="flex items-center gap-2.5">
           <HardwareHudIcon kind="mic" level={hud.level} muted={hud.muted} />
-          <span className="text-[14px] font-semibold tracking-[-0.015em] text-[#F8FAFC]">
+          <span className="text-[14px] font-semibold tracking-[-0.015em] text-[var(--shell-text-primary)]">
             {hud.muted ? "Mic Muted" : "Mic Live"}
           </span>
         </div>
         <span
           className={`text-[12.5px] font-semibold tracking-[-0.01em] ${
-            hud.muted ? "text-[#F87171]" : "text-[#34D399]"
+            hud.muted ? "text-[var(--semantic-crimson)]" : "text-[var(--semantic-emerald)]"
           }`}
         >
           {hud.muted ? "Off" : "On"}
@@ -260,15 +262,15 @@ export function TopPillHardwareHudContent({
           transition={progressBarTransition}
           className={`h-full w-full origin-left rounded-full ${
             hud.kind === "brightness"
-              ? "bg-[#F8FAFC]"
+              ? "bg-[var(--shell-text-primary)]"
               : hud.muted
-                ? "bg-[#F87171]"
+                ? "bg-[var(--semantic-crimson)]"
                 : "bg-[var(--accent-primary)]"
           }`}
           style={{ willChange: "transform" }}
         />
       </div>
-      <span className="w-[42px] shrink-0 text-right text-[13.5px] font-semibold tracking-[-0.015em] text-[#F8FAFC] tabular-nums">
+      <span className="w-[42px] shrink-0 text-right text-[13.5px] font-semibold tracking-[-0.015em] text-[var(--shell-text-primary)] tabular-nums">
         {hud.muted ? "Mute" : `${hud.level}%`}
       </span>
     </>
@@ -292,32 +294,34 @@ export function TopPillSystemToastStrip({
       animate={{ opacity: 1, scale: 1, y: 0 }}
       exit={{ opacity: 0, scale: 0.97, y: 2 }}
       transition={contentTransition}
-      className="mt-2 flex w-full items-center justify-between gap-2.5 border-t border-white/[0.065] pt-2 pb-0.5"
+      className="mt-2 flex w-full items-center justify-between gap-2.5 border-t border-[var(--shell-divider)] pt-2 pb-0.5"
     >
       <div className="flex min-w-0 items-center gap-2.5">
         {systemToast.kind === "low-battery" ? (
-          <IconBatteryWarning active className="h-5 w-5 shrink-0 text-[#F87171]" />
+          <IconBatteryWarning active className="h-5 w-5 shrink-0 text-[var(--semantic-crimson)]" />
         ) : systemToast.kind === "emergency-restore" ? (
-          <IconReset className="h-5 w-5 shrink-0 text-[#34D399]" />
+          <IconReset className="h-5 w-5 shrink-0 text-[var(--semantic-emerald)]" />
         ) : systemToast.kind === "pomodoro" ? (
           <IconTimer
             active
-            glowColor="rgba(52, 211, 153, 0.45)"
-            className="h-5 w-5 shrink-0 text-[#34D399]"
+            glowColor="var(--semantic-emerald-border)"
+            className="h-5 w-5 shrink-0 text-[var(--semantic-emerald)]"
           />
         ) : (
           <IconBluetooth active className="h-5 w-5 shrink-0 text-[var(--accent-primary)]" />
         )}
         <div className="min-w-0">
-          <p className="truncate text-[14px] font-medium tracking-[-0.015em] text-[#F8FAFC]">
+          <p className="truncate text-[14px] font-medium tracking-[-0.015em] text-[var(--shell-text-primary)]">
             {systemToast.title}
           </p>
-          <p className="truncate text-[13px] text-[#949BA8]">{systemToast.subtitle}</p>
+          <p className="truncate text-[13px] text-[var(--shell-text-secondary)]">{systemToast.subtitle}</p>
         </div>
       </div>
       <span
         className={`shrink-0 text-[13px] font-semibold tabular-nums ${
-          systemToast.kind === "low-battery" ? "text-[#F87171]" : "text-[#34D399]"
+          systemToast.kind === "low-battery"
+            ? "text-[var(--semantic-crimson)]"
+            : "text-[var(--semantic-emerald)]"
         }`}
       >
         {systemToast.badgeText ?? `${systemToast.percentage ?? 0}%`}

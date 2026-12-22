@@ -7,7 +7,8 @@ import {
   type RefObject,
 } from "react";
 import { AnimatePresence, motion, type Transition } from "framer-motion";
-import type { ShellSizePreset } from "@/types/ipc";
+import { useShellStore } from "@/stores/useShellStore";
+import type { ShellShapeProfile, ShellSizePreset } from "@/types/ipc";
 import {
   computeIslandTargetMetrics,
   getBottomDockSizeMetrics,
@@ -40,6 +41,7 @@ interface MorphingIslandShellProps {
   expandedWidth: number;
   fallbackExpandedHeight?: number;
   sizePreset?: ShellSizePreset;
+  shapeProfile?: ShellShapeProfile;
   morphTransition?: Transition;
   contentRevealTransition?: Transition;
   expandedContent: ReactNode;
@@ -59,6 +61,7 @@ export function MorphingIslandShell({
   expandedWidth,
   fallbackExpandedHeight = 240,
   sizePreset = "default",
+  shapeProfile: shapeProfileProp,
   morphTransition = ISLAND_MORPH_SPRING,
   contentRevealTransition = ISLAND_CONTENT_REVEAL_TRANSITION,
   expandedContent,
@@ -76,6 +79,8 @@ export function MorphingIslandShell({
   const [expandedContentHeight, setExpandedContentHeight] = useState<number>(
     fallbackExpandedHeight,
   );
+  const storeShapeProfile = useShellStore((s) => s.customization.shapeProfile);
+  const shapeProfile = shapeProfileProp ?? storeShapeProfile;
   const sizeMetrics = getBottomDockSizeMetrics(sizePreset);
 
   useLayoutEffect(() => {
@@ -123,6 +128,7 @@ export function MorphingIslandShell({
     expandedContentHeight,
     idleRadius: sizeMetrics.islandIdleRadius,
     expandedRadius: sizeMetrics.islandExpandedRadius,
+    shapeProfile,
   });
 
   const expandedLayoutWidth = Math.max(idleWidth, Math.ceil(expandedWidth)) - 2;
@@ -147,7 +153,7 @@ export function MorphingIslandShell({
         transformOrigin: "bottom center",
         willChange: "width, height, border-radius",
       }}
-      className={`glass-surface glass-border relative overflow-hidden text-[#F8FAFC] ${className}`.trim()}
+      className={`glass-surface glass-border relative overflow-hidden text-[var(--shell-text-primary)] ${className}`.trim()}
     >
       {/* Expanded Shelf (anchored seamlessly immediately above the bottom trigger bar) */}
       <AnimatePresence initial={false}>
@@ -165,7 +171,7 @@ export function MorphingIslandShell({
               width: expandedLayoutWidth,
               bottom: sizeMetrics.islandIdleHeight,
             }}
-            className="pointer-events-auto absolute left-1/2 -translate-x-1/2 border-b border-white/[0.065]"
+            className="pointer-events-auto absolute left-1/2 -translate-x-1/2 border-b border-[var(--shell-divider)]"
           >
             <AnimatePresence mode="popLayout" initial={false}>
               <motion.div
@@ -220,7 +226,7 @@ export function PillSwitch({
       className={`ui-transition relative flex h-[20px] w-[36px] shrink-0 items-center rounded-full p-[2px] ${
         checked
           ? "bg-[var(--accent-primary)]"
-          : "recessed-well ring-1 ring-white/[0.08]"
+          : "recessed-well ring-1 ring-[var(--shell-border)]"
       }`}
     >
       <motion.span
@@ -228,7 +234,9 @@ export function PillSwitch({
         transition={{ type: "spring", stiffness: 480, damping: 32, mass: 0.6 }}
         style={{ willChange: "transform" }}
         className={`block h-[16px] w-[16px] rounded-full shadow-sm transition-colors ${
-          checked ? "bg-[#F8FAFC]" : "bg-[#949BA8]"
+          checked
+            ? "bg-[var(--shell-switch-thumb-on)]"
+            : "bg-[var(--shell-switch-thumb-off)]"
         }`}
       />
     </motion.button>
@@ -260,7 +268,7 @@ export function OledSlider({
       } ${
         dragging
           ? "ring-1 ring-[var(--accent-border)]"
-          : "hover:ring-1 hover:ring-white/[0.10]"
+          : "hover:ring-1 hover:ring-[var(--shell-border-strong)]"
       } ${disabled ? "opacity-40" : ""}`}
     >
       <motion.div

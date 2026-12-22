@@ -75,17 +75,17 @@ export class ShellErrorBoundary extends Component<
         <div
           ref={fallbackRef}
           role="alert"
-          className="flex h-[30px] max-w-[440px] items-center gap-2 px-1 text-[12px] text-[#F8FAFC]"
+          className="flex h-[30px] max-w-[440px] items-center gap-2 px-1 text-[12px] text-[var(--shell-text-primary)]"
         >
           <span
             aria-hidden="true"
-            className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#F87171]"
+            className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--semantic-crimson)]"
           />
           <span className="truncate font-medium">{surfaceName} error</span>
           <button
             type="button"
             onClick={this.handleReload}
-            className="tactile-press ui-transition shrink-0 rounded-[7px] border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2 py-0.5 text-[11px] font-medium text-[#F8FAFC] hover:brightness-110"
+            className="tactile-press ui-transition shrink-0 rounded-[var(--shell-radius-inner)] border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--shell-text-primary)] hover:brightness-110"
           >
             Reload
           </button>
@@ -93,7 +93,7 @@ export class ShellErrorBoundary extends Component<
             type="button"
             disabled={restoringTaskbar}
             onClick={this.handleRestoreTaskbar}
-            className="oled-interactive shrink-0 rounded-[7px] px-2 py-0.5 text-[11px] font-medium text-[#CBD5E1] hover:text-[#F8FAFC] disabled:opacity-50"
+            className="oled-interactive shrink-0 rounded-[var(--shell-radius-inner)] px-2 py-0.5 text-[11px] font-medium text-[var(--shell-text-body)] hover:text-[var(--shell-text-primary)] disabled:opacity-50"
           >
             Restore Taskbar
           </button>
@@ -103,8 +103,8 @@ export class ShellErrorBoundary extends Component<
 
     const containerClass =
       variant === "island"
-        ? "glass-surface glass-border flex min-h-[56px] max-w-[340px] items-center justify-between gap-2.5 rounded-[20px] px-3 py-2 text-[#F8FAFC]"
-        : "flex w-full items-center justify-between gap-2.5 rounded-[12px] px-2.5 py-2.5 text-[#F8FAFC]";
+        ? "glass-surface glass-border flex min-h-[56px] max-w-[340px] items-center justify-between gap-2.5 rounded-[var(--shell-radius-panel)] px-3 py-2 text-[var(--shell-text-primary)]"
+        : "flex w-full items-center justify-between gap-2.5 rounded-[var(--shell-radius-control)] px-2.5 py-2.5 text-[var(--shell-text-primary)]";
 
     return (
       <div
@@ -116,13 +116,13 @@ export class ShellErrorBoundary extends Component<
         <div className="flex min-w-0 items-center gap-2">
           <span
             aria-hidden="true"
-            className="h-2 w-2 shrink-0 rounded-full bg-[#F87171]"
+            className="h-2 w-2 shrink-0 rounded-full bg-[var(--semantic-crimson)]"
           />
           <div className="min-w-0">
-            <div className="truncate text-[12.5px] font-medium text-[#F8FAFC]">
+            <div className="truncate text-[12.5px] font-medium text-[var(--shell-text-primary)]">
               {surfaceName} unavailable
             </div>
-            <div className="truncate text-[11px] text-[#949BA8]">
+            <div className="truncate text-[11px] text-[var(--shell-text-secondary)]">
               Error logged to diagnostics
             </div>
           </div>
@@ -132,7 +132,7 @@ export class ShellErrorBoundary extends Component<
           <button
             type="button"
             onClick={this.handleReload}
-            className="tactile-press ui-transition rounded-[8px] border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2.5 py-1 text-[11.5px] font-medium text-[#F8FAFC] hover:brightness-110"
+            className="tactile-press ui-transition rounded-[var(--shell-radius-inner)] border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--shell-text-primary)] hover:brightness-110"
           >
             Reload
           </button>
@@ -140,7 +140,7 @@ export class ShellErrorBoundary extends Component<
             type="button"
             disabled={restoringTaskbar}
             onClick={this.handleRestoreTaskbar}
-            className="oled-interactive rounded-[8px] px-2.5 py-1 text-[11.5px] font-medium text-[#CBD5E1] hover:text-[#F8FAFC] disabled:opacity-50"
+            className="oled-interactive rounded-[var(--shell-radius-inner)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--shell-text-body)] hover:text-[var(--shell-text-primary)] disabled:opacity-50"
           >
             Restore Taskbar
           </button>

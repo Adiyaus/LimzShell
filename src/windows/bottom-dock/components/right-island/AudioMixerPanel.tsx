@@ -179,11 +179,11 @@ export function AudioMixerPanel({
             onClick={onBack}
             aria-label="Back to Control Center"
             title="Back"
-            className="ui-transition flex h-7 w-7 items-center justify-center rounded-[8px] text-[#949BA8] hover:bg-white/[0.06] hover:text-[#F8FAFC]"
+            className="ui-transition flex h-7 w-7 items-center justify-center rounded-[var(--shell-radius-inner)] text-[var(--shell-text-secondary)] hover:bg-[var(--shell-hover-bg)] hover:text-[var(--shell-text-primary)]"
           >
             <IconArrowLeft className="h-4 w-4" />
           </motion.button>
-          <span className="text-[14px] font-semibold tracking-[-0.015em] text-[#F8FAFC]">
+          <span className="text-[14px] font-semibold tracking-[-0.015em] text-[var(--shell-text-primary)]">
             Sound Mixer
           </span>
         </div>
@@ -207,20 +207,20 @@ export function AudioMixerPanel({
                 ? `${micStatus.deviceName ?? "Microphone"} · ${formatMicStatusLabel(micStatus)}`
                 : "No microphone detected"
             }
-            className={`ui-transition flex h-7 items-center gap-1 rounded-[8px] px-2 text-[12px] font-medium disabled:cursor-not-allowed disabled:opacity-40 ${
+            className={`ui-transition flex h-7 items-center gap-1 rounded-[var(--shell-radius-inner)] px-2 text-[12px] font-medium disabled:cursor-not-allowed disabled:opacity-40 ${
               micStatus.available && micStatus.muted
-                ? "bg-[#F87171]/15 text-[#F87171] hover:bg-[#F87171]/22"
-                : "text-[#CBD5E1] hover:bg-white/[0.06] hover:text-[#F8FAFC]"
+                ? "bg-[var(--semantic-crimson-soft)] text-[var(--semantic-crimson)] hover:brightness-105"
+                : "text-[var(--shell-text-body)] hover:bg-[var(--shell-hover-bg)] hover:text-[var(--shell-text-primary)]"
             }`}
           >
             {micStatus.muted ? (
-              <IconMicOff active className="h-3.5 w-3.5 shrink-0 text-[#F87171]" />
+              <IconMicOff active className="h-3.5 w-3.5 shrink-0 text-[var(--semantic-crimson)]" />
             ) : (
               <IconMic className="h-3.5 w-3.5 shrink-0" />
             )}
             <span>{formatMicStatusLabel(micStatus)}</span>
           </motion.button>
-          <span className="text-[12.5px] font-medium text-[#949BA8] tabular-nums">
+          <span className="text-[12.5px] font-medium text-[var(--shell-text-secondary)] tabular-nums">
             {controls.isMuted ? "Muted" : `${controls.volumePercent}%`}
           </span>
           <motion.button
@@ -233,31 +233,31 @@ export function AudioMixerPanel({
             disabled={loadingSound}
             title="Refresh audio devices & apps"
             aria-label="Refresh audio devices and apps"
-            className="ui-transition flex h-7 w-7 items-center justify-center rounded-[8px] text-[#949BA8] hover:bg-white/[0.06] hover:text-[#F8FAFC] disabled:opacity-40"
+            className="ui-transition flex h-7 w-7 items-center justify-center rounded-[var(--shell-radius-inner)] text-[var(--shell-text-secondary)] hover:bg-[var(--shell-hover-bg)] hover:text-[var(--shell-text-primary)] disabled:opacity-40"
           >
             <IconRefresh className={`h-4 w-4 ${loadingSound ? "animate-spin" : ""}`} />
           </motion.button>
         </div>
       </div>
 
-      <div className="border-t border-white/[0.065] pt-2.5 pb-2">
+      <div className="border-t border-[var(--shell-divider)] pt-2.5 pb-2">
         <p className="section-label mb-1.5">Output device</p>
         {audioDevices.length === 0 ? (
-          <p className="py-2 text-[12.5px] text-[#949BA8]">
+          <p className="py-2 text-[12.5px] text-[var(--shell-text-secondary)]">
             {loadingSound ? "Loading output devices..." : "No active output devices"}
           </p>
         ) : (
-          <div className="pill-scroll max-h-[108px] divide-y divide-white/[0.05] overflow-y-auto pr-0.5">
+          <div className="pill-scroll max-h-[108px] divide-y divide-[var(--shell-divider)] overflow-y-auto pr-0.5">
             {audioDevices.map((dev) => (
               <motion.button
                 key={dev.id}
                 type="button"
                 whileTap={{ scale: 0.97 }}
                 onClick={() => handleSelectAudioDevice(dev.id)}
-                className={`ui-transition relative flex w-full items-center justify-between gap-2 rounded-[10px] py-2 pr-2 pl-3.5 text-left ${
+                className={`ui-transition relative flex w-full items-center justify-between gap-2 rounded-[var(--shell-radius-sm)] py-2 pr-2 pl-3.5 text-left ${
                   dev.isDefault
-                    ? "surface-selected text-[#F8FAFC]"
-                    : "text-[#CBD5E1] hover:bg-white/[0.055] hover:text-[#F8FAFC]"
+                    ? "surface-selected text-[var(--shell-text-primary)]"
+                    : "text-[var(--shell-text-body)] hover:bg-[var(--shell-hover-bg)] hover:text-[var(--shell-text-primary)]"
                 }`}
               >
                 {dev.isDefault && (
@@ -275,14 +275,18 @@ export function AudioMixerPanel({
                     <IconHeadphones
                       active={dev.isDefault}
                       className={`h-[18px] w-[18px] shrink-0 ${
-                        dev.isDefault ? "text-[#F8FAFC]" : "text-[#949BA8]"
+                        dev.isDefault
+                          ? "text-[var(--shell-text-primary)]"
+                          : "text-[var(--shell-text-secondary)]"
                       }`}
                     />
                   ) : (
                     <IconSpeaker
                       active={dev.isDefault}
                       className={`h-[18px] w-[18px] shrink-0 ${
-                        dev.isDefault ? "text-[#F8FAFC]" : "text-[#949BA8]"
+                        dev.isDefault
+                          ? "text-[var(--shell-text-primary)]"
+                          : "text-[var(--shell-text-secondary)]"
                       }`}
                     />
                   )}
@@ -297,14 +301,14 @@ export function AudioMixerPanel({
         )}
       </div>
 
-      <div className="border-t border-white/[0.065] pt-2.5">
+      <div className="border-t border-[var(--shell-divider)] pt-2.5">
         <p className="section-label mb-1.5">App volume</p>
         {audioSessions.length === 0 ? (
-          <p className="py-3 text-center text-[12.5px] text-[#949BA8]">
+          <p className="py-3 text-center text-[12.5px] text-[var(--shell-text-secondary)]">
             {loadingSound ? "Reading audio sessions..." : "No active app audio streams"}
           </p>
         ) : (
-          <div className="pill-scroll max-h-[146px] divide-y divide-white/[0.05] overflow-y-auto pr-0.5">
+          <div className="pill-scroll max-h-[146px] divide-y divide-[var(--shell-divider)] overflow-y-auto pr-0.5">
             {audioSessions.map((sess) => (
               <div key={sess.sessionId} className="group py-2">
                 <div className="mb-1.5 flex items-center justify-between gap-2">
@@ -319,15 +323,15 @@ export function AudioMixerPanel({
                         className="h-4 w-4 shrink-0 object-contain"
                       />
                     ) : (
-                      <IconSpeaker className="h-4 w-4 shrink-0 text-[#949BA8]" />
+                      <IconSpeaker className="h-4 w-4 shrink-0 text-[var(--shell-text-secondary)]" />
                     )}
-                    <span className="truncate text-[13.5px] font-medium text-[#F8FAFC]">
+                    <span className="truncate text-[13.5px] font-medium text-[var(--shell-text-primary)]">
                       {sess.name}
                     </span>
                   </div>
 
                   <div className="flex shrink-0 items-center gap-1.5">
-                    <span className="text-[12.5px] font-medium text-[#CBD5E1] tabular-nums">
+                    <span className="text-[12.5px] font-medium text-[var(--shell-text-body)] tabular-nums">
                       {sess.isMuted ? "Muted" : `${sess.volumePercent}%`}
                     </span>
                     <motion.button
@@ -338,10 +342,10 @@ export function AudioMixerPanel({
                       }
                       aria-pressed={sess.isMuted}
                       aria-label={sess.isMuted ? `Unmute ${sess.name}` : `Mute ${sess.name}`}
-                      className={`ui-transition flex h-6 w-6 items-center justify-center rounded-[8px] hover:bg-white/[0.08] ${
+                      className={`ui-transition flex h-6 w-6 items-center justify-center rounded-[var(--shell-radius-inner)] hover:bg-[var(--shell-active-bg)] ${
                         sess.isMuted
-                          ? "text-[#F87171] opacity-100"
-                          : "text-[#949BA8] opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 hover:text-[#F8FAFC] focus-visible:opacity-100"
+                          ? "text-[var(--semantic-crimson)] opacity-100"
+                          : "text-[var(--shell-text-secondary)] opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 hover:text-[var(--shell-text-primary)] focus-visible:opacity-100"
                       }`}
                     >
                       {sess.isMuted ? (
@@ -358,7 +362,11 @@ export function AudioMixerPanel({
                   value={sess.isMuted ? 0 : sess.volumePercent}
                   onChange={(next) => handleSessionVolumeChange(sess.sessionId, next)}
                   ariaLabel={`${sess.name} Volume`}
-                  accentClass={sess.isMuted ? "bg-[#646B78]" : "bg-[var(--accent-primary)]"}
+                  accentClass={
+                    sess.isMuted
+                      ? "bg-[var(--shell-icon-muted)]"
+                      : "bg-[var(--accent-primary)]"
+                  }
                 />
               </div>
             ))}
@@ -367,17 +375,17 @@ export function AudioMixerPanel({
       </div>
 
       {soundNotice && (
-        <p className="mt-1.5 text-[12px] text-[#FBBF24]">{soundNotice}</p>
+        <p className="mt-1.5 text-[12px] text-[var(--semantic-amber)]">{soundNotice}</p>
       )}
 
-      <div className="mt-2.5 flex items-center justify-between border-t border-white/[0.065] pt-2.5">
-        <span className="text-[12px] text-[#949BA8] tabular-nums">
+      <div className="mt-2.5 flex items-center justify-between border-t border-[var(--shell-divider)] pt-2.5">
+        <span className="text-[12px] text-[var(--shell-text-secondary)] tabular-nums">
           {audioSessions.length} active {audioSessions.length === 1 ? "app" : "apps"}
         </span>
         <button
           type="button"
           onClick={() => onOpenSettings("ms-settings:sound")}
-          className="ui-transition flex items-center gap-1 text-[12px] text-[#949BA8] hover:text-[#F8FAFC]"
+          className="ui-transition flex items-center gap-1 text-[12px] text-[var(--shell-text-secondary)] hover:text-[var(--shell-text-primary)]"
         >
           <span>Windows Sound Settings</span>
           <IconExternalLink className="h-3.5 w-3.5" />

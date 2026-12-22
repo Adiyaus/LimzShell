@@ -140,7 +140,7 @@ In `src-tauri/src/os/fullscreen.rs` (`detect_fullscreen_detail()` / `classify_fu
   2. Disable DWM non-client artifacts via `DwmSetWindowAttribute` (`DWMNCRP_DISABLED`, `DWMWCP_DONOTROUND`, `DWMWA_COLOR_NONE`).
   3. Keep `SetWindowSubclass` (`frameless_subclass_proc`) swallowing `WM_NCCALCSIZE`, `WM_NCPAINT`, `WM_NCACTIVATE`, `WM_MENUCHAR`, and filtering `WM_STYLECHANGING` so Windows can never redraw a ghost title bar.
 * **Design Language (`DESIGN.md` & `src/styles/globals.css`):**
-  * Maintain **Stealth Matte Obsidian** surfaces (`--surface-chassis` `#0D0E12 -> #07080B -> #040507`, `--surface-well` `#020304`, `--accent-periwinkle` `#8B9DFF`, subtle white borders, `Segoe UI Variable`, `tabular-nums`). Zero `backdrop-filter: blur(...)` across transparent bounding canvases.
+  * Pure CSS Custom Properties multi-theme architecture controlled atomically on `document.documentElement` via `data-theme` (`obsidian` default, `liquid-glass`, `daylight-glass`, `cyber-hud`, `warm-studio`), `data-shape` (`pill` default, `squircle`, `sharp` synced with numeric Framer Motion morph radii), `data-border` (`subtle` default, `crisp`), and `data-accent` (`indigo`, `emerald`, `amber`, `rose`, `ice` with WCAG AA light-mode overrides in `daylight-glass`). Default preserves **Stealth Matte Obsidian** (`#0D0E12 -> #07080B -> #040507`, `Segoe UI Variable`, `tabular-nums`). **ZERO `backdrop-filter: blur(...)`** across all themes and transparent bounding canvases.
 
 ---
 

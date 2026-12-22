@@ -5,8 +5,11 @@ import type {
   NotificationBannerDurationMs,
   PomodoroChimeVolume,
   ShellAnimationStyle,
+  ShellBorderStyle,
   ShellCustomizationConfig,
+  ShellShapeProfile,
   ShellSizePreset,
+  SurfaceThemePreset,
   WeatherLocationMode,
 } from "../types/ipc.ts";
 
@@ -22,6 +25,83 @@ export const ACCENT_COLOR_PRESETS: ReadonlyArray<AccentColorPresetMeta> = Object
   { id: "amber", label: "Amber", swatchHex: "#FBBF24" },
   { id: "rose", label: "Rose", swatchHex: "#FB7185" },
   { id: "ice", label: "Ice", swatchHex: "#38BDF8" },
+]);
+
+export interface SurfaceThemePresetMeta {
+  readonly id: SurfaceThemePreset;
+  readonly label: string;
+  readonly isLight: boolean;
+  readonly previewSurface: string;
+  readonly previewBorder: string;
+  readonly previewSheen: string;
+  readonly previewInk: string;
+}
+
+export const SURFACE_THEME_PRESETS: ReadonlyArray<SurfaceThemePresetMeta> = Object.freeze([
+  {
+    id: "obsidian",
+    label: "Obsidian",
+    isLight: false,
+    previewSurface: "linear-gradient(180deg, #0D0E12 0%, #040507 100%)",
+    previewBorder: "rgba(255, 255, 255, 0.14)",
+    previewSheen: "linear-gradient(180deg, rgba(255, 255, 255, 0.10) 0%, transparent 55%)",
+    previewInk: "#F8FAFC",
+  },
+  {
+    id: "liquid-glass",
+    label: "Liquid Glass",
+    isLight: false,
+    previewSurface: "linear-gradient(180deg, rgba(30, 41, 59, 0.78) 0%, rgba(15, 23, 42, 0.86) 100%)",
+    previewBorder: "rgba(255, 255, 255, 0.34)",
+    previewSheen:
+      "linear-gradient(135deg, rgba(255, 255, 255, 0.34) 0%, rgba(255, 255, 255, 0.06) 44%, transparent 70%)",
+    previewInk: "#F8FAFC",
+  },
+  {
+    id: "daylight-glass",
+    label: "Daylight",
+    isLight: true,
+    previewSurface: "linear-gradient(180deg, #F6F8FC 0%, #E2E8F0 100%)",
+    previewBorder: "rgba(15, 23, 42, 0.18)",
+    previewSheen: "linear-gradient(180deg, rgba(255, 255, 255, 0.92) 0%, transparent 55%)",
+    previewInk: "#0F172A",
+  },
+  {
+    id: "cyber-hud",
+    label: "Cyber HUD",
+    isLight: false,
+    previewSurface: "linear-gradient(180deg, #060913 0%, #0B1224 100%)",
+    previewBorder: "var(--accent-border)",
+    previewSheen:
+      "repeating-linear-gradient(90deg, rgba(148, 163, 184, 0.12) 0 1px, transparent 1px 7px)",
+    previewInk: "#F8FAFC",
+  },
+  {
+    id: "warm-studio",
+    label: "Warm Studio",
+    isLight: false,
+    previewSurface: "linear-gradient(180deg, #211D1A 0%, #141210 100%)",
+    previewBorder: "rgba(237, 228, 211, 0.22)",
+    previewSheen: "linear-gradient(180deg, rgba(237, 228, 211, 0.12) 0%, transparent 55%)",
+    previewInk: "#EDE4D3",
+  },
+]);
+
+export const SHELL_SHAPE_PROFILES: ReadonlyArray<{
+  readonly id: ShellShapeProfile;
+  readonly label: string;
+}> = Object.freeze([
+  { id: "pill", label: "Pill" },
+  { id: "squircle", label: "Squircle" },
+  { id: "sharp", label: "Sharp" },
+]);
+
+export const SHELL_BORDER_STYLES: ReadonlyArray<{
+  readonly id: ShellBorderStyle;
+  readonly label: string;
+}> = Object.freeze([
+  { id: "subtle", label: "Subtle" },
+  { id: "crisp", label: "Crisp" },
 ]);
 
 export const SHELL_CUSTOMIZATION_STORAGE_KEY = "limzshell:shell-customization:v1";
@@ -48,6 +128,9 @@ export const DEFAULT_SHELL_CUSTOMIZATION_CONFIG: Readonly<ShellCustomizationConf
     weatherManualCity: "",
     targetMonitorId: "primary",
     accentColor: "indigo",
+    surfaceTheme: "obsidian",
+    shapeProfile: "pill",
+    borderStyle: "subtle",
   });
 
 export function createDefaultShellCustomizationConfig(): ShellCustomizationConfig {
@@ -97,6 +180,48 @@ export function resolveAccentColorPreset(val: unknown): AccentColorPreset {
   return "indigo";
 }
 
+export function resolveSurfaceThemePreset(val: unknown): SurfaceThemePreset {
+  if (
+    val === "obsidian" ||
+    val === "liquid-glass" ||
+    val === "daylight-glass" ||
+    val === "cyber-hud" ||
+    val === "warm-studio"
+  ) {
+    return val;
+  }
+  return "obsidian";
+}
+
+export function resolveShellShapeProfile(val: unknown): ShellShapeProfile {
+  if (val === "pill" || val === "squircle" || val === "sharp") {
+    return val;
+  }
+  return "pill";
+}
+
+export function resolveShellBorderStyle(val: unknown): ShellBorderStyle {
+  if (val === "subtle" || val === "crisp") {
+    return val;
+  }
+  return "subtle";
+}
+
+export function resolveShapeBorderRadius(
+  shape: ShellShapeProfile,
+  defaultPillRadius: number,
+  kind: "pill" | "dock" | "panel",
+): number {
+  const resolved = resolveShellShapeProfile(shape);
+  if (resolved === "pill") {
+    return defaultPillRadius;
+  }
+  if (resolved === "squircle") {
+    return kind === "pill" ? 14 : 16;
+  }
+  return kind === "pill" ? 6 : 8;
+}
+
 export function applyAccentColorToDocument(
   preset: AccentColorPreset,
   root?: Pick<HTMLElement, "setAttribute"> | null,
@@ -108,6 +233,26 @@ export function applyAccentColorToDocument(
         ? document.documentElement
         : null;
   target?.setAttribute("data-accent", resolveAccentColorPreset(preset));
+}
+
+export function applyShellAppearanceToDocument(
+  config: Pick<
+    ShellCustomizationConfig,
+    "surfaceTheme" | "shapeProfile" | "borderStyle" | "accentColor"
+  >,
+  root?: Pick<HTMLElement, "setAttribute"> | null,
+): void {
+  const target =
+    root !== undefined
+      ? root
+      : typeof document !== "undefined"
+        ? document.documentElement
+        : null;
+  if (!target) return;
+  target.setAttribute("data-theme", resolveSurfaceThemePreset(config.surfaceTheme));
+  target.setAttribute("data-shape", resolveShellShapeProfile(config.shapeProfile));
+  target.setAttribute("data-border", resolveShellBorderStyle(config.borderStyle));
+  target.setAttribute("data-accent", resolveAccentColorPreset(config.accentColor));
 }
 
 export function sanitizeTargetMonitorId(raw: unknown): string {
@@ -215,6 +360,18 @@ export function normalizeShellCustomizationConfig(
       obj.accentColor !== undefined
         ? resolveAccentColorPreset(obj.accentColor)
         : fallback.accentColor,
+    surfaceTheme:
+      obj.surfaceTheme !== undefined
+        ? resolveSurfaceThemePreset(obj.surfaceTheme)
+        : fallback.surfaceTheme,
+    shapeProfile:
+      obj.shapeProfile !== undefined
+        ? resolveShellShapeProfile(obj.shapeProfile)
+        : fallback.shapeProfile,
+    borderStyle:
+      obj.borderStyle !== undefined
+        ? resolveShellBorderStyle(obj.borderStyle)
+        : fallback.borderStyle,
   };
 }
 
@@ -246,7 +403,10 @@ export function isDefaultShellCustomization(
     config.weatherLocationMode === d.weatherLocationMode &&
     config.weatherManualCity === d.weatherManualCity &&
     config.targetMonitorId === d.targetMonitorId &&
-    config.accentColor === d.accentColor
+    config.accentColor === d.accentColor &&
+    config.surfaceTheme === d.surfaceTheme &&
+    config.shapeProfile === d.shapeProfile &&
+    config.borderStyle === d.borderStyle
   );
 }
 

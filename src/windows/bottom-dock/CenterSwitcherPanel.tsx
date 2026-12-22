@@ -57,11 +57,11 @@ export function CenterSwitcherPanel({
 
   return (
     <div className="flex w-full flex-col px-3.5 pt-3 pb-2.5">
-      <div className="mb-2.5 flex items-center justify-between gap-2.5 border-b border-white/[0.065] pb-2">
-        <div className="flex shrink-0 items-center gap-2 text-[13.5px] font-semibold tracking-[-0.015em] text-[#F8FAFC]">
+      <div className="mb-2.5 flex items-center justify-between gap-2.5 border-b border-[var(--shell-divider)] pb-2">
+        <div className="flex shrink-0 items-center gap-2 text-[13.5px] font-semibold tracking-[-0.015em] text-[var(--shell-text-primary)]">
           <IconLayers active className="h-[18px] w-[18px] text-[var(--accent-primary)]" />
           <span>Window Switcher</span>
-          <span className="text-[12px] font-normal text-[#949BA8] tabular-nums">
+          <span className="text-[12px] font-normal text-[var(--shell-text-secondary)] tabular-nums">
             {windows.length}
           </span>
         </div>
@@ -73,12 +73,12 @@ export function CenterSwitcherPanel({
               animate={{ opacity: 1, scale: 1, y: 0 }}
               exit={{ opacity: 0, scale: 0.96, y: -2 }}
               transition={ISLAND_MICRO_SPRING}
-              className="recessed-well flex min-w-0 items-center gap-1.5 rounded-full px-3 py-1 text-[12.5px] text-[#F8FAFC]"
+              className="recessed-well flex min-w-0 items-center gap-1.5 rounded-[var(--shell-radius-pill)] px-3 py-1 text-[12.5px] text-[var(--shell-text-primary)]"
             >
-              <IconSearch className="h-3.5 w-3.5 shrink-0 text-[#949BA8]" />
+              <IconSearch className="h-3.5 w-3.5 shrink-0 text-[var(--shell-text-secondary)]" />
               <span className="max-w-[170px] truncate font-medium">
                 {filterQuery || (
-                  <span className="text-[#949BA8]">Type to filter...</span>
+                  <span className="text-[var(--shell-text-secondary)]">Type to filter...</span>
                 )}
               </span>
               {filterQuery.length > 0 && (
@@ -87,7 +87,7 @@ export function CenterSwitcherPanel({
                   whileTap={{ scale: 0.95 }}
                   aria-label="Clear switcher filter"
                   onClick={onClearFilter}
-                  className="ui-transition ml-0.5 rounded-full p-0.5 text-[#949BA8] hover:bg-white/[0.08] hover:text-[#F8FAFC]"
+                  className="ui-transition ml-0.5 rounded-full p-0.5 text-[var(--shell-text-secondary)] hover:bg-[var(--shell-active-bg)] hover:text-[var(--shell-text-primary)]"
                 >
                   <IconX className="h-3 w-3" />
                 </motion.button>
@@ -106,10 +106,10 @@ export function CenterSwitcherPanel({
                 ? "Sticky filter active (press Enter or click item to switch)"
                 : "Pin switcher open to type without holding Alt"
             }
-            className={`ui-transition flex h-7 items-center gap-1.5 rounded-[8px] px-2.5 text-[12px] font-medium ${
+            className={`ui-transition flex h-7 items-center gap-1.5 rounded-[var(--shell-radius-inner)] px-2.5 text-[12px] font-medium ${
               stickyMode
-                ? "surface-selected text-[#F8FAFC]"
-                : "text-[#949BA8] hover:bg-white/[0.06] hover:text-[#F8FAFC]"
+                ? "surface-selected text-[var(--shell-text-primary)]"
+                : "text-[var(--shell-text-secondary)] hover:bg-[var(--shell-hover-bg)] hover:text-[var(--shell-text-primary)]"
             }`}
           >
             {stickyMode ? (
@@ -119,7 +119,7 @@ export function CenterSwitcherPanel({
             )}
             <span>{stickyMode ? "Sticky" : "Filter"}</span>
           </motion.button>
-          <kbd className="recessed-well hidden rounded-[6px] px-2 py-0.5 font-mono text-[11.5px] text-[#949BA8] sm:inline">
+          <kbd className="recessed-well hidden rounded-[var(--shell-radius-inner)] px-2 py-0.5 font-mono text-[11.5px] text-[var(--shell-text-secondary)] sm:inline">
             Esc
           </kbd>
         </div>
@@ -127,10 +127,10 @@ export function CenterSwitcherPanel({
 
       {windows.length === 0 ? (
         <div className="flex h-[146px] flex-col items-center justify-center text-center">
-          <p className="text-[14px] font-medium text-[#F8FAFC]">
+          <p className="text-[14px] font-medium text-[var(--shell-text-primary)]">
             No windows match &ldquo;{filterQuery}&rdquo;
           </p>
-          <p className="mt-1 text-[12.5px] text-[#949BA8]">
+          <p className="mt-1 text-[12.5px] text-[var(--shell-text-secondary)]">
             Backspace to clear filter or Esc to close
           </p>
         </div>
@@ -160,13 +160,13 @@ export function CenterSwitcherPanel({
                     onCommitWindow(win.hwnd);
                   }
                 }}
-                className="group ui-transition relative flex w-[196px] shrink-0 cursor-pointer flex-col overflow-hidden rounded-[12px] p-1.5 hover:bg-white/[0.055]"
+                className="group ui-transition relative flex w-[196px] shrink-0 cursor-pointer flex-col overflow-hidden rounded-[var(--shell-radius-control)] p-1.5 hover:bg-[var(--shell-hover-bg)]"
               >
                 {isSelected && (
                   <motion.div
                     layoutId="center-switcher-active-card"
                     transition={CARD_HIGHLIGHT_SPRING}
-                    className="surface-selected pointer-events-none absolute inset-0 z-10 rounded-[12px]"
+                    className="surface-selected pointer-events-none absolute inset-0 z-10 rounded-[var(--shell-radius-control)]"
                   >
                     <span className="active-indicator-h absolute inset-x-4 bottom-0" />
                   </motion.div>
@@ -184,11 +184,13 @@ export function CenterSwitcherPanel({
                         className="h-4 w-4 shrink-0 object-contain"
                       />
                     ) : (
-                      <IconAppWindow className="h-4 w-4 shrink-0 text-[#949BA8]" />
+                      <IconAppWindow className="h-4 w-4 shrink-0 text-[var(--shell-text-secondary)]" />
                     )}
                     <span
                       className={`truncate text-[13px] font-medium ${
-                        isSelected ? "text-[#F8FAFC]" : "text-[#CBD5E1]"
+                        isSelected
+                          ? "text-[var(--shell-text-primary)]"
+                          : "text-[var(--shell-text-body)]"
                       }`}
                     >
                       {title}
@@ -204,13 +206,13 @@ export function CenterSwitcherPanel({
                       e.stopPropagation();
                       onCloseWindowItem(win.hwnd);
                     }}
-                    className="ui-transition flex h-5.5 w-5.5 shrink-0 items-center justify-center rounded-[6px] text-[#949BA8] opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 hover:bg-white/[0.08] hover:text-[#F87171] focus-visible:opacity-100"
+                    className="ui-transition flex h-5.5 w-5.5 shrink-0 items-center justify-center rounded-[var(--shell-radius-inner)] text-[var(--shell-text-secondary)] opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 hover:bg-[var(--shell-active-bg)] hover:text-[var(--semantic-crimson)] focus-visible:opacity-100"
                   >
                     <IconX className="h-3.5 w-3.5" />
                   </motion.button>
                 </div>
 
-                <div className="recessed-well relative z-20 flex h-[96px] w-full items-center justify-center overflow-hidden rounded-[6px]">
+                <div className="recessed-well relative z-20 flex h-[96px] w-full items-center justify-center overflow-hidden rounded-[var(--shell-radius-inner)]">
                   {thumbnail ? (
                     <img
                       src={thumbnail}
@@ -230,9 +232,9 @@ export function CenterSwitcherPanel({
                           className="h-6.5 w-6.5 object-contain opacity-65"
                         />
                       ) : (
-                        <IconAppWindow className="h-6.5 w-6.5 text-[#646B78]" />
+                        <IconAppWindow className="h-6.5 w-6.5 text-[var(--shell-icon-muted)]" />
                       )}
-                      <span className="text-[11.5px] text-[#949BA8]">Capturing...</span>
+                      <span className="text-[11.5px] text-[var(--shell-text-secondary)]">Capturing...</span>
                     </div>
                   ) : (
                     <div className="flex flex-col items-center gap-1">
@@ -248,16 +250,16 @@ export function CenterSwitcherPanel({
                           }`}
                         />
                       ) : (
-                        <IconAppWindow className="h-6.5 w-6.5 text-[#646B78]" />
+                        <IconAppWindow className="h-6.5 w-6.5 text-[var(--shell-icon-muted)]" />
                       )}
-                      <span className="text-[11.5px] text-[#949BA8]">
+                      <span className="text-[11.5px] text-[var(--shell-text-secondary)]">
                         {isMinimized ? "Minimized" : cleanProcessLabel(win.processName)}
                       </span>
                     </div>
                   )}
                 </div>
 
-                <div className="relative z-20 mt-1.5 flex items-center justify-between px-1 pb-0.5 text-[11.5px] text-[#949BA8]">
+                <div className="relative z-20 mt-1.5 flex items-center justify-between px-1 pb-0.5 text-[11.5px] text-[var(--shell-text-secondary)]">
                   <span className="truncate">{cleanProcessLabel(win.processName)}</span>
                   {win.isFocused && (
                     <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--accent-primary)]" aria-label="Focused window" />

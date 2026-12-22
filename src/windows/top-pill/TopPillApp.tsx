@@ -2,7 +2,7 @@ import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { ShellErrorBoundary } from "@/components/ShellErrorBoundary";
 import {
-  applyAccentColorToDocument,
+  applyShellAppearanceToDocument,
   resolveShellSpringPresets,
 } from "@/stores/shellCustomization";
 import { useShellStore } from "@/stores/useShellStore";
@@ -75,8 +75,13 @@ export function TopPillApp() {
   const clearPendingCloseRef = useRef<() => void>(() => {});
 
   useEffect(() => {
-    applyAccentColorToDocument(customization.accentColor);
-  }, [customization.accentColor]);
+    applyShellAppearanceToDocument(customization);
+  }, [
+    customization.surfaceTheme,
+    customization.shapeProfile,
+    customization.borderStyle,
+    customization.accentColor,
+  ]);
 
   useEffect(() => {
     setPillExpanded(isManualExpanded);
@@ -172,14 +177,7 @@ export function TopPillApp() {
             exit={{ opacity: 0, scaleX: 0.72, y: -4 }}
             transition={springPresets.edgeIndicator}
             aria-hidden="true"
-            className="pointer-events-none absolute top-0 left-1/2 h-[4px] w-[72px] -translate-x-1/2 rounded-full"
-            style={{
-              background:
-                "linear-gradient(180deg, rgba(13, 14, 18, 0.94), rgba(4, 5, 7, 0.94))",
-              border: "1px solid rgba(255, 255, 255, 0.14)",
-              boxShadow:
-                "inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 2px 8px rgba(0, 0, 0, 0.6)",
-            }}
+            className="shell-edge-indicator pointer-events-none absolute top-0 left-1/2 h-[4px] w-[72px] -translate-x-1/2"
           />
         )}
         {isPillVisible && (
@@ -209,7 +207,7 @@ export function TopPillApp() {
             onWheel={layout.handleExpandedWheel}
             onAnimationComplete={() => layout.syncInteractiveRects()}
             style={{ transformOrigin: "top center", willChange: "transform, width, height" }}
-            className={`glass-surface glass-border relative pointer-events-auto overflow-hidden text-[#F8FAFC] ${
+            className={`glass-surface glass-border relative pointer-events-auto overflow-hidden text-[var(--shell-text-primary)] ${
               resolvedMode === "dragDrop" ? "p-2.5" : ""
             }`}
           >
@@ -219,7 +217,7 @@ export function TopPillApp() {
                 animate={{ opacity: 1, scale: 1, y: 0 }}
                 transition={springPresets.contentTransition}
                 style={{ willChange: "transform, opacity" }}
-                className="recessed-well flex h-full items-center justify-center gap-3 rounded-[14px] border border-dashed border-[var(--accent-border)] px-4 py-2.5"
+                className="recessed-well flex h-full items-center justify-center gap-3 rounded-[var(--shell-radius-control)] border border-dashed border-[var(--accent-border)] px-4 py-2.5"
               >
                 <TopPillDragDropContent dragHoverCount={events.dragHoverCount} />
               </motion.div>

@@ -27,23 +27,23 @@ const POWER_OPTION_TONES: Record<
 > = {
   lock: {
     button:
-      "border border-transparent text-[#CBD5E1] hover:border-[#34D399]/25 hover:bg-[#34D399]/14 hover:text-[#34D399] focus-visible:border-[#34D399]/35 focus-visible:bg-[#34D399]/14 focus-visible:text-[#34D399] focus-visible:ring-[#34D399]/55",
-    icon: "text-[#34D399]/85 group-hover:text-[#34D399] group-focus-visible:text-[#34D399]",
+      "border border-transparent text-[var(--shell-text-body)] hover:border-[var(--semantic-emerald-border)] hover:bg-[var(--semantic-emerald-soft)] hover:text-[var(--semantic-emerald)] focus-visible:border-[var(--semantic-emerald-border)] focus-visible:bg-[var(--semantic-emerald-soft)] focus-visible:text-[var(--semantic-emerald)] focus-visible:ring-[var(--semantic-emerald-border)]",
+    icon: "text-[var(--semantic-emerald)] opacity-85 group-hover:opacity-100 group-focus-visible:opacity-100",
   },
   sleep: {
     button:
-      "border border-transparent text-[#CBD5E1] hover:border-[#60A5FA]/25 hover:bg-[#60A5FA]/14 hover:text-[#60A5FA] focus-visible:border-[#60A5FA]/35 focus-visible:bg-[#60A5FA]/14 focus-visible:text-[#60A5FA] focus-visible:ring-[#60A5FA]/55",
-    icon: "text-[#60A5FA]/85 group-hover:text-[#60A5FA] group-focus-visible:text-[#60A5FA]",
+      "border border-transparent text-[var(--shell-text-body)] hover:border-[var(--semantic-sky-border)] hover:bg-[var(--semantic-sky-soft)] hover:text-[var(--semantic-sky)] focus-visible:border-[var(--semantic-sky-border)] focus-visible:bg-[var(--semantic-sky-soft)] focus-visible:text-[var(--semantic-sky)] focus-visible:ring-[var(--semantic-sky-border)]",
+    icon: "text-[var(--semantic-sky)] opacity-85 group-hover:opacity-100 group-focus-visible:opacity-100",
   },
   restart: {
     button:
-      "border border-transparent text-[#CBD5E1] hover:border-[#FBBF24]/25 hover:bg-[#FBBF24]/14 hover:text-[#FBBF24] focus-visible:border-[#FBBF24]/35 focus-visible:bg-[#FBBF24]/14 focus-visible:text-[#FBBF24] focus-visible:ring-[#FBBF24]/55",
-    icon: "text-[#FBBF24]/85 group-hover:text-[#FBBF24] group-focus-visible:text-[#FBBF24]",
+      "border border-transparent text-[var(--shell-text-body)] hover:border-[var(--semantic-amber-border)] hover:bg-[var(--semantic-amber-soft)] hover:text-[var(--semantic-amber)] focus-visible:border-[var(--semantic-amber-border)] focus-visible:bg-[var(--semantic-amber-soft)] focus-visible:text-[var(--semantic-amber)] focus-visible:ring-[var(--semantic-amber-border)]",
+    icon: "text-[var(--semantic-amber)] opacity-85 group-hover:opacity-100 group-focus-visible:opacity-100",
   },
   shutdown: {
     button:
-      "border border-transparent text-[#CBD5E1] hover:border-[#F87171]/25 hover:bg-[#F87171]/14 hover:text-[#F87171] focus-visible:border-[#F87171]/35 focus-visible:bg-[#F87171]/14 focus-visible:text-[#F87171] focus-visible:ring-[#F87171]/55",
-    icon: "text-[#F87171]/85 group-hover:text-[#F87171] group-focus-visible:text-[#F87171]",
+      "border border-transparent text-[var(--shell-text-body)] hover:border-[var(--semantic-crimson-border)] hover:bg-[var(--semantic-crimson-soft)] hover:text-[var(--semantic-crimson)] focus-visible:border-[var(--semantic-crimson-border)] focus-visible:bg-[var(--semantic-crimson-soft)] focus-visible:text-[var(--semantic-crimson)] focus-visible:ring-[var(--semantic-crimson-border)]",
+    icon: "text-[var(--semantic-crimson)] opacity-85 group-hover:opacity-100 group-focus-visible:opacity-100",
   },
 };
 
@@ -79,10 +79,10 @@ export function SearchPowerButton({
       aria-label="Power options"
       aria-expanded={open}
       aria-haspopup="menu"
-      className={`ui-transition flex h-9 w-9 shrink-0 items-center justify-center rounded-full ${
+      className={`ui-transition flex h-9 w-9 shrink-0 items-center justify-center rounded-[var(--shell-radius-pill)] ${
         open
-          ? "surface-selected text-[#F8FAFC] ring-1 ring-[var(--accent-border)]"
-          : "text-[#949BA8] hover:bg-white/[0.06] hover:text-[#F8FAFC]"
+          ? "surface-selected text-[var(--shell-text-primary)] ring-1 ring-[var(--accent-border)]"
+          : "text-[var(--shell-text-secondary)] hover:bg-[var(--shell-hover-bg)] hover:text-[var(--shell-text-primary)]"
       }`}
     >
       <IconPower active={open} className="h-4 w-4" />
@@ -150,12 +150,12 @@ export function SearchPowerDropdown({
           style={{ transformOrigin: "top right" }}
           onClick={(e) => e.stopPropagation()}
           onKeyDown={handleMenuKeyDown}
-          className="glass-surface glass-border absolute top-[58px] right-3.5 z-40 w-[168px] rounded-[12px] p-1"
+          className="glass-surface glass-border absolute top-[58px] right-3.5 z-40 w-[168px] rounded-[var(--shell-radius-control)] p-1"
         >
           {POWER_OPTIONS.map((option, idx) => (
             <div key={option.cmd}>
               {option.dividerBefore && (
-                <div className="mx-2 my-1 h-px bg-white/[0.065]" aria-hidden="true" />
+                <div className="mx-2 my-1 h-px bg-[var(--shell-divider)]" aria-hidden="true" />
               )}
               <motion.button
                 ref={(el) => {
@@ -168,7 +168,7 @@ export function SearchPowerDropdown({
                   e.stopPropagation();
                   onSelect(option.cmd);
                 }}
-                className={`group ui-transition flex w-full cursor-pointer items-center gap-2.5 rounded-[8px] px-2.5 py-2 text-left text-[13px] font-medium focus-visible:outline-none focus-visible:ring-1 ${POWER_OPTION_TONES[option.cmd].button}`}
+                className={`group ui-transition flex w-full cursor-pointer items-center gap-2.5 rounded-[var(--shell-radius-inner)] px-2.5 py-2 text-left text-[13px] font-medium focus-visible:outline-none focus-visible:ring-1 ${POWER_OPTION_TONES[option.cmd].button}`}
               >
                 <PowerOptionIcon cmd={option.cmd} />
                 <span>{option.label}</span>

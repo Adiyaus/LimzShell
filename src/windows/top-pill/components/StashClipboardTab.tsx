@@ -27,12 +27,12 @@ function ClipboardItemThumb({ item }: { item: ClipboardItem }) {
     );
   }
   if (item.kind === "image") {
-    return <IconFileImage className="h-[19px] w-[19px] text-[#949BA8]" />;
+    return <IconFileImage className="h-[19px] w-[19px] text-[var(--shell-text-secondary)]" />;
   }
   if (item.kind === "files") {
-    return <IconFolder className="h-[19px] w-[19px] text-[#FBBF24]" />;
+    return <IconFolder className="h-[19px] w-[19px] text-[var(--semantic-amber)]" />;
   }
-  return <IconFileText className="h-[19px] w-[19px] text-[#949BA8]" />;
+  return <IconFileText className="h-[19px] w-[19px] text-[var(--shell-text-secondary)]" />;
 }
 
 interface StashClipboardTabProps {
@@ -77,9 +77,9 @@ export function StashClipboardTab({
   if (clipboardItems.length === 0) {
     return (
       <div className="flex flex-col items-center justify-center py-4 text-center">
-        <IconClipboard className="mb-2 h-5 w-5 text-[#949BA8]" />
-        <p className="text-[14px] font-medium text-[#F8FAFC]">Clipboard history empty</p>
-        <p className="mt-0.5 text-[13px] text-[#949BA8]">
+        <IconClipboard className="mb-2 h-5 w-5 text-[var(--shell-text-secondary)]" />
+        <p className="text-[14px] font-medium text-[var(--shell-text-primary)]">Clipboard history empty</p>
+        <p className="mt-0.5 text-[13px] text-[var(--shell-text-secondary)]">
           Copied text, images, and files appear here
         </p>
       </div>
@@ -89,7 +89,7 @@ export function StashClipboardTab({
   return (
     <div
       data-pill-scrollable="true"
-      className="pill-scroll flex max-h-[122px] flex-col divide-y divide-white/[0.05] overflow-y-auto pr-0.5"
+      className="pill-scroll flex max-h-[122px] flex-col divide-y divide-[var(--shell-divider)] overflow-y-auto pr-0.5"
     >
       {clipboardItems.map((item) => {
         const isCopied = copiedClipId === item.id;
@@ -106,7 +106,7 @@ export function StashClipboardTab({
               }
             }}
             title="Click to copy to clipboard"
-            className="group ui-transition row-hover-selected relative flex cursor-pointer items-center gap-2.5 rounded-[10px] py-1.5 pr-1.5 pl-3 text-left"
+            className="group ui-transition row-hover-selected relative flex cursor-pointer items-center gap-2.5 rounded-[var(--shell-radius-sm)] py-1.5 pr-1.5 pl-3 text-left"
           >
             <span
               aria-hidden="true"
@@ -118,19 +118,19 @@ export function StashClipboardTab({
             </div>
 
             <div className="min-w-0 flex-1">
-              <p className="line-clamp-2 text-[13px] leading-snug font-medium text-[#CBD5E1] group-hover:text-[#F8FAFC]">
+              <p className="line-clamp-2 text-[13px] leading-snug font-medium text-[var(--shell-text-body)] group-hover:text-[var(--shell-text-primary)]">
                 {item.previewText}
               </p>
             </div>
 
             <div className="flex shrink-0 items-center gap-1">
               {isCopied ? (
-                <span className="flex items-center gap-1 text-[12px] font-semibold text-[#34D399]">
+                <span className="flex items-center gap-1 text-[12px] font-semibold text-[var(--semantic-emerald)]">
                   <IconCheck className="h-3.5 w-3.5" />
                   Copied
                 </span>
               ) : (
-                <span className="pr-0.5 text-[11.5px] text-[#949BA8] tabular-nums">
+                <span className="pr-0.5 text-[11.5px] text-[var(--shell-text-secondary)] tabular-nums">
                   {formatRelativeClipboardTime(item.timestamp, nowMs)}
                 </span>
               )}
@@ -144,10 +144,10 @@ export function StashClipboardTab({
                 }}
                 title={item.pinned ? "Unpin item" : "Pin item"}
                 aria-label={item.pinned ? "Unpin clipboard item" : "Pin clipboard item"}
-                className={`ui-transition flex h-7 w-7 items-center justify-center rounded-[8px] hover:bg-white/[0.08] ${
+                className={`ui-transition flex h-7 w-7 items-center justify-center rounded-[var(--shell-radius-inner)] hover:bg-[var(--shell-active-bg)] ${
                   item.pinned
-                    ? "text-[#FBBF24] opacity-100"
-                    : "text-[#949BA8] opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 hover:text-[#F8FAFC] focus-visible:opacity-100"
+                    ? "text-[var(--semantic-amber)] opacity-100"
+                    : "text-[var(--shell-text-secondary)] opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 hover:text-[var(--shell-text-primary)] focus-visible:opacity-100"
                 }`}
               >
                 {item.pinned ? (
@@ -166,7 +166,7 @@ export function StashClipboardTab({
                 }}
                 title="Delete item"
                 aria-label="Delete clipboard item"
-                className="ui-transition flex h-7 w-7 items-center justify-center rounded-[8px] text-[#949BA8] opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 hover:bg-white/[0.08] hover:text-[#F87171] focus-visible:opacity-100"
+                className="ui-transition flex h-7 w-7 items-center justify-center rounded-[var(--shell-radius-inner)] text-[var(--shell-text-secondary)] opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 hover:bg-[var(--shell-active-bg)] hover:text-[var(--semantic-crimson)] focus-visible:opacity-100"
               >
                 <IconX className="h-3.5 w-3.5" />
               </motion.button>

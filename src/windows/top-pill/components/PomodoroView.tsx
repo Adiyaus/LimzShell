@@ -37,7 +37,7 @@ export function PomodoroView({
   onReset,
 }: PomodoroViewProps) {
   const isBreak = pomodoro.phase === "shortBreak" || pomodoro.phase === "longBreak";
-  const ringColor = isBreak ? "#FBBF24" : "#34D399";
+  const ringColor = isBreak ? "var(--semantic-amber)" : "var(--semantic-emerald)";
 
   const elapsedRatio = computeProgressRatio(pomodoro.remainingSecs, pomodoro.totalSecs);
   const remainingRatio =
@@ -81,7 +81,7 @@ export function PomodoroView({
             cy="41"
             r={radius}
             fill="none"
-            stroke="rgba(255,255,255,0.08)"
+            stroke="var(--shell-ring-track)"
             strokeWidth="4.5"
           />
           <circle
@@ -103,13 +103,13 @@ export function PomodoroView({
         <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
           <IconTimer
             active={pomodoro.isRunning}
-            glowColor={isBreak ? "rgba(251, 191, 36, 0.45)" : "rgba(52, 211, 153, 0.45)"}
+            glowColor={isBreak ? "var(--semantic-amber-border)" : "var(--semantic-emerald-border)"}
             className={`h-5 w-5 ${
               pomodoro.isRunning
                 ? isBreak
-                  ? "text-[#FBBF24]"
-                  : "text-[#34D399]"
-                : "text-[#949BA8]"
+                  ? "text-[var(--semantic-amber)]"
+                  : "text-[var(--semantic-emerald)]"
+                : "text-[var(--shell-text-secondary)]"
             }`}
           />
         </div>
@@ -117,7 +117,7 @@ export function PomodoroView({
 
       <div className="flex min-w-0 flex-1 flex-col items-center justify-center gap-1.5 text-center">
         <div className="relative inline-flex items-center justify-center">
-          <span className="text-[32px] leading-none font-semibold tracking-[-0.025em] text-[#F8FAFC] tabular-nums">
+          <span className="text-[32px] leading-none font-semibold tracking-[-0.025em] text-[var(--shell-text-primary)] tabular-nums">
             {formatDurationSecs(pomodoro.remainingSecs)}
           </span>
           <motion.button
@@ -126,7 +126,7 @@ export function PomodoroView({
             onClick={onReset}
             aria-label="Reset timer"
             title="Reset timer"
-            className="ui-transition absolute inset-y-0 left-full my-auto ml-2 flex h-7 w-7 items-center justify-center rounded-[10px] text-[#949BA8] hover:bg-white/[0.06] hover:text-[#F8FAFC]"
+            className="ui-transition absolute inset-y-0 left-full my-auto ml-2 flex h-7 w-7 items-center justify-center rounded-[var(--shell-radius-sm)] text-[var(--shell-text-secondary)] hover:bg-[var(--shell-hover-bg)] hover:text-[var(--shell-text-primary)]"
           >
             <IconReset className="h-[16px] w-[16px]" />
           </motion.button>
@@ -137,12 +137,12 @@ export function PomodoroView({
             type="button"
             onClick={handleCyclePhase}
             title="Cycle Focus, Short break, and Long break"
-            className="ui-transition text-[13px] font-medium text-[#949BA8] hover:text-[#F8FAFC]"
+            className="ui-transition text-[13px] font-medium text-[var(--shell-text-secondary)] hover:text-[var(--shell-text-primary)]"
           >
             {PHASE_SUBTITLES[pomodoro.phase]}
           </button>
 
-          <span className="h-3.5 w-px bg-white/[0.09]" aria-hidden="true" />
+          <span className="h-3.5 w-px bg-[var(--shell-divider-zone)]" aria-hidden="true" />
 
           <div className="flex items-center gap-1">
             <motion.button
@@ -151,11 +151,11 @@ export function PomodoroView({
               onClick={() => handleAdjustMinutes(-1)}
               aria-label="Decrease minutes"
               title="Decrease minutes"
-              className="ui-transition flex h-6 w-6 items-center justify-center rounded-[8px] text-[#949BA8] hover:bg-white/[0.06] hover:text-[#F8FAFC]"
+              className="ui-transition flex h-6 w-6 items-center justify-center rounded-[var(--shell-radius-inner)] text-[var(--shell-text-secondary)] hover:bg-[var(--shell-hover-bg)] hover:text-[var(--shell-text-primary)]"
             >
               <IconMinus className="h-3.5 w-3.5" />
             </motion.button>
-            <span className="min-w-[30px] text-center text-[12.5px] font-medium text-[#CBD5E1] tabular-nums">
+            <span className="min-w-[30px] text-center text-[12.5px] font-medium text-[var(--shell-text-body)] tabular-nums">
               {activeMinutes}m
             </span>
             <motion.button
@@ -164,7 +164,7 @@ export function PomodoroView({
               onClick={() => handleAdjustMinutes(1)}
               aria-label="Increase minutes"
               title="Increase minutes"
-              className="ui-transition flex h-6 w-6 items-center justify-center rounded-[8px] text-[#949BA8] hover:bg-white/[0.06] hover:text-[#F8FAFC]"
+              className="ui-transition flex h-6 w-6 items-center justify-center rounded-[var(--shell-radius-inner)] text-[var(--shell-text-secondary)] hover:bg-[var(--shell-hover-bg)] hover:text-[var(--shell-text-primary)]"
             >
               <IconPlus className="h-3.5 w-3.5" />
             </motion.button>
@@ -176,23 +176,23 @@ export function PomodoroView({
             type="button"
             whileTap={{ scale: 0.95 }}
             onClick={() => onSelectPreset("shortBreak", POMODORO_PRESETS.shortBreak.minutes)}
-            className={`ui-transition relative flex h-8.5 w-full items-center justify-center gap-1.5 rounded-[10px] px-2 text-[12.5px] font-medium whitespace-nowrap ${
+            className={`ui-transition relative flex h-8.5 w-full items-center justify-center gap-1.5 rounded-[var(--shell-radius-sm)] px-2 text-[12.5px] font-medium whitespace-nowrap ${
               isBreak
-                ? "text-[#F8FAFC]"
-                : "text-[#949BA8] hover:bg-white/[0.06] hover:text-[#F8FAFC]"
+                ? "text-[var(--shell-text-primary)]"
+                : "text-[var(--shell-text-secondary)] hover:bg-[var(--shell-hover-bg)] hover:text-[var(--shell-text-primary)]"
             }`}
           >
             {isBreak && (
               <motion.span
                 layoutId="pomodoro-preset-active"
                 transition={{ type: "spring", stiffness: 420, damping: 32 }}
-                className="surface-selected pointer-events-none absolute inset-0 rounded-[10px]"
+                className="surface-selected pointer-events-none absolute inset-0 rounded-[var(--shell-radius-sm)]"
               />
             )}
             <IconCoffee
               active={isBreak}
-              glowColor="rgba(251, 191, 36, 0.45)"
-              className={`relative z-10 h-4 w-4 shrink-0 ${isBreak ? "text-[#FBBF24]" : ""}`}
+              glowColor="var(--semantic-amber-border)"
+              className={`relative z-10 h-4 w-4 shrink-0 ${isBreak ? "text-[var(--semantic-amber)]" : ""}`}
             />
             <span className="relative z-10">Short Break</span>
           </motion.button>
@@ -203,8 +203,8 @@ export function PomodoroView({
             onClick={onToggleRun}
             aria-label={pomodoro.isRunning ? "Pause timer" : "Start timer"}
             title={pomodoro.isRunning ? "Pause timer" : "Start timer"}
-            className={`ui-transition flex h-8.5 min-w-[54px] items-center justify-center rounded-[12px] px-3.5 font-semibold text-[#040507] hover:brightness-105 ${
-              isBreak ? "bg-[#FBBF24]" : "bg-[#34D399]"
+            className={`ui-transition flex h-8.5 min-w-[54px] items-center justify-center rounded-[var(--shell-radius-control)] px-3.5 font-semibold text-[var(--shell-on-accent)] hover:brightness-105 ${
+              isBreak ? "bg-[var(--semantic-amber)]" : "bg-[var(--semantic-emerald)]"
             }`}
           >
             {pomodoro.isRunning ? (
@@ -218,24 +218,24 @@ export function PomodoroView({
             type="button"
             whileTap={{ scale: 0.95 }}
             onClick={() => onSelectPreset("focus", POMODORO_PRESETS.focus.minutes)}
-            className={`ui-transition relative flex h-8.5 w-full items-center justify-center gap-1.5 rounded-[10px] px-2 text-[12.5px] font-medium whitespace-nowrap ${
+            className={`ui-transition relative flex h-8.5 w-full items-center justify-center gap-1.5 rounded-[var(--shell-radius-sm)] px-2 text-[12.5px] font-medium whitespace-nowrap ${
               pomodoro.phase === "focus"
-                ? "text-[#F8FAFC]"
-                : "text-[#949BA8] hover:bg-white/[0.06] hover:text-[#F8FAFC]"
+                ? "text-[var(--shell-text-primary)]"
+                : "text-[var(--shell-text-secondary)] hover:bg-[var(--shell-hover-bg)] hover:text-[var(--shell-text-primary)]"
             }`}
           >
             {pomodoro.phase === "focus" && (
               <motion.span
                 layoutId="pomodoro-preset-active"
                 transition={{ type: "spring", stiffness: 420, damping: 32 }}
-                className="surface-selected pointer-events-none absolute inset-0 rounded-[10px]"
+                className="surface-selected pointer-events-none absolute inset-0 rounded-[var(--shell-radius-sm)]"
               />
             )}
             <IconTarget
               active={pomodoro.phase === "focus"}
-              glowColor="rgba(52, 211, 153, 0.45)"
+              glowColor="var(--semantic-emerald-border)"
               className={`relative z-10 h-4 w-4 shrink-0 ${
-                pomodoro.phase === "focus" ? "text-[#34D399]" : ""
+                pomodoro.phase === "focus" ? "text-[var(--semantic-emerald)]" : ""
               }`}
             />
             <span className="relative z-10">Focus Time</span>

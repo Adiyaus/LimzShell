@@ -15,8 +15,8 @@ import {
 } from "./dockHelpers";
 
 function getLoadFillClass(percent: number): string {
-  if (percent >= 88) return "bg-[#F87171]";
-  if (percent >= 70) return "bg-[#FBBF24]";
+  if (percent >= 88) return "bg-[var(--semantic-crimson)]";
+  if (percent >= 70) return "bg-[var(--semantic-amber)]";
   return "bg-[var(--accent-primary)]";
 }
 
@@ -33,10 +33,10 @@ export function SystemMonitorPanel({ stats }: { stats: SystemStats }) {
     <div className="p-3.5 text-[13px]">
       <div className="mb-2.5 flex items-center justify-between gap-2">
         <div className="flex items-baseline gap-2">
-          <span className="text-[14px] font-semibold tracking-[-0.015em] text-[#F8FAFC]">
+          <span className="text-[14px] font-semibold tracking-[-0.015em] text-[var(--shell-text-primary)]">
             System
           </span>
-          <span className="text-[12.5px] text-[#949BA8] tabular-nums">
+          <span className="text-[12.5px] text-[var(--shell-text-secondary)] tabular-nums">
             Up {formatUptime(stats.uptimeSecs)}
           </span>
         </div>
@@ -45,7 +45,7 @@ export function SystemMonitorPanel({ stats }: { stats: SystemStats }) {
           whileTap={{ scale: 0.95 }}
           onClick={handleOpenTaskManager}
           title="Open Windows Task Manager"
-          className="ui-transition flex items-center gap-1.5 rounded-[8px] px-2 py-1 text-[12.5px] font-medium text-[#949BA8] hover:bg-white/[0.06] hover:text-[#F8FAFC]"
+          className="ui-transition flex items-center gap-1.5 rounded-[var(--shell-radius-inner)] px-2 py-1 text-[12.5px] font-medium text-[var(--shell-text-secondary)] hover:bg-[var(--shell-hover-bg)] hover:text-[var(--shell-text-primary)]"
         >
           <span>Task Manager</span>
           <IconExternalLink className="h-3.5 w-3.5" />
@@ -53,16 +53,16 @@ export function SystemMonitorPanel({ stats }: { stats: SystemStats }) {
       </div>
 
       {/* Single-Layer Telemetry Split */}
-      <div className="grid grid-cols-2 divide-x divide-white/[0.065] border-t border-white/[0.065] py-3">
+      <div className="grid grid-cols-2 divide-x divide-[var(--shell-divider)] border-t border-[var(--shell-divider)] py-3">
         <div className="pr-3">
           <div className="flex items-center justify-between gap-1">
             <span className="section-label flex items-center gap-1.5">
               <IconCpu active className="h-[18px] w-[18px] text-[var(--accent-primary)]" />
               <span>CPU</span>
             </span>
-            <span className="text-[12px] text-[#949BA8]">Load</span>
+            <span className="text-[12px] text-[var(--shell-text-secondary)]">Load</span>
           </div>
-          <p className="mt-1.5 text-[20px] leading-none font-semibold tracking-[-0.025em] text-[#F8FAFC] tabular-nums">
+          <p className="mt-1.5 text-[20px] leading-none font-semibold tracking-[-0.025em] text-[var(--shell-text-primary)] tabular-nums">
             {stats.cpuUsagePercent.toFixed(1)}%
           </p>
           <div className="recessed-well mt-2.5 h-[3px] w-full overflow-hidden rounded-full">
@@ -83,11 +83,11 @@ export function SystemMonitorPanel({ stats }: { stats: SystemStats }) {
               <IconMemory active className="h-[18px] w-[18px] text-[var(--accent-primary)]" />
               <span>Memory</span>
             </span>
-            <span className="text-[12px] text-[#949BA8] tabular-nums">
+            <span className="text-[12px] text-[var(--shell-text-secondary)] tabular-nums">
               {usedGb}/{totalGb} GB
             </span>
           </div>
-          <p className="mt-1.5 text-[20px] leading-none font-semibold tracking-[-0.025em] text-[#F8FAFC] tabular-nums">
+          <p className="mt-1.5 text-[20px] leading-none font-semibold tracking-[-0.025em] text-[var(--shell-text-primary)] tabular-nums">
             {Math.round(stats.memoryUsagePercent)}%
           </p>
           <div className="recessed-well mt-2.5 h-[3px] w-full overflow-hidden rounded-full">
@@ -103,20 +103,20 @@ export function SystemMonitorPanel({ stats }: { stats: SystemStats }) {
         </div>
       </div>
 
-      <div className="border-t border-white/[0.065] pt-2.5">
+      <div className="border-t border-[var(--shell-divider)] pt-2.5">
         <div className="mb-1.5 flex items-center justify-between">
           <p className="section-label">Running processes</p>
-          <span className="text-[12px] text-[#949BA8] tabular-nums">
+          <span className="text-[12px] text-[var(--shell-text-secondary)] tabular-nums">
             {stats.runningApps.length} open
           </span>
         </div>
 
         {stats.runningApps.length === 0 ? (
-          <p className="py-4 text-center text-[13px] text-[#949BA8]">
+          <p className="py-4 text-center text-[13px] text-[var(--shell-text-secondary)]">
             Sampling open applications...
           </p>
         ) : (
-          <div className="pill-scroll max-h-[168px] divide-y divide-white/[0.05] overflow-y-auto pr-0.5">
+          <div className="pill-scroll max-h-[168px] divide-y divide-[var(--shell-divider)] overflow-y-auto pr-0.5">
             {stats.runningApps.map((app) => {
               const ramSharePct = computeAppMemoryPercent(
                 app.memoryMb,
@@ -126,7 +126,7 @@ export function SystemMonitorPanel({ stats }: { stats: SystemStats }) {
               return (
                 <div
                   key={app.appKey}
-                  className="group ui-transition rounded-[10px] px-2 py-2 hover:bg-white/[0.055]"
+                  className="group ui-transition rounded-[var(--shell-radius-sm)] px-2 py-2 hover:bg-[var(--shell-hover-bg)]"
                 >
                   <div className="flex items-center justify-between gap-2 text-[13px]">
                     <div className="flex min-w-0 flex-1 items-center gap-2">
@@ -140,23 +140,23 @@ export function SystemMonitorPanel({ stats }: { stats: SystemStats }) {
                           className="h-4 w-4 shrink-0 object-contain"
                         />
                       ) : (
-                        <IconAppWindow className="h-4 w-4 shrink-0 text-[#949BA8]" />
+                        <IconAppWindow className="h-4 w-4 shrink-0 text-[var(--shell-text-secondary)]" />
                       )}
-                      <span className="truncate font-medium text-[#CBD5E1] group-hover:text-[#F8FAFC]">
+                      <span className="truncate font-medium text-[var(--shell-text-body)] group-hover:text-[var(--shell-text-primary)]">
                         {app.name}
                       </span>
                       {app.processCount > 1 && (
-                        <span className="shrink-0 text-[11.5px] text-[#949BA8] tabular-nums">
+                        <span className="shrink-0 text-[11.5px] text-[var(--shell-text-secondary)] tabular-nums">
                           x{app.processCount}
                         </span>
                       )}
                     </div>
 
                     <div className="flex shrink-0 items-center gap-1.5 tabular-nums">
-                      <span className="text-[12px] text-[#949BA8]">
+                      <span className="text-[12px] text-[var(--shell-text-secondary)]">
                         {ramSharePct > 0 ? `${ramSharePct}%` : "<1%"}
                       </span>
-                      <span className="w-15 text-right font-semibold text-[#F8FAFC]">
+                      <span className="w-15 text-right font-semibold text-[var(--shell-text-primary)]">
                         {formatMemoryMb(app.memoryMb)}
                       </span>
                     </div>
@@ -166,7 +166,7 @@ export function SystemMonitorPanel({ stats }: { stats: SystemStats }) {
                     <motion.div
                       animate={{ scaleX: barRatio }}
                       transition={{ type: "spring", stiffness: 280, damping: 30, mass: 0.8 }}
-                      className="h-full w-full origin-left rounded-full bg-[var(--accent-primary)]/80"
+                      className="h-full w-full origin-left rounded-full bg-[var(--accent-primary)] opacity-80"
                       style={{ willChange: "transform" }}
                     />
                   </div>

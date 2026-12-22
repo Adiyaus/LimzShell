@@ -165,6 +165,7 @@ export function useTopPillLayout({
     measuredNotifHeight,
     measuredToastHeight,
     sizePreset: customization.topPillSize,
+    shapeProfile: customization.shapeProfile,
   });
 
   const syncInteractiveRects = useCallback(() => {

@@ -110,17 +110,17 @@ export function LeftIsland({
               height: sizeMetrics.sidePillHeightPx,
               fontSize: sizeMetrics.sideTextPx,
             }}
-            className={`ui-transition relative flex items-center gap-2 rounded-full px-3 ${
+            className={`ui-transition relative flex items-center gap-2 rounded-[var(--shell-radius-pill)] px-3 ${
               mode === "system"
-                ? "text-[#F8FAFC]"
-                : "text-[#CBD5E1] hover:bg-white/[0.06] hover:text-[#F8FAFC]"
+                ? "text-[var(--shell-text-primary)]"
+                : "text-[var(--shell-text-body)] hover:bg-[var(--shell-hover-bg)] hover:text-[var(--shell-text-primary)]"
             }`}
           >
             {mode === "system" && (
               <motion.span
                 layoutId="left-island-active-pill"
                 transition={springs.indicatorTransition}
-                className="surface-selected pointer-events-none absolute inset-0 rounded-full"
+                className="surface-selected pointer-events-none absolute inset-0 rounded-[var(--shell-radius-pill)]"
               >
                 <span className="active-indicator-h absolute inset-x-3.5 bottom-0" />
               </motion.span>
@@ -129,24 +129,28 @@ export function LeftIsland({
               <IconCpu
                 active={mode === "system"}
                 className={`h-[18px] w-[18px] ${
-                  mode === "system" ? "text-[#F8FAFC]" : "text-[#949BA8]"
+                  mode === "system"
+                    ? "text-[var(--shell-text-primary)]"
+                    : "text-[var(--shell-text-secondary)]"
                 }`}
               />
               <span className="font-medium tracking-[-0.015em]">{cpuPct}%</span>
             </span>
-            <span className="relative z-10 h-3.5 w-px bg-white/[0.09]" aria-hidden="true" />
+            <span className="relative z-10 h-3.5 w-px bg-[var(--shell-divider-zone)]" aria-hidden="true" />
             <span className="relative z-10 flex items-center gap-1.5 tabular-nums">
               <IconMemory
                 active={mode === "system"}
                 className={`h-[18px] w-[18px] ${
-                  mode === "system" ? "text-[#F8FAFC]" : "text-[#949BA8]"
+                  mode === "system"
+                    ? "text-[var(--shell-text-primary)]"
+                    : "text-[var(--shell-text-secondary)]"
                 }`}
               />
               <span className="font-medium tracking-[-0.015em]">{ramPct}%</span>
             </span>
           </motion.button>
 
-          <span aria-hidden="true" className="h-4 w-px shrink-0 bg-white/[0.09]" />
+          <span aria-hidden="true" className="h-4 w-px shrink-0 bg-[var(--shell-divider-zone)]" />
 
           <motion.button
             type="button"
@@ -161,24 +165,24 @@ export function LeftIsland({
               height: sizeMetrics.sidePillHeightPx,
               fontSize: sizeMetrics.sideTextPx,
             }}
-            className={`ui-transition relative flex items-center gap-1.5 rounded-full px-3 ${
+            className={`ui-transition relative flex items-center gap-1.5 rounded-[var(--shell-radius-pill)] px-3 ${
               mode === "weather"
-                ? "text-[#F8FAFC]"
-                : "text-[#CBD5E1] hover:bg-white/[0.06] hover:text-[#F8FAFC]"
+                ? "text-[var(--shell-text-primary)]"
+                : "text-[var(--shell-text-body)] hover:bg-[var(--shell-hover-bg)] hover:text-[var(--shell-text-primary)]"
             }`}
           >
             {mode === "weather" && (
               <motion.span
                 layoutId="left-island-active-pill"
                 transition={springs.indicatorTransition}
-                className="surface-selected pointer-events-none absolute inset-0 rounded-full"
+                className="surface-selected pointer-events-none absolute inset-0 rounded-[var(--shell-radius-pill)]"
               >
                 <span className="active-indicator-h absolute inset-x-3.5 bottom-0" />
               </motion.span>
             )}
             <span className="relative z-10 flex items-center gap-1.5">
               {!weatherConfig.enabled ? (
-                <IconCloudOff className="h-[18px] w-[18px] text-[#949BA8]" />
+                <IconCloudOff className="h-[18px] w-[18px] text-[var(--shell-text-secondary)]" />
               ) : weatherReading ? (
                 <>
                   <WeatherGlyph
@@ -192,8 +196,8 @@ export function LeftIsland({
                 </>
               ) : (
                 <>
-                  <IconWeatherCloud className="h-[18px] w-[18px] text-[#949BA8]" />
-                  <span className="text-[#949BA8] tabular-nums">--°</span>
+                  <IconWeatherCloud className="h-[18px] w-[18px] text-[var(--shell-text-secondary)]" />
+                  <span className="text-[var(--shell-text-secondary)] tabular-nums">--°</span>
                 </>
               )}
             </span>

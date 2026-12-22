@@ -48,15 +48,15 @@ export function ShellSettingsPanel({
             onClick={onBack}
             aria-label="Back to Control Center"
             title="Back"
-            className="ui-transition flex h-7 w-7 items-center justify-center rounded-[8px] text-[#949BA8] hover:bg-white/[0.06] hover:text-[#F8FAFC]"
+            className="ui-transition flex h-7 w-7 items-center justify-center rounded-[var(--shell-radius-inner)] text-[var(--shell-text-secondary)] hover:bg-[var(--shell-hover-bg)] hover:text-[var(--shell-text-primary)]"
           >
             <IconArrowLeft className="h-4 w-4" />
           </motion.button>
-          <span className="text-[14px] font-semibold tracking-[-0.015em] text-[#F8FAFC]">
+          <span className="text-[14px] font-semibold tracking-[-0.015em] text-[var(--shell-text-primary)]">
             Shell Settings
           </span>
         </div>
-        <span className="text-[12px] font-medium text-[#949BA8]">
+        <span className="text-[12px] font-medium text-[var(--shell-text-secondary)]">
           {taskbarSettings.hideTaskbar ? "Taskbar Hidden" : "Taskbar Visible"}
         </span>
       </div>
@@ -64,7 +64,7 @@ export function ShellSettingsPanel({
       <div
         role="tablist"
         aria-label="Settings Categories"
-        className="mb-2.5 grid grid-cols-2 border-b border-white/[0.065]"
+        className="mb-2.5 grid grid-cols-2 border-b border-[var(--shell-divider)]"
       >
         {(
           [
@@ -82,7 +82,9 @@ export function ShellSettingsPanel({
               aria-selected={active}
               onClick={() => setShellTab(id)}
               className={`ui-transition relative flex items-center justify-center gap-1.5 py-2 text-[13.5px] font-medium ${
-                active ? "text-[#F8FAFC]" : "text-[#949BA8] hover:text-[#CBD5E1]"
+                active
+                  ? "text-[var(--shell-text-primary)]"
+                  : "text-[var(--shell-text-secondary)] hover:text-[var(--shell-text-body)]"
               }`}
             >
               <Icon active={active} className="h-4 w-4" />

@@ -451,6 +451,34 @@ pub enum AccentColorPreset {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default, TS)]
+#[serde(rename_all = "kebab-case")]
+pub enum SurfaceThemePreset {
+    #[default]
+    Obsidian,
+    LiquidGlass,
+    DaylightGlass,
+    CyberHud,
+    WarmStudio,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default, TS)]
+#[serde(rename_all = "kebab-case")]
+pub enum ShellShapeProfile {
+    #[default]
+    Pill,
+    Squircle,
+    Sharp,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default, TS)]
+#[serde(rename_all = "kebab-case")]
+pub enum ShellBorderStyle {
+    #[default]
+    Subtle,
+    Crisp,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default, TS)]
 #[serde(rename_all = "lowercase")]
 pub enum CaffeinePreset {
     #[default]
@@ -551,6 +579,12 @@ pub struct ShellCustomizationConfig {
     pub weather_manual_city: String,
     pub target_monitor_id: String,
     pub accent_color: AccentColorPreset,
+    #[serde(default)]
+    pub surface_theme: SurfaceThemePreset,
+    #[serde(default)]
+    pub shape_profile: ShellShapeProfile,
+    #[serde(default)]
+    pub border_style: ShellBorderStyle,
 }
 
 impl Default for ShellCustomizationConfig {
@@ -576,6 +610,9 @@ impl Default for ShellCustomizationConfig {
             weather_manual_city: String::new(),
             target_monitor_id: String::from(TARGET_MONITOR_PRIMARY),
             accent_color: AccentColorPreset::Indigo,
+            surface_theme: SurfaceThemePreset::Obsidian,
+            shape_profile: ShellShapeProfile::Pill,
+            border_style: ShellBorderStyle::Subtle,
         }
     }
 }
@@ -1018,6 +1055,9 @@ mod tests {
         assert_eq!(custom["weatherManualCity"], "");
         assert_eq!(custom["targetMonitorId"], "primary");
         assert_eq!(custom["accentColor"], "indigo");
+        assert_eq!(custom["surfaceTheme"], "obsidian");
+        assert_eq!(custom["shapeProfile"], "pill");
+        assert_eq!(custom["borderStyle"], "subtle");
 
         let mon = serde_json::to_value(MonitorInfo {
             id: r"\\.\DISPLAY2@1920,0:1920x1080".into(),
@@ -1055,8 +1095,11 @@ mod tests {
             sanitized.target_monitor_id,
             r"\\.\DISPLAY2@1920,0:1920x1080"
         );
-        // Legacy JSON omitting accentColor must default cleanly to Indigo.
+        // Legacy JSON omitting accentColor and v1.6.0 theme/shape/border fields must default cleanly.
         assert_eq!(sanitized.accent_color, AccentColorPreset::Indigo);
+        assert_eq!(sanitized.surface_theme, SurfaceThemePreset::Obsidian);
+        assert_eq!(sanitized.shape_profile, ShellShapeProfile::Pill);
+        assert_eq!(sanitized.border_style, ShellBorderStyle::Subtle);
 
         for (raw, expected) in [
             ("\"indigo\"", AccentColorPreset::Indigo),
@@ -1069,6 +1112,89 @@ mod tests {
             assert_eq!(parsed, expected);
             assert_eq!(serde_json::to_string(&parsed).unwrap(), raw);
         }
+    }
+
+    #[test]
+    fn surface_theme_shape_and_border_enums_roundtrip_and_backward_compat_v151() {
+        assert_eq!(SurfaceThemePreset::default(), SurfaceThemePreset::Obsidian);
+        assert_eq!(ShellShapeProfile::default(), ShellShapeProfile::Pill);
+        assert_eq!(ShellBorderStyle::default(), ShellBorderStyle::Subtle);
+
+        for (raw, expected) in [
+            ("\"obsidian\"", SurfaceThemePreset::Obsidian),
+            ("\"liquid-glass\"", SurfaceThemePreset::LiquidGlass),
+            ("\"daylight-glass\"", SurfaceThemePreset::DaylightGlass),
+            ("\"cyber-hud\"", SurfaceThemePreset::CyberHud),
+            ("\"warm-studio\"", SurfaceThemePreset::WarmStudio),
+        ] {
+            let parsed: SurfaceThemePreset = serde_json::from_str(raw).unwrap();
+            assert_eq!(parsed, expected);
+            assert_eq!(serde_json::to_string(&parsed).unwrap(), raw);
+        }
+
+        for (raw, expected) in [
+            ("\"pill\"", ShellShapeProfile::Pill),
+            ("\"squircle\"", ShellShapeProfile::Squircle),
+            ("\"sharp\"", ShellShapeProfile::Sharp),
+        ] {
+            let parsed: ShellShapeProfile = serde_json::from_str(raw).unwrap();
+            assert_eq!(parsed, expected);
+            assert_eq!(serde_json::to_string(&parsed).unwrap(), raw);
+        }
+
+        for (raw, expected) in [
+            ("\"subtle\"", ShellBorderStyle::Subtle),
+            ("\"crisp\"", ShellBorderStyle::Crisp),
+        ] {
+            let parsed: ShellBorderStyle = serde_json::from_str(raw).unwrap();
+            assert_eq!(parsed, expected);
+            assert_eq!(serde_json::to_string(&parsed).unwrap(), raw);
+        }
+
+        assert!(serde_json::from_str::<SurfaceThemePreset>("\"unknown-theme\"").is_err());
+        assert!(serde_json::from_str::<ShellShapeProfile>("\"hexagon\"").is_err());
+        assert!(serde_json::from_str::<ShellBorderStyle>("\"thick\"").is_err());
+
+        // Exact v1.5.1 config JSON without surfaceTheme/shapeProfile/borderStyle.
+        let v151_json = r#"{
+            "topPillSize": "compact",
+            "bottomDockSize": "large",
+            "edgeIndicatorMode": "always",
+            "autoHidePillInFullscreen": true,
+            "topPillIdleAutoHide": false,
+            "bottomDockIdleAutoHide": false,
+            "cursorEdgePeekEnabled": true,
+            "cursorPeekDelayMs": 280,
+            "showIdleBattery": true,
+            "notificationExpandEnabled": true,
+            "notificationBannerDurationMs": 4500,
+            "suppressNativeToasts": true,
+            "hardwareHudEnabled": true,
+            "pomodoroChimeEnabled": true,
+            "pomodoroChimeVolume": "medium",
+            "animationStyle": "smooth",
+            "weatherLocationMode": "auto",
+            "weatherManualCity": "",
+            "targetMonitorId": "primary",
+            "accentColor": "emerald"
+        }"#;
+        let loaded_v151: ShellCustomizationConfig = serde_json::from_str(v151_json).unwrap();
+        assert_eq!(loaded_v151.accent_color, AccentColorPreset::Emerald);
+        assert_eq!(loaded_v151.surface_theme, SurfaceThemePreset::Obsidian);
+        assert_eq!(loaded_v151.shape_profile, ShellShapeProfile::Pill);
+        assert_eq!(loaded_v151.border_style, ShellBorderStyle::Subtle);
+
+        // Full roundtrip with non-default Sprint A appearance fields.
+        let custom = ShellCustomizationConfig {
+            surface_theme: SurfaceThemePreset::DaylightGlass,
+            shape_profile: ShellShapeProfile::Squircle,
+            border_style: ShellBorderStyle::Crisp,
+            accent_color: AccentColorPreset::Ice,
+            ..ShellCustomizationConfig::default()
+        };
+        let serialized = serde_json::to_string(&custom).unwrap();
+        let roundtripped: ShellCustomizationConfig = serde_json::from_str(&serialized).unwrap();
+        assert_eq!(roundtripped, custom);
     }
 
     #[test]

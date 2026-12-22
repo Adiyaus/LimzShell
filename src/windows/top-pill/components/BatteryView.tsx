@@ -20,14 +20,14 @@ interface BatteryViewProps {
 
 function DeviceIcon({ device }: { device: BatteryDevice }) {
   const iconTone = device.isCharging
-    ? "text-[#34D399]"
+    ? "text-[var(--semantic-emerald)]"
     : device.percentage <= 20
-      ? "text-[#F87171]"
-      : "text-[#949BA8]";
+      ? "text-[var(--semantic-crimson)]"
+      : "text-[var(--shell-text-secondary)]";
   const isActive = device.isCharging || device.percentage <= 20;
   const glowColor = device.isCharging
-    ? "rgba(52, 211, 153, 0.45)"
-    : "rgba(248, 113, 113, 0.45)";
+    ? "var(--semantic-emerald-border)"
+    : "var(--semantic-crimson-border)";
 
   if (device.source === "laptop") {
     return device.isCharging ? (
@@ -80,7 +80,7 @@ export function BatteryView({ devices, onRefresh }: BatteryViewProps) {
           onClick={onRefresh}
           title="Refresh battery devices"
           aria-label="Refresh battery devices"
-          className="ui-transition flex h-7 items-center gap-1.5 rounded-[8px] px-2.5 text-[12.5px] font-medium text-[#949BA8] hover:bg-white/[0.06] hover:text-[#F8FAFC]"
+          className="ui-transition flex h-7 items-center gap-1.5 rounded-[var(--shell-radius-inner)] px-2.5 text-[12.5px] font-medium text-[var(--shell-text-secondary)] hover:bg-[var(--shell-hover-bg)] hover:text-[var(--shell-text-primary)]"
         >
           <IconRefresh className="h-3.5 w-3.5" />
           <span>Scan</span>
@@ -88,16 +88,16 @@ export function BatteryView({ devices, onRefresh }: BatteryViewProps) {
       </div>
 
       {devices.length === 0 ? (
-        <div className="border-t border-white/[0.065] py-4 text-center">
-          <p className="text-[14px] font-medium text-[#F8FAFC]">No battery sensors detected</p>
-          <p className="mt-0.5 text-[13px] text-[#949BA8]">
+        <div className="border-t border-[var(--shell-divider)] py-4 text-center">
+          <p className="text-[14px] font-medium text-[var(--shell-text-primary)]">No battery sensors detected</p>
+          <p className="mt-0.5 text-[13px] text-[var(--shell-text-secondary)]">
             Connect a Bluetooth device or laptop power telemetry
           </p>
         </div>
       ) : (
         <div
           data-pill-scrollable="true"
-          className="pill-scroll flex max-h-[126px] flex-col divide-y divide-white/[0.05] overflow-y-auto border-t border-white/[0.065] pr-0.5"
+          className="pill-scroll flex max-h-[126px] flex-col divide-y divide-[var(--shell-divider)] overflow-y-auto border-t border-[var(--shell-divider)] pr-0.5"
         >
           {devices.map((device) => {
             const eta = formatEtaMinutes(device.estimatedMinutesRemaining);
@@ -106,21 +106,21 @@ export function BatteryView({ devices, onRefresh }: BatteryViewProps) {
             return (
               <div
                 key={device.id}
-                className="group ui-transition relative rounded-[10px] py-2 pr-1.5 pl-2.5 hover:bg-white/[0.055]"
+                className="group ui-transition relative rounded-[var(--shell-radius-sm)] py-2 pr-1.5 pl-2.5 hover:bg-[var(--shell-hover-bg)]"
               >
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex min-w-0 items-center gap-2.5">
                     <DeviceIcon device={device} />
                     <div className="min-w-0">
                       <div className="flex items-center gap-1.5">
-                        <p className="truncate text-[14px] font-medium tracking-[-0.015em] text-[#F8FAFC]">
+                        <p className="truncate text-[14px] font-medium tracking-[-0.015em] text-[var(--shell-text-primary)]">
                           {device.name}
                         </p>
                         {device.isCharging && (
-                          <IconZap className="h-3.5 w-3.5 shrink-0 text-[#34D399]" />
+                          <IconZap className="h-3.5 w-3.5 shrink-0 text-[var(--semantic-emerald)]" />
                         )}
                       </div>
-                      <p className="text-[12px] text-[#949BA8]">
+                      <p className="text-[12px] text-[var(--shell-text-secondary)]">
                         {device.source === "laptop"
                           ? device.isCharging
                             ? "AC Charging"
@@ -132,7 +132,7 @@ export function BatteryView({ devices, onRefresh }: BatteryViewProps) {
                     </div>
                   </div>
 
-                  <span className="text-[13.5px] font-semibold tracking-[-0.015em] text-[#F8FAFC] tabular-nums">
+                  <span className="text-[13.5px] font-semibold tracking-[-0.015em] text-[var(--shell-text-primary)] tabular-nums">
                     {device.percentage}%
                   </span>
                 </div>

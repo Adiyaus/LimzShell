@@ -200,7 +200,7 @@ export function CenterIsland({
               transform: "translateX(-50%)",
               willChange: "transform, opacity",
             }}
-            className="glass-surface glass-border pointer-events-none absolute z-30 max-w-[232px] truncate whitespace-nowrap rounded-[10px] px-3 py-1.5 text-[13px] font-medium tracking-[-0.01em] text-[#F8FAFC]"
+            className="glass-surface glass-border pointer-events-none absolute z-30 max-w-[232px] truncate whitespace-nowrap rounded-[var(--shell-radius-sm)] px-3 py-1.5 text-[13px] font-medium tracking-[-0.01em] text-[var(--shell-text-primary)]"
           >
             {tooltip.label}
           </motion.div>

@@ -94,25 +94,25 @@ function CommandGlyph({
   const head = commandText.split(" ")[0];
   const iconTone =
     head === "shutdown"
-      ? "text-[#F87171]"
+      ? "text-[var(--semantic-crimson)]"
       : head === "restart"
-        ? "text-[#FBBF24]"
+        ? "text-[var(--semantic-amber)]"
         : head === "sleep"
-          ? "text-[#60A5FA]"
+          ? "text-[var(--semantic-sky)]"
           : head === "lock" || head === "pomo"
-            ? "text-[#34D399]"
+            ? "text-[var(--semantic-emerald)]"
             : active
-              ? "text-[#F8FAFC]"
-              : "text-[#949BA8]";
+              ? "text-[var(--shell-text-primary)]"
+              : "text-[var(--shell-text-secondary)]";
   const glowColor =
     confirmArmed && head === "restart"
-      ? "rgba(251, 191, 36, 0.45)"
+      ? "var(--semantic-amber-border)"
       : confirmArmed
-        ? "rgba(248, 113, 113, 0.45)"
+        ? "var(--semantic-crimson-border)"
         : head === "pomo" || head === "lock"
-          ? "rgba(52, 211, 153, 0.4)"
+          ? "var(--semantic-emerald-border)"
           : head === "sleep"
-            ? "rgba(96, 165, 250, 0.4)"
+            ? "var(--semantic-sky-border)"
             : undefined;
 
   return (
@@ -714,12 +714,14 @@ export function CenterSearchPanel({
       className="relative flex w-full flex-col"
     >
       {/* Top-Anchored Recessed Pill Command Input */}
-      <div className="flex items-center gap-2 border-b border-white/[0.065] px-3.5 pt-3.5 pb-3">
-        <div className="recessed-well flex min-h-[42px] min-w-0 flex-1 items-center gap-2.5 rounded-full px-4 py-2">
+      <div className="flex items-center gap-2 border-b border-[var(--shell-divider)] px-3.5 pt-3.5 pb-3">
+        <div className="recessed-well flex min-h-[42px] min-w-0 flex-1 items-center gap-2.5 rounded-[var(--shell-radius-pill)] px-4 py-2">
           <IconSearch
             active={query.length > 0}
             className={`h-[18px] w-[18px] shrink-0 ${
-              query.length > 0 ? "text-[var(--accent-primary)]" : "text-[#949BA8]"
+              query.length > 0
+                ? "text-[var(--accent-primary)]"
+                : "text-[var(--shell-text-secondary)]"
             }`}
           />
           <input
@@ -741,7 +743,7 @@ export function CenterSearchPanel({
             autoComplete="off"
             placeholder="Search apps, math (18% of 240), or 'pomo 25'..."
             aria-label="Search apps and commands"
-            className="min-w-0 flex-1 bg-transparent text-[14.5px] font-medium text-[#F8FAFC] outline-none placeholder:text-[#949BA8] focus-visible:outline-none"
+            className="min-w-0 flex-1 bg-transparent text-[14.5px] font-medium text-[var(--shell-text-primary)] outline-none placeholder:text-[var(--shell-text-secondary)] focus-visible:outline-none"
           />
 
           {query.length > 0 && (
@@ -754,7 +756,7 @@ export function CenterSearchPanel({
               }}
               title="Clear query"
               aria-label="Clear search query"
-              className="ui-transition flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[#949BA8] hover:bg-white/[0.08] hover:text-[#F8FAFC]"
+              className="ui-transition flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[var(--shell-text-secondary)] hover:bg-[var(--shell-active-bg)] hover:text-[var(--shell-text-primary)]"
             >
               <IconX className="h-3.5 w-3.5" />
             </motion.button>
@@ -768,10 +770,10 @@ export function CenterSearchPanel({
             e.stopPropagation();
             handleToggleAllView();
           }}
-          className={`ui-transition relative flex h-9 shrink-0 items-center gap-1.5 rounded-full px-3 text-[13px] font-medium ${
+          className={`ui-transition relative flex h-9 shrink-0 items-center gap-1.5 rounded-[var(--shell-radius-pill)] px-3 text-[13px] font-medium ${
             viewMode === "all"
-              ? "surface-selected text-[#F8FAFC]"
-              : "text-[#949BA8] hover:bg-white/[0.06] hover:text-[#F8FAFC]"
+              ? "surface-selected text-[var(--shell-text-primary)]"
+              : "text-[var(--shell-text-secondary)] hover:bg-[var(--shell-hover-bg)] hover:text-[var(--shell-text-primary)]"
           }`}
         >
           {viewMode === "all" ? (
@@ -784,7 +786,7 @@ export function CenterSearchPanel({
               <IconLayoutGrid className="h-4 w-4" />
               <span>View All</span>
               {apps.length > 0 && (
-                <span className="text-[12px] text-[#949BA8] tabular-nums">
+                <span className="text-[12px] text-[var(--shell-text-secondary)] tabular-nums">
                   {apps.length}
                 </span>
               )}
@@ -805,7 +807,7 @@ export function CenterSearchPanel({
           }}
           title="Refresh installed apps index"
           aria-label="Refresh installed apps"
-          className="ui-transition flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-[#949BA8] hover:bg-white/[0.06] hover:text-[#F8FAFC]"
+          className="ui-transition flex h-9 w-9 shrink-0 items-center justify-center rounded-[var(--shell-radius-pill)] text-[var(--shell-text-secondary)] hover:bg-[var(--shell-hover-bg)] hover:text-[var(--shell-text-primary)]"
         >
           <IconRefresh
             className={`h-4 w-4 ${refreshingApps ? "animate-spin" : ""}`}
@@ -852,11 +854,11 @@ export function CenterSearchPanel({
             className="pill-scroll relative h-full min-w-0 flex-1 overflow-y-auto py-2 pr-1 pl-2.5"
           >
             {loadingApps && alphabetGroups.length === 0 ? (
-              <div className="flex h-full items-center justify-center text-[13px] text-[#949BA8]">
+              <div className="flex h-full items-center justify-center text-[13px] text-[var(--shell-text-secondary)]">
                 Indexing Start Menu &amp; Windows Apps...
               </div>
             ) : alphabetGroups.length === 0 ? (
-              <div className="flex h-full items-center justify-center text-[13px] text-[#949BA8]">
+              <div className="flex h-full items-center justify-center text-[13px] text-[var(--shell-text-secondary)]">
                 No applications indexed
               </div>
             ) : (
@@ -878,13 +880,13 @@ export function CenterSearchPanel({
                         className={`text-[12.5px] font-semibold tracking-[0.02em] ${
                           activeAlphabetLetter === group.letter
                             ? "text-[var(--accent-primary)]"
-                            : "text-[#949BA8]"
+                            : "text-[var(--shell-text-secondary)]"
                         }`}
                       >
                         {group.letter}
                       </span>
-                      <span className="h-px flex-1 bg-white/[0.065]" aria-hidden="true" />
-                      <span className="text-[11.5px] text-[#949BA8] tabular-nums">
+                      <span className="h-px flex-1 bg-[var(--shell-divider)]" aria-hidden="true" />
+                      <span className="text-[11.5px] text-[var(--shell-text-secondary)] tabular-nums">
                         {group.apps.length}
                       </span>
                     </div>
@@ -907,7 +909,7 @@ export function CenterSearchPanel({
                               launchInstalledApp(app);
                             }
                           }}
-                          className="group ui-transition row-hover-selected relative flex w-full cursor-pointer items-center justify-between gap-2.5 rounded-[10px] py-2 pr-2.5 pl-3.5 text-left"
+                          className="group ui-transition row-hover-selected relative flex w-full cursor-pointer items-center justify-between gap-2.5 rounded-[var(--shell-radius-sm)] py-2 pr-2.5 pl-3.5 text-left"
                         >
                           <span
                             aria-hidden="true"
@@ -925,16 +927,16 @@ export function CenterSearchPanel({
                                 className="h-[22px] w-[22px] shrink-0 object-contain"
                               />
                             ) : (
-                              <IconAppWindow className="h-[22px] w-[22px] shrink-0 text-[#949BA8] group-hover:text-[#F8FAFC]" />
+                              <IconAppWindow className="h-[22px] w-[22px] shrink-0 text-[var(--shell-text-secondary)] group-hover:text-[var(--shell-text-primary)]" />
                             )}
-                            <span className="truncate text-[14px] font-medium tracking-[-0.015em] text-[#F8FAFC]">
+                            <span className="truncate text-[14px] font-medium tracking-[-0.015em] text-[var(--shell-text-primary)]">
                               {app.name}
                             </span>
                           </div>
 
                           <div className="flex shrink-0 items-center gap-1.5">
                             {isPinned && (
-                              <IconPin className="h-3.5 w-3.5 text-[#949BA8] transition-opacity duration-150 group-hover:opacity-0" />
+                              <IconPin className="h-3.5 w-3.5 text-[var(--shell-text-secondary)] transition-opacity duration-150 group-hover:opacity-0" />
                             )}
                             <motion.button
                               type="button"
@@ -946,10 +948,10 @@ export function CenterSearchPanel({
                               }}
                               title={isPinned ? "Unpin from Dock" : "Pin to Dock"}
                               aria-label={isPinned ? `Unpin ${app.name}` : `Pin ${app.name} to Dock`}
-                              className={`ui-transition flex shrink-0 items-center gap-1 rounded-[8px] px-2.5 py-1 text-[12px] font-medium opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 ${
+                              className={`ui-transition flex shrink-0 items-center gap-1 rounded-[var(--shell-radius-inner)] px-2.5 py-1 text-[12px] font-medium opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 ${
                                 isPinned
-                                  ? "bg-white/[0.08] text-[#F8FAFC] hover:text-[#F87171]"
-                                  : "bg-white/[0.06] text-[#CBD5E1] hover:bg-white/[0.12] hover:text-[#F8FAFC]"
+                                  ? "bg-[var(--shell-active-bg)] text-[var(--shell-text-primary)] hover:text-[var(--semantic-crimson)]"
+                                  : "bg-[var(--shell-hover-bg)] text-[var(--shell-text-body)] hover:bg-[var(--shell-active-bg)] hover:text-[var(--shell-text-primary)]"
                               }`}
                             >
                               {isPinned ? (
@@ -983,7 +985,7 @@ export function CenterSearchPanel({
               onPointerMove={handleRailPointerMove}
               onPointerUp={handleRailPointerEnd}
               onPointerCancel={handleRailPointerEnd}
-              className="flex h-full w-[22px] shrink-0 touch-none flex-col items-center justify-between border-l border-white/[0.065] py-1.5 pr-1 pl-0.5 select-none"
+              className="flex h-full w-[22px] shrink-0 touch-none flex-col items-center justify-between border-l border-[var(--shell-divider)] py-1.5 pr-1 pl-0.5 select-none"
             >
               {ALPHABET_RAIL_LETTERS.map((letter) => {
                 const enabled = availableAlphabetSet.has(letter);
@@ -1002,10 +1004,10 @@ export function CenterSearchPanel({
                     }}
                     className={`flex h-[10px] w-[16px] items-center justify-center rounded-[3px] text-[9.5px] leading-none font-semibold transition-colors duration-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent-ring)] ${
                       !enabled
-                        ? "cursor-not-allowed text-[#646B78]/40"
+                        ? "cursor-not-allowed text-[var(--shell-text-muted)] opacity-40"
                         : isActive
                           ? "cursor-pointer text-[var(--accent-primary)]"
-                          : "cursor-pointer text-[#949BA8] hover:text-[#F8FAFC]"
+                          : "cursor-pointer text-[var(--shell-text-secondary)] hover:text-[var(--shell-text-primary)]"
                     }`}
                   >
                     {letter}
@@ -1025,19 +1027,19 @@ export function CenterSearchPanel({
           className="pill-scroll min-h-[220px] max-h-[296px] overflow-y-auto px-2.5 py-2"
         >
           {loadingApps && results.length === 0 ? (
-            <div className="flex h-[200px] items-center justify-center text-[13px] text-[#949BA8]">
+            <div className="flex h-[200px] items-center justify-center text-[13px] text-[var(--shell-text-secondary)]">
               Indexing Start Menu &amp; Windows Apps...
             </div>
           ) : results.length === 0 ? (
             <div className="flex h-[200px] flex-col items-center justify-center px-3 text-center">
-              <p className="text-[14px] font-medium text-[#F8FAFC]">
+              <p className="text-[14px] font-medium text-[var(--shell-text-primary)]">
                 No matching apps or commands
               </p>
-              <p className="mt-1 text-[13px] text-[#949BA8]">
-                Try <span className="text-[#CBD5E1]">18% of 240</span>,{" "}
-                <span className="text-[#CBD5E1]">pomo 25</span>,{" "}
-                <span className="text-[#CBD5E1]">lock</span>, or{" "}
-                <span className="text-[#CBD5E1]">sleep</span>
+              <p className="mt-1 text-[13px] text-[var(--shell-text-secondary)]">
+                Try <span className="text-[var(--shell-text-body)]">18% of 240</span>,{" "}
+                <span className="text-[var(--shell-text-body)]">pomo 25</span>,{" "}
+                <span className="text-[var(--shell-text-body)]">lock</span>, or{" "}
+                <span className="text-[var(--shell-text-body)]">sleep</span>
               </p>
             </div>
           ) : (
@@ -1065,13 +1067,13 @@ export function CenterSearchPanel({
                           executeItem(item);
                         }
                       }}
-                      className="group relative flex w-full cursor-pointer items-center justify-between gap-3 rounded-[10px] py-2.5 pr-2.5 pl-3.5 text-left"
+                      className="group relative flex w-full cursor-pointer items-center justify-between gap-3 rounded-[var(--shell-radius-sm)] py-2.5 pr-2.5 pl-3.5 text-left"
                     >
                       {isSelected && (
                         <motion.span
                           layoutId="center-search-active-highlight"
                           transition={HIGHLIGHT_SPRING}
-                          className="surface-selected pointer-events-none absolute inset-0 rounded-[10px]"
+                          className="surface-selected pointer-events-none absolute inset-0 rounded-[var(--shell-radius-sm)]"
                         >
                           <span className="active-indicator-v absolute top-2 bottom-2 left-1" />
                         </motion.span>
@@ -1079,24 +1081,24 @@ export function CenterSearchPanel({
                       <div className="relative z-10 flex min-w-0 items-center gap-3">
                         <IconCalculator
                           active
-                          glowColor="rgba(52, 211, 153, 0.45)"
-                          className="h-[22px] w-[22px] shrink-0 text-[#34D399]"
+                          glowColor="var(--semantic-emerald-border)"
+                          className="h-[22px] w-[22px] shrink-0 text-[var(--semantic-emerald)]"
                         />
                         <div className="flex min-w-0 items-baseline gap-2.5">
-                          <span className="truncate text-[18px] leading-tight font-semibold tracking-[-0.02em] text-[#F8FAFC] tabular-nums">
+                          <span className="truncate text-[18px] leading-tight font-semibold tracking-[-0.02em] text-[var(--shell-text-primary)] tabular-nums">
                             {item.title}
                           </span>
-                          <span className="truncate text-[13px] text-[#949BA8]">
+                          <span className="truncate text-[13px] text-[var(--shell-text-secondary)]">
                             {item.subtitle}
                           </span>
                         </div>
                       </div>
 
                       <span
-                        className={`relative z-10 flex shrink-0 items-center gap-1 rounded-[8px] px-2.5 py-1 text-[12px] font-medium transition-opacity duration-150 ${
+                        className={`relative z-10 flex shrink-0 items-center gap-1 rounded-[var(--shell-radius-inner)] px-2.5 py-1 text-[12px] font-medium transition-opacity duration-150 ${
                           feedback
-                            ? "bg-[#34D399] text-[#040507] opacity-100"
-                            : "bg-white/[0.06] text-[#F8FAFC] opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"
+                            ? "bg-[var(--semantic-emerald)] text-[var(--shell-on-accent)] opacity-100"
+                            : "bg-[var(--shell-hover-bg)] text-[var(--shell-text-primary)] opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"
                         }`}
                       >
                         {feedback ? (
@@ -1135,11 +1137,11 @@ export function CenterSearchPanel({
                           executeItem(item);
                         }
                       }}
-                      className={`ui-transition relative flex w-full cursor-pointer items-center justify-between gap-3 rounded-[10px] py-2 pr-2.5 pl-3.5 text-left ${
+                      className={`ui-transition relative flex w-full cursor-pointer items-center justify-between gap-3 rounded-[var(--shell-radius-sm)] py-2 pr-2.5 pl-3.5 text-left ${
                         isRestartConfirm
-                          ? "bg-[#FBBF24]/14"
+                          ? "bg-[var(--semantic-amber-soft)]"
                           : isConfirmArmed
-                            ? "bg-[#F87171]/14"
+                            ? "bg-[var(--semantic-crimson-soft)]"
                             : ""
                       }`}
                     >
@@ -1147,7 +1149,7 @@ export function CenterSearchPanel({
                         <motion.span
                           layoutId="center-search-active-highlight"
                           transition={HIGHLIGHT_SPRING}
-                          className="surface-selected pointer-events-none absolute inset-0 rounded-[10px]"
+                          className="surface-selected pointer-events-none absolute inset-0 rounded-[var(--shell-radius-sm)]"
                         >
                           <span className="active-indicator-v absolute top-2 bottom-2 left-1" />
                         </motion.span>
@@ -1156,7 +1158,9 @@ export function CenterSearchPanel({
                         <span
                           aria-hidden="true"
                           className={`absolute top-2 bottom-2 left-1 w-[3px] rounded-full ${
-                            isRestartConfirm ? "bg-[#FBBF24]" : "bg-[#F87171]"
+                            isRestartConfirm
+                              ? "bg-[var(--semantic-amber)]"
+                              : "bg-[var(--semantic-crimson)]"
                           }`}
                         />
                       )}
@@ -1170,13 +1174,13 @@ export function CenterSearchPanel({
                           <p
                             className={`truncate text-[14px] font-medium tracking-[-0.015em] ${
                               isSelected || isConfirmArmed
-                                ? "text-[#F8FAFC]"
-                                : "text-[#CBD5E1]"
+                                ? "text-[var(--shell-text-primary)]"
+                                : "text-[var(--shell-text-body)]"
                             }`}
                           >
                             {isConfirmArmed ? `Confirm: ${item.title}?` : item.title}
                           </p>
-                          <p className="truncate text-[12.5px] text-[#949BA8]">
+                          <p className="truncate text-[12.5px] text-[var(--shell-text-secondary)]">
                             {isConfirmArmed
                               ? "Press Enter again or click to execute · Esc to cancel"
                               : item.subtitle}
@@ -1186,14 +1190,16 @@ export function CenterSearchPanel({
 
                       {isConfirmArmed ? (
                         <span
-                          className={`relative z-10 shrink-0 rounded-[8px] px-2.5 py-0.5 text-[12px] font-semibold text-[#040507] ${
-                            isRestartConfirm ? "bg-[#FBBF24]" : "bg-[#F87171]"
+                          className={`relative z-10 shrink-0 rounded-[var(--shell-radius-inner)] px-2.5 py-0.5 text-[12px] font-semibold text-[var(--shell-on-accent)] ${
+                            isRestartConfirm
+                              ? "bg-[var(--semantic-amber)]"
+                              : "bg-[var(--semantic-crimson)]"
                           }`}
                         >
                           Confirm
                         </span>
                       ) : (
-                        <span className="relative z-10 shrink-0 text-[12px] text-[#949BA8]">
+                        <span className="relative z-10 shrink-0 text-[12px] text-[var(--shell-text-secondary)]">
                           Command
                         </span>
                       )}
@@ -1210,18 +1216,18 @@ export function CenterSearchPanel({
                   <div key={item.id}>
                     {showFrequentHeader && (
                       <div className="flex items-center gap-2.5 px-3 pt-1 pb-1">
-                        <span className="text-[11.5px] font-semibold text-[#949BA8]">
+                        <span className="text-[11.5px] font-semibold text-[var(--shell-text-secondary)]">
                           Frequently Used
                         </span>
-                        <span className="h-px flex-1 bg-white/[0.065]" aria-hidden="true" />
+                        <span className="h-px flex-1 bg-[var(--shell-divider)]" aria-hidden="true" />
                       </div>
                     )}
                     {showSuggestedHeader && (
                       <div className="flex items-center gap-2.5 px-3 pt-2.5 pb-1">
-                        <span className="text-[11.5px] font-semibold text-[#949BA8]">
+                        <span className="text-[11.5px] font-semibold text-[var(--shell-text-secondary)]">
                           Apps
                         </span>
-                        <span className="h-px flex-1 bg-white/[0.065]" aria-hidden="true" />
+                        <span className="h-px flex-1 bg-[var(--shell-divider)]" aria-hidden="true" />
                       </div>
                     )}
                     <div
@@ -1239,13 +1245,13 @@ export function CenterSearchPanel({
                           executeItem(item);
                         }
                       }}
-                      className="group relative flex w-full cursor-pointer items-center justify-between gap-3 rounded-[10px] py-2 pr-2.5 pl-3.5 text-left"
+                      className="group relative flex w-full cursor-pointer items-center justify-between gap-3 rounded-[var(--shell-radius-sm)] py-2 pr-2.5 pl-3.5 text-left"
                     >
                       {isSelected && (
                         <motion.span
                           layoutId="center-search-active-highlight"
                           transition={HIGHLIGHT_SPRING}
-                          className="surface-selected pointer-events-none absolute inset-0 rounded-[10px]"
+                          className="surface-selected pointer-events-none absolute inset-0 rounded-[var(--shell-radius-sm)]"
                         >
                           <span className="active-indicator-v absolute top-2 bottom-2 left-1" />
                         </motion.span>
@@ -1264,13 +1270,17 @@ export function CenterSearchPanel({
                           <IconAppWindow
                             active={isSelected}
                             className={`h-[22px] w-[22px] shrink-0 ${
-                              isSelected ? "text-[#F8FAFC]" : "text-[#949BA8]"
+                              isSelected
+                                ? "text-[var(--shell-text-primary)]"
+                                : "text-[var(--shell-text-secondary)]"
                             }`}
                           />
                         )}
                         <span
                           className={`truncate text-[14px] font-medium tracking-[-0.015em] ${
-                            isSelected ? "text-[#F8FAFC]" : "text-[#CBD5E1] group-hover:text-[#F8FAFC]"
+                            isSelected
+                              ? "text-[var(--shell-text-primary)]"
+                              : "text-[var(--shell-text-body)] group-hover:text-[var(--shell-text-primary)]"
                           }`}
                         >
                           {item.title}
@@ -1279,7 +1289,7 @@ export function CenterSearchPanel({
 
                       <div className="relative z-10 flex shrink-0 items-center gap-1.5">
                         {isPinned && (
-                          <IconPin className="h-3.5 w-3.5 text-[#949BA8] transition-opacity duration-150 group-hover:opacity-0" />
+                          <IconPin className="h-3.5 w-3.5 text-[var(--shell-text-secondary)] transition-opacity duration-150 group-hover:opacity-0" />
                         )}
                         <motion.button
                           type="button"
@@ -1291,10 +1301,10 @@ export function CenterSearchPanel({
                           }}
                           title={isPinned ? "Unpin from Dock" : "Pin to Dock"}
                           aria-label={isPinned ? `Unpin ${item.title}` : `Pin ${item.title} to Dock`}
-                          className={`ui-transition flex items-center gap-1 rounded-[8px] px-2.5 py-1 text-[12px] font-medium opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 ${
+                          className={`ui-transition flex items-center gap-1 rounded-[var(--shell-radius-inner)] px-2.5 py-1 text-[12px] font-medium opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 ${
                             isPinned
-                              ? "bg-white/[0.08] text-[#F8FAFC] hover:text-[#F87171]"
-                              : "bg-white/[0.06] text-[#CBD5E1] hover:bg-white/[0.12] hover:text-[#F8FAFC]"
+                              ? "bg-[var(--shell-active-bg)] text-[var(--shell-text-primary)] hover:text-[var(--semantic-crimson)]"
+                              : "bg-[var(--shell-hover-bg)] text-[var(--shell-text-body)] hover:bg-[var(--shell-active-bg)] hover:text-[var(--shell-text-primary)]"
                           }`}
                         >
                           {isPinned ? (
@@ -1324,14 +1334,14 @@ export function CenterSearchPanel({
         <div
           onClick={(e) => e.stopPropagation()}
           style={{ left: rowMenu.left, top: rowMenu.top }}
-          className="glass-surface glass-border absolute z-30 w-44 rounded-[12px] p-1.5 text-[13px]"
+          className="glass-surface glass-border absolute z-30 w-44 rounded-[var(--shell-radius-control)] p-1.5 text-[13px]"
         >
           <button
             type="button"
             onClick={() => launchInstalledApp(rowMenu.app)}
-            className="ui-transition flex w-full items-center gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-[#CBD5E1] hover:bg-white/[0.06] hover:text-[#F8FAFC]"
+            className="ui-transition flex w-full items-center gap-2 rounded-[var(--shell-radius-inner)] px-2.5 py-1.5 text-left text-[var(--shell-text-body)] hover:bg-[var(--shell-hover-bg)] hover:text-[var(--shell-text-primary)]"
           >
-            <IconPlay className="h-4 w-4 text-[#34D399]" />
+            <IconPlay className="h-4 w-4 text-[var(--semantic-emerald)]" />
             <span>Open</span>
           </button>
           <button
@@ -1340,16 +1350,16 @@ export function CenterSearchPanel({
               handleTogglePinWithIcon(rowMenu.app);
               setRowMenu(null);
             }}
-            className="ui-transition flex w-full items-center gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-[#CBD5E1] hover:bg-white/[0.06] hover:text-[#F8FAFC]"
+            className="ui-transition flex w-full items-center gap-2 rounded-[var(--shell-radius-inner)] px-2.5 py-1.5 text-left text-[var(--shell-text-body)] hover:bg-[var(--shell-hover-bg)] hover:text-[var(--shell-text-primary)]"
           >
             {isInstalledAppPinned(pinnedApps, rowMenu.app) ? (
               <>
-                <IconPinOff className="h-4 w-4 text-[#949BA8]" />
+                <IconPinOff className="h-4 w-4 text-[var(--shell-text-secondary)]" />
                 <span>Unpin from Dock</span>
               </>
             ) : (
               <>
-                <IconPin className="h-4 w-4 text-[#949BA8]" />
+                <IconPin className="h-4 w-4 text-[var(--shell-text-secondary)]" />
                 <span>Pin to Dock</span>
               </>
             )}

@@ -145,7 +145,7 @@ export function MediaView({
   return (
     <div className="flex flex-col gap-2.5 pt-0.5">
       <div className="flex items-center gap-3">
-        <div className="recessed-well relative h-14 w-14 shrink-0 overflow-hidden rounded-[14px] ring-1 ring-white/[0.075]">
+        <div className="recessed-well relative h-14 w-14 shrink-0 overflow-hidden rounded-[var(--shell-radius-control)] ring-1 ring-[var(--shell-border)]">
           {media.hasSession && media.thumbnailBase64 ? (
             <img
               key={trackKey}
@@ -157,7 +157,7 @@ export function MediaView({
               draggable={false}
             />
           ) : (
-            <div className="flex h-full w-full items-center justify-center text-[#949BA8]">
+            <div className="flex h-full w-full items-center justify-center text-[var(--shell-text-secondary)]">
               <IconMediaDisc
                 active={media.isPlaying}
                 className={`h-6 w-6 ${media.isPlaying ? "animate-spin text-[var(--accent-primary)]" : ""}`}
@@ -169,18 +169,18 @@ export function MediaView({
 
         <div className="min-w-0 flex-1">
           <div className="flex items-center justify-between gap-2">
-            <p className="truncate text-[14px] font-semibold tracking-[-0.015em] text-[#F8FAFC]">
+            <p className="truncate text-[14px] font-semibold tracking-[-0.015em] text-[var(--shell-text-primary)]">
               {media.hasSession
                 ? media.title || "Unknown Title"
                 : "No Active Media"}
             </p>
             {media.hasSession && media.sourceApp && (
-              <span className="shrink-0 text-[11.5px] font-medium text-[#949BA8]">
+              <span className="shrink-0 text-[11.5px] font-medium text-[var(--shell-text-secondary)]">
                 {media.sourceApp}
               </span>
             )}
           </div>
-          <p className="mt-0.5 truncate text-[13px] text-[#949BA8]">
+          <p className="mt-0.5 truncate text-[13px] text-[var(--shell-text-secondary)]">
             {media.hasSession
               ? media.artist || media.album || "Windows Media Session"
               : "Play audio in Spotify, browser, or media player"}
@@ -210,7 +210,7 @@ export function MediaView({
                       className={`h-full w-full origin-left rounded-full ${
                         media.isPlaying || isDragging
                           ? "bg-[var(--accent-primary)]"
-                          : "bg-[#646B78]"
+                          : "bg-[var(--shell-icon-muted)]"
                       }`}
                       style={{
                         transform: `scaleX(${progressRatio})`,
@@ -223,7 +223,7 @@ export function MediaView({
                   </div>
                   <span
                     aria-hidden="true"
-                    className={`pointer-events-none absolute top-1/2 h-2.5 w-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-[#F8FAFC] shadow-[0_0_8px_rgba(0,0,0,0.65)] ring-2 ring-[var(--accent-primary)] transition-opacity duration-150 ${
+                    className={`pointer-events-none absolute top-1/2 h-2.5 w-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-[var(--shell-switch-thumb-on)] shadow-[0_0_8px_rgba(0,0,0,0.45)] ring-2 ring-[var(--accent-primary)] transition-opacity duration-150 ${
                       isDragging
                         ? "opacity-100 scale-110"
                         : "opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100"
@@ -236,7 +236,7 @@ export function MediaView({
                   <div className="recessed-well h-[4px] w-full overflow-hidden rounded-full">
                     <div
                       className={`h-full w-full origin-left rounded-full ${
-                        media.isPlaying ? "bg-[var(--accent-primary)]" : "bg-[#646B78]"
+                        media.isPlaying ? "bg-[var(--accent-primary)]" : "bg-[var(--shell-icon-muted)]"
                       }`}
                       style={{
                         transform: `scaleX(${progressRatio})`,
@@ -247,7 +247,7 @@ export function MediaView({
                   </div>
                 </div>
               )}
-              <div className="mt-0.5 flex justify-between text-[11px] text-[#949BA8] tabular-nums">
+              <div className="mt-0.5 flex justify-between text-[11px] text-[var(--shell-text-secondary)] tabular-nums">
                 <span>{formatDurationSecs(effectivePosMs / 1000)}</span>
                 <span>{formatDurationSecs(durationMs / 1000)}</span>
               </div>
@@ -256,7 +256,7 @@ export function MediaView({
         </div>
       </div>
 
-      <div className="flex items-center justify-center gap-2.5 border-t border-white/[0.065] pt-2.5">
+      <div className="flex items-center justify-center gap-2.5 border-t border-[var(--shell-divider)] pt-2.5">
         <motion.button
           type="button"
           whileTap={{ scale: 0.95 }}
@@ -264,7 +264,7 @@ export function MediaView({
           disabled={!media.hasSession}
           aria-label="Previous track"
           title="Previous track"
-          className="ui-transition flex h-9 w-9 items-center justify-center rounded-[10px] text-[#949BA8] hover:bg-white/[0.06] hover:text-[#F8FAFC] disabled:opacity-35"
+          className="ui-transition flex h-9 w-9 items-center justify-center rounded-[var(--shell-radius-sm)] text-[var(--shell-text-secondary)] hover:bg-[var(--shell-hover-bg)] hover:text-[var(--shell-text-primary)] disabled:opacity-35"
         >
           <IconSkipBack className="h-[18px] w-[18px]" />
         </motion.button>
@@ -276,7 +276,7 @@ export function MediaView({
           disabled={!media.hasSession}
           aria-label={media.isPlaying ? "Pause" : "Play"}
           title={media.isPlaying ? "Pause" : "Play"}
-          className="ui-transition flex h-9 min-w-[60px] items-center justify-center rounded-[12px] bg-[#F8FAFC] px-4 text-[#040507] hover:bg-white disabled:opacity-35"
+          className="ui-transition flex h-9 min-w-[60px] items-center justify-center rounded-[var(--shell-radius-control)] bg-[var(--shell-text-primary)] px-4 text-[var(--shell-on-accent)] hover:opacity-90 disabled:opacity-35"
         >
           {media.isPlaying ? (
             <IconPause className="h-[18px] w-[18px]" />
@@ -292,7 +292,7 @@ export function MediaView({
           disabled={!media.hasSession}
           aria-label="Next track"
           title="Next track"
-          className="ui-transition flex h-9 w-9 items-center justify-center rounded-[10px] text-[#949BA8] hover:bg-white/[0.06] hover:text-[#F8FAFC] disabled:opacity-35"
+          className="ui-transition flex h-9 w-9 items-center justify-center rounded-[var(--shell-radius-sm)] text-[var(--shell-text-secondary)] hover:bg-[var(--shell-hover-bg)] hover:text-[var(--shell-text-primary)] disabled:opacity-35"
         >
           <IconSkipForward className="h-[18px] w-[18px]" />
         </motion.button>

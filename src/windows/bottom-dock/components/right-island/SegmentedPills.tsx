@@ -32,7 +32,7 @@ export function SegmentedPills<T extends string | number>({
     <div
       role="radiogroup"
       aria-label={ariaLabel}
-      className={`recessed-well grid ${gridColsClass} gap-0.5 rounded-[12px] p-0.5 transition-opacity ${
+      className={`recessed-well grid ${gridColsClass} gap-0.5 rounded-[var(--shell-radius-control)] p-0.5 transition-opacity ${
         disabled ? "pointer-events-none opacity-40" : ""
       }`}
     >
@@ -48,10 +48,10 @@ export function SegmentedPills<T extends string | number>({
             aria-label={opt.ariaLabel}
             disabled={disabled}
             onClick={() => onChange(opt.value)}
-            className={`ui-transition relative truncate rounded-[10px] px-2 py-1.5 text-[12.5px] font-medium ${
+            className={`ui-transition relative truncate rounded-[var(--shell-radius-sm)] px-2 py-1.5 text-[12.5px] font-medium ${
               selected
-                ? "text-[#F8FAFC]"
-                : "text-[#949BA8] hover:text-[#CBD5E1]"
+                ? "text-[var(--shell-text-primary)]"
+                : "text-[var(--shell-text-secondary)] hover:text-[var(--shell-text-body)]"
             }`}
           >
             {selected && (
@@ -59,7 +59,7 @@ export function SegmentedPills<T extends string | number>({
                 layoutId={`segmented-active-${groupId}`}
                 transition={indicatorTransition}
                 aria-hidden="true"
-                className="surface-selected pointer-events-none absolute inset-0 rounded-[10px]"
+                className="surface-selected pointer-events-none absolute inset-0 rounded-[var(--shell-radius-sm)]"
               >
                 <span className="active-indicator-h absolute inset-x-3 bottom-0" />
               </motion.span>

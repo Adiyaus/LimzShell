@@ -15,7 +15,7 @@ import type {
   TaskbarSettings,
 } from "@/types/ipc";
 import {
-  applyAccentColorToDocument,
+  applyShellAppearanceToDocument,
   loadShellCustomizationFromStorage,
   saveShellCustomizationToStorage,
 } from "./shellCustomization";
@@ -116,13 +116,16 @@ interface ShellState {
   setPomodoroPreset: (phase: Exclude<PomodoroPhase, "idle">, minutes: number) => void;
 }
 
+const INITIAL_CUSTOMIZATION = loadShellCustomizationFromStorage();
+applyShellAppearanceToDocument(INITIAL_CUSTOMIZATION);
+
 export const useShellStore = create<ShellState>((set) => ({
   isFullscreenHidden: false,
   fullscreenMode: "none",
   isAutoHidden: false,
   isEdgePeeking: false,
   taskbarSettings: DEFAULT_TASKBAR_SETTINGS,
-  customization: loadShellCustomizationFromStorage(),
+  customization: INITIAL_CUSTOMIZATION,
   activeTheme: "dark",
   isPillExpanded: false,
   activePillTab: "media",
@@ -142,7 +145,7 @@ export const useShellStore = create<ShellState>((set) => ({
   setTaskbarSettings: (taskbarSettings) => set({ taskbarSettings }),
   setCustomization: (config) => {
     const normalized = saveShellCustomizationToStorage(config);
-    applyAccentColorToDocument(normalized.accentColor);
+    applyShellAppearanceToDocument(normalized);
     set({ customization: normalized });
   },
   setActiveTheme: (theme) => set({ activeTheme: theme }),

@@ -16,7 +16,9 @@ import type { BluetoothDeviceInfo, QuickControlsState } from "@/types/ipc";
 import { PillSwitch } from "../../MorphingIslandShell";
 
 function BtDeviceKindGlyph({ kind, isConnected }: { kind: string; isConnected: boolean }) {
-  const color = isConnected ? "text-[#F8FAFC]" : "text-[#949BA8]";
+  const color = isConnected
+    ? "text-[var(--shell-text-primary)]"
+    : "text-[var(--shell-text-secondary)]";
   switch (kind) {
     case "audio":
       return <IconHeadphones active={isConnected} className={`h-[18px] w-[18px] shrink-0 ${color}`} />;
@@ -98,11 +100,11 @@ export function BluetoothPanel({
             onClick={onBack}
             aria-label="Back to Control Center"
             title="Back"
-            className="ui-transition flex h-7 w-7 items-center justify-center rounded-[8px] text-[#949BA8] hover:bg-white/[0.06] hover:text-[#F8FAFC]"
+            className="ui-transition flex h-7 w-7 items-center justify-center rounded-[var(--shell-radius-inner)] text-[var(--shell-text-secondary)] hover:bg-[var(--shell-hover-bg)] hover:text-[var(--shell-text-primary)]"
           >
             <IconArrowLeft className="h-4 w-4" />
           </motion.button>
-          <span className="text-[14px] font-semibold tracking-[-0.015em] text-[#F8FAFC]">
+          <span className="text-[14px] font-semibold tracking-[-0.015em] text-[var(--shell-text-primary)]">
             Bluetooth
           </span>
         </div>
@@ -115,7 +117,7 @@ export function BluetoothPanel({
             disabled={loadingBt || !controls.bluetoothEnabled}
             title="Refresh Bluetooth devices"
             aria-label="Refresh Bluetooth devices"
-            className="ui-transition flex h-7 w-7 items-center justify-center rounded-[8px] text-[#949BA8] hover:bg-white/[0.06] hover:text-[#F8FAFC] disabled:opacity-40"
+            className="ui-transition flex h-7 w-7 items-center justify-center rounded-[var(--shell-radius-inner)] text-[var(--shell-text-secondary)] hover:bg-[var(--shell-hover-bg)] hover:text-[var(--shell-text-primary)] disabled:opacity-40"
           >
             <IconRefresh className={`h-4 w-4 ${loadingBt ? "animate-spin" : ""}`} />
           </motion.button>
@@ -128,33 +130,33 @@ export function BluetoothPanel({
       </div>
 
       {!controls.bluetoothEnabled ? (
-        <div className="border-t border-white/[0.065] py-5 text-center">
-          <IconBluetoothOff className="mx-auto mb-2 h-6 w-6 text-[#949BA8]" />
-          <p className="text-[13.5px] font-medium text-[#F8FAFC]">Bluetooth is off</p>
+        <div className="border-t border-[var(--shell-divider)] py-5 text-center">
+          <IconBluetoothOff className="mx-auto mb-2 h-6 w-6 text-[var(--shell-text-secondary)]" />
+          <p className="text-[13.5px] font-medium text-[var(--shell-text-primary)]">Bluetooth is off</p>
           <motion.button
             type="button"
             whileTap={{ scale: 0.95 }}
             onClick={() => onToggleBluetooth(loadBluetoothList)}
-            className="oled-interactive mt-3 rounded-[10px] px-3.5 py-1.5 text-[12.5px] font-medium text-[#F8FAFC]"
+            className="oled-interactive mt-3 rounded-[var(--shell-radius-sm)] px-3.5 py-1.5 text-[12.5px] font-medium text-[var(--shell-text-primary)]"
           >
             Turn On Bluetooth
           </motion.button>
         </div>
       ) : (
-        <div className="pill-scroll flex max-h-[196px] flex-col divide-y divide-white/[0.05] overflow-y-auto border-t border-white/[0.065] pr-0.5">
+        <div className="pill-scroll flex max-h-[196px] flex-col divide-y divide-[var(--shell-divider)] overflow-y-auto border-t border-[var(--shell-divider)] pr-0.5">
           {loadingBt && btDevices.length === 0 ? (
-            <p className="py-5 text-center text-[13px] text-[#949BA8]">
+            <p className="py-5 text-center text-[13px] text-[var(--shell-text-secondary)]">
               Loading paired devices...
             </p>
           ) : btDevices.length === 0 ? (
-            <p className="py-5 text-center text-[13px] text-[#949BA8]">
+            <p className="py-5 text-center text-[13px] text-[var(--shell-text-secondary)]">
               No paired Bluetooth devices
             </p>
           ) : (
             btDevices.map((dev) => (
               <div
                 key={dev.id}
-                className={`relative flex items-center justify-between gap-2 rounded-[10px] py-2 pr-2 pl-3.5 ${
+                className={`relative flex items-center justify-between gap-2 rounded-[var(--shell-radius-sm)] py-2 pr-2 pl-3.5 ${
                   dev.isConnected ? "surface-selected" : ""
                 }`}
               >
@@ -172,12 +174,14 @@ export function BluetoothPanel({
                   <div className="min-w-0">
                     <p
                       className={`truncate text-[13.5px] font-medium ${
-                        dev.isConnected ? "text-[#F8FAFC]" : "text-[#CBD5E1]"
+                        dev.isConnected
+                          ? "text-[var(--shell-text-primary)]"
+                          : "text-[var(--shell-text-body)]"
                       }`}
                     >
                       {dev.name}
                     </p>
-                    <p className="text-[12px] text-[#949BA8] tabular-nums">
+                    <p className="text-[12px] text-[var(--shell-text-secondary)] tabular-nums">
                       {formatBtKindLabel(dev.deviceKind)}
                       {dev.batteryPercent !== null ? ` · ${dev.batteryPercent}%` : ""}
                     </p>
@@ -188,10 +192,16 @@ export function BluetoothPanel({
                   {dev.isConnected && (
                     <span
                       aria-hidden="true"
-                      className="h-1.5 w-1.5 rounded-full bg-[#34D399]"
+                      className="h-1.5 w-1.5 rounded-full bg-[var(--semantic-emerald)]"
                     />
                   )}
-                  <span className={dev.isConnected ? "text-[#F8FAFC]" : "text-[#949BA8]"}>
+                  <span
+                    className={
+                      dev.isConnected
+                        ? "text-[var(--shell-text-primary)]"
+                        : "text-[var(--shell-text-secondary)]"
+                    }
+                  >
                     {dev.isConnected ? "Connected" : "Paired"}
                   </span>
                 </span>
@@ -201,16 +211,16 @@ export function BluetoothPanel({
         </div>
       )}
 
-      {btNotice && <p className="mt-1.5 text-[12px] text-[#FBBF24]">{btNotice}</p>}
+      {btNotice && <p className="mt-1.5 text-[12px] text-[var(--semantic-amber)]">{btNotice}</p>}
 
-      <div className="mt-2.5 flex items-center justify-between border-t border-white/[0.065] pt-2.5">
-        <span className="text-[12px] text-[#949BA8] tabular-nums">
+      <div className="mt-2.5 flex items-center justify-between border-t border-[var(--shell-divider)] pt-2.5">
+        <span className="text-[12px] text-[var(--shell-text-secondary)] tabular-nums">
           {btDevices.filter((d) => d.isConnected).length} connected
         </span>
         <button
           type="button"
           onClick={() => onOpenSettings("ms-settings:bluetooth")}
-          className="ui-transition flex items-center gap-1 text-[12px] text-[#949BA8] hover:text-[#F8FAFC]"
+          className="ui-transition flex items-center gap-1 text-[12px] text-[var(--shell-text-secondary)] hover:text-[var(--shell-text-primary)]"
         >
           <span>More Settings</span>
           <IconExternalLink className="h-3.5 w-3.5" />

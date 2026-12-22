@@ -1,8 +1,10 @@
 import type {
   PomodoroPhase,
   ShellNotification,
+  ShellShapeProfile,
   ShellSizePreset,
 } from "../../types/ipc.ts";
+import { resolveShapeBorderRadius } from "../../stores/shellCustomization.ts";
 
 export const TOP_PILL_CANVAS_MAX_WIDTH = 476;
 export const TOP_PILL_CANVAS_MAX_HEIGHT = 276;
@@ -408,14 +410,16 @@ export function computeTopPillMorphMetrics(params: {
   measuredNotifHeight: number;
   measuredToastHeight: number;
   sizePreset?: ShellSizePreset;
+  shapeProfile?: ShellShapeProfile;
 }): { width: number; height: number; borderRadius: number } {
   const preset = getTopPillSizeMetrics(params.sizePreset ?? "default");
+  const shape = params.shapeProfile ?? "pill";
   switch (params.mode) {
     case "dragDrop":
       return {
         width: preset.dropZoneWidth,
         height: preset.dropZoneHeight,
-        borderRadius: preset.dropZoneRadius,
+        borderRadius: resolveShapeBorderRadius(shape, preset.dropZoneRadius, "panel"),
       };
     case "manualExpanded":
       return {
@@ -426,13 +430,13 @@ export function computeTopPillMorphMetrics(params: {
           preset.expandedMaxHeight,
           preset.expandedFallbackHeight,
         ),
-        borderRadius: preset.expandedRadius,
+        borderRadius: resolveShapeBorderRadius(shape, preset.expandedRadius, "panel"),
       };
     case "pomodoroAlert":
       return {
         width: preset.pomodoroAlertWidth,
         height: preset.pomodoroAlertHeight,
-        borderRadius: preset.pomodoroAlertRadius,
+        borderRadius: resolveShapeBorderRadius(shape, preset.pomodoroAlertRadius, "panel"),
       };
     case "incomingNotification":
       return {
@@ -443,7 +447,7 @@ export function computeTopPillMorphMetrics(params: {
           preset.incomingNotifMaxHeight,
           preset.incomingNotifFallbackHeight,
         ),
-        borderRadius: preset.incomingNotifRadius,
+        borderRadius: resolveShapeBorderRadius(shape, preset.incomingNotifRadius, "panel"),
       };
     case "systemToast":
       return {
@@ -454,13 +458,13 @@ export function computeTopPillMorphMetrics(params: {
           preset.systemToastMaxHeight,
           preset.systemToastFallbackHeight,
         ),
-        borderRadius: preset.systemToastRadius,
+        borderRadius: resolveShapeBorderRadius(shape, preset.systemToastRadius, "panel"),
       };
     case "hardwareHud":
       return {
         width: preset.hudWidth,
         height: preset.hudHeight,
-        borderRadius: preset.hudRadius,
+        borderRadius: resolveShapeBorderRadius(shape, preset.hudRadius, "pill"),
       };
     case "idle":
       return {
@@ -469,7 +473,7 @@ export function computeTopPillMorphMetrics(params: {
             ? Math.min(preset.maxIdleWidth, Math.ceil(params.idleWidth))
             : preset.standardIdleMinWidth + 12,
         height: preset.idleHeight,
-        borderRadius: preset.idleRadius,
+        borderRadius: resolveShapeBorderRadius(shape, preset.idleRadius, "pill"),
       };
   }
 }

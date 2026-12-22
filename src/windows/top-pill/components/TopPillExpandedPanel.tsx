@@ -62,12 +62,12 @@ function MiniBatteryRing({
   const circumference = 2 * Math.PI * radius;
   const offset = circumference * (1 - clamped / 100);
   const strokeColor = isCharging
-    ? "#34D399"
+    ? "var(--semantic-emerald)"
     : clamped <= 20
-      ? "#F87171"
+      ? "var(--semantic-crimson)"
       : clamped <= 45
-        ? "#FBBF24"
-        : "#34D399";
+        ? "var(--semantic-amber)"
+        : "var(--semantic-emerald)";
 
   return (
     <span
@@ -80,7 +80,7 @@ function MiniBatteryRing({
           cy="10"
           r={radius}
           fill="none"
-          stroke="rgba(255,255,255,0.12)"
+          stroke="var(--shell-ring-track)"
           strokeWidth="2"
         />
         <circle
@@ -99,7 +99,7 @@ function MiniBatteryRing({
         />
       </svg>
       {isCharging ? (
-        <IconZap className="absolute h-2.5 w-2.5 text-[#34D399]" />
+        <IconZap className="absolute h-2.5 w-2.5 text-[var(--semantic-emerald)]" />
       ) : (
         <span
           className="absolute h-1.5 w-1.5 rounded-full"
@@ -202,10 +202,10 @@ export function TopPillExpandedPanel({
             />
           </motion.button>
           <div className="flex items-center gap-2">
-            <span className="text-[14px] font-semibold tracking-[-0.015em] text-[#F8FAFC] tabular-nums">
+            <span className="text-[14px] font-semibold tracking-[-0.015em] text-[var(--shell-text-primary)] tabular-nums">
               {formatHeaderTime(now)}
             </span>
-            <span className="text-[12.5px] font-normal text-[#949BA8] tabular-nums">
+            <span className="text-[12.5px] font-normal text-[var(--shell-text-secondary)] tabular-nums">
               {formatExpandedHeaderDate(now)}
             </span>
           </div>
@@ -228,7 +228,7 @@ export function TopPillExpandedPanel({
             onClick={onCollapse}
             aria-label="Collapse Top Pill"
             title="Collapse"
-            className="ui-transition flex h-6 w-6 items-center justify-center rounded-[8px] text-[#949BA8] hover:bg-white/[0.06] hover:text-[#F8FAFC]"
+            className="ui-transition flex h-6 w-6 items-center justify-center rounded-[var(--shell-radius-inner)] text-[var(--shell-text-secondary)] hover:bg-[var(--shell-hover-bg)] hover:text-[var(--shell-text-primary)]"
           >
             <IconChevronUp className="h-4 w-4" />
           </motion.button>
@@ -248,7 +248,7 @@ export function TopPillExpandedPanel({
               onStepCarousel(1);
             }
           }}
-          className="grid grid-cols-5 border-b border-white/[0.065]"
+          className="grid grid-cols-5 border-b border-[var(--shell-divider)]"
         >
           {PILL_TABS.map((tab) => {
             const isActive = activePillTab === tab;
@@ -266,7 +266,9 @@ export function TopPillExpandedPanel({
                 title={PILL_TAB_TITLES[tab]}
                 onClick={() => onSelectTab(tab)}
                 className={`ui-transition relative flex h-8 items-center justify-center gap-1 px-1 text-[13px] font-medium ${
-                  isActive ? "text-[#F8FAFC]" : "text-[#949BA8] hover:text-[#CBD5E1]"
+                  isActive
+                    ? "text-[var(--shell-text-primary)]"
+                    : "text-[var(--shell-text-secondary)] hover:text-[var(--shell-text-body)]"
                 }`}
               >
                 <span className="truncate">{shortLabel}</span>

@@ -29,13 +29,13 @@ export function GlassSurface({
 }: GlassSurfaceProps) {
   const radiusClass = /(?:^|\s)rounded(?:-\S+)?(?=\s|$)/.test(className)
     ? ""
-    : "rounded-full";
+    : "rounded-[var(--shell-radius-pill)]";
 
   return (
     <motion.div
       transition={transition}
       style={{ willChange: "transform, opacity", ...style }}
-      className={`glass-surface glass-border text-[#F8FAFC] ${radiusClass} ${className}`.trim()}
+      className={`glass-surface glass-border text-[var(--shell-text-primary)] ${radiusClass} ${className}`.trim()}
       {...rest}
     >
       {children}

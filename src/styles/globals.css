@@ -1,12 +1,62 @@
 @import "tailwindcss";
 
 :root {
-  --surface-chassis: linear-gradient(180deg, #0d0e12 0%, #07080b 55%, #040507 100%);
-  --chassis-border: rgba(255, 255, 255, 0.075);
-  --surface-well: rgba(2, 3, 5, 0.76);
-  --surface-well-solid: #020304;
-  --surface-hover: rgba(255, 255, 255, 0.06);
-  --surface-hover-solid: #12141b;
+  /* Core semantic surfaces (default: Obsidian + Pill + Subtle + Indigo) */
+  --shell-surface-bg: linear-gradient(180deg, #0d0e12 0%, #07080b 55%, #040507 100%);
+  --shell-panel-bg: linear-gradient(180deg, #0d0e12 0%, #07080b 55%, #040507 100%);
+  --shell-well-bg: rgba(2, 3, 5, 0.76);
+  --shell-well-solid: #020304;
+  --shell-well-shadow:
+    inset 0 1px 2px rgba(0, 0, 0, 0.7),
+    0 1px 0 rgba(255, 255, 255, 0.045);
+  --shell-hover-bg: rgba(255, 255, 255, 0.06);
+  --shell-hover-solid: #12141b;
+  --shell-active-bg: rgba(255, 255, 255, 0.08);
+  --shell-interactive-bg: rgba(255, 255, 255, 0.035);
+  --shell-sheen: linear-gradient(180deg, transparent 0%, transparent 100%);
+  --shell-inner-rim: inset 0 1px 0 0 rgba(255, 255, 255, 0.11);
+  --shell-shadow:
+    0 22px 46px -10px rgba(0, 0, 0, 0.85),
+    0 4px 14px rgba(0, 0, 0, 0.62);
+
+  /* Borders & hairlines */
+  --shell-border: rgba(255, 255, 255, 0.075);
+  --shell-border-strong: rgba(255, 255, 255, 0.15);
+  --shell-border-highlight: rgba(255, 255, 255, 0.11);
+  --shell-divider: rgba(255, 255, 255, 0.065);
+  --shell-divider-zone: rgba(255, 255, 255, 0.09);
+
+  /* Typography & icons */
+  --shell-text-primary: #f8fafc;
+  --shell-text-body: #cbd5e1;
+  --shell-text-secondary: #949ba8;
+  --shell-text-muted: #646b78;
+  --shell-text-shadow: none;
+  --shell-icon-muted: #646b78;
+  --shell-on-accent: #040507;
+  --shell-switch-thumb-on: #f8fafc;
+  --shell-switch-thumb-off: #949ba8;
+  --shell-ring-offset: #07080b;
+  --shell-option-bg: #07080b;
+  --shell-ring-track: rgba(255, 255, 255, 0.12);
+  --shell-scrollbar-thumb: rgba(255, 255, 255, 0.14);
+
+  /* Edge peek indicator */
+  --shell-edge-bg: linear-gradient(180deg, rgba(13, 14, 18, 0.94), rgba(4, 5, 7, 0.94));
+  --shell-edge-border: rgba(255, 255, 255, 0.14);
+  --shell-edge-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.12),
+    0 2px 8px rgba(0, 0, 0, 0.6);
+
+  /* Concentric radii (default: Pill) */
+  --shell-radius-pill: 9999px;
+  --shell-radius-panel: 22px;
+  --shell-radius-control: 12px;
+  --shell-radius-sm: 10px;
+  --shell-radius-inner: 8px;
+  --shell-radius-slot: 14px;
+
+  /* Accent (default: Indigo) */
   --accent-primary: #8b9dff;
   --accent-soft: rgba(139, 157, 255, 0.16);
   --accent-border: rgba(139, 157, 255, 0.42);
@@ -18,20 +68,47 @@
     var(--accent-soft) 0%,
     rgba(255, 255, 255, 0.02) 100%
   );
-  --hairline-divider: rgba(255, 255, 255, 0.065);
-  --hairline-zone: rgba(255, 255, 255, 0.09);
-  --text-primary: #f8fafc;
-  --text-body: #cbd5e1;
-  --text-secondary: #949ba8;
-  --text-inactive: #949ba8;
-  --text-muted: #646b78;
+
+  /* Semantic status colors (dark themes) */
+  --semantic-emerald: #34d399;
+  --semantic-emerald-soft: rgba(52, 211, 153, 0.15);
+  --semantic-emerald-border: rgba(52, 211, 153, 0.30);
+  --semantic-amber: #fbbf24;
+  --semantic-amber-soft: rgba(251, 191, 36, 0.15);
+  --semantic-amber-border: rgba(251, 191, 36, 0.30);
+  --semantic-crimson: #f87171;
+  --semantic-crimson-soft: rgba(248, 113, 113, 0.15);
+  --semantic-crimson-border: rgba(248, 113, 113, 0.30);
+  --semantic-sky: #60a5fa;
+  --semantic-sky-soft: rgba(96, 165, 250, 0.15);
+  --semantic-sky-border: rgba(96, 165, 250, 0.30);
+  --semantic-orange: #fb923c;
+
+  /* Legacy aliases pointing to semantic tokens */
+  --surface-chassis: var(--shell-surface-bg);
+  --chassis-border: var(--shell-border);
+  --surface-well: var(--shell-well-bg);
+  --surface-well-solid: var(--shell-well-solid);
+  --surface-hover: var(--shell-hover-bg);
+  --surface-hover-solid: var(--shell-hover-solid);
+  --hairline-divider: var(--shell-divider);
+  --hairline-zone: var(--shell-divider-zone);
+  --text-primary: var(--shell-text-primary);
+  --text-body: var(--shell-text-body);
+  --text-secondary: var(--shell-text-secondary);
+  --text-inactive: var(--shell-text-secondary);
+  --text-muted: var(--shell-text-muted);
   --accent-periwinkle: var(--accent-primary);
   --accent-periwinkle-glow: var(--accent-glow);
-  --accent-emerald: #34d399;
-  --accent-amber: #fbbf24;
-  --accent-crimson: #f87171;
+  --accent-emerald: var(--semantic-emerald);
+  --accent-amber: var(--semantic-amber);
+  --accent-crimson: var(--semantic-crimson);
   --ease-out-expo: cubic-bezier(0.22, 1, 0.36, 1);
 }
+
+/* ============================================================
+   Accent Color Presets (Dark Themes)
+   ============================================================ */
 
 :root[data-accent="indigo"] {
   --accent-primary: #8b9dff;
@@ -78,6 +155,386 @@
   --accent-drop-shadow: rgba(56, 189, 248, 0.46);
 }
 
+/* ============================================================
+   Surface Themes (Pure CSS, Zero backdrop-filter: blur)
+   ============================================================ */
+
+/* 2. Optical Liquid Glass: controlled dark translucency + curved specular sheen + Fresnel rims */
+:root[data-theme="liquid-glass"] {
+  --shell-surface-bg: linear-gradient(
+    180deg,
+    rgba(22, 28, 40, 0.64) 0%,
+    rgba(13, 18, 28, 0.68) 54%,
+    rgba(8, 12, 20, 0.74) 100%
+  );
+  --shell-panel-bg: linear-gradient(
+    180deg,
+    rgba(20, 26, 38, 0.72) 0%,
+    rgba(10, 14, 22, 0.78) 100%
+  );
+  --shell-sheen:
+    linear-gradient(
+      146deg,
+      rgba(255, 255, 255, 0.2) 0%,
+      rgba(255, 255, 255, 0.055) 30%,
+      rgba(255, 255, 255, 0) 56%
+    ),
+    linear-gradient(
+      180deg,
+      rgba(255, 255, 255, 0.14) 0%,
+      rgba(255, 255, 255, 0) 24%
+    );
+  --shell-inner-rim:
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.34),
+    inset 0 -1px 0 0 rgba(255, 255, 255, 0.08),
+    inset 1px 0 0 0 rgba(255, 255, 255, 0.06),
+    inset -1px 0 0 0 rgba(255, 255, 255, 0.06);
+  --shell-shadow:
+    0 20px 44px -10px rgba(0, 0, 0, 0.66),
+    0 4px 16px rgba(0, 0, 0, 0.42);
+  --shell-border: rgba(255, 255, 255, 0.22);
+  --shell-border-strong: rgba(255, 255, 255, 0.38);
+  --shell-border-highlight: rgba(255, 255, 255, 0.34);
+  --shell-divider: rgba(255, 255, 255, 0.12);
+  --shell-divider-zone: rgba(255, 255, 255, 0.18);
+  --shell-well-bg: rgba(5, 9, 16, 0.56);
+  --shell-well-solid: rgba(7, 11, 19, 0.72);
+  --shell-well-shadow:
+    inset 0 1px 2px rgba(0, 0, 0, 0.55),
+    0 1px 0 rgba(255, 255, 255, 0.12);
+  --shell-hover-bg: rgba(255, 255, 255, 0.11);
+  --shell-hover-solid: rgba(28, 36, 52, 0.86);
+  --shell-active-bg: rgba(255, 255, 255, 0.15);
+  --shell-interactive-bg: rgba(255, 255, 255, 0.075);
+  --shell-text-primary: #f8fafc;
+  --shell-text-body: #e2e8f0;
+  --shell-text-secondary: #c0ccde;
+  --shell-text-muted: #93a3ba;
+  --shell-text-shadow: 0 1px 2px rgba(0, 0, 0, 0.46);
+  --shell-icon-muted: #93a3ba;
+  --shell-ring-offset: #0f1522;
+  --shell-option-bg: #111827;
+  --shell-ring-track: rgba(255, 255, 255, 0.18);
+  --shell-scrollbar-thumb: rgba(255, 255, 255, 0.24);
+  --shell-edge-bg: linear-gradient(180deg, rgba(28, 36, 52, 0.76), rgba(12, 16, 26, 0.84));
+  --shell-edge-border: rgba(255, 255, 255, 0.32);
+  --shell-edge-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.32),
+    0 2px 10px rgba(0, 0, 0, 0.48);
+}
+
+/* 3. Daylight Glass: True Light Mode frosted porcelain + WCAG AA deep ink & accent overrides */
+:root[data-theme="daylight-glass"] {
+  --shell-surface-bg: linear-gradient(
+    180deg,
+    rgba(246, 248, 252, 0.90) 0%,
+    rgba(238, 243, 250, 0.91) 56%,
+    rgba(230, 236, 246, 0.93) 100%
+  );
+  --shell-panel-bg: linear-gradient(
+    180deg,
+    rgba(248, 250, 253, 0.93) 0%,
+    rgba(236, 241, 249, 0.94) 100%
+  );
+  --shell-sheen: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.76) 0%,
+    rgba(255, 255, 255, 0.18) 28%,
+    rgba(255, 255, 255, 0) 58%
+  );
+  --shell-inner-rim:
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.96),
+    inset 0 -1px 0 0 rgba(15, 23, 42, 0.06);
+  --shell-shadow:
+    0 18px 36px -10px rgba(15, 23, 42, 0.24),
+    0 4px 12px rgba(15, 23, 42, 0.12);
+  --shell-border: rgba(15, 23, 42, 0.14);
+  --shell-border-strong: rgba(15, 23, 42, 0.28);
+  --shell-border-highlight: rgba(255, 255, 255, 0.96);
+  --shell-divider: rgba(15, 23, 42, 0.10);
+  --shell-divider-zone: rgba(15, 23, 42, 0.16);
+  --shell-well-bg: rgba(15, 23, 42, 0.065);
+  --shell-well-solid: #e3e9f3;
+  --shell-well-shadow:
+    inset 0 1px 2px rgba(15, 23, 42, 0.10),
+    0 1px 0 rgba(255, 255, 255, 0.85);
+  --shell-hover-bg: rgba(15, 23, 42, 0.07);
+  --shell-hover-solid: #dce4f0;
+  --shell-active-bg: rgba(15, 23, 42, 0.11);
+  --shell-interactive-bg: rgba(15, 23, 42, 0.045);
+  --shell-text-primary: #0f172a;
+  --shell-text-body: #1e293b;
+  --shell-text-secondary: #475569;
+  --shell-text-muted: #5b687c;
+  --shell-text-shadow: none;
+  --shell-icon-muted: #5b687c;
+  --shell-on-accent: #ffffff;
+  --shell-switch-thumb-on: #ffffff;
+  --shell-switch-thumb-off: #475569;
+  --shell-ring-offset: #eef2f9;
+  --shell-option-bg: #f8fafc;
+  --shell-ring-track: rgba(15, 23, 42, 0.15);
+  --shell-scrollbar-thumb: rgba(15, 23, 42, 0.24);
+  --shell-edge-bg: linear-gradient(180deg, rgba(246, 248, 252, 0.94), rgba(226, 232, 240, 0.94));
+  --shell-edge-border: rgba(15, 23, 42, 0.24);
+  --shell-edge-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.92),
+    0 2px 8px rgba(15, 23, 42, 0.22);
+
+  /* WCAG AA saturated semantic colors on porcelain light surface */
+  --semantic-emerald: #047857;
+  --semantic-emerald-soft: rgba(4, 120, 87, 0.13);
+  --semantic-emerald-border: rgba(4, 120, 87, 0.34);
+  --semantic-amber: #b45309;
+  --semantic-amber-soft: rgba(180, 83, 9, 0.13);
+  --semantic-amber-border: rgba(180, 83, 9, 0.34);
+  --semantic-crimson: #dc2626;
+  --semantic-crimson-soft: rgba(220, 38, 38, 0.12);
+  --semantic-crimson-border: rgba(220, 38, 38, 0.32);
+  --semantic-sky: #1d4ed8;
+  --semantic-sky-soft: rgba(29, 78, 216, 0.12);
+  --semantic-sky-border: rgba(29, 78, 216, 0.32);
+  --semantic-orange: #c2410c;
+
+  /* Default (indigo) WCAG AA light-mode accent */
+  --accent-primary: #4338ca;
+  --accent-soft: rgba(67, 56, 202, 0.13);
+  --accent-border: rgba(67, 56, 202, 0.40);
+  --accent-ring: rgba(67, 56, 202, 0.72);
+  --accent-glow: 0 0 10px rgba(67, 56, 202, 0.28);
+  --accent-drop-shadow: rgba(67, 56, 202, 0.28);
+  --surface-selected: linear-gradient(
+    90deg,
+    var(--accent-soft) 0%,
+    rgba(15, 23, 42, 0.03) 100%
+  );
+}
+
+:root[data-theme="daylight-glass"][data-accent="indigo"] {
+  --accent-primary: #4338ca;
+  --accent-soft: rgba(67, 56, 202, 0.13);
+  --accent-border: rgba(67, 56, 202, 0.40);
+  --accent-ring: rgba(67, 56, 202, 0.72);
+  --accent-glow: 0 0 10px rgba(67, 56, 202, 0.28);
+  --accent-drop-shadow: rgba(67, 56, 202, 0.28);
+}
+
+:root[data-theme="daylight-glass"][data-accent="emerald"] {
+  --accent-primary: #047857;
+  --accent-soft: rgba(4, 120, 87, 0.13);
+  --accent-border: rgba(4, 120, 87, 0.40);
+  --accent-ring: rgba(4, 120, 87, 0.72);
+  --accent-glow: 0 0 10px rgba(4, 120, 87, 0.28);
+  --accent-drop-shadow: rgba(4, 120, 87, 0.28);
+}
+
+:root[data-theme="daylight-glass"][data-accent="amber"] {
+  --accent-primary: #b45309;
+  --accent-soft: rgba(180, 83, 9, 0.13);
+  --accent-border: rgba(180, 83, 9, 0.40);
+  --accent-ring: rgba(180, 83, 9, 0.72);
+  --accent-glow: 0 0 10px rgba(180, 83, 9, 0.26);
+  --accent-drop-shadow: rgba(180, 83, 9, 0.26);
+}
+
+:root[data-theme="daylight-glass"][data-accent="rose"] {
+  --accent-primary: #be123c;
+  --accent-soft: rgba(190, 18, 60, 0.13);
+  --accent-border: rgba(190, 18, 60, 0.40);
+  --accent-ring: rgba(190, 18, 60, 0.72);
+  --accent-glow: 0 0 10px rgba(190, 18, 60, 0.28);
+  --accent-drop-shadow: rgba(190, 18, 60, 0.28);
+}
+
+:root[data-theme="daylight-glass"][data-accent="ice"] {
+  --accent-primary: #0369a1;
+  --accent-soft: rgba(3, 105, 161, 0.13);
+  --accent-border: rgba(3, 105, 161, 0.40);
+  --accent-ring: rgba(3, 105, 161, 0.72);
+  --accent-glow: 0 0 10px rgba(3, 105, 161, 0.28);
+  --accent-drop-shadow: rgba(3, 105, 161, 0.28);
+}
+
+/* 4. Cyber HUD: deep pitch void + accent-reactive neon trace + pure-CSS micro-grid */
+:root[data-theme="cyber-hud"] {
+  --shell-surface-bg: linear-gradient(180deg, #04060d 0%, #070b16 62%, #050811 100%);
+  --shell-panel-bg: linear-gradient(180deg, #050811 0%, #070c18 100%);
+  --shell-sheen:
+    repeating-linear-gradient(
+      90deg,
+      rgba(148, 163, 184, 0.045) 0 1px,
+      transparent 1px 16px
+    ),
+    repeating-linear-gradient(
+      0deg,
+      rgba(148, 163, 184, 0.045) 0 1px,
+      transparent 1px 16px
+    ),
+    linear-gradient(180deg, var(--accent-soft) 0%, transparent 24%);
+  --shell-inner-rim:
+    inset 0 1px 0 0 var(--accent-border),
+    inset 0 -1px 0 0 rgba(255, 255, 255, 0.05);
+  --shell-shadow:
+    0 20px 44px -10px rgba(0, 0, 0, 0.88),
+    0 0 0 1px var(--accent-soft),
+    0 4px 16px rgba(0, 0, 0, 0.68);
+  --shell-border: var(--accent-border);
+  --shell-border-strong: var(--accent-ring);
+  --shell-border-highlight: var(--accent-primary);
+  --shell-divider: rgba(148, 163, 184, 0.11);
+  --shell-divider-zone: rgba(148, 163, 184, 0.16);
+  --shell-well-bg: rgba(2, 4, 10, 0.84);
+  --shell-well-solid: #02040a;
+  --shell-hover-bg: rgba(255, 255, 255, 0.065);
+  --shell-hover-solid: #0c1222;
+  --shell-active-bg: var(--accent-soft);
+  --shell-interactive-bg: rgba(255, 255, 255, 0.04);
+  --shell-text-primary: #f8fafc;
+  --shell-text-body: #cbd5e1;
+  --shell-text-secondary: #94a3b8;
+  --shell-text-muted: #64748b;
+  --shell-icon-muted: #64748b;
+  --shell-ring-offset: #070b16;
+  --shell-option-bg: #070b16;
+  --shell-edge-bg: linear-gradient(180deg, #070b16, #04060d);
+  --shell-edge-border: var(--accent-border);
+  --shell-edge-shadow:
+    inset 0 1px 0 var(--accent-border),
+    0 2px 10px rgba(0, 0, 0, 0.72);
+}
+
+/* 5. Warm Studio: analog espresso matte + warm cream typography + sand borders */
+:root[data-theme="warm-studio"] {
+  --shell-surface-bg: linear-gradient(180deg, #1b1917 0%, #141210 56%, #0f0e0c 100%);
+  --shell-panel-bg: linear-gradient(180deg, #1d1a17 0%, #141210 100%);
+  --shell-sheen: linear-gradient(
+    180deg,
+    rgba(237, 228, 211, 0.05) 0%,
+    rgba(237, 228, 211, 0) 30%
+  );
+  --shell-inner-rim: inset 0 1px 0 0 rgba(237, 228, 211, 0.12);
+  --shell-shadow:
+    0 22px 46px -10px rgba(8, 5, 2, 0.86),
+    0 4px 14px rgba(8, 5, 2, 0.62);
+  --shell-border: rgba(237, 228, 211, 0.10);
+  --shell-border-strong: rgba(237, 228, 211, 0.22);
+  --shell-border-highlight: rgba(237, 228, 211, 0.16);
+  --shell-divider: rgba(237, 228, 211, 0.085);
+  --shell-divider-zone: rgba(237, 228, 211, 0.13);
+  --shell-well-bg: rgba(10, 8, 6, 0.80);
+  --shell-well-solid: #0a0806;
+  --shell-well-shadow:
+    inset 0 1px 2px rgba(0, 0, 0, 0.72),
+    0 1px 0 rgba(237, 228, 211, 0.06);
+  --shell-hover-bg: rgba(237, 228, 211, 0.075);
+  --shell-hover-solid: #231f1c;
+  --shell-active-bg: rgba(237, 228, 211, 0.11);
+  --shell-interactive-bg: rgba(237, 228, 211, 0.045);
+  --shell-text-primary: #ede4d3;
+  --shell-text-body: #d6c7b2;
+  --shell-text-secondary: #bfa98a;
+  --shell-text-muted: #8c7a63;
+  --shell-icon-muted: #8c7a63;
+  --shell-switch-thumb-on: #ede4d3;
+  --shell-switch-thumb-off: #bfa98a;
+  --shell-ring-offset: #141210;
+  --shell-option-bg: #141210;
+  --shell-ring-track: rgba(237, 228, 211, 0.15);
+  --shell-scrollbar-thumb: rgba(237, 228, 211, 0.20);
+  --shell-edge-bg: linear-gradient(180deg, rgba(27, 25, 23, 0.94), rgba(15, 14, 12, 0.94));
+  --shell-edge-border: rgba(237, 228, 211, 0.18);
+  --shell-edge-shadow:
+    inset 0 1px 0 rgba(237, 228, 211, 0.14),
+    0 2px 8px rgba(8, 5, 2, 0.62);
+}
+
+/* ============================================================
+   Shape Profiles (Concentric Outer & Inner Radii)
+   ============================================================ */
+
+:root[data-shape="pill"] {
+  --shell-radius-pill: 9999px;
+  --shell-radius-panel: 22px;
+  --shell-radius-control: 12px;
+  --shell-radius-sm: 10px;
+  --shell-radius-inner: 8px;
+  --shell-radius-slot: 14px;
+}
+
+:root[data-shape="squircle"] {
+  --shell-radius-pill: 14px;
+  --shell-radius-panel: 16px;
+  --shell-radius-control: 10px;
+  --shell-radius-sm: 8px;
+  --shell-radius-inner: 6px;
+  --shell-radius-slot: 12px;
+}
+
+:root[data-shape="sharp"] {
+  --shell-radius-pill: 6px;
+  --shell-radius-panel: 8px;
+  --shell-radius-control: 6px;
+  --shell-radius-sm: 4px;
+  --shell-radius-inner: 4px;
+  --shell-radius-slot: 6px;
+}
+
+/* ============================================================
+   Border Styles (Subtle vs Crisp across all 5 Themes)
+   ============================================================ */
+
+:root[data-border="crisp"] {
+  --shell-border: rgba(255, 255, 255, 0.22);
+  --shell-border-strong: rgba(255, 255, 255, 0.34);
+  --shell-inner-rim: inset 0 1px 0 0 rgba(255, 255, 255, 0.22);
+  --shell-divider: rgba(255, 255, 255, 0.13);
+  --shell-divider-zone: rgba(255, 255, 255, 0.18);
+}
+
+:root[data-theme="liquid-glass"][data-border="crisp"] {
+  --shell-border: rgba(255, 255, 255, 0.42);
+  --shell-border-strong: rgba(255, 255, 255, 0.56);
+  --shell-inner-rim:
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.52),
+    inset 0 -1px 0 0 rgba(255, 255, 255, 0.16),
+    inset 1px 0 0 0 rgba(255, 255, 255, 0.14),
+    inset -1px 0 0 0 rgba(255, 255, 255, 0.14);
+  --shell-divider: rgba(255, 255, 255, 0.20);
+  --shell-divider-zone: rgba(255, 255, 255, 0.28);
+}
+
+:root[data-theme="daylight-glass"][data-border="crisp"] {
+  --shell-border: rgba(15, 23, 42, 0.30);
+  --shell-border-strong: rgba(15, 23, 42, 0.44);
+  --shell-inner-rim:
+    inset 0 1px 0 0 rgba(255, 255, 255, 1),
+    inset 0 -1px 0 0 rgba(15, 23, 42, 0.14);
+  --shell-divider: rgba(15, 23, 42, 0.18);
+  --shell-divider-zone: rgba(15, 23, 42, 0.26);
+}
+
+:root[data-theme="cyber-hud"][data-border="crisp"] {
+  --shell-border: var(--accent-primary);
+  --shell-border-strong: var(--accent-primary);
+  --shell-inner-rim:
+    inset 0 1px 0 0 var(--accent-primary),
+    inset 0 -1px 0 0 var(--accent-border);
+  --shell-divider: rgba(148, 163, 184, 0.20);
+  --shell-divider-zone: rgba(148, 163, 184, 0.28);
+}
+
+:root[data-theme="warm-studio"][data-border="crisp"] {
+  --shell-border: rgba(237, 228, 211, 0.26);
+  --shell-border-strong: rgba(237, 228, 211, 0.38);
+  --shell-inner-rim: inset 0 1px 0 0 rgba(237, 228, 211, 0.24);
+  --shell-divider: rgba(237, 228, 211, 0.16);
+  --shell-divider-zone: rgba(237, 228, 211, 0.22);
+}
+
+/* ============================================================
+   Base Layer & Shell Surface Primitives
+   ============================================================ */
+
 @layer base {
   html,
   body,
@@ -91,7 +548,7 @@
     user-select: none;
     -webkit-user-select: none;
     font-family: "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif;
-    color: var(--text-primary);
+    color: var(--shell-text-primary);
     -webkit-font-smoothing: antialiased;
   }
 
@@ -118,24 +575,20 @@
 }
 
 .glass-surface {
-  background: var(--surface-chassis);
-  box-shadow:
-    inset 0 1px 0 0 rgba(255, 255, 255, 0.11),
-    0 22px 46px -10px rgba(0, 0, 0, 0.85),
-    0 4px 14px rgba(0, 0, 0, 0.62);
+  background: var(--shell-sheen), var(--shell-surface-bg);
+  box-shadow: var(--shell-inner-rim), var(--shell-shadow);
+  text-shadow: var(--shell-text-shadow);
 }
 
 .glass-border {
-  border: 1px solid var(--chassis-border);
+  border: 1px solid var(--shell-border);
 }
 
 .recessed-well,
 .oled-card {
-  background-color: var(--surface-well-solid);
-  background: var(--surface-well);
-  box-shadow:
-    inset 0 1px 2px rgba(0, 0, 0, 0.7),
-    0 1px 0 rgba(255, 255, 255, 0.045);
+  background-color: var(--shell-well-solid);
+  background: var(--shell-well-bg);
+  box-shadow: var(--shell-well-shadow);
 }
 
 .surface-selected {
@@ -166,12 +619,12 @@
   line-height: 1.35;
   font-weight: 500;
   letter-spacing: 0.015em;
-  color: var(--text-secondary);
+  color: var(--shell-text-secondary);
 }
 
 .oled-interactive {
-  background: rgba(255, 255, 255, 0.035);
-  border: 1px solid var(--hairline-divider);
+  background: var(--shell-interactive-bg);
+  border: 1px solid var(--shell-divider);
   transition:
     background-color 150ms var(--ease-out-expo),
     border-color 150ms var(--ease-out-expo),
@@ -180,8 +633,8 @@
 }
 
 .oled-interactive:hover:not(:disabled) {
-  background: var(--surface-hover);
-  border-color: rgba(255, 255, 255, 0.13);
+  background: var(--shell-hover-bg);
+  border-color: var(--shell-border-strong);
 }
 
 .oled-interactive:active:not(:disabled),
@@ -198,6 +651,13 @@
     transform 150ms var(--ease-out-expo);
 }
 
+.shell-edge-indicator {
+  background: var(--shell-edge-bg);
+  border: 1px solid var(--shell-edge-border);
+  box-shadow: var(--shell-edge-shadow);
+  border-radius: var(--shell-radius-pill);
+}
+
 .tabular-nums {
   font-variant-numeric: tabular-nums;
 }
@@ -212,7 +672,7 @@
 }
 
 .pill-scroll::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.14);
+  background: var(--shell-scrollbar-thumb);
   border-radius: 9999px;
 }
 

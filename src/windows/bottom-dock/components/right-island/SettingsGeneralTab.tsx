@@ -670,7 +670,7 @@ export function SettingsGeneralTab({
           type="button"
           whileTap={{ scale: 0.96 }}
           onClick={onQuitLimzShell}
-          className="oled-interactive flex w-full items-center justify-center gap-2 rounded-[10px] px-3 py-2 text-[13px] font-medium text-[#F87171] hover:bg-[#F87171]/12"
+          className="oled-interactive flex w-full cursor-pointer items-center justify-center gap-2 rounded-[10px] border border-transparent px-3 py-2 text-[13px] font-medium text-[#F87171] hover:border-[#F87171]/25 hover:bg-[#F87171]/14 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#F87171]/55"
         >
           <IconPower className="h-4 w-4" />
           <span>Restore Taskbar &amp; Quit LimzShell</span>

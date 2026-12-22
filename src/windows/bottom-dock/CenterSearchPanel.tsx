@@ -6,6 +6,7 @@ import {
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
+  type PointerEvent as ReactPointerEvent,
 } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { motion } from "framer-motion";
@@ -29,6 +30,7 @@ import {
   IconX,
 } from "@/components/icons/ShellIcons";
 import type {
+  AppLaunchStat,
   InstalledApp,
   PinnedAppConfig,
   PowerActionCommand,
@@ -47,8 +49,13 @@ import {
   selectMissingIconPaths,
 } from "./iconCache";
 import {
+  ALPHABET_RAIL_LETTERS,
+  buildDefaultSearchView,
   buildSearchResults,
   groupAppsAlphabetically,
+  normalizeAppLaunchKey,
+  resolveActiveAlphabetLetter,
+  resolveRailLetterFromPointerY,
   type SearchResultItem,
 } from "./searchHelpers";
 
@@ -85,29 +92,39 @@ function CommandGlyph({
   active: boolean;
 }) {
   const head = commandText.split(" ")[0];
-  const iconTone = confirmArmed
-    ? "text-[#F87171]"
-    : head === "pomo"
-      ? "text-[#34D399]"
-      : active
-        ? "text-[#F8FAFC]"
-        : "text-[#949BA8]";
-  const glowColor = confirmArmed
-    ? "rgba(248, 113, 113, 0.45)"
-    : head === "pomo"
-      ? "rgba(52, 211, 153, 0.45)"
-      : undefined;
+  const iconTone =
+    head === "shutdown"
+      ? "text-[#F87171]"
+      : head === "restart"
+        ? "text-[#FBBF24]"
+        : head === "sleep"
+          ? "text-[#60A5FA]"
+          : head === "lock" || head === "pomo"
+            ? "text-[#34D399]"
+            : active
+              ? "text-[#F8FAFC]"
+              : "text-[#949BA8]";
+  const glowColor =
+    confirmArmed && head === "restart"
+      ? "rgba(251, 191, 36, 0.45)"
+      : confirmArmed
+        ? "rgba(248, 113, 113, 0.45)"
+        : head === "pomo" || head === "lock"
+          ? "rgba(52, 211, 153, 0.4)"
+          : head === "sleep"
+            ? "rgba(96, 165, 250, 0.4)"
+            : undefined;
 
   return (
     <span className="flex h-[22px] w-[22px] shrink-0 items-center justify-center">
       {head === "pomo" ? (
         <IconTimer active={active} glowColor={glowColor} className={`h-[20px] w-[20px] ${iconTone}`} />
       ) : head === "lock" ? (
-        <IconLock active={active} className={`h-[20px] w-[20px] ${iconTone}`} />
+        <IconLock active={active} glowColor={glowColor} className={`h-[20px] w-[20px] ${iconTone}`} />
       ) : head === "sleep" ? (
-        <IconMoon active={active} className={`h-[20px] w-[20px] ${iconTone}`} />
+        <IconMoon active={active} glowColor={glowColor} className={`h-[20px] w-[20px] ${iconTone}`} />
       ) : head === "restart" ? (
-        <IconReset active={active} className={`h-[20px] w-[20px] ${iconTone}`} />
+        <IconReset active={active || confirmArmed} glowColor={glowColor} className={`h-[20px] w-[20px] ${iconTone}`} />
       ) : (
         <IconPower active={active || confirmArmed} glowColor={glowColor} className={`h-[20px] w-[20px] ${iconTone}`} />
       )}
@@ -141,12 +158,18 @@ export function CenterSearchPanel({
   const [iconRenderVersion, setIconRenderVersion] = useState(0);
   const [observedAllPaths, setObservedAllPaths] = useState<string[]>([]);
   const [batchContinueSeq, setBatchContinueSeq] = useState(0);
+  const [launchStats, setLaunchStats] = useState<AppLaunchStat[]>([]);
+  const [activeAlphabetLetter, setActiveAlphabetLetter] = useState<string | null>(null);
 
   const panelRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const allListScrollRef = useRef<HTMLDivElement | null>(null);
   const allRowObserverRef = useRef<IntersectionObserver | null>(null);
   const allRowNodesRef = useRef<Map<string, HTMLDivElement>>(new Map());
+  const alphabetGroupNodesRef = useRef<Map<string, HTMLDivElement>>(new Map());
+  const alphabetRailRef = useRef<HTMLDivElement | null>(null);
+  const railScrubPointerIdRef = useRef<number | null>(null);
+  const scrollSpyRafRef = useRef<number | null>(null);
   const itemRefs = useRef<Array<HTMLDivElement | null>>([]);
   const closeFeedbackTimerRef = useRef<number | null>(null);
   const inFlightIconPathsRef = useRef<Set<string>>(new Set());
@@ -170,6 +193,14 @@ export function CenterSearchPanel({
     setFeedback(null);
     setPowerMenuOpen(false);
     setRowMenu(null);
+
+    void invoke<AppLaunchStat[]>("get_app_launch_stats")
+      .then((stats) => {
+        if (mountedRef.current && Array.isArray(stats)) {
+          setLaunchStats(stats);
+        }
+      })
+      .catch((err) => recordDiagnosticError("search.get_app_launch_stats", err));
 
     focusInputSafely();
     const raf = window.requestAnimationFrame(focusInputSafely);
@@ -200,11 +231,31 @@ export function CenterSearchPanel({
       if (closeFeedbackTimerRef.current !== null) {
         window.clearTimeout(closeFeedbackTimerRef.current);
       }
+      if (scrollSpyRafRef.current !== null) {
+        window.cancelAnimationFrame(scrollSpyRafRef.current);
+      }
     };
   }, []);
 
-  const results = useMemo(() => buildSearchResults(query, apps, 8), [query, apps]);
+  const trimmedQuery = query.trim();
+  const defaultSearchView = useMemo(
+    () => buildDefaultSearchView(apps, launchStats, 5, 10),
+    [apps, launchStats],
+  );
+  const results = useMemo(
+    () =>
+      trimmedQuery.length === 0
+        ? defaultSearchView.items
+        : buildSearchResults(query, apps, 8),
+    [apps, defaultSearchView.items, query, trimmedQuery],
+  );
+  const frequentSectionCount =
+    trimmedQuery.length === 0 ? defaultSearchView.frequentCount : 0;
   const alphabetGroups = useMemo(() => groupAppsAlphabetically(apps), [apps]);
+  const availableAlphabetSet = useMemo(
+    () => new Set(alphabetGroups.map((g) => g.letter)),
+    [alphabetGroups],
+  );
 
   const visibleIconTargetPaths = useMemo(() => {
     if (!isOpen) return [];
@@ -283,6 +334,110 @@ export function CenterSearchPanel({
       }
     };
   }, [alphabetGroups, isOpen, viewMode]);
+
+  const updateActiveAlphabetFromScroll = useCallback(() => {
+    const container = allListScrollRef.current;
+    if (!container || alphabetGroups.length === 0) {
+      setActiveAlphabetLetter(null);
+      return;
+    }
+    const offsets: Array<{ letter: string; offsetTop: number }> = [];
+    for (const group of alphabetGroups) {
+      const node = alphabetGroupNodesRef.current.get(group.letter);
+      if (node) {
+        offsets.push({ letter: group.letter, offsetTop: node.offsetTop });
+      }
+    }
+    const nextLetter = resolveActiveAlphabetLetter(offsets, container.scrollTop, 16);
+    setActiveAlphabetLetter((prev) => (prev === nextLetter ? prev : nextLetter));
+  }, [alphabetGroups]);
+
+  useEffect(() => {
+    if (!isOpen || viewMode !== "all") {
+      setActiveAlphabetLetter(null);
+      return;
+    }
+    setActiveAlphabetLetter(alphabetGroups[0]?.letter ?? null);
+    const raf = window.requestAnimationFrame(updateActiveAlphabetFromScroll);
+    return () => window.cancelAnimationFrame(raf);
+  }, [alphabetGroups, isOpen, updateActiveAlphabetFromScroll, viewMode]);
+
+  const jumpToAlphabetLetter = useCallback(
+    (letter: string) => {
+      if (!availableAlphabetSet.has(letter)) return;
+      const container = allListScrollRef.current;
+      const targetNode = alphabetGroupNodesRef.current.get(letter);
+      if (!container || !targetNode) return;
+      container.scrollTop = Math.max(0, targetNode.offsetTop - 4);
+      setActiveAlphabetLetter(letter);
+      setRowMenu(null);
+      setPowerMenuOpen(false);
+
+      // Seed visible icon paths for the jumped bucket immediately so lazy icons load without waiting.
+      const group = alphabetGroups.find((g) => g.letter === letter);
+      if (group && group.apps.length > 0) {
+        const seedPaths = group.apps
+          .slice(0, 12)
+          .filter((a) => !a.iconBase64)
+          .map((a) => a.launchPath);
+        if (seedPaths.length > 0) {
+          setObservedAllPaths((prev) => {
+            const merged = new Set(prev);
+            let changed = false;
+            for (const p of seedPaths) {
+              if (!merged.has(p)) {
+                merged.add(p);
+                changed = true;
+              }
+            }
+            return changed ? Array.from(merged) : prev;
+          });
+        }
+      }
+    },
+    [alphabetGroups, availableAlphabetSet],
+  );
+
+  const handleAlphabetRailPointer = useCallback(
+    (clientY: number) => {
+      const rail = alphabetRailRef.current;
+      if (!rail) return;
+      const rect = rail.getBoundingClientRect();
+      const letter = resolveRailLetterFromPointerY(
+        clientY,
+        rect.top,
+        rect.height,
+        ALPHABET_RAIL_LETTERS,
+      );
+      if (letter) {
+        jumpToAlphabetLetter(letter);
+      }
+    },
+    [jumpToAlphabetLetter],
+  );
+
+  const handleRailPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    railScrubPointerIdRef.current = e.pointerId;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    handleAlphabetRailPointer(e.clientY);
+  };
+
+  const handleRailPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (railScrubPointerIdRef.current !== e.pointerId) return;
+    e.preventDefault();
+    handleAlphabetRailPointer(e.clientY);
+  };
+
+  const handleRailPointerEnd = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (railScrubPointerIdRef.current !== e.pointerId) return;
+    railScrubPointerIdRef.current = null;
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+  };
 
   const registerAllAppRowRef = useCallback(
     (launchPath: string, node: HTMLDivElement | null) => {
@@ -405,6 +560,21 @@ export function CenterSearchPanel({
     (app: InstalledApp) => {
       setRowMenu(null);
       setPowerMenuOpen(false);
+      const normKey = normalizeAppLaunchKey(app.launchPath);
+      const nowMs = Date.now();
+      setLaunchStats((prev) => {
+        const idx = prev.findIndex((s) => normalizeAppLaunchKey(s.appKey) === normKey);
+        if (idx >= 0) {
+          const next = [...prev];
+          next[idx] = {
+            ...next[idx],
+            launchCount: next[idx].launchCount + 1,
+            lastLaunchedMs: nowMs,
+          };
+          return next;
+        }
+        return [...prev, { appKey: normKey, launchCount: 1, lastLaunchedMs: nowMs }];
+      });
       onItemExecuted();
       void invoke("launch_search_app", {
         path: app.launchPath,
@@ -663,120 +833,185 @@ export function CenterSearchPanel({
         onSelect={handlePowerAction}
       />
 
-      {/* Single-Column Quiet Results / A-Z List */}
+      {/* Single-Column Quiet Results / A-Z List with Jump Rail */}
       {viewMode === "all" ? (
-        <div
-          ref={allListScrollRef}
-          onScroll={() => {
-            setRowMenu(null);
-            setPowerMenuOpen(false);
-          }}
-          onWheel={(e) => e.stopPropagation()}
-          className="pill-scroll h-[304px] overflow-y-auto px-2.5 py-2"
-        >
-          {loadingApps && alphabetGroups.length === 0 ? (
-            <div className="flex h-full items-center justify-center text-[13px] text-[#949BA8]">
-              Indexing Start Menu &amp; Windows Apps...
-            </div>
-          ) : alphabetGroups.length === 0 ? (
-            <div className="flex h-full items-center justify-center text-[13px] text-[#949BA8]">
-              No applications indexed
-            </div>
-          ) : (
-            <div className="flex flex-col gap-1.5">
-              {alphabetGroups.map((group) => (
-                <div key={group.letter} className="flex flex-col">
-                  <div className="flex items-center gap-2.5 px-3 pt-2 pb-1">
-                    <span className="text-[12.5px] font-semibold tracking-[0.02em] text-[#949BA8]">
-                      {group.letter}
-                    </span>
-                    <span className="h-px flex-1 bg-white/[0.065]" aria-hidden="true" />
-                    <span className="text-[11.5px] text-[#949BA8] tabular-nums">
-                      {group.apps.length}
-                    </span>
-                  </div>
-
-                  {group.apps.map((app) => {
-                    const isPinned = isInstalledAppPinned(pinnedApps, app);
-                    const appIconSrc = resolveAppIconSrc(app);
-                    return (
-                      <div
-                        key={app.id}
-                        ref={(node) => registerAllAppRowRef(app.launchPath, node)}
-                        data-launch-path={app.launchPath}
-                        role="button"
-                        tabIndex={0}
-                        onClick={() => launchInstalledApp(app)}
-                        onContextMenu={(e) => openAppRowContextMenu(app, e)}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter" || e.key === " ") {
-                            e.preventDefault();
-                            launchInstalledApp(app);
-                          }
-                        }}
-                        className="group ui-transition row-hover-selected relative flex w-full cursor-pointer items-center justify-between gap-2.5 rounded-[10px] py-2 pr-2.5 pl-3.5 text-left"
+        <div className="relative flex h-[304px] w-full">
+          <div
+            ref={allListScrollRef}
+            onScroll={() => {
+              setRowMenu(null);
+              setPowerMenuOpen(false);
+              if (scrollSpyRafRef.current === null) {
+                scrollSpyRafRef.current = window.requestAnimationFrame(() => {
+                  scrollSpyRafRef.current = null;
+                  updateActiveAlphabetFromScroll();
+                });
+              }
+            }}
+            onWheel={(e) => e.stopPropagation()}
+            className="pill-scroll relative h-full min-w-0 flex-1 overflow-y-auto py-2 pr-1 pl-2.5"
+          >
+            {loadingApps && alphabetGroups.length === 0 ? (
+              <div className="flex h-full items-center justify-center text-[13px] text-[#949BA8]">
+                Indexing Start Menu &amp; Windows Apps...
+              </div>
+            ) : alphabetGroups.length === 0 ? (
+              <div className="flex h-full items-center justify-center text-[13px] text-[#949BA8]">
+                No applications indexed
+              </div>
+            ) : (
+              <div className="flex flex-col gap-1.5">
+                {alphabetGroups.map((group) => (
+                  <div
+                    key={group.letter}
+                    ref={(node) => {
+                      if (node) {
+                        alphabetGroupNodesRef.current.set(group.letter, node);
+                      } else {
+                        alphabetGroupNodesRef.current.delete(group.letter);
+                      }
+                    }}
+                    className="flex flex-col"
+                  >
+                    <div className="flex items-center gap-2.5 px-3 pt-2 pb-1">
+                      <span
+                        className={`text-[12.5px] font-semibold tracking-[0.02em] ${
+                          activeAlphabetLetter === group.letter
+                            ? "text-[var(--accent-primary)]"
+                            : "text-[#949BA8]"
+                        }`}
                       >
-                        <span
-                          aria-hidden="true"
-                          className="active-indicator-v pointer-events-none absolute top-2 bottom-2 left-1 opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-visible:opacity-100"
-                        />
+                        {group.letter}
+                      </span>
+                      <span className="h-px flex-1 bg-white/[0.065]" aria-hidden="true" />
+                      <span className="text-[11.5px] text-[#949BA8] tabular-nums">
+                        {group.apps.length}
+                      </span>
+                    </div>
 
-                        <div className="flex min-w-0 items-center gap-3">
-                          {appIconSrc ? (
-                            <img
-                              src={appIconSrc}
-                              alt=""
-                              width={22}
-                              height={22}
-                              draggable={false}
-                              className="h-[22px] w-[22px] shrink-0 object-contain"
-                            />
-                          ) : (
-                            <IconAppWindow className="h-[22px] w-[22px] shrink-0 text-[#949BA8] group-hover:text-[#F8FAFC]" />
-                          )}
-                          <span className="truncate text-[14px] font-medium tracking-[-0.015em] text-[#F8FAFC]">
-                            {app.name}
-                          </span>
-                        </div>
+                    {group.apps.map((app) => {
+                      const isPinned = isInstalledAppPinned(pinnedApps, app);
+                      const appIconSrc = resolveAppIconSrc(app);
+                      return (
+                        <div
+                          key={app.id}
+                          ref={(node) => registerAllAppRowRef(app.launchPath, node)}
+                          data-launch-path={app.launchPath}
+                          role="button"
+                          tabIndex={0}
+                          onClick={() => launchInstalledApp(app)}
+                          onContextMenu={(e) => openAppRowContextMenu(app, e)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter" || e.key === " ") {
+                              e.preventDefault();
+                              launchInstalledApp(app);
+                            }
+                          }}
+                          className="group ui-transition row-hover-selected relative flex w-full cursor-pointer items-center justify-between gap-2.5 rounded-[10px] py-2 pr-2.5 pl-3.5 text-left"
+                        >
+                          <span
+                            aria-hidden="true"
+                            className="active-indicator-v pointer-events-none absolute top-2 bottom-2 left-1 opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-visible:opacity-100"
+                          />
 
-                        <div className="flex shrink-0 items-center gap-1.5">
-                          {isPinned && (
-                            <IconPin className="h-3.5 w-3.5 text-[#949BA8] transition-opacity duration-150 group-hover:opacity-0" />
-                          )}
-                          <motion.button
-                            type="button"
-                            whileTap={{ scale: 0.95 }}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setRowMenu(null);
-                              handleTogglePinWithIcon(app);
-                            }}
-                            title={isPinned ? "Unpin from Dock" : "Pin to Dock"}
-                            aria-label={isPinned ? `Unpin ${app.name}` : `Pin ${app.name} to Dock`}
-                            className={`ui-transition flex shrink-0 items-center gap-1 rounded-[8px] px-2.5 py-1 text-[12px] font-medium opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 ${
-                              isPinned
-                                ? "bg-white/[0.08] text-[#F8FAFC] hover:text-[#F87171]"
-                                : "bg-white/[0.06] text-[#CBD5E1] hover:bg-white/[0.12] hover:text-[#F8FAFC]"
-                            }`}
-                          >
-                            {isPinned ? (
-                              <>
-                                <IconPinOff className="h-3.5 w-3.5" />
-                                <span>Unpin</span>
-                              </>
+                          <div className="flex min-w-0 items-center gap-3">
+                            {appIconSrc ? (
+                              <img
+                                src={appIconSrc}
+                                alt=""
+                                width={22}
+                                height={22}
+                                draggable={false}
+                                className="h-[22px] w-[22px] shrink-0 object-contain"
+                              />
                             ) : (
-                              <>
-                                <IconPin className="h-3.5 w-3.5" />
-                                <span>Pin</span>
-                              </>
+                              <IconAppWindow className="h-[22px] w-[22px] shrink-0 text-[#949BA8] group-hover:text-[#F8FAFC]" />
                             )}
-                          </motion.button>
+                            <span className="truncate text-[14px] font-medium tracking-[-0.015em] text-[#F8FAFC]">
+                              {app.name}
+                            </span>
+                          </div>
+
+                          <div className="flex shrink-0 items-center gap-1.5">
+                            {isPinned && (
+                              <IconPin className="h-3.5 w-3.5 text-[#949BA8] transition-opacity duration-150 group-hover:opacity-0" />
+                            )}
+                            <motion.button
+                              type="button"
+                              whileTap={{ scale: 0.95 }}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setRowMenu(null);
+                                handleTogglePinWithIcon(app);
+                              }}
+                              title={isPinned ? "Unpin from Dock" : "Pin to Dock"}
+                              aria-label={isPinned ? `Unpin ${app.name}` : `Pin ${app.name} to Dock`}
+                              className={`ui-transition flex shrink-0 items-center gap-1 rounded-[8px] px-2.5 py-1 text-[12px] font-medium opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 ${
+                                isPinned
+                                  ? "bg-white/[0.08] text-[#F8FAFC] hover:text-[#F87171]"
+                                  : "bg-white/[0.06] text-[#CBD5E1] hover:bg-white/[0.12] hover:text-[#F8FAFC]"
+                              }`}
+                            >
+                              {isPinned ? (
+                                <>
+                                  <IconPinOff className="h-3.5 w-3.5" />
+                                  <span>Unpin</span>
+                                </>
+                              ) : (
+                                <>
+                                  <IconPin className="h-3.5 w-3.5" />
+                                  <span>Pin</span>
+                                </>
+                              )}
+                            </motion.button>
+                          </div>
                         </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              ))}
+                      );
+                    })}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {alphabetGroups.length > 0 && (
+            <div
+              ref={alphabetRailRef}
+              role="navigation"
+              aria-label="Alphabet jump rail"
+              onPointerDown={handleRailPointerDown}
+              onPointerMove={handleRailPointerMove}
+              onPointerUp={handleRailPointerEnd}
+              onPointerCancel={handleRailPointerEnd}
+              className="flex h-full w-[22px] shrink-0 touch-none flex-col items-center justify-between border-l border-white/[0.065] py-1.5 pr-1 pl-0.5 select-none"
+            >
+              {ALPHABET_RAIL_LETTERS.map((letter) => {
+                const enabled = availableAlphabetSet.has(letter);
+                const isActive = enabled && activeAlphabetLetter === letter;
+                return (
+                  <button
+                    key={letter}
+                    type="button"
+                    disabled={!enabled}
+                    aria-disabled={!enabled}
+                    aria-label={`Jump to ${letter}`}
+                    aria-current={isActive ? "location" : undefined}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      jumpToAlphabetLetter(letter);
+                    }}
+                    className={`flex h-[10px] w-[16px] items-center justify-center rounded-[3px] text-[9.5px] leading-none font-semibold transition-colors duration-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent-ring)] ${
+                      !enabled
+                        ? "cursor-not-allowed text-[#646B78]/40"
+                        : isActive
+                          ? "cursor-pointer text-[var(--accent-primary)]"
+                          : "cursor-pointer text-[#949BA8] hover:text-[#F8FAFC]"
+                    }`}
+                  >
+                    {letter}
+                  </button>
+                );
+              })}
             </div>
           )}
         </div>
@@ -882,6 +1117,8 @@ export function CenterSearchPanel({
 
                 if (item.kind === "command") {
                   const isConfirmArmed = confirmCommandId === item.id;
+                  const isRestartConfirm =
+                    isConfirmArmed && item.commandText.startsWith("restart");
                   return (
                     <div
                       key={item.id}
@@ -899,7 +1136,11 @@ export function CenterSearchPanel({
                         }
                       }}
                       className={`ui-transition relative flex w-full cursor-pointer items-center justify-between gap-3 rounded-[10px] py-2 pr-2.5 pl-3.5 text-left ${
-                        isConfirmArmed ? "bg-[#F87171]/12" : ""
+                        isRestartConfirm
+                          ? "bg-[#FBBF24]/14"
+                          : isConfirmArmed
+                            ? "bg-[#F87171]/14"
+                            : ""
                       }`}
                     >
                       {isSelected && !isConfirmArmed && (
@@ -914,7 +1155,9 @@ export function CenterSearchPanel({
                       {isConfirmArmed && (
                         <span
                           aria-hidden="true"
-                          className="absolute top-2 bottom-2 left-1 w-[3px] rounded-full bg-[#F87171]"
+                          className={`absolute top-2 bottom-2 left-1 w-[3px] rounded-full ${
+                            isRestartConfirm ? "bg-[#FBBF24]" : "bg-[#F87171]"
+                          }`}
                         />
                       )}
                       <div className="relative z-10 flex min-w-0 items-center gap-3">
@@ -942,7 +1185,11 @@ export function CenterSearchPanel({
                       </div>
 
                       {isConfirmArmed ? (
-                        <span className="relative z-10 shrink-0 rounded-[8px] bg-[#F87171] px-2.5 py-0.5 text-[12px] font-semibold text-[#040507]">
+                        <span
+                          className={`relative z-10 shrink-0 rounded-[8px] px-2.5 py-0.5 text-[12px] font-semibold text-[#040507] ${
+                            isRestartConfirm ? "bg-[#FBBF24]" : "bg-[#F87171]"
+                          }`}
+                        >
                           Confirm
                         </span>
                       ) : (
@@ -956,93 +1203,113 @@ export function CenterSearchPanel({
 
                 const isPinned = isInstalledAppPinned(pinnedApps, item.app);
                 const appIconSrc = resolveAppIconSrc(item.app);
+                const showFrequentHeader = frequentSectionCount > 0 && idx === 0;
+                const showSuggestedHeader =
+                  frequentSectionCount > 0 && idx === frequentSectionCount;
                 return (
-                  <div
-                    key={item.id}
-                    ref={(el) => {
-                      itemRefs.current[idx] = el;
-                    }}
-                    role="button"
-                    tabIndex={0}
-                    onMouseEnter={() => setSelectedIndex(idx)}
-                    onClick={() => executeItem(item)}
-                    onContextMenu={(e) => openAppRowContextMenu(item.app, e)}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter" || e.key === " ") {
-                        e.preventDefault();
-                        executeItem(item);
-                      }
-                    }}
-                    className="group relative flex w-full cursor-pointer items-center justify-between gap-3 rounded-[10px] py-2 pr-2.5 pl-3.5 text-left"
-                  >
-                    {isSelected && (
-                      <motion.span
-                        layoutId="center-search-active-highlight"
-                        transition={HIGHLIGHT_SPRING}
-                        className="surface-selected pointer-events-none absolute inset-0 rounded-[10px]"
-                      >
-                        <span className="active-indicator-v absolute top-2 bottom-2 left-1" />
-                      </motion.span>
+                  <div key={item.id}>
+                    {showFrequentHeader && (
+                      <div className="flex items-center gap-2.5 px-3 pt-1 pb-1">
+                        <span className="text-[11.5px] font-semibold text-[#949BA8]">
+                          Frequently Used
+                        </span>
+                        <span className="h-px flex-1 bg-white/[0.065]" aria-hidden="true" />
+                      </div>
                     )}
-                    <div className="relative z-10 flex min-w-0 items-center gap-3">
-                      {appIconSrc ? (
-                        <img
-                          src={appIconSrc}
-                          alt=""
-                          width={22}
-                          height={22}
-                          draggable={false}
-                          className="h-[22px] w-[22px] shrink-0 object-contain"
-                        />
-                      ) : (
-                        <IconAppWindow
-                          active={isSelected}
-                          className={`h-[22px] w-[22px] shrink-0 ${
-                            isSelected ? "text-[#F8FAFC]" : "text-[#949BA8]"
-                          }`}
-                        />
+                    {showSuggestedHeader && (
+                      <div className="flex items-center gap-2.5 px-3 pt-2.5 pb-1">
+                        <span className="text-[11.5px] font-semibold text-[#949BA8]">
+                          Apps
+                        </span>
+                        <span className="h-px flex-1 bg-white/[0.065]" aria-hidden="true" />
+                      </div>
+                    )}
+                    <div
+                      ref={(el) => {
+                        itemRefs.current[idx] = el;
+                      }}
+                      role="button"
+                      tabIndex={0}
+                      onMouseEnter={() => setSelectedIndex(idx)}
+                      onClick={() => executeItem(item)}
+                      onContextMenu={(e) => openAppRowContextMenu(item.app, e)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          executeItem(item);
+                        }
+                      }}
+                      className="group relative flex w-full cursor-pointer items-center justify-between gap-3 rounded-[10px] py-2 pr-2.5 pl-3.5 text-left"
+                    >
+                      {isSelected && (
+                        <motion.span
+                          layoutId="center-search-active-highlight"
+                          transition={HIGHLIGHT_SPRING}
+                          className="surface-selected pointer-events-none absolute inset-0 rounded-[10px]"
+                        >
+                          <span className="active-indicator-v absolute top-2 bottom-2 left-1" />
+                        </motion.span>
                       )}
-                      <span
-                        className={`truncate text-[14px] font-medium tracking-[-0.015em] ${
-                          isSelected ? "text-[#F8FAFC]" : "text-[#CBD5E1] group-hover:text-[#F8FAFC]"
-                        }`}
-                      >
-                        {item.title}
-                      </span>
-                    </div>
-
-                    <div className="relative z-10 flex shrink-0 items-center gap-1.5">
-                      {isPinned && (
-                        <IconPin className="h-3.5 w-3.5 text-[#949BA8] transition-opacity duration-150 group-hover:opacity-0" />
-                      )}
-                      <motion.button
-                        type="button"
-                        whileTap={{ scale: 0.95 }}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setRowMenu(null);
-                          handleTogglePinWithIcon(item.app);
-                        }}
-                        title={isPinned ? "Unpin from Dock" : "Pin to Dock"}
-                        aria-label={isPinned ? `Unpin ${item.title}` : `Pin ${item.title} to Dock`}
-                        className={`ui-transition flex items-center gap-1 rounded-[8px] px-2.5 py-1 text-[12px] font-medium opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 ${
-                          isPinned
-                            ? "bg-white/[0.08] text-[#F8FAFC] hover:text-[#F87171]"
-                            : "bg-white/[0.06] text-[#CBD5E1] hover:bg-white/[0.12] hover:text-[#F8FAFC]"
-                        }`}
-                      >
-                        {isPinned ? (
-                          <>
-                            <IconPinOff className="h-3.5 w-3.5" />
-                            <span>Unpin</span>
-                          </>
+                      <div className="relative z-10 flex min-w-0 items-center gap-3">
+                        {appIconSrc ? (
+                          <img
+                            src={appIconSrc}
+                            alt=""
+                            width={22}
+                            height={22}
+                            draggable={false}
+                            className="h-[22px] w-[22px] shrink-0 object-contain"
+                          />
                         ) : (
-                          <>
-                            <IconPin className="h-3.5 w-3.5" />
-                            <span>Pin</span>
-                          </>
+                          <IconAppWindow
+                            active={isSelected}
+                            className={`h-[22px] w-[22px] shrink-0 ${
+                              isSelected ? "text-[#F8FAFC]" : "text-[#949BA8]"
+                            }`}
+                          />
                         )}
-                      </motion.button>
+                        <span
+                          className={`truncate text-[14px] font-medium tracking-[-0.015em] ${
+                            isSelected ? "text-[#F8FAFC]" : "text-[#CBD5E1] group-hover:text-[#F8FAFC]"
+                          }`}
+                        >
+                          {item.title}
+                        </span>
+                      </div>
+
+                      <div className="relative z-10 flex shrink-0 items-center gap-1.5">
+                        {isPinned && (
+                          <IconPin className="h-3.5 w-3.5 text-[#949BA8] transition-opacity duration-150 group-hover:opacity-0" />
+                        )}
+                        <motion.button
+                          type="button"
+                          whileTap={{ scale: 0.95 }}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setRowMenu(null);
+                            handleTogglePinWithIcon(item.app);
+                          }}
+                          title={isPinned ? "Unpin from Dock" : "Pin to Dock"}
+                          aria-label={isPinned ? `Unpin ${item.title}` : `Pin ${item.title} to Dock`}
+                          className={`ui-transition flex items-center gap-1 rounded-[8px] px-2.5 py-1 text-[12px] font-medium opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 ${
+                            isPinned
+                              ? "bg-white/[0.08] text-[#F8FAFC] hover:text-[#F87171]"
+                              : "bg-white/[0.06] text-[#CBD5E1] hover:bg-white/[0.12] hover:text-[#F8FAFC]"
+                          }`}
+                        >
+                          {isPinned ? (
+                            <>
+                              <IconPinOff className="h-3.5 w-3.5" />
+                              <span>Unpin</span>
+                            </>
+                          ) : (
+                            <>
+                              <IconPin className="h-3.5 w-3.5" />
+                              <span>Pin</span>
+                            </>
+                          )}
+                        </motion.button>
+                      </div>
                     </div>
                   </div>
                 );

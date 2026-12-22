@@ -152,7 +152,11 @@ export const useShellStore = create<ShellState>((set) => ({
   setActivePillTab: (tab) => set({ activePillTab: tab }),
   setMedia: (media) =>
     set({
-      media: media.hasSession ? media : { ...media, thumbnailBase64: null },
+      media: !media.hasSession
+        ? { ...media, thumbnailBase64: null, positionMs: 0, durationMs: 0, canSeek: false }
+        : media.durationMs > 0 && media.positionMs > media.durationMs
+          ? { ...media, positionMs: media.durationMs }
+          : media,
     }),
   setStashItems: (stashItems) => set({ stashItems }),
   setClipboardItems: (clipboardItems) => set({ clipboardItems }),

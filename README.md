@@ -73,7 +73,12 @@ LimzShell replaces the native Windows 11 taskbar with a cohesive, ultra-responsi
   - **Custom `Alt+Tab` Window Switcher:** Fast visual switcher backed by hardened low-level keyboard hooks.
 - **Right Island (Control Center & Settings):** Quick toggles, per-app Audio Mixer, Customization controls, General preferences, and one-click Diagnostics export.
 
-### What's New in `v1.5.0`
+### What's New in `v1.5.1`
+- **Media Player Pill Skip Sync Fix:** Immediately invalidates stale album art and timeline progress when skipping tracks, runs a coalesced generational WinRT SMTC re-sync (`300ms` / `900ms`) for late-arriving cover art and duration updates, and resets optimistic scrub state cleanly on track change.
+- **WinSearch Frequently Used Apps & A-Z Jump Rail:** Tracks allowlist-validated app launches locally with atomic persistence and frecency ranking (`Frequently Used` section at the top of WinSearch), plus an interactive vertical `A`-`Z`/`#` Jump Rail in **View All** with active scroll-spy highlighting, click/drag scrubbing, and instant lazy icon loading.
+- **Semantic Power Button Affordances:** Applies subtle, high-contrast semantic color cues across static Power actions (**Lock** Emerald, **Sleep** Blue, **Restart** Amber, **Shutdown** Red) that stay consistent across all Accent Color Presets.
+
+### Highlights from `v1.5.0`
 - **Top Pill Smart Dropzone:** Instant **Copy Path(s)**, **Zip Files** (anti zip-slip, collision-safe naming, 100-file / 250 MB safety limits), and contextual **Image Convert / Resize** (`PNG`/`JPG` + `Orig`/`1920`/`1280`/`800` via native WIC) with **Reveal in Explorer** and **Copy Path** feedback, running 100% locally in Rust `spawn_blocking`.
 - **Hardened Audio Mixer, Global Mic Mute HUD & Privacy Dots:** Per-app WASAPI volume mixer with stable session deduplication, one-click global microphone mute synced across console/communications endpoints with Top Pill Hardware HUD feedback, and 100% passive Win32 registry-based Mic/Camera privacy indicator dots.
 - **Interactive Media Seek Bar:** Scrub directly through active WinRT SMTC media playback with live elapsed/remaining timestamps and optimistic seek smoothing.
@@ -93,7 +98,7 @@ LimzShell replaces the native Windows 11 taskbar with a cohesive, ultra-responsi
 ## Installation
 
 ### Download Installer (Recommended)
-1. Download **`LimzShell_1.5.0_x64-setup.exe`** from the [**Latest Release**](https://github.com/Adiyaus/LimzShell/releases/latest).
+1. Download **`LimzShell_1.5.1_x64-setup.exe`** from the [**Latest Release**](https://github.com/Adiyaus/LimzShell/releases/latest).
 2. Run the NSIS installer. *(If Windows SmartScreen appears on unsigned community builds, click **More info -> Run anyway**.)*
 3. **Upgrading from an earlier version:** Launch LimzShell once after installing so the startup task automatically migrates to the new production binary path.
 

@@ -9,10 +9,12 @@ import {
 } from "@/components/icons/ShellIcons";
 import type { MediaState } from "@/types/ipc";
 import {
+  buildMediaTrackKey,
   clampSeekMs,
   computeSeekProgressRatio,
   isMediaSeekable,
   pointerClientXToSeekMs,
+  resolveMediaDisplayPositionMs,
   stepSeekMsByKey,
 } from "../mediaSeekHelpers";
 import { formatDurationSecs } from "../pomodoro";
@@ -32,20 +34,15 @@ export function MediaView({
   onPrevious,
   onSeek,
 }: MediaViewProps) {
-  const durationMs =
-    media.durationMs > 0
-      ? media.durationMs
-      : Math.max(0, Math.round(media.durationSecs * 1000));
-  const incomingPosMs =
-    media.positionMs > 0 || media.positionSecs <= 0
-      ? media.positionMs
-      : Math.max(0, Math.round(media.positionSecs * 1000));
+  const trackKey = buildMediaTrackKey(media);
+  const { positionMs: incomingPosMs, durationMs } = resolveMediaDisplayPositionMs(media);
 
   const [displayPosMs, setDisplayPosMs] = useState(incomingPosMs);
   const [scrubPosMs, setScrubPosMs] = useState<number | null>(null);
   const trackRef = useRef<HTMLDivElement | null>(null);
   const draggingPointerIdRef = useRef<number | null>(null);
   const scrubPosRef = useRef<number | null>(null);
+  const prevTrackKeyRef = useRef(trackKey);
 
   const canSeek = isMediaSeekable({
     hasSession: media.hasSession,
@@ -54,9 +51,18 @@ export function MediaView({
   });
 
   useEffect(() => {
+    const trackChanged = prevTrackKeyRef.current !== trackKey;
+    prevTrackKeyRef.current = trackKey;
+    if (trackChanged) {
+      draggingPointerIdRef.current = null;
+      scrubPosRef.current = null;
+      setScrubPosMs(null);
+      setDisplayPosMs(clampSeekMs(incomingPosMs, durationMs));
+      return;
+    }
     if (draggingPointerIdRef.current !== null) return;
     setDisplayPosMs(clampSeekMs(incomingPosMs, durationMs));
-  }, [incomingPosMs, durationMs, media.title, media.artist, media.isPlaying]);
+  }, [trackKey, incomingPosMs, durationMs, media.isPlaying]);
 
   useEffect(() => {
     if (!media.hasSession || !media.isPlaying || scrubPosMs !== null) {
@@ -142,6 +148,7 @@ export function MediaView({
         <div className="recessed-well relative h-14 w-14 shrink-0 overflow-hidden rounded-[14px] ring-1 ring-white/[0.075]">
           {media.hasSession && media.thumbnailBase64 ? (
             <img
+              key={trackKey}
               src={media.thumbnailBase64}
               alt={media.title || "Album art"}
               width={56}

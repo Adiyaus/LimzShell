@@ -7,6 +7,7 @@ import type {
 export type {
   AccentColorPreset,
   AccurateLocation,
+  AppLaunchStat,
   AppResourceUsage,
   AppUpdateInfo,
   AppUpdateProgressEvent,

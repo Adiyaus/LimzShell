@@ -61,7 +61,9 @@ pub async fn launch_search_app(
     args: Option<String>,
 ) -> Result<(), String> {
     collapse_search_in_dock(&app);
-    launch_app(app, path, args).await
+    launch_app(app.clone(), path.clone(), args).await?;
+    let _ = super::launch_stats::record_authorized_app_launch(&app, &path);
+    Ok(())
 }
 
 /// Executes a Search Launcher quick command (`pomo <m>`, `lock`, `sleep`, `restart`, `shutdown`).

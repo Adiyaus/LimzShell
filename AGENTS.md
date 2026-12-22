@@ -1,6 +1,6 @@
-# LimzShell - Architecture Invariants & Guardrails (v1.5.0)
+# LimzShell - Architecture Invariants & Guardrails (v1.5.1)
 
-Mandatory engineering guide for LimzShell (`v1.5.0+`). Follow every invariant below unless an explicit architectural migration is approved.
+Mandatory engineering guide for LimzShell (`v1.5.1+`). Follow every invariant below unless an explicit architectural migration is approved.
 
 ---
 
@@ -71,7 +71,7 @@ npm run tauri build
   * `models/mod.rs` (shared serde IPC structs & sanitization helpers)
   * `commands/` -> `battery.rs`, `dropzone.rs`, `media.rs`, `notifications.rs`, `preview.rs`, `stash.rs`, `updater.rs`, `weather.rs`
     * `commands/controls/` -> `mod.rs`, `audio.rs`, `brightness.rs`, `connectivity.rs`
-    * `commands/search/` -> `mod.rs`, `indexer.rs`, `system_commands.rs`, `switcher.rs`
+    * `commands/search/` -> `mod.rs`, `indexer.rs`, `launch_stats.rs`, `system_commands.rs`, `switcher.rs`
     * `commands/system/` -> `mod.rs`, `apps.rs`, `autostart.rs`, `autostart_task.rs`, `customization.rs`, `stats.rs`
   * `os/` -> `mod.rs`, `caffeine.rs`, `diagnostics.rs`, `flyout_cloak.rs`, `fullscreen.rs`, `privacy.rs`, `taskbar.rs`, `wic.rs`
     * `os/hooks/` -> `mod.rs`, `state.rs`, `keyboard.rs`, `worker.rs`
@@ -88,7 +88,7 @@ npm run tauri build
 * **Least-Privilege Capabilities (`src-tauri/capabilities/default.json`):** Register ONLY `"top-pill"` and `"bottom-dock"` with minimal required permissions (`core:event:allow-listen`, `core:event:allow-unlisten`).
 * **Allowlist Enforcement (`launch_app`, `get_app_icons_batch`, `open_stash_item`):**
   * `launch_app` (`commands/system/apps.rs`) MUST validate normalized paths/AUMIDs, exact argument pairs, and safe launcher URIs (`steam://`, `com.epicgames.launcher://` with `args: None` parsed from trusted Start Menu `.url` files) against `LaunchAllowlist` (Start Menu `.lnk`/`.url`, `AppsFolder`, Registry App Paths, Windows Taskbar pins, validated `pinnedApps`, and running desktop window executables with `args: None`). Reject unindexed paths, scripts, UNC shares, and injected arguments.
-  * `get_app_icons_batch` (`commands/search/indexer.rs`) MUST clamp batch requests to `MAX_ICON_BATCH_SIZE = 32` and validate every path/AUMID against `LaunchAllowlist::authorize_icon_path` so unindexed paths, UNC shares, and traversal inputs are silently ignored without touching disk.
+  * `get_app_icons_batch` (`commands/search/indexer.rs`) MUST clamp batch requests to `MAX_ICON_BATCH_SIZE = 32` and validate every path/AUMID against `LaunchAllowlist::authorize_icon_path` so unindexed paths, UNC shares, and traversal inputs are silently ignored without touching disk. `record_app_launch` (`commands/search/launch_stats.rs`) likewise validates against `LaunchAllowlist::authorize_icon_path` and persists atomically (`MAX_LAUNCH_STATS_ENTRIES = 120`).
   * `open_stash_item` (`commands/stash.rs`) MUST verify the target exists in `StashSharedState`, reject non-`http(s)` URI schemes, reject UNC/traversal paths, and block direct shell execution of dangerous executable/script extensions.
   * `commands/dropzone.rs` (`dropzone_zip_files`, `dropzone_process_images`, `dropzone_reveal_path`) and `os::wic::convert_and_resize_image_file` MUST run all filesystem, zip compression, WIC image resize/encode (with RAII COM MTA guard), and `SHOpenFolderAndSelectItems` reveal work inside `tokio::task::spawn_blocking`, reject UNC/device-namespace/traversal paths, sanitize zip entry names against zip-slip, enforce `MAX_DROPZONE_ZIP_FILES = 100`, `MAX_DROPZONE_ZIP_BYTES = 250 MB`, and `MAX_DROPZONE_IMAGE_BYTES = 50 MB`, and write strictly via collision-safe non-overwriting output paths (`OpenOptions::create_new(true)`).
 * **Passive Privacy Monitor & Global Mic Mute (`os/privacy.rs`, `commands/controls/audio.rs`):**

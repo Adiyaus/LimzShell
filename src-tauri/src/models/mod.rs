@@ -606,6 +606,15 @@ pub struct InstalledApp {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
+pub struct AppLaunchStat {
+    pub app_key: String,
+    pub launch_count: u32,
+    #[ts(type = "number")]
+    pub last_launched_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
 pub struct SystemCommandResult {
     pub kind: String,
     pub message: String,

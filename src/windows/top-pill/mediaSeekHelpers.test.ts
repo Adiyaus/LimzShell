@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  buildMediaTrackKey,
   clampSeekMs,
   computeSeekProgressRatio,
   isMediaSeekable,
   pointerClientXToSeekMs,
+  resolveMediaDisplayPositionMs,
   stepSeekMsByKey,
 } from "./mediaSeekHelpers.ts";
 
@@ -46,4 +48,74 @@ test("computeSeekProgressRatio returns clamped [0, 1] ratio", () => {
   assert.equal(computeSeekProgressRatio(0, 180_000), 0);
   assert.equal(computeSeekProgressRatio(200_000, 180_000), 1);
   assert.equal(computeSeekProgressRatio(10_000, 0), 0);
+});
+
+test("buildMediaTrackKey produces deterministic keys that change on track switch", () => {
+  const keyA = buildMediaTrackKey({
+    hasSession: true,
+    title: "Track A",
+    artist: "Artist A",
+    album: "Album A",
+    sourceApp: "Spotify",
+  });
+  const keyASame = buildMediaTrackKey({
+    hasSession: true,
+    title: " Track A ",
+    artist: "Artist A ",
+    album: "Album A",
+    sourceApp: "Spotify",
+  });
+  const keyB = buildMediaTrackKey({
+    hasSession: true,
+    title: "Track B",
+    artist: "Artist A",
+    album: "Album A",
+    sourceApp: "Spotify",
+  });
+  const keyNone = buildMediaTrackKey({
+    hasSession: false,
+    title: "Track A",
+    artist: "Artist A",
+    album: null,
+    sourceApp: null,
+  });
+
+  assert.equal(keyA, keyASame);
+  assert.notEqual(keyA, keyB);
+  assert.equal(keyNone, "no-session");
+});
+
+test("resolveMediaDisplayPositionMs clamps stale position to new track duration and handles zero duration", () => {
+  assert.deepEqual(
+    resolveMediaDisplayPositionMs({
+      hasSession: true,
+      positionMs: 240_000,
+      positionSecs: 240,
+      durationMs: 180_000,
+      durationSecs: 180,
+    }),
+    { positionMs: 180_000, durationMs: 180_000 },
+  );
+
+  assert.deepEqual(
+    resolveMediaDisplayPositionMs({
+      hasSession: true,
+      positionMs: 0,
+      positionSecs: 12.5,
+      durationMs: 0,
+      durationSecs: 90,
+    }),
+    { positionMs: 12_500, durationMs: 90_000 },
+  );
+
+  assert.deepEqual(
+    resolveMediaDisplayPositionMs({
+      hasSession: false,
+      positionMs: 30_000,
+      positionSecs: 30,
+      durationMs: 100_000,
+      durationSecs: 100,
+    }),
+    { positionMs: 0, durationMs: 0 },
+  );
 });

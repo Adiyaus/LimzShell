@@ -69,6 +69,7 @@ pub fn run() {
         .manage(commands::system::AppsSharedState::default())
         .manage(commands::system::ShellCustomizationSharedState::default())
         .manage(commands::search::SearchAppsState::default())
+        .manage(commands::search::AppLaunchStatsState::default())
         .manage(commands::preview::WindowPreviewCache::default())
         .manage(commands::updater::UpdaterSharedState::default())
         .setup(move |app| {
@@ -115,6 +116,8 @@ pub fn run() {
             commands::weather::get_accurate_location,
             commands::search::get_installed_apps,
             commands::search::get_app_icons_batch,
+            commands::search::get_app_launch_stats,
+            commands::search::record_app_launch,
             commands::search::launch_search_app,
             commands::search::execute_system_command,
             commands::search::copy_search_result,

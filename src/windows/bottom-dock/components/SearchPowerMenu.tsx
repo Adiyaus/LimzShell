@@ -11,7 +11,6 @@ import type { PowerActionCommand } from "@/types/ipc";
 interface PowerMenuOption {
   cmd: PowerActionCommand;
   label: string;
-  danger?: boolean;
   dividerBefore?: boolean;
 }
 
@@ -19,8 +18,34 @@ const POWER_OPTIONS: readonly PowerMenuOption[] = [
   { cmd: "lock", label: "Lock" },
   { cmd: "sleep", label: "Sleep" },
   { cmd: "restart", label: "Restart", dividerBefore: true },
-  { cmd: "shutdown", label: "Shutdown", danger: true },
+  { cmd: "shutdown", label: "Shutdown" },
 ];
+
+const POWER_OPTION_TONES: Record<
+  PowerActionCommand,
+  { button: string; icon: string }
+> = {
+  lock: {
+    button:
+      "border border-transparent text-[#CBD5E1] hover:border-[#34D399]/25 hover:bg-[#34D399]/14 hover:text-[#34D399] focus-visible:border-[#34D399]/35 focus-visible:bg-[#34D399]/14 focus-visible:text-[#34D399] focus-visible:ring-[#34D399]/55",
+    icon: "text-[#34D399]/85 group-hover:text-[#34D399] group-focus-visible:text-[#34D399]",
+  },
+  sleep: {
+    button:
+      "border border-transparent text-[#CBD5E1] hover:border-[#60A5FA]/25 hover:bg-[#60A5FA]/14 hover:text-[#60A5FA] focus-visible:border-[#60A5FA]/35 focus-visible:bg-[#60A5FA]/14 focus-visible:text-[#60A5FA] focus-visible:ring-[#60A5FA]/55",
+    icon: "text-[#60A5FA]/85 group-hover:text-[#60A5FA] group-focus-visible:text-[#60A5FA]",
+  },
+  restart: {
+    button:
+      "border border-transparent text-[#CBD5E1] hover:border-[#FBBF24]/25 hover:bg-[#FBBF24]/14 hover:text-[#FBBF24] focus-visible:border-[#FBBF24]/35 focus-visible:bg-[#FBBF24]/14 focus-visible:text-[#FBBF24] focus-visible:ring-[#FBBF24]/55",
+    icon: "text-[#FBBF24]/85 group-hover:text-[#FBBF24] group-focus-visible:text-[#FBBF24]",
+  },
+  shutdown: {
+    button:
+      "border border-transparent text-[#CBD5E1] hover:border-[#F87171]/25 hover:bg-[#F87171]/14 hover:text-[#F87171] focus-visible:border-[#F87171]/35 focus-visible:bg-[#F87171]/14 focus-visible:text-[#F87171] focus-visible:ring-[#F87171]/55",
+    icon: "text-[#F87171]/85 group-hover:text-[#F87171] group-focus-visible:text-[#F87171]",
+  },
+};
 
 interface SearchPowerMenuProps {
   open: boolean;
@@ -29,10 +54,8 @@ interface SearchPowerMenuProps {
   onSelect: (cmd: PowerActionCommand) => void;
 }
 
-function PowerOptionIcon({ cmd, danger }: { cmd: PowerActionCommand; danger?: boolean }) {
-  const cls = danger
-    ? "h-4 w-4 shrink-0 text-[#949BA8] transition-colors duration-150 group-hover:text-[#F87171] group-focus-visible:text-[#F87171]"
-    : "h-4 w-4 shrink-0 text-[#949BA8] transition-colors duration-150 group-hover:text-[#F8FAFC] group-focus-visible:text-[#F8FAFC]";
+function PowerOptionIcon({ cmd }: { cmd: PowerActionCommand }) {
+  const cls = `h-4 w-4 shrink-0 transition-colors duration-150 ${POWER_OPTION_TONES[cmd].icon}`;
 
   if (cmd === "lock") return <IconLock className={cls} />;
   if (cmd === "sleep") return <IconMoon className={cls} />;
@@ -145,13 +168,9 @@ export function SearchPowerDropdown({
                   e.stopPropagation();
                   onSelect(option.cmd);
                 }}
-                className={`group ui-transition flex w-full items-center gap-2.5 rounded-[8px] px-2.5 py-2 text-left text-[13px] font-medium focus-visible:outline-none focus-visible:ring-1 ${
-                  option.danger
-                    ? "text-[#CBD5E1] hover:bg-[#F87171]/14 hover:text-[#F87171] focus-visible:bg-[#F87171]/14 focus-visible:text-[#F87171] focus-visible:ring-[#F87171]/60"
-                    : "text-[#CBD5E1] hover:bg-white/[0.06] hover:text-[#F8FAFC] focus-visible:bg-white/[0.06] focus-visible:text-[#F8FAFC] focus-visible:ring-[var(--accent-ring)]"
-                }`}
+                className={`group ui-transition flex w-full cursor-pointer items-center gap-2.5 rounded-[8px] px-2.5 py-2 text-left text-[13px] font-medium focus-visible:outline-none focus-visible:ring-1 ${POWER_OPTION_TONES[option.cmd].button}`}
               >
-                <PowerOptionIcon cmd={option.cmd} danger={option.danger} />
+                <PowerOptionIcon cmd={option.cmd} />
                 <span>{option.label}</span>
               </motion.button>
             </div>

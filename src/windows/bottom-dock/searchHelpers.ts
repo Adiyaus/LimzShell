@@ -1,4 +1,4 @@
-import type { InstalledApp } from "../../types/ipc.ts";
+import type { AppLaunchStat, InstalledApp } from "../../types/ipc.ts";
 
 export interface MathEvalResult {
   expression: string;
@@ -435,6 +435,174 @@ export function scoreAppMatch(queryLower: string, app: InstalledApp): number {
 export interface AlphabetAppGroup {
   letter: string;
   apps: InstalledApp[];
+}
+
+export const ALPHABET_RAIL_LETTERS: readonly string[] = [
+  "A",
+  "B",
+  "C",
+  "D",
+  "E",
+  "F",
+  "G",
+  "H",
+  "I",
+  "J",
+  "K",
+  "L",
+  "M",
+  "N",
+  "O",
+  "P",
+  "Q",
+  "R",
+  "S",
+  "T",
+  "U",
+  "V",
+  "W",
+  "X",
+  "Y",
+  "Z",
+  "#",
+] as const;
+
+const FRECENCY_HALF_LIFE_HOURS = 72;
+
+export function normalizeAppLaunchKey(rawPath: string): string {
+  return rawPath.trim().replace(/\//g, "\\").toLowerCase();
+}
+
+export function computeAppFrecencyScore(
+  stat: Pick<AppLaunchStat, "launchCount" | "lastLaunchedMs">,
+  nowMs: number,
+): number {
+  if (!Number.isFinite(stat.launchCount) || stat.launchCount <= 0) {
+    return 0;
+  }
+  const ageMs = Math.max(0, nowMs - stat.lastLaunchedMs);
+  const ageHours = ageMs / 3_600_000;
+  const decay = Math.pow(0.5, ageHours / FRECENCY_HALF_LIFE_HOURS);
+  return stat.launchCount * (0.35 + 1.65 * decay);
+}
+
+export function selectFrequentApps(
+  apps: readonly InstalledApp[],
+  stats: readonly AppLaunchStat[],
+  maxCount = 5,
+  nowMs = Date.now(),
+): InstalledApp[] {
+  const limit = Math.max(0, Math.floor(maxCount));
+  if (limit === 0 || apps.length === 0 || stats.length === 0) {
+    return [];
+  }
+
+  const appByKey = new Map<string, InstalledApp>();
+  for (const app of apps) {
+    const key = normalizeAppLaunchKey(app.launchPath);
+    if (key && !appByKey.has(key)) {
+      appByKey.set(key, app);
+    }
+  }
+
+  const ranked: Array<{ app: InstalledApp; score: number; lastLaunchedMs: number }> = [];
+  const seenAppIds = new Set<string>();
+  for (const stat of stats) {
+    const key = normalizeAppLaunchKey(stat.appKey);
+    const app = appByKey.get(key);
+    if (!app || seenAppIds.has(app.id)) continue;
+    const score = computeAppFrecencyScore(stat, nowMs);
+    if (score <= 0) continue;
+    seenAppIds.add(app.id);
+    ranked.push({ app, score, lastLaunchedMs: stat.lastLaunchedMs });
+  }
+
+  ranked.sort((a, b) => {
+    if (b.score !== a.score) return b.score - a.score;
+    if (b.lastLaunchedMs !== a.lastLaunchedMs) return b.lastLaunchedMs - a.lastLaunchedMs;
+    return a.app.name.localeCompare(b.app.name);
+  });
+
+  return ranked.slice(0, limit).map((entry) => entry.app);
+}
+
+export interface DefaultSearchView {
+  frequentCount: number;
+  items: SearchResultItem[];
+}
+
+export function buildDefaultSearchView(
+  apps: readonly InstalledApp[],
+  stats: readonly AppLaunchStat[],
+  maxFrequent = 5,
+  maxTotal = 10,
+  nowMs = Date.now(),
+): DefaultSearchView {
+  const frequentApps = selectFrequentApps(apps, stats, maxFrequent, nowMs);
+  const frequentIds = new Set(frequentApps.map((app) => app.id));
+  const items: SearchResultItem[] = [];
+
+  for (const app of frequentApps) {
+    items.push({
+      id: app.id,
+      kind: "app",
+      title: app.name,
+      subtitle: compactLaunchPath(app.launchPath),
+      app,
+    });
+  }
+
+  const remainingLimit = Math.max(0, maxTotal - items.length);
+  let addedOther = 0;
+  for (const app of apps) {
+    if (addedOther >= remainingLimit) break;
+    if (frequentIds.has(app.id)) continue;
+    items.push({
+      id: app.id,
+      kind: "app",
+      title: app.name,
+      subtitle: compactLaunchPath(app.launchPath),
+      app,
+    });
+    addedOther += 1;
+  }
+
+  return {
+    frequentCount: frequentApps.length,
+    items,
+  };
+}
+
+export function resolveActiveAlphabetLetter(
+  groupOffsets: ReadonlyArray<{ letter: string; offsetTop: number }>,
+  scrollTop: number,
+  thresholdPx = 12,
+): string | null {
+  if (groupOffsets.length === 0) return null;
+  const target = Math.max(0, scrollTop) + Math.max(0, thresholdPx);
+  let active = groupOffsets[0].letter;
+  for (const entry of groupOffsets) {
+    if (entry.offsetTop <= target) {
+      active = entry.letter;
+    } else {
+      break;
+    }
+  }
+  return active;
+}
+
+export function resolveRailLetterFromPointerY(
+  clientY: number,
+  railTop: number,
+  railHeight: number,
+  letters: readonly string[],
+): string | null {
+  if (letters.length === 0 || !Number.isFinite(railHeight) || railHeight <= 0) {
+    return null;
+  }
+  const ratio = Math.min(1, Math.max(0, (clientY - railTop) / railHeight));
+  const idx = Math.min(letters.length - 1, Math.floor(ratio * letters.length));
+  return letters[idx] ?? null;
 }
 
 export function getAlphabetGroupKey(appName: string): string {

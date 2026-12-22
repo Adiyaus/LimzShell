@@ -18,6 +18,7 @@ import type {
   ShellSizePreset,
 } from "@/types/ipc";
 import { formatPrivacyTooltip } from "../../bottom-dock/audioPrivacyHelpers";
+import { buildMediaTrackKey } from "../mediaSeekHelpers";
 import { computeProgressRatio, formatDurationSecs } from "../pomodoro";
 import {
   formatHeaderTime,
@@ -337,6 +338,7 @@ export function TopPillIdleView({
                         <div className="h-5 w-5 shrink-0 overflow-hidden rounded-full bg-[#020304] ring-1 ring-white/[0.08]">
                           {media.thumbnailBase64 ? (
                             <img
+                              key={buildMediaTrackKey(media)}
                               src={media.thumbnailBase64}
                               alt={media.title || "Track art"}
                               width={20}

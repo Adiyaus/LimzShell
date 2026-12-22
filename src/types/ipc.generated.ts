@@ -87,6 +87,8 @@ export type ShellCustomizationConfig = { topPillSize: ShellSizePreset, bottomDoc
 
 export type InstalledApp = { id: string, name: string, launchPath: string, args?: string, iconBase64: string | null, source: string, };
 
+export type AppLaunchStat = { appKey: string, launchCount: number, lastLaunchedMs: number, };
+
 export type SystemCommandResult = { kind: string, message: string, };
 
 export type StartPomodoroEvent = { minutes: number, autoStart: boolean, };

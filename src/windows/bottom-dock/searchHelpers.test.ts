@@ -1,12 +1,17 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { InstalledApp } from "../../types/ipc.ts";
+import type { AppLaunchStat, InstalledApp } from "../../types/ipc.ts";
 import {
+  ALPHABET_RAIL_LETTERS,
+  buildDefaultSearchView,
   buildSearchResults,
   evaluateInlineMath,
   expandSearchAliases,
   groupAppsAlphabetically,
   matchQuickCommand,
+  resolveActiveAlphabetLetter,
+  resolveRailLetterFromPointerY,
+  selectFrequentApps,
 } from "./searchHelpers.ts";
 
 const SAMPLE_APPS: InstalledApp[] = [
@@ -256,4 +261,81 @@ test("groupAppsAlphabetically sorts A-Z and places numeric/symbol apps into # gr
     [".NET Runtime Tool", "7-Zip File Manager"],
   );
   assert.equal(groups.find((g) => g.letter === "C")?.apps[0].name, "Calculator");
+});
+
+test("selectFrequentApps ranks by frecency and excludes uninstalled apps", () => {
+  const now = 1_750_000_000_000;
+  const hour = 3_600_000;
+  const stats: AppLaunchStat[] = [
+    {
+      appKey: "c:\\program files\\removed\\gone.exe",
+      launchCount: 99,
+      lastLaunchedMs: now,
+    },
+    {
+      appKey: "c:\\program files\\google\\chrome\\application\\chrome.exe",
+      launchCount: 3,
+      lastLaunchedMs: now - 300 * hour,
+    },
+    {
+      appKey: "c:/users/demo/appdata/local/programs/microsoft vs code/code.exe",
+      launchCount: 4,
+      lastLaunchedMs: now - hour,
+    },
+    {
+      appKey: "shell:appsfolder\\microsoft.windowsterminal_8wekyb3d8bbwe!app",
+      launchCount: 2,
+      lastLaunchedMs: now - 2 * hour,
+    },
+  ];
+
+  const frequent = selectFrequentApps(SAMPLE_APPS, stats, 5, now);
+  assert.deepEqual(
+    frequent.map((a) => a.name),
+    ["Visual Studio Code", "Windows Terminal", "Google Chrome"],
+  );
+});
+
+test("buildDefaultSearchView builds unified keyboard flat list without duplicating frequent apps", () => {
+  const now = 1_750_000_000_000;
+  const stats: AppLaunchStat[] = [
+    {
+      appKey: "shell:appsfolder\\microsoft.windowsterminal_8wekyb3d8bbwe!app",
+      launchCount: 6,
+      lastLaunchedMs: now,
+    },
+  ];
+
+  const view = buildDefaultSearchView(SAMPLE_APPS, stats, 5, 8, now);
+  assert.equal(view.frequentCount, 1);
+  assert.equal(view.items[0]?.kind, "app");
+  assert.equal(view.items[0]?.title, "Windows Terminal");
+  assert.equal(view.items.length, SAMPLE_APPS.length);
+  const ids = view.items.map((item) => item.id);
+  assert.equal(new Set(ids).size, ids.length);
+});
+
+test("A-Z jump rail helpers resolve active scroll-spy letter and pointer scrub targets", () => {
+  assert.equal(ALPHABET_RAIL_LETTERS.length, 27);
+  assert.equal(ALPHABET_RAIL_LETTERS[0], "A");
+  assert.equal(ALPHABET_RAIL_LETTERS[25], "Z");
+  assert.equal(ALPHABET_RAIL_LETTERS[26], "#");
+
+  const offsets = [
+    { letter: "A", offsetTop: 0 },
+    { letter: "C", offsetTop: 120 },
+    { letter: "M", offsetTop: 340 },
+    { letter: "Z", offsetTop: 620 },
+  ];
+  assert.equal(resolveActiveAlphabetLetter(offsets, 0), "A");
+  assert.equal(resolveActiveAlphabetLetter(offsets, 115), "C");
+  assert.equal(resolveActiveAlphabetLetter(offsets, 350), "M");
+  assert.equal(resolveActiveAlphabetLetter(offsets, 700), "Z");
+  assert.equal(resolveActiveAlphabetLetter([], 0), null);
+
+  assert.equal(resolveRailLetterFromPointerY(100, 100, 270, ALPHABET_RAIL_LETTERS), "A");
+  assert.equal(resolveRailLetterFromPointerY(90, 100, 270, ALPHABET_RAIL_LETTERS), "A");
+  assert.equal(resolveRailLetterFromPointerY(369, 100, 270, ALPHABET_RAIL_LETTERS), "#");
+  assert.equal(resolveRailLetterFromPointerY(500, 100, 270, ALPHABET_RAIL_LETTERS), "#");
+  assert.equal(resolveRailLetterFromPointerY(100, 100, 0, ALPHABET_RAIL_LETTERS), null);
 });

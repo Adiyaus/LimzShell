@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -27,6 +27,8 @@ const TICKS_PER_SECOND: f64 = 10_000_000.0;
 const TICKS_PER_MILLISECOND: u64 = 10_000;
 const UNIX_EPOCH_FILETIME_100NS: i64 = 116_444_736_000_000_000;
 const SMTC_DEBOUNCE_MS: u64 = 45;
+const SMTC_RESYNC_FIRST_DELAY_MS: u64 = 300;
+const SMTC_RESYNC_SECOND_DELTA_MS: u64 = 600;
 
 #[derive(Debug, Clone, Copy)]
 #[allow(clippy::enum_variant_names)]
@@ -34,6 +36,7 @@ enum SmtcSignal {
     SessionChanged,
     MediaPropertiesChanged,
     PlaybackOrTimelineChanged,
+    DelayedResync { generation: u64 },
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -49,6 +52,8 @@ struct TimelineAnchor {
 pub struct MediaSharedState {
     ready: AtomicBool,
     snapshot: Mutex<CachedMediaSnapshot>,
+    signal_tx: Mutex<Option<UnboundedSender<SmtcSignal>>>,
+    resync_generation: AtomicU64,
 }
 
 #[derive(Default, Clone)]
@@ -170,13 +175,55 @@ where
     ))
 }
 
-/// Ensures inactive media sessions never retain album art payloads or stale seek state.
+/// Returns true when two active `MediaState` snapshots represent the exact same track.
+pub fn is_same_media_track(prev: &MediaState, next: &MediaState) -> bool {
+    prev.has_session
+        && next.has_session
+        && prev.title == next.title
+        && prev.artist == next.artist
+        && prev.album == next.album
+        && prev.source_app == next.source_app
+}
+
+/// Immediately clears stale thumbnail and timeline fields after a skip command
+/// so the UI never displays the previous track's cover art or progress bar.
+pub fn invalidate_stale_media_on_skip(mut state: MediaState) -> MediaState {
+    state.thumbnail_base64 = None;
+    state.position_secs = 0.0;
+    state.duration_secs = 0.0;
+    state.position_ms = 0;
+    state.duration_ms = 0;
+    state.can_seek = false;
+    state
+}
+
+/// Decides whether SMTC thumbnail bytes should be re-read on a snapshot refresh.
+pub fn should_refresh_thumbnail(
+    refresh_requested: bool,
+    same_track: bool,
+    prev_has_thumbnail: bool,
+) -> bool {
+    refresh_requested || !same_track || !prev_has_thumbnail
+}
+
+/// Ensures inactive media sessions never retain album art payloads or stale seek state,
+/// and active sessions always clamp `position_ms <= duration_ms`.
 pub fn sanitize_media_state(mut state: MediaState) -> MediaState {
     if !state.has_session {
         state.thumbnail_base64 = None;
         state.can_seek = false;
         state.position_ms = 0;
         state.duration_ms = 0;
+        state.position_secs = 0.0;
+        state.duration_secs = 0.0;
+        return state;
+    }
+
+    if state.duration_ms > 0 {
+        state.position_ms = clamp_seek_position_ms(state.position_ms, state.duration_ms);
+    }
+    if state.duration_secs > 0.0 && state.position_secs > state.duration_secs {
+        state.position_secs = state.duration_secs;
     }
     state
 }
@@ -427,14 +474,16 @@ fn read_session_snapshot(
             && prev.album == album
             && prev.source_app == source_app
     });
+    let prev_has_thumbnail = previous.is_some_and(|prev| prev.thumbnail_base64.is_some());
 
-    let thumbnail_base64 = if !refresh_thumbnail && same_track {
-        previous.and_then(|p| p.thumbnail_base64.clone())
-    } else if let Some(ref p) = props {
-        read_thumbnail_data_uri(p)
-    } else {
-        None
-    };
+    let thumbnail_base64 =
+        if !should_refresh_thumbnail(refresh_thumbnail, same_track, prev_has_thumbnail) {
+            previous.and_then(|p| p.thumbnail_base64.clone())
+        } else if let Some(ref p) = props {
+            read_thumbnail_data_uri(p)
+        } else {
+            None
+        };
 
     let timeline = session.GetTimelineProperties().ok().and_then(|tl| {
         let start = tl.StartTime().ok()?.Duration;
@@ -510,6 +559,61 @@ fn update_shared_and_emit(
     }
 }
 
+/// Schedules a coalesced, generational 2-shot follow-up SMTC re-read (300ms and 900ms)
+/// to capture late-arriving cover art and timeline updates from players like Chrome/Spotify.
+fn schedule_delayed_resync(shared: &Arc<MediaSharedState>) {
+    let generation = shared
+        .resync_generation
+        .fetch_add(1, Ordering::AcqRel)
+        .wrapping_add(1);
+    let shared_clone = Arc::clone(shared);
+
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(SMTC_RESYNC_FIRST_DELAY_MS)).await;
+        if shared_clone.resync_generation.load(Ordering::Acquire) != generation {
+            return;
+        }
+        if let Ok(guard) = shared_clone.signal_tx.lock() {
+            if let Some(ref tx) = *guard {
+                let _ = tx.send(SmtcSignal::DelayedResync { generation });
+            }
+        }
+
+        tokio::time::sleep(Duration::from_millis(SMTC_RESYNC_SECOND_DELTA_MS)).await;
+        if shared_clone.resync_generation.load(Ordering::Acquire) != generation {
+            return;
+        }
+        if let Ok(guard) = shared_clone.signal_tx.lock() {
+            if let Some(ref tx) = *guard {
+                let _ = tx.send(SmtcSignal::DelayedResync { generation });
+            }
+        }
+    });
+}
+
+fn invalidate_and_resync_after_skip(app: &AppHandle) {
+    let Some(shared) = app.try_state::<Arc<MediaSharedState>>() else {
+        return;
+    };
+    let shared = Arc::clone(&shared);
+    let invalidated_state = if let Ok(mut guard) = shared.snapshot.lock() {
+        if guard.state.has_session {
+            guard.state = sanitize_media_state(invalidate_stale_media_on_skip(guard.state.clone()));
+            guard.timeline = None;
+            Some(guard.state.clone())
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    if let Some(state) = invalidated_state {
+        let _ = app.emit(MEDIA_CHANGED_EVENT, &state);
+    }
+    schedule_delayed_resync(&shared);
+}
+
 /// Starts the event-driven WinRT SMTC watcher thread (zero tight polling).
 pub fn start_media_watcher(app: &AppHandle) {
     let shared = app
@@ -542,6 +646,9 @@ pub fn start_media_watcher(app: &AppHandle) {
             };
 
             let (tx, mut rx) = unbounded_channel::<SmtcSignal>();
+            if let Ok(mut tx_guard) = shared.signal_tx.lock() {
+                *tx_guard = Some(tx.clone());
+            }
 
             let tx_cur = tx.clone();
             let _cur_token = manager.CurrentSessionChanged(&TypedEventHandler::<
@@ -575,24 +682,44 @@ pub fn start_media_watcher(app: &AppHandle) {
 
             // Event-driven loop: blocks until SMTC notifies of session/media/playback changes.
             while let Some(first_signal) = rx.blocking_recv() {
-                std::thread::sleep(Duration::from_millis(SMTC_DEBOUNCE_MS));
+                let current_gen = shared.resync_generation.load(Ordering::Acquire);
+                if let SmtcSignal::DelayedResync { generation } = first_signal {
+                    if generation != current_gen {
+                        continue;
+                    }
+                } else {
+                    std::thread::sleep(Duration::from_millis(SMTC_DEBOUNCE_MS));
+                }
 
                 let mut rebind_session = matches!(first_signal, SmtcSignal::SessionChanged);
                 let mut refresh_thumb = matches!(
                     first_signal,
-                    SmtcSignal::SessionChanged | SmtcSignal::MediaPropertiesChanged
+                    SmtcSignal::SessionChanged
+                        | SmtcSignal::MediaPropertiesChanged
+                        | SmtcSignal::DelayedResync { .. }
                 );
+                let mut from_delayed_resync =
+                    matches!(first_signal, SmtcSignal::DelayedResync { .. });
 
                 while let Ok(sig) = rx.try_recv() {
                     match sig {
                         SmtcSignal::SessionChanged => {
                             rebind_session = true;
                             refresh_thumb = true;
+                            from_delayed_resync = false;
                         }
                         SmtcSignal::MediaPropertiesChanged => {
                             refresh_thumb = true;
+                            from_delayed_resync = false;
                         }
-                        SmtcSignal::PlaybackOrTimelineChanged => {}
+                        SmtcSignal::PlaybackOrTimelineChanged => {
+                            from_delayed_resync = false;
+                        }
+                        SmtcSignal::DelayedResync { generation } => {
+                            if generation == shared.resync_generation.load(Ordering::Acquire) {
+                                refresh_thumb = true;
+                            }
+                        }
                     }
                 }
 
@@ -627,7 +754,15 @@ pub fn start_media_watcher(app: &AppHandle) {
                     None => CachedMediaSnapshot::default(),
                 };
 
+                let track_switched = prev_state.has_session
+                    && next_snapshot.state.has_session
+                    && !is_same_media_track(&prev_state, &next_snapshot.state);
+
                 update_shared_and_emit(&app_handle, &shared, next_snapshot);
+
+                if track_switched && !from_delayed_resync {
+                    schedule_delayed_resync(&shared);
+                }
             }
         });
 }
@@ -813,18 +948,26 @@ pub async fn media_play_pause() -> Result<bool, String> {
 
 /// Skips to the next track on the active Windows SMTC media session.
 #[tauri::command]
-pub async fn media_next() -> Result<bool, String> {
-    tokio::task::spawn_blocking(|| perform_transport_command("next"))
+pub async fn media_next(app: AppHandle) -> Result<bool, String> {
+    let executed = tokio::task::spawn_blocking(|| perform_transport_command("next"))
         .await
-        .map_err(|e| format!("media next task failed: {e}"))?
+        .map_err(|e| format!("media next task failed: {e}"))??;
+    if executed {
+        invalidate_and_resync_after_skip(&app);
+    }
+    Ok(executed)
 }
 
 /// Skips to the previous track on the active Windows SMTC media session.
 #[tauri::command]
-pub async fn media_previous() -> Result<bool, String> {
-    tokio::task::spawn_blocking(|| perform_transport_command("previous"))
+pub async fn media_previous(app: AppHandle) -> Result<bool, String> {
+    let executed = tokio::task::spawn_blocking(|| perform_transport_command("previous"))
         .await
-        .map_err(|e| format!("media previous task failed: {e}"))?
+        .map_err(|e| format!("media previous task failed: {e}"))??;
+    if executed {
+        invalidate_and_resync_after_skip(&app);
+    }
+    Ok(executed)
 }
 
 /// Alias command preserved for Phase 0 IPC compatibility (`get_current_media`).
@@ -835,10 +978,15 @@ pub async fn get_media_state(app: AppHandle) -> Result<MediaState, String> {
 
 /// Dispatches transport control action (`play_pause`, `next`, `previous`) to SMTC.
 #[tauri::command]
-pub async fn media_control(action: String) -> Result<bool, String> {
-    tokio::task::spawn_blocking(move || perform_transport_command(&action))
+pub async fn media_control(app: AppHandle, action: String) -> Result<bool, String> {
+    let is_skip = action == "next" || action == "previous";
+    let executed = tokio::task::spawn_blocking(move || perform_transport_command(&action))
         .await
-        .map_err(|e| format!("media control task failed: {e}"))?
+        .map_err(|e| format!("media control task failed: {e}"))??;
+    if executed && is_skip {
+        invalidate_and_resync_after_skip(&app);
+    }
+    Ok(executed)
 }
 
 #[cfg(test)]
@@ -999,5 +1147,59 @@ mod tests {
             compute_seek_target_ticks(999_000, 120_000, 0),
             Ok(120_000 * 10_000)
         );
+    }
+
+    #[test]
+    fn track_change_detection_invalidates_stale_thumbnail_and_timeline_and_clamps_position() {
+        let track_a = MediaState {
+            has_session: true,
+            is_playing: true,
+            title: String::from("Song A"),
+            artist: String::from("Artist A"),
+            album: Some(String::from("Album A")),
+            thumbnail_base64: Some(String::from("data:image/png;base64,coverA")),
+            position_secs: 95.0,
+            duration_secs: 180.0,
+            position_ms: 95_000,
+            duration_ms: 180_000,
+            can_seek: true,
+            source_app: Some(String::from("Spotify")),
+        };
+        let track_b = MediaState {
+            title: String::from("Song B"),
+            ..track_a.clone()
+        };
+
+        assert!(is_same_media_track(&track_a, &track_a));
+        assert!(!is_same_media_track(&track_a, &track_b));
+
+        // Skip invalidation must drop stale cover art and old timeline immediately.
+        let invalidated = invalidate_stale_media_on_skip(track_a.clone());
+        assert!(invalidated.has_session);
+        assert_eq!(invalidated.thumbnail_base64, None);
+        assert_eq!(invalidated.position_ms, 0);
+        assert_eq!(invalidated.duration_ms, 0);
+        assert_eq!(invalidated.position_secs, 0.0);
+        assert_eq!(invalidated.duration_secs, 0.0);
+        assert!(!invalidated.can_seek);
+
+        // Thumbnail refresh must run on explicit refresh, track change, or missing previous cover.
+        assert!(should_refresh_thumbnail(true, true, true));
+        assert!(should_refresh_thumbnail(false, false, true));
+        assert!(should_refresh_thumbnail(false, true, false));
+        assert!(!should_refresh_thumbnail(false, true, true));
+
+        // sanitize_media_state must clamp position_ms <= duration_ms whenever duration_ms > 0.
+        let over_pos = MediaState {
+            has_session: true,
+            position_ms: 250_000,
+            duration_ms: 180_000,
+            position_secs: 250.0,
+            duration_secs: 180.0,
+            ..MediaState::default()
+        };
+        let clamped = sanitize_media_state(over_pos);
+        assert_eq!(clamped.position_ms, 180_000);
+        assert!((clamped.position_secs - 180.0).abs() < 1e-6);
     }
 }

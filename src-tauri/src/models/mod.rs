@@ -479,6 +479,23 @@ pub enum ShellBorderStyle {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default, TS)]
+#[serde(rename_all = "kebab-case")]
+pub enum TopPillLayoutMode {
+    #[default]
+    Floating,
+    Notch,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default, TS)]
+#[serde(rename_all = "kebab-case")]
+pub enum BottomDockLayoutMode {
+    #[default]
+    Floating,
+    AttachedIsland,
+    FullWidthBar,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default, TS)]
 #[serde(rename_all = "lowercase")]
 pub enum CaffeinePreset {
     #[default]
@@ -585,6 +602,10 @@ pub struct ShellCustomizationConfig {
     pub shape_profile: ShellShapeProfile,
     #[serde(default)]
     pub border_style: ShellBorderStyle,
+    #[serde(default)]
+    pub top_pill_layout_mode: TopPillLayoutMode,
+    #[serde(default)]
+    pub bottom_dock_layout_mode: BottomDockLayoutMode,
 }
 
 impl Default for ShellCustomizationConfig {
@@ -613,6 +634,8 @@ impl Default for ShellCustomizationConfig {
             surface_theme: SurfaceThemePreset::Obsidian,
             shape_profile: ShellShapeProfile::Pill,
             border_style: ShellBorderStyle::Subtle,
+            top_pill_layout_mode: TopPillLayoutMode::Floating,
+            bottom_dock_layout_mode: BottomDockLayoutMode::Floating,
         }
     }
 }
@@ -1194,6 +1217,59 @@ mod tests {
         };
         let serialized = serde_json::to_string(&custom).unwrap();
         let roundtripped: ShellCustomizationConfig = serde_json::from_str(&serialized).unwrap();
+        assert_eq!(roundtripped, custom);
+    }
+
+    #[test]
+    fn layout_mode_enums_roundtrip_and_backward_compat_v15x() {
+        assert_eq!(TopPillLayoutMode::default(), TopPillLayoutMode::Floating);
+        assert_eq!(
+            BottomDockLayoutMode::default(),
+            BottomDockLayoutMode::Floating
+        );
+
+        for (raw, expected) in [
+            ("\"floating\"", TopPillLayoutMode::Floating),
+            ("\"notch\"", TopPillLayoutMode::Notch),
+        ] {
+            let parsed: TopPillLayoutMode = serde_json::from_str(raw).unwrap();
+            assert_eq!(parsed, expected);
+            assert_eq!(serde_json::to_string(&parsed).unwrap(), raw);
+        }
+
+        for (raw, expected) in [
+            ("\"floating\"", BottomDockLayoutMode::Floating),
+            ("\"attached-island\"", BottomDockLayoutMode::AttachedIsland),
+            ("\"full-width-bar\"", BottomDockLayoutMode::FullWidthBar),
+        ] {
+            let parsed: BottomDockLayoutMode = serde_json::from_str(raw).unwrap();
+            assert_eq!(parsed, expected);
+            assert_eq!(serde_json::to_string(&parsed).unwrap(), raw);
+        }
+
+        assert!(serde_json::from_str::<TopPillLayoutMode>("\"docked\"").is_err());
+        assert!(serde_json::from_str::<BottomDockLayoutMode>("\"stretched\"").is_err());
+
+        // Legacy v1.5.x JSON without topPillLayoutMode / bottomDockLayoutMode defaults to Floating.
+        let legacy_json =
+            r#"{"topPillSize":"default","bottomDockSize":"default","accentColor":"indigo"}"#;
+        let loaded: ShellCustomizationConfig = serde_json::from_str(legacy_json).unwrap();
+        assert_eq!(loaded.top_pill_layout_mode, TopPillLayoutMode::Floating);
+        assert_eq!(
+            loaded.bottom_dock_layout_mode,
+            BottomDockLayoutMode::Floating
+        );
+
+        // Full roundtrip with Notch + FullWidthBar.
+        let custom = ShellCustomizationConfig {
+            top_pill_layout_mode: TopPillLayoutMode::Notch,
+            bottom_dock_layout_mode: BottomDockLayoutMode::FullWidthBar,
+            ..ShellCustomizationConfig::default()
+        };
+        let value = serde_json::to_value(&custom).unwrap();
+        assert_eq!(value["topPillLayoutMode"], "notch");
+        assert_eq!(value["bottomDockLayoutMode"], "full-width-bar");
+        let roundtripped: ShellCustomizationConfig = serde_json::from_value(value).unwrap();
         assert_eq!(roundtripped, custom);
     }
 

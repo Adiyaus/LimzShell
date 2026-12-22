@@ -126,6 +126,7 @@ export function RightIsland({
       expandedWidth={expandedWidth}
       fallbackExpandedHeight={fallbackExpandedHeight}
       sizePreset={customization.bottomDockSize}
+      fullBarAlign="right"
       morphTransition={springs.islandTransition}
       contentRevealTransition={springs.contentTransition}
       onBoundsChange={onBoundsChange}

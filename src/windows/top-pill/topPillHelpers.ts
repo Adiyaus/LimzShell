@@ -5,8 +5,12 @@ import type {
   FullscreenMode,
   PomodoroPhase,
   ShellSizePreset,
+  TopPillLayoutMode,
 } from "../../types/ipc.ts";
 import {
+  TOP_PILL_CANVAS_MAX_WIDTH,
+  TOP_PILL_NOTCH_IDLE_EXTRA_CHROME,
+  TOP_PILL_NOTCH_WING_WIDTH,
   getTopPillSizeMetrics,
   type PillToastPayload,
 } from "./topPillStateMachine.ts";
@@ -103,16 +107,26 @@ export function computeIdlePillWidth(
   contentWidth: number,
   isExclusivePomodoro: boolean,
   sizePreset: ShellSizePreset = "default",
+  layoutMode: TopPillLayoutMode = "floating",
 ): number {
   const preset = getTopPillSizeMetrics(sizePreset);
-  const minWidth = isExclusivePomodoro
-    ? preset.exclusivePomodoroMinWidth
-    : preset.standardIdleMinWidth;
+  const isNotch = layoutMode === "notch";
+  const extraChrome = isNotch ? TOP_PILL_NOTCH_IDLE_EXTRA_CHROME : 0;
+  const minWidth =
+    (isExclusivePomodoro
+      ? preset.exclusivePomodoroMinWidth
+      : preset.standardIdleMinWidth) + extraChrome;
+  const maxWidth = isNotch
+    ? Math.min(
+        preset.maxIdleWidth,
+        TOP_PILL_CANVAS_MAX_WIDTH - TOP_PILL_NOTCH_WING_WIDTH * 2,
+      )
+    : preset.maxIdleWidth;
   if (!Number.isFinite(contentWidth) || contentWidth <= 0) {
     return minWidth;
   }
-  const withChrome = Math.ceil(contentWidth) + preset.idleHorizontalChrome;
-  return Math.max(minWidth, Math.min(preset.maxIdleWidth, withChrome));
+  const withChrome = Math.ceil(contentWidth) + preset.idleHorizontalChrome + extraChrome;
+  return Math.max(minWidth, Math.min(maxWidth, withChrome));
 }
 
 export function shouldRenderIdleBattery(
@@ -148,18 +162,20 @@ export interface PillRectInput {
   padX?: number;
   padTop?: number;
   padBottom?: number;
+  layoutMode?: TopPillLayoutMode;
 }
 
 export function computeActivePillInteractiveRect(input: PillRectInput): DockRect {
+  const isNotch = input.layoutMode === "notch";
   const padX = input.padX ?? 4;
-  const padTop = input.padTop ?? 2;
+  const padTop = isNotch ? 0 : (input.padTop ?? 2);
   const padBottom = input.padBottom ?? 6;
   const measured = input.measuredRect;
 
   let width = measured?.width ?? 0;
   let height = measured?.height ?? 0;
   let left = measured?.left ?? (input.viewportWidth - width) / 2;
-  const top = measured?.top ?? 2;
+  const top = isNotch ? 0 : (measured?.top ?? 2);
 
   if (input.isDragHovering) {
     width = Math.max(width, input.dropZoneWidth);
@@ -177,7 +193,7 @@ export function computeActivePillInteractiveRect(input: PillRectInput): DockRect
 
   return {
     x: Math.max(0, Math.floor(left - padX)),
-    y: Math.max(0, Math.floor(top - padTop)),
+    y: isNotch ? 0 : Math.max(0, Math.floor(top - padTop)),
     width: Math.ceil(width + padX * 2),
     height: Math.ceil(height + padTop + padBottom),
   };

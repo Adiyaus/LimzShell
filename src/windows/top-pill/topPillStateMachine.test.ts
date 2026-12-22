@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { buildEdgeConcaveWingPaths } from "../../components/edgeConcaveWingGeometry.ts";
 import type { ShellNotification, ShellSizePreset } from "../../types/ipc.ts";
 import { computeActivePillInteractiveRect, computeIdlePillWidth } from "./topPillHelpers.ts";
 import {
@@ -232,7 +233,15 @@ test("computeTopPillMorphMetrics produces strictly numeric dimensions inside 476
     measuredNotifHeight: 92,
     measuredToastHeight: 86,
   });
-  assert.deepEqual(idle, { width: 220, height: TOP_PILL_IDLE_HEIGHT, borderRadius: 20 });
+  assert.deepEqual(idle, {
+    width: 220,
+    height: TOP_PILL_IDLE_HEIGHT,
+    borderRadius: 20,
+    borderTopLeftRadius: 20,
+    borderTopRightRadius: 20,
+    borderBottomLeftRadius: 20,
+    borderBottomRightRadius: 20,
+  });
 
   const hud = computeTopPillMorphMetrics({
     mode: "hardwareHud",
@@ -245,6 +254,10 @@ test("computeTopPillMorphMetrics produces strictly numeric dimensions inside 476
     width: TOP_PILL_HUD_WIDTH,
     height: TOP_PILL_HUD_HEIGHT,
     borderRadius: 24,
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
+    borderBottomLeftRadius: 24,
+    borderBottomRightRadius: 24,
   });
 
   const pomo = computeTopPillMorphMetrics({
@@ -258,6 +271,10 @@ test("computeTopPillMorphMetrics produces strictly numeric dimensions inside 476
     width: TOP_PILL_POMODORO_ALERT_WIDTH,
     height: TOP_PILL_POMODORO_ALERT_HEIGHT,
     borderRadius: 24,
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
+    borderBottomLeftRadius: 24,
+    borderBottomRightRadius: 24,
   });
 
   const expanded = computeTopPillMorphMetrics({
@@ -271,6 +288,10 @@ test("computeTopPillMorphMetrics produces strictly numeric dimensions inside 476
     width: TOP_PILL_EXPANDED_WIDTH,
     height: TOP_PILL_EXPANDED_MAX_HEIGHT,
     borderRadius: 28,
+    borderTopLeftRadius: 28,
+    borderTopRightRadius: 28,
+    borderBottomLeftRadius: 28,
+    borderBottomRightRadius: 28,
   });
   assert.ok(expanded.width < 476 && expanded.height < 276);
 });
@@ -407,4 +428,88 @@ test("HardwareHud shows mic mute confirmation even when dock Control Center is o
     hardwareHudEnabled: false,
   });
   assert.equal(resolveTopPillMode(micBlockedWhenDisabled), "idle");
+});
+
+test("computeTopPillMorphMetrics and computeActivePillInteractiveRect support Notch per-corner radii, wing width cap, and y=0 flush hit-test", () => {
+  const notchIdle = computeTopPillMorphMetrics({
+    mode: "idle",
+    idleWidth: 220,
+    measuredExpandedHeight: 220,
+    measuredNotifHeight: 96,
+    measuredToastHeight: 92,
+    shapeProfile: "squircle",
+    layoutMode: "notch",
+  });
+  assert.equal(notchIdle.borderTopLeftRadius, 0);
+  assert.equal(notchIdle.borderTopRightRadius, 0);
+  assert.equal(notchIdle.borderBottomLeftRadius, 14);
+  assert.equal(notchIdle.borderBottomRightRadius, 14);
+
+  // Large expanded in Notch mode caps width to 436 so 20px left/right Bezier wings stay strictly inside 476px canvas.
+  const notchLargeExpanded = computeTopPillMorphMetrics({
+    mode: "manualExpanded",
+    idleWidth: 240,
+    measuredExpandedHeight: 240,
+    measuredNotifHeight: 96,
+    measuredToastHeight: 92,
+    sizePreset: "large",
+    shapeProfile: "sharp",
+    layoutMode: "notch",
+  });
+  assert.equal(notchLargeExpanded.width, TOP_PILL_CANVAS_MAX_WIDTH - 40);
+  assert.equal(notchLargeExpanded.borderTopLeftRadius, 0);
+  assert.equal(notchLargeExpanded.borderTopRightRadius, 0);
+  assert.equal(notchLargeExpanded.borderBottomLeftRadius, 8);
+  assert.equal(notchLargeExpanded.borderBottomRightRadius, 8);
+
+  // Notch idle width accommodates full content + extra horizontal chrome without clipping,
+  // and keeps wingHeight (16) + bottomRadius <= idleHeight across all presets.
+  for (const preset of ["compact", "default", "large"] as const) {
+    const idleW = computeIdlePillWidth(310, false, preset, "notch");
+    assert.ok(
+      idleW >= 310 + getTopPillSizeMetrics(preset).idleHorizontalChrome + 8,
+      `${preset} notch idle width ${idleW} too tight for 310px content`,
+    );
+    const morph = computeTopPillMorphMetrics({
+      mode: "idle",
+      idleWidth: idleW,
+      measuredExpandedHeight: 220,
+      measuredNotifHeight: 96,
+      measuredToastHeight: 92,
+      sizePreset: preset,
+      shapeProfile: "pill",
+      layoutMode: "notch",
+    });
+    assert.equal(morph.width, idleW);
+    assert.ok(morph.width + 40 <= TOP_PILL_CANVAS_MAX_WIDTH);
+    assert.ok(
+      16 + morph.borderBottomLeftRadius <= morph.height,
+      `${preset} notch bottom radius ${morph.borderBottomLeftRadius} + 16px wing exceeded height ${morph.height}`,
+    );
+  }
+
+  // Notch hit-test rect starts flush at y=0 (Fitts's Law zero top dead-zone).
+  const notchHitRect = computeActivePillInteractiveRect({
+    measuredRect: { left: 128, top: 0, width: 220, height: 40 },
+    viewportWidth: TOP_PILL_CANVAS_MAX_WIDTH,
+    isExpanded: false,
+    expandedWidth: 454,
+    expandedMinHeight: 210,
+    isDragHovering: false,
+    dropZoneWidth: 348,
+    dropZoneHeight: 96,
+    layoutMode: "notch",
+  });
+  assert.equal(notchHitRect.y, 0);
+  assert.ok(notchHitRect.height >= 40);
+});
+
+test("buildEdgeConcaveWingPaths generates tangent-continuous cubic Bezier flare paths for all four edge orientations", () => {
+  for (const pos of ["top-left", "top-right", "bottom-left", "bottom-right"] as const) {
+    const { fillPath, strokePath } = buildEdgeConcaveWingPaths(pos, 20, 16);
+    assert.ok(fillPath.includes(" C "), `${pos} fillPath must use cubic Bezier C`);
+    assert.ok(strokePath.includes(" C "), `${pos} strokePath must use cubic Bezier C`);
+    assert.ok(!fillPath.includes(" A "), `${pos} fillPath must not use sharp quarter-circle arc`);
+    assert.ok(strokePath.includes(".5"), `${pos} strokePath must be sub-pixel aligned`);
+  }
 });

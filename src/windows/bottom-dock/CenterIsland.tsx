@@ -1,4 +1,4 @@
-import { useCallback, useState, type RefObject } from "react";
+import { useCallback, useRef, useState, type RefObject } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { resolveShellSpringPresets } from "@/stores/shellCustomization";
 import type {
@@ -113,6 +113,7 @@ export function CenterIsland({
   onBoundsChange,
   onSettled,
 }: CenterIslandProps) {
+  const wrapperRef = useRef<HTMLDivElement | null>(null);
   const [tooltip, setTooltip] = useState<{ label: string; localX: number } | null>(
     null,
   );
@@ -123,9 +124,11 @@ export function CenterIsland({
         setTooltip(null);
         return;
       }
-      const islandRect = islandRef.current?.getBoundingClientRect();
-      const localX = islandRect
-        ? next.clientCenterX - islandRect.left
+      const anchorRect =
+        wrapperRef.current?.getBoundingClientRect() ??
+        islandRef.current?.getBoundingClientRect();
+      const localX = anchorRect
+        ? next.clientCenterX - anchorRect.left
         : 0;
       setTooltip({ label: next.label, localX });
     },
@@ -182,7 +185,7 @@ export function CenterIsland({
     mode === "switcher";
 
   return (
-    <div className="relative flex flex-col items-center">
+    <div ref={wrapperRef} className="relative flex flex-col items-center">
       {/* Unclipped hover label rendered only while Center Island is idle */}
       <AnimatePresence>
         {mode === "idle" && tooltip && (
@@ -214,6 +217,7 @@ export function CenterIsland({
         expandedWidth={expandedWidth}
         fallbackExpandedHeight={fallbackExpandedHeight}
         sizePreset={sizePreset}
+        fullBarAlign="center"
         morphTransition={morphTransition}
         contentRevealTransition={springs.contentTransition}
         onMouseLeave={() => {

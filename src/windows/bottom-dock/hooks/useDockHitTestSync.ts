@@ -10,7 +10,6 @@ import { recordDiagnosticError } from "@/lib/diagnostics";
 import {
   SHELL_EVENTS,
   type CaffeineStatus,
-  type DockRect,
   type DockVisibilityEvent,
   type EdgePeekEvent,
   type EmergencyRestoreEvent,
@@ -25,7 +24,12 @@ import {
 import { playCompletionChime } from "../../top-pill/pomodoro";
 import type { LeftIslandMode } from "../LeftIsland";
 import type { RightIslandMode } from "../RightIsland";
-import type { CenterIslandMode } from "../dockHelpers";
+import {
+  computeBottomDockHitTestRects,
+  getBottomDockSizeMetrics,
+  type CenterIslandMode,
+  type RawHitTestRect,
+} from "../dockHelpers";
 
 interface UseDockHitTestSyncParams {
   leftIslandRef: RefObject<HTMLDivElement | null>;
@@ -262,39 +266,67 @@ export function useDockHitTestSync({
       return;
     }
 
-    const interactiveRects: DockRect[] = [];
-    const pushNodeRect = (
-      node: HTMLDivElement | null,
-      padLeft = 2,
-      padTop = 2,
-      padRight = 2,
-      padBottom = 2,
-    ) => {
-      if (!node) return;
+    const islandRects: RawHitTestRect[] = [];
+    const overlayRects: RawHitTestRect[] = [];
+
+    const readNodeRect = (
+      node: HTMLElement | null,
+      padX: number,
+      padTop: number,
+      padBottom: number,
+    ): RawHitTestRect | null => {
+      if (!node) return null;
       const r = node.getBoundingClientRect();
-      if (r.width > 0 && r.height > 0) {
-        interactiveRects.push({
-          x: Math.max(0, Math.floor(r.left - padLeft)),
-          y: Math.max(0, Math.floor(r.top - padTop)),
-          width: Math.ceil(r.width + padLeft + padRight),
-          height: Math.ceil(r.height + padTop + padBottom),
-        });
-      }
+      if (r.width <= 0 || r.height <= 0) return null;
+      return {
+        left: r.left,
+        top: r.top,
+        width: r.width,
+        height: r.height,
+        padX,
+        padTop,
+        padBottom,
+      };
     };
 
-    pushNodeRect(leftIslandRef.current, 2, 2, 2, 3);
-    pushNodeRect(centerIslandRef.current, 4, 4, 4, 3);
-    pushNodeRect(rightIslandRef.current, 2, 2, 2, 3);
-    if (hasContextMenu) {
-      pushNodeRect(contextMenuRef.current, 4, 4, 4, 4);
+    const leftRect = readNodeRect(leftIslandRef.current, 2, 2, 3);
+    if (leftRect) islandRects.push(leftRect);
+    const centerRect = readNodeRect(centerIslandRef.current, 4, 4, 3);
+    if (centerRect) islandRects.push(centerRect);
+    const rightRect = readNodeRect(rightIslandRef.current, 2, 2, 3);
+    if (rightRect) islandRects.push(rightRect);
+
+    if (customization.bottomDockLayoutMode === "full-width-bar") {
+      const fullBarOverlays = document.querySelectorAll<HTMLElement>(
+        '[data-fullbar-overlay="true"]',
+      );
+      for (const node of fullBarOverlays) {
+        const rect = readNodeRect(node, 4, 4, 4);
+        if (rect) overlayRects.push(rect);
+      }
     }
+
+    if (hasContextMenu) {
+      const menuRect = readNodeRect(contextMenuRef.current, 4, 4, 4);
+      if (menuRect) overlayRects.push(menuRect);
+    }
+
+    const sizeMetrics = getBottomDockSizeMetrics(customization.bottomDockSize);
+    const interactiveRects = computeBottomDockHitTestRects({
+      layoutMode: customization.bottomDockLayoutMode,
+      viewportWidth: window.innerWidth || 1380,
+      viewportHeight: window.innerHeight || 560,
+      barHeight: sizeMetrics.islandIdleHeight,
+      islandRects,
+      overlayRects,
+    });
 
     const hasActiveOverlay =
       leftMode !== null ||
       rightMode !== null ||
       centerMode !== "idle" ||
       hasContextMenu;
-    const signature = `${hasActiveOverlay ? 1 : 0}|${isControlsPanelOpen ? 1 : 0}|${interactiveRects
+    const signature = `${customization.bottomDockLayoutMode}|${hasActiveOverlay ? 1 : 0}|${isControlsPanelOpen ? 1 : 0}|${interactiveRects
       .map((r) => `${r.x}:${r.y}:${r.width}:${r.height}`)
       .join(",")}`;
     if (lastSentHitRectsRef.current === signature) {
@@ -311,6 +343,8 @@ export function useDockHitTestSync({
     centerIslandRef,
     centerMode,
     contextMenuRef,
+    customization.bottomDockLayoutMode,
+    customization.bottomDockSize,
     hasContextMenu,
     isControlsPanelOpen,
     isDockVisible,
@@ -381,6 +415,7 @@ export function useDockHitTestSync({
     weatherEnabled,
     weatherTemp,
     customization.bottomDockSize,
+    customization.bottomDockLayoutMode,
   ]);
 
   const handleUpdateTaskbarSettings = useCallback(

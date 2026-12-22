@@ -1,4 +1,4 @@
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -20,8 +20,9 @@ extern "system" {
 }
 
 use crate::models::{
-    sanitize_cursor_peek_delay_ms, sanitize_notification_banner_duration_ms, EdgePeekEvent,
-    FullscreenMode, MonitorInfo, ShellCustomizationConfig, TARGET_MONITOR_PRIMARY,
+    sanitize_cursor_peek_delay_ms, sanitize_notification_banner_duration_ms, BottomDockLayoutMode,
+    EdgePeekEvent, FullscreenMode, MonitorInfo, ShellCustomizationConfig, TopPillLayoutMode,
+    TARGET_MONITOR_PRIMARY,
 };
 use crate::os::fullscreen::RectBounds;
 
@@ -46,11 +47,71 @@ const BOTTOM_MARGIN_TASKBAR_HIDDEN_LOGICAL: f64 = 3.0;
 const FULLSCREEN_HIDE_DELAY_MS: u64 = 260;
 const FULLSCREEN_TOPMOST_SETTLE_MS: u64 = 350;
 
+pub fn compute_top_pill_top_margin_logical(layout_mode: TopPillLayoutMode) -> f64 {
+    match layout_mode {
+        TopPillLayoutMode::Notch => 0.0,
+        TopPillLayoutMode::Floating => TOP_MARGIN_LOGICAL,
+    }
+}
+
 pub fn compute_dock_bottom_margin_logical(hide_taskbar: bool) -> f64 {
     if hide_taskbar {
         BOTTOM_MARGIN_TASKBAR_HIDDEN_LOGICAL
     } else {
         BOTTOM_MARGIN_LOGICAL
+    }
+}
+
+pub fn compute_dock_bottom_margin_for_layout(
+    hide_taskbar: bool,
+    layout_mode: BottomDockLayoutMode,
+) -> f64 {
+    match layout_mode {
+        BottomDockLayoutMode::AttachedIsland | BottomDockLayoutMode::FullWidthBar => 0.0,
+        BottomDockLayoutMode::Floating => compute_dock_bottom_margin_logical(hide_taskbar),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn compute_bottom_dock_bounds_for_layout(
+    area_x: i32,
+    area_y: i32,
+    area_width: u32,
+    area_height: u32,
+    scale_factor: f64,
+    logical_width: f64,
+    logical_height: f64,
+    hide_taskbar: bool,
+    layout_mode: BottomDockLayoutMode,
+) -> TopPillPhysicalBounds {
+    let margin = compute_dock_bottom_margin_for_layout(hide_taskbar, layout_mode);
+    match layout_mode {
+        BottomDockLayoutMode::FullWidthBar => {
+            let scale = normalize_scale(scale_factor);
+            let max_phys_h = (area_height as i64).max(120) as u32;
+            let height =
+                ((logical_height.max(1.0) * scale).round().max(1.0) as u32).min(max_phys_h);
+            let area_bottom = area_y as i64 + area_height as i64;
+            let y = (area_bottom - height as i64).max(area_y as i64) as i32;
+            TopPillPhysicalBounds {
+                x: area_x,
+                y,
+                width: area_width.max(1),
+                height,
+            }
+        }
+        BottomDockLayoutMode::Floating | BottomDockLayoutMode::AttachedIsland => {
+            compute_bottom_centered_bounds(
+                area_x,
+                area_y,
+                area_width,
+                area_height,
+                scale_factor,
+                logical_width,
+                logical_height,
+                margin,
+            )
+        }
     }
 }
 
@@ -218,6 +279,23 @@ pub fn focus_bottom_dock(app: &AppHandle) -> Result<(), String> {
 }
 
 static LAST_APPLIED_TARGET_MONITOR_ID: OnceLock<Mutex<String>> = OnceLock::new();
+static LAST_APPLIED_TOP_PILL_LAYOUT: AtomicU8 = AtomicU8::new(0);
+static LAST_APPLIED_BOTTOM_DOCK_LAYOUT: AtomicU8 = AtomicU8::new(0);
+
+fn top_pill_layout_to_u8(mode: TopPillLayoutMode) -> u8 {
+    match mode {
+        TopPillLayoutMode::Floating => 0,
+        TopPillLayoutMode::Notch => 1,
+    }
+}
+
+fn bottom_dock_layout_to_u8(mode: BottomDockLayoutMode) -> u8 {
+    match mode {
+        BottomDockLayoutMode::Floating => 0,
+        BottomDockLayoutMode::AttachedIsland => 1,
+        BottomDockLayoutMode::FullWidthBar => 2,
+    }
+}
 
 pub fn select_target_monitor_index(
     monitors: &[MonitorInfo],
@@ -326,11 +404,13 @@ fn resolve_top_pill_bounds(
     logical_height: f64,
 ) -> Result<(TopPillPhysicalBounds, f64, RectBounds, RectBounds), String> {
     let target_id = crate::commands::system::current_target_monitor_id(app);
+    let layout_mode = crate::commands::system::current_top_pill_layout_mode(app);
     let monitor = resolve_target_monitor(app, window, "top-pill", &target_id)?;
     let pos = monitor.position();
     let size = monitor.size();
     let scale = monitor.scale_factor();
     let (mon_rect, work_rect) = monitor_rects_from_tauri(&monitor);
+    let top_margin = compute_top_pill_top_margin_logical(layout_mode);
 
     Ok((
         compute_top_centered_bounds(
@@ -340,7 +420,7 @@ fn resolve_top_pill_bounds(
             scale,
             logical_width,
             logical_height,
-            TOP_MARGIN_LOGICAL,
+            top_margin,
         ),
         scale,
         mon_rect,
@@ -355,6 +435,7 @@ fn resolve_bottom_dock_bounds(
     logical_height: f64,
 ) -> Result<(TopPillPhysicalBounds, f64, RectBounds, RectBounds), String> {
     let target_id = crate::commands::system::current_target_monitor_id(app);
+    let layout_mode = crate::commands::system::current_bottom_dock_layout_mode(app);
     let monitor = resolve_target_monitor(app, window, "bottom-dock", &target_id)?;
     let scale = monitor.scale_factor();
     let (mon_rect, work_rect) = monitor_rects_from_tauri(&monitor);
@@ -362,7 +443,6 @@ fn resolve_bottom_dock_bounds(
         .try_state::<BottomDockLayoutState>()
         .map(|s| s.hide_taskbar_active.load(Ordering::Acquire))
         .unwrap_or(false);
-    let margin = compute_dock_bottom_margin_logical(taskbar_hidden);
 
     let (area_x, area_y, area_w, area_h) = if taskbar_hidden {
         let pos = monitor.position();
@@ -379,7 +459,7 @@ fn resolve_bottom_dock_bounds(
     };
 
     Ok((
-        compute_bottom_centered_bounds(
+        compute_bottom_dock_bounds_for_layout(
             area_x,
             area_y,
             area_w,
@@ -387,7 +467,8 @@ fn resolve_bottom_dock_bounds(
             scale,
             logical_width,
             logical_height,
-            margin,
+            taskbar_hidden,
+            layout_mode,
         ),
         scale,
         mon_rect,
@@ -723,6 +804,9 @@ pub fn position_top_pill(app: &AppHandle) -> Result<(), String> {
     }
 
     let mon_w = (mon_rect.right - mon_rect.left).max(1) as u32;
+    let top_margin = compute_top_pill_top_margin_logical(
+        crate::commands::system::current_top_pill_layout_mode(app),
+    );
     apply_physical_bounds_on_main_thread(
         app,
         &window,
@@ -737,7 +821,7 @@ pub fn position_top_pill(app: &AppHandle) -> Result<(), String> {
                 actual_scale,
                 TOP_PILL_CANVAS_WIDTH,
                 TOP_PILL_CANVAS_HEIGHT,
-                TOP_MARGIN_LOGICAL,
+                top_margin,
             )
         },
     )
@@ -811,10 +895,26 @@ pub fn apply_customization_runtime(app: &AppHandle, config: &ShellCustomizationC
             false
         }
     };
+    let pill_layout_changed = LAST_APPLIED_TOP_PILL_LAYOUT.swap(
+        top_pill_layout_to_u8(config.top_pill_layout_mode),
+        Ordering::AcqRel,
+    ) != top_pill_layout_to_u8(config.top_pill_layout_mode);
+    let dock_layout_changed = LAST_APPLIED_BOTTOM_DOCK_LAYOUT.swap(
+        bottom_dock_layout_to_u8(config.bottom_dock_layout_mode),
+        Ordering::AcqRel,
+    ) != bottom_dock_layout_to_u8(config.bottom_dock_layout_mode);
+
     if monitor_changed {
         crate::os::taskbar::refresh_work_area_on_display_change(app);
         let _ = position_top_pill(app);
         let _ = position_bottom_dock(app);
+    } else {
+        if pill_layout_changed {
+            let _ = position_top_pill(app);
+        }
+        if dock_layout_changed {
+            let _ = position_bottom_dock(app);
+        }
     }
 }
 
@@ -917,7 +1017,7 @@ pub fn position_bottom_dock(app: &AppHandle) -> Result<(), String> {
         .try_state::<BottomDockLayoutState>()
         .map(|s| s.hide_taskbar_active.load(Ordering::Acquire))
         .unwrap_or(false);
-    let margin = compute_dock_bottom_margin_logical(taskbar_hidden);
+    let layout_mode = crate::commands::system::current_bottom_dock_layout_mode(app);
     let area = if taskbar_hidden { mon_rect } else { work_rect };
     let area_w = (area.right - area.left).max(1) as u32;
     let area_h = (area.bottom - area.top).max(1) as u32;
@@ -929,7 +1029,7 @@ pub fn position_bottom_dock(app: &AppHandle) -> Result<(), String> {
         scale,
         "bottom-dock",
         move |actual_scale| {
-            compute_bottom_centered_bounds(
+            compute_bottom_dock_bounds_for_layout(
                 area.left,
                 area.top,
                 area_w,
@@ -937,7 +1037,8 @@ pub fn position_bottom_dock(app: &AppHandle) -> Result<(), String> {
                 actual_scale,
                 BOTTOM_DOCK_CANVAS_WIDTH,
                 BOTTOM_DOCK_CANVAS_HEIGHT,
-                margin,
+                taskbar_hidden,
+                layout_mode,
             )
         },
     )
@@ -1275,5 +1376,102 @@ mod tests {
         assert!((effective_scale_from_hwnd_dpi(1.0, 120) - 1.25).abs() < 1e-6);
         assert!((effective_scale_from_hwnd_dpi(1.0, 144) - 1.5).abs() < 1e-6);
         assert!((effective_scale_from_hwnd_dpi(1.25, 0) - 1.25).abs() < 1e-6);
+    }
+
+    #[test]
+    fn layout_modes_control_top_margin_bottom_margin_and_full_width_bar_bounds() {
+        use crate::models::{BottomDockLayoutMode, TopPillLayoutMode};
+
+        // Top Pill: Notch sits flush at y = monitor.top (0.0 margin), Floating keeps 2.0 logical margin.
+        assert_eq!(
+            compute_top_pill_top_margin_logical(TopPillLayoutMode::Floating),
+            TOP_MARGIN_LOGICAL
+        );
+        assert_eq!(
+            compute_top_pill_top_margin_logical(TopPillLayoutMode::Notch),
+            0.0
+        );
+
+        let notch_bounds = compute_top_centered_bounds(
+            -2560,
+            120,
+            2560,
+            1.25,
+            TOP_PILL_CANVAS_WIDTH,
+            TOP_PILL_CANVAS_HEIGHT,
+            compute_top_pill_top_margin_logical(TopPillLayoutMode::Notch),
+        );
+        assert_eq!(notch_bounds.y, 120);
+
+        // Bottom Dock margins: Floating adapts to taskbar visibility, Attached & FullWidthBar are flush (0.0).
+        assert_eq!(
+            compute_dock_bottom_margin_for_layout(true, BottomDockLayoutMode::Floating),
+            3.0
+        );
+        assert_eq!(
+            compute_dock_bottom_margin_for_layout(false, BottomDockLayoutMode::Floating),
+            8.0
+        );
+        assert_eq!(
+            compute_dock_bottom_margin_for_layout(true, BottomDockLayoutMode::AttachedIsland),
+            0.0
+        );
+        assert_eq!(
+            compute_dock_bottom_margin_for_layout(false, BottomDockLayoutMode::AttachedIsland),
+            0.0
+        );
+        assert_eq!(
+            compute_dock_bottom_margin_for_layout(true, BottomDockLayoutMode::FullWidthBar),
+            0.0
+        );
+
+        // AttachedIsland stays centered at canvas width and flush at work/monitor bottom.
+        let attached = compute_bottom_dock_bounds_for_layout(
+            0,
+            0,
+            1920,
+            1080,
+            1.0,
+            BOTTOM_DOCK_CANVAS_WIDTH,
+            BOTTOM_DOCK_CANVAS_HEIGHT,
+            true,
+            BottomDockLayoutMode::AttachedIsland,
+        );
+        assert_eq!(attached.width, 1380);
+        assert_eq!(attached.x, 270);
+        assert_eq!(attached.y + attached.height as i32, 1080);
+
+        // FullWidthBar spans the entire monitor width edge-to-edge and flush to bottom across mixed DPI.
+        let full_bar_1x = compute_bottom_dock_bounds_for_layout(
+            0,
+            0,
+            1920,
+            1080,
+            1.0,
+            BOTTOM_DOCK_CANVAS_WIDTH,
+            BOTTOM_DOCK_CANVAS_HEIGHT,
+            true,
+            BottomDockLayoutMode::FullWidthBar,
+        );
+        assert_eq!(full_bar_1x.x, 0);
+        assert_eq!(full_bar_1x.width, 1920);
+        assert_eq!(full_bar_1x.height, 560);
+        assert_eq!(full_bar_1x.y + full_bar_1x.height as i32, 1080);
+
+        let full_bar_hidpi = compute_bottom_dock_bounds_for_layout(
+            -2560,
+            0,
+            2560,
+            1440,
+            1.25,
+            BOTTOM_DOCK_CANVAS_WIDTH,
+            BOTTOM_DOCK_CANVAS_HEIGHT,
+            true,
+            BottomDockLayoutMode::FullWidthBar,
+        );
+        assert_eq!(full_bar_hidpi.x, -2560);
+        assert_eq!(full_bar_hidpi.width, 2560);
+        assert_eq!(full_bar_hidpi.height, 700);
+        assert_eq!(full_bar_hidpi.y + full_bar_hidpi.height as i32, 1440);
     }
 }

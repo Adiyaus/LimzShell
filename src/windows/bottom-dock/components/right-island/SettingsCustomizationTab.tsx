@@ -9,12 +9,15 @@ import {
 } from "@/components/icons/ShellIcons";
 import {
   ACCENT_COLOR_PRESETS,
+  BOTTOM_DOCK_LAYOUT_MODES,
   SHELL_BORDER_STYLES,
   SHELL_SHAPE_PROFILES,
   SURFACE_THEME_PRESETS,
+  TOP_PILL_LAYOUT_MODES,
   isDefaultShellCustomization,
 } from "@/stores/shellCustomization";
 import type {
+  BottomDockLayoutMode,
   CursorPeekDelayMs,
   EdgeIndicatorMode,
   MonitorInfo,
@@ -25,6 +28,7 @@ import type {
   ShellCustomizationConfig,
   ShellShapeProfile,
   ShellSizePreset,
+  TopPillLayoutMode,
 } from "@/types/ipc";
 import { PillSwitch } from "../../MorphingIslandShell";
 import { SegmentedPills } from "./SegmentedPills";
@@ -34,6 +38,14 @@ const SHAPE_PROFILE_OPTIONS: ReadonlyArray<{ value: ShellShapeProfile; label: st
 
 const BORDER_STYLE_OPTIONS: ReadonlyArray<{ value: ShellBorderStyle; label: string }> =
   SHELL_BORDER_STYLES.map((b) => ({ value: b.id, label: b.label }));
+
+const TOP_PILL_LAYOUT_OPTIONS: ReadonlyArray<{ value: TopPillLayoutMode; label: string }> =
+  TOP_PILL_LAYOUT_MODES.map((m) => ({ value: m.id, label: m.label }));
+
+const BOTTOM_DOCK_LAYOUT_OPTIONS: ReadonlyArray<{
+  value: BottomDockLayoutMode;
+  label: string;
+}> = BOTTOM_DOCK_LAYOUT_MODES.map((m) => ({ value: m.id, label: m.label }));
 
 const SIZE_PRESET_OPTIONS: ReadonlyArray<{ value: ShellSizePreset; label: string }> = [
   { value: "compact", label: "Compact" },
@@ -252,6 +264,49 @@ export function SettingsCustomizationTab({
             options={BORDER_STYLE_OPTIONS}
             value={customization.borderStyle}
             onChange={(borderStyle) => onUpdateCustomization({ borderStyle })}
+          />
+        </div>
+
+        <div>
+          <div className="mb-1.5 flex items-center justify-between">
+            <span className="text-[13.5px] font-medium text-[var(--shell-text-body)]">
+              Top Pill Layout
+            </span>
+            <span className="text-[12px] text-[var(--shell-text-secondary)]">
+              {TOP_PILL_LAYOUT_OPTIONS.find((o) => o.value === customization.topPillLayoutMode)
+                ?.label ?? "Floating"}
+            </span>
+          </div>
+          <SegmentedPills
+            ariaLabel="Top Pill Layout"
+            indicatorTransition={indicatorTransition}
+            options={TOP_PILL_LAYOUT_OPTIONS}
+            value={customization.topPillLayoutMode}
+            onChange={(topPillLayoutMode) =>
+              onUpdateCustomization({ topPillLayoutMode })
+            }
+          />
+        </div>
+
+        <div>
+          <div className="mb-1.5 flex items-center justify-between">
+            <span className="text-[13.5px] font-medium text-[var(--shell-text-body)]">
+              Bottom Dock Layout
+            </span>
+            <span className="text-[12px] text-[var(--shell-text-secondary)]">
+              {BOTTOM_DOCK_LAYOUT_OPTIONS.find(
+                (o) => o.value === customization.bottomDockLayoutMode,
+              )?.label ?? "Floating"}
+            </span>
+          </div>
+          <SegmentedPills
+            ariaLabel="Bottom Dock Layout"
+            indicatorTransition={indicatorTransition}
+            options={BOTTOM_DOCK_LAYOUT_OPTIONS}
+            value={customization.bottomDockLayoutMode}
+            onChange={(bottomDockLayoutMode) =>
+              onUpdateCustomization({ bottomDockLayoutMode })
+            }
           />
         </div>
 

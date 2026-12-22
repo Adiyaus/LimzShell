@@ -1,6 +1,6 @@
-# LimzShell - Architecture Invariants & Guardrails (v1.5.1)
+# LimzShell - Architecture Invariants & Guardrails (v1.6.0)
 
-Mandatory engineering guide for LimzShell (`v1.5.1+`). Follow every invariant below unless an explicit architectural migration is approved.
+Mandatory engineering guide for LimzShell (`v1.6.0+`). Follow every invariant below unless an explicit architectural migration is approved.
 
 ---
 
@@ -127,10 +127,10 @@ In `src-tauri/src/os/fullscreen.rs` (`detect_fullscreen_detail()` / `classify_fu
 ## 6. Zero-Resize Morphing, Frameless & Work Area Guardrails
 
 * **Zero-Resize Bounding Box + Precision Click-Through (`src-tauri/src/os/window_pos/`):**
-  * **NEVER** call `window.set_size()` during expand/collapse transitions. Keep fixed native HWND canvas bounds (`476x276` for `top-pill`, `1380x560` for `bottom-dock`) and push DOM interactive bounds via `set_top_pill_interactive_rects` / `set_bottom_dock_interactive_rects`.
+  * **NEVER** call `window.set_size()` during expand/collapse transitions. Keep fixed native HWND canvas bounds (`476x276` for `top-pill`, `1380x560` for `bottom-dock` in `floating`/`attached-island`, or full active monitor/work-area width x `560` in `full-width-bar`) positioned via Win32 `SetWindowPos` and push DOM interactive bounds via `set_top_pill_interactive_rects` / `set_bottom_dock_interactive_rects`.
   * Hit-tester threads (`limzshell-pill-hittest`, `limzshell-dock-hittest` in `os/window_pos/hit_test.rs`) toggle `WS_EX_TRANSPARENT | WS_EX_LAYERED` directly via `SetWindowLongPtrW`; **DO NOT** use `tao`'s `set_ignore_cursor_events`, which resets `GWL_STYLE` back to `WS_CAPTION`.
 * **Numeric-Only Morph Springs:**
-  * Framer Motion morph animations (`TopPillApp.tsx`, `MorphingIslandShell.tsx`) MUST animate **numeric-to-numeric** `width`, `height`, and `borderRadius` values computed from `ResizeObserver` / `computeIslandTargetMetrics`. **NEVER** animate between numeric pixels and `"auto"`.
+  * Framer Motion morph animations (`TopPillApp.tsx`, `MorphingIslandShell.tsx`) MUST animate **numeric-to-numeric** `width`, `height`, and per-corner `borderRadius` values computed from `ResizeObserver` / `computeTopPillMorphMetrics` / `computeIslandTargetMetrics`. **NEVER** animate between numeric pixels and `"auto"`.
 * **Work Area Reservation (`src-tauri/src/os/taskbar.rs`):**
   * `SPI_SETWORKAREA` in `MaximizedDockBehavior::WorkArea` ("Reserve Space") **MUST** reserve only the idle dock bar height (`DOCK_RESERVED_BOTTOM_LOGICAL = 64.0`, ~64-70px logical * active target monitor DPI scale factor); **NEVER** the `560px` transparent canvas height.
   * Track original work areas per modified monitor (`WorkAreaRegistry` + watchdog `--work-area-state`): switching `targetMonitorId` from Monitor A -> Monitor B restores Monitor A's original work area before reserving Monitor B, and falling back to Primary when the target monitor is unplugged preserves the user's saved `targetMonitorId` while restoring all modified monitors on shutdown, panic, emergency restore, or hard crash.
@@ -140,7 +140,7 @@ In `src-tauri/src/os/fullscreen.rs` (`detect_fullscreen_detail()` / `classify_fu
   2. Disable DWM non-client artifacts via `DwmSetWindowAttribute` (`DWMNCRP_DISABLED`, `DWMWCP_DONOTROUND`, `DWMWA_COLOR_NONE`).
   3. Keep `SetWindowSubclass` (`frameless_subclass_proc`) swallowing `WM_NCCALCSIZE`, `WM_NCPAINT`, `WM_NCACTIVATE`, `WM_MENUCHAR`, and filtering `WM_STYLECHANGING` so Windows can never redraw a ghost title bar.
 * **Design Language (`DESIGN.md` & `src/styles/globals.css`):**
-  * Pure CSS Custom Properties multi-theme architecture controlled atomically on `document.documentElement` via `data-theme` (`obsidian` default, `liquid-glass`, `daylight-glass`, `cyber-hud`, `warm-studio`), `data-shape` (`pill` default, `squircle`, `sharp` synced with numeric Framer Motion morph radii), `data-border` (`subtle` default, `crisp`), and `data-accent` (`indigo`, `emerald`, `amber`, `rose`, `ice` with WCAG AA light-mode overrides in `daylight-glass`). Default preserves **Stealth Matte Obsidian** (`#0D0E12 -> #07080B -> #040507`, `Segoe UI Variable`, `tabular-nums`). **ZERO `backdrop-filter: blur(...)`** across all themes and transparent bounding canvases.
+  * Pure CSS Custom Properties multi-theme & layout architecture controlled atomically on `document.documentElement` via `data-theme` (`obsidian` default, `liquid-glass`, `daylight-glass`, `cyber-hud`, `warm-studio`), `data-shape` (`pill` default, `squircle`, `sharp` synced with numeric Framer Motion morph radii), `data-border` (`subtle` default, `crisp`), `data-accent` (`indigo`, `emerald`, `amber`, `rose`, `ice` with WCAG AA light-mode overrides in `daylight-glass`), `data-pill-layout` (`floating` default, `notch` with edge-flush `y = 0` positioning and concave SVG wings), and `data-dock-layout` (`floating` default, `attached-island`, `full-width-bar`). Default preserves **Stealth Matte Obsidian** (`#0D0E12 -> #07080B -> #040507`, `Segoe UI Variable`, `tabular-nums`). **ZERO `backdrop-filter: blur(...)`** across all themes and transparent bounding canvases.
 
 ---
 

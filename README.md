@@ -73,7 +73,13 @@ LimzShell replaces the native Windows 11 taskbar with a cohesive, ultra-responsi
   - **Custom `Alt+Tab` Window Switcher:** Fast visual switcher backed by hardened low-level keyboard hooks.
 - **Right Island (Control Center & Settings):** Quick toggles, per-app Audio Mixer, Customization controls, General preferences, and one-click Diagnostics export.
 
-### What's New in `v1.5.1`
+### What's New in `v1.6.0`
+- **5 Multi-Material Surface Themes (Zero Blur, 60fps):** Switch live between **Obsidian** (default Stealth Matte), **Liquid Glass** (optical dark translucency with specular sheen and Fresnel rims), **Daylight** (true light porcelain with WCAG AA deep ink and accent overrides), **Cyber HUD** (accent-reactive neon trace + pure-CSS micro-grid), and **Warm Studio** (analog espresso matte) in **Settings -> Customization -> Surface Theme**.
+- **Shape Profiles & Border Styles:** Customize outer and inner concentric geometry with **Pill**, **Squircle**, or **Sharp** shape profiles and **Subtle** or **Crisp** border weights across all 5 themes.
+- **Top Pill Notch Mode:** Anchor the Top Pill flush to the top edge of the monitor (`y = 0`) with flat top corners, shape-synced bottom corners, and theme-matched concave SVG bezel wings that morph smoothly across idle, HUD, and expanded states with zero top dead-zone.
+- **Bottom Dock Attached Island & Full-Width Bar:** Choose between **Floating** (classic 3-island dock), **Attached** (3 edge-flush islands with click-through gaps), or **Full Bar** (a unified edge-to-edge bottom bar with Left, Center, and Right clusters and cleanly anchored overlays above the bar).
+
+### Highlights from `v1.5.1`
 - **Media Player Pill Skip Sync Fix:** Immediately invalidates stale album art and timeline progress when skipping tracks, runs a coalesced generational WinRT SMTC re-sync (`300ms` / `900ms`) for late-arriving cover art and duration updates, and resets optimistic scrub state cleanly on track change.
 - **WinSearch Frequently Used Apps & A-Z Jump Rail:** Tracks allowlist-validated app launches locally with atomic persistence and frecency ranking (`Frequently Used` section at the top of WinSearch), plus an interactive vertical `A`-`Z`/`#` Jump Rail in **View All** with active scroll-spy highlighting, click/drag scrubbing, and instant lazy icon loading.
 - **Semantic Power Button Affordances:** Applies subtle, high-contrast semantic color cues across static Power actions (**Lock** Emerald, **Sleep** Blue, **Restart** Amber, **Shutdown** Red) that stay consistent across all Accent Color Presets.
@@ -98,7 +104,7 @@ LimzShell replaces the native Windows 11 taskbar with a cohesive, ultra-responsi
 ## Installation
 
 ### Download Installer (Recommended)
-1. Download **`LimzShell_1.5.1_x64-setup.exe`** from the [**Latest Release**](https://github.com/Adiyaus/LimzShell/releases/latest).
+1. Download **`LimzShell_1.6.0_x64-setup.exe`** from the [**Latest Release**](https://github.com/Adiyaus/LimzShell/releases/latest).
 2. Run the NSIS installer. *(If Windows SmartScreen appears on unsigned community builds, click **More info -> Run anyway**.)*
 3. **Upgrading from an earlier version:** Launch LimzShell once after installing so the startup task automatically migrates to the new production binary path.
 

@@ -1,5 +1,6 @@
 import type {
   AccentColorPreset,
+  BottomDockLayoutMode,
   CursorPeekDelayMs,
   EdgeIndicatorMode,
   NotificationBannerDurationMs,
@@ -10,6 +11,7 @@ import type {
   ShellShapeProfile,
   ShellSizePreset,
   SurfaceThemePreset,
+  TopPillLayoutMode,
   WeatherLocationMode,
 } from "../types/ipc.ts";
 
@@ -104,6 +106,23 @@ export const SHELL_BORDER_STYLES: ReadonlyArray<{
   { id: "crisp", label: "Crisp" },
 ]);
 
+export const TOP_PILL_LAYOUT_MODES: ReadonlyArray<{
+  readonly id: TopPillLayoutMode;
+  readonly label: string;
+}> = Object.freeze([
+  { id: "floating", label: "Floating" },
+  { id: "notch", label: "Notch" },
+]);
+
+export const BOTTOM_DOCK_LAYOUT_MODES: ReadonlyArray<{
+  readonly id: BottomDockLayoutMode;
+  readonly label: string;
+}> = Object.freeze([
+  { id: "floating", label: "Floating" },
+  { id: "attached-island", label: "Attached" },
+  { id: "full-width-bar", label: "Full Bar" },
+]);
+
 export const SHELL_CUSTOMIZATION_STORAGE_KEY = "limzshell:shell-customization:v1";
 
 export const DEFAULT_SHELL_CUSTOMIZATION_CONFIG: Readonly<ShellCustomizationConfig> =
@@ -131,6 +150,8 @@ export const DEFAULT_SHELL_CUSTOMIZATION_CONFIG: Readonly<ShellCustomizationConf
     surfaceTheme: "obsidian",
     shapeProfile: "pill",
     borderStyle: "subtle",
+    topPillLayoutMode: "floating",
+    bottomDockLayoutMode: "floating",
   });
 
 export function createDefaultShellCustomizationConfig(): ShellCustomizationConfig {
@@ -207,6 +228,24 @@ export function resolveShellBorderStyle(val: unknown): ShellBorderStyle {
   return "subtle";
 }
 
+export function resolveTopPillLayoutMode(val: unknown): TopPillLayoutMode {
+  if (val === "floating" || val === "notch") {
+    return val;
+  }
+  return "floating";
+}
+
+export function resolveBottomDockLayoutMode(val: unknown): BottomDockLayoutMode {
+  if (
+    val === "floating" ||
+    val === "attached-island" ||
+    val === "full-width-bar"
+  ) {
+    return val;
+  }
+  return "floating";
+}
+
 export function resolveShapeBorderRadius(
   shape: ShellShapeProfile,
   defaultPillRadius: number,
@@ -239,7 +278,10 @@ export function applyShellAppearanceToDocument(
   config: Pick<
     ShellCustomizationConfig,
     "surfaceTheme" | "shapeProfile" | "borderStyle" | "accentColor"
-  >,
+  > &
+    Partial<
+      Pick<ShellCustomizationConfig, "topPillLayoutMode" | "bottomDockLayoutMode">
+    >,
   root?: Pick<HTMLElement, "setAttribute"> | null,
 ): void {
   const target =
@@ -253,6 +295,14 @@ export function applyShellAppearanceToDocument(
   target.setAttribute("data-shape", resolveShellShapeProfile(config.shapeProfile));
   target.setAttribute("data-border", resolveShellBorderStyle(config.borderStyle));
   target.setAttribute("data-accent", resolveAccentColorPreset(config.accentColor));
+  target.setAttribute(
+    "data-pill-layout",
+    resolveTopPillLayoutMode(config.topPillLayoutMode),
+  );
+  target.setAttribute(
+    "data-dock-layout",
+    resolveBottomDockLayoutMode(config.bottomDockLayoutMode),
+  );
 }
 
 export function sanitizeTargetMonitorId(raw: unknown): string {
@@ -372,6 +422,14 @@ export function normalizeShellCustomizationConfig(
       obj.borderStyle !== undefined
         ? resolveShellBorderStyle(obj.borderStyle)
         : fallback.borderStyle,
+    topPillLayoutMode:
+      obj.topPillLayoutMode !== undefined
+        ? resolveTopPillLayoutMode(obj.topPillLayoutMode)
+        : fallback.topPillLayoutMode,
+    bottomDockLayoutMode:
+      obj.bottomDockLayoutMode !== undefined
+        ? resolveBottomDockLayoutMode(obj.bottomDockLayoutMode)
+        : fallback.bottomDockLayoutMode,
   };
 }
 
@@ -406,7 +464,9 @@ export function isDefaultShellCustomization(
     config.accentColor === d.accentColor &&
     config.surfaceTheme === d.surfaceTheme &&
     config.shapeProfile === d.shapeProfile &&
-    config.borderStyle === d.borderStyle
+    config.borderStyle === d.borderStyle &&
+    config.topPillLayoutMode === d.topPillLayoutMode &&
+    config.bottomDockLayoutMode === d.bottomDockLayoutMode
   );
 }
 

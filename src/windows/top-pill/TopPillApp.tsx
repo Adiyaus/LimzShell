@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
+import { EdgeConcaveWing } from "@/components/EdgeConcaveWing";
 import { ShellErrorBoundary } from "@/components/ShellErrorBoundary";
 import {
   applyShellAppearanceToDocument,
@@ -28,6 +29,8 @@ import {
 } from "./topPillHelpers";
 import {
   INITIAL_TOP_PILL_MACHINE_STATE,
+  TOP_PILL_NOTCH_WING_HEIGHT,
+  TOP_PILL_NOTCH_WING_WIDTH,
   reduceTopPillState,
   resolveTopPillMode,
 } from "./topPillStateMachine";
@@ -81,6 +84,8 @@ export function TopPillApp() {
     customization.shapeProfile,
     customization.borderStyle,
     customization.accentColor,
+    customization.topPillLayoutMode,
+    customization.bottomDockLayoutMode,
   ]);
 
   useEffect(() => {
@@ -154,8 +159,14 @@ export function TopPillApp() {
   });
   clearPendingCloseRef.current = layout.clearPendingClose;
 
-  const idleOuterPadClass =
-    customization.topPillSize === "compact"
+  const isNotch = customization.topPillLayoutMode === "notch";
+  const idleOuterPadClass = isNotch
+    ? customization.topPillSize === "compact"
+      ? "px-3.5 py-[4px]"
+      : customization.topPillSize === "large"
+        ? "px-[18px] py-[6px]"
+        : "px-4 py-[5px]"
+    : customization.topPillSize === "compact"
       ? "px-3 py-[4px]"
       : customization.topPillSize === "large"
         ? "px-4 py-[6px]"
@@ -167,7 +178,11 @@ export function TopPillApp() {
   const { pomodoroAlert, incomingNotification, systemToast, hardwareHud } = machineState;
 
   return (
-    <div className="pointer-events-none relative flex h-full w-full items-start justify-center bg-transparent pt-1">
+    <div
+      className={`pointer-events-none relative flex h-full w-full items-start justify-center bg-transparent ${
+        isNotch ? "pt-0" : "pt-1"
+      }`}
+    >
       <AnimatePresence>
         {showEdgeIndicator && (
           <motion.div
@@ -183,34 +198,41 @@ export function TopPillApp() {
         {isPillVisible && (
           <motion.div
             key="top-pill-main"
-            ref={layout.pillRef}
-            initial={{
-              opacity: 0,
-              y: -24,
-              scale: 0.94,
-              width: layout.morphMetrics.width,
-              height: layout.morphMetrics.height,
-              borderRadius: layout.morphMetrics.borderRadius,
-            }}
-            animate={{
-              opacity: 1,
-              y: 0,
-              scale: 1,
-              width: layout.morphMetrics.width,
-              height: layout.morphMetrics.height,
-              borderRadius: layout.morphMetrics.borderRadius,
-            }}
+            initial={{ opacity: 0, y: -24, scale: 0.94 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: -24, scale: 0.94 }}
             transition={springPresets.morphTransition}
-            onMouseEnter={layout.handleMouseEnter}
-            onMouseLeave={layout.handleMouseLeave}
-            onWheel={layout.handleExpandedWheel}
-            onAnimationComplete={() => layout.syncInteractiveRects()}
-            style={{ transformOrigin: "top center", willChange: "transform, width, height" }}
-            className={`glass-surface glass-border relative pointer-events-auto overflow-hidden text-[var(--shell-text-primary)] ${
-              resolvedMode === "dragDrop" ? "p-2.5" : ""
-            }`}
+            style={{ transformOrigin: "top center" }}
+            className="pointer-events-none flex items-start justify-center"
           >
+            {isNotch && (
+              <EdgeConcaveWing
+                position="top-left"
+                width={TOP_PILL_NOTCH_WING_WIDTH}
+                height={TOP_PILL_NOTCH_WING_HEIGHT}
+              />
+            )}
+            <motion.div
+              ref={layout.pillRef}
+              initial={false}
+              animate={{
+                width: layout.morphMetrics.width,
+                height: layout.morphMetrics.height,
+                borderTopLeftRadius: layout.morphMetrics.borderTopLeftRadius,
+                borderTopRightRadius: layout.morphMetrics.borderTopRightRadius,
+                borderBottomLeftRadius: layout.morphMetrics.borderBottomLeftRadius,
+                borderBottomRightRadius: layout.morphMetrics.borderBottomRightRadius,
+              }}
+              transition={springPresets.morphTransition}
+              onMouseEnter={layout.handleMouseEnter}
+              onMouseLeave={layout.handleMouseLeave}
+              onWheel={layout.handleExpandedWheel}
+              onAnimationComplete={() => layout.syncInteractiveRects()}
+              style={{ transformOrigin: "top center", willChange: "transform, width, height" }}
+              className={`glass-surface glass-border relative shrink-0 pointer-events-auto overflow-hidden text-[var(--shell-text-primary)] ${
+                isNotch ? "shell-notch-surface border-t-0" : ""
+              } ${resolvedMode === "dragDrop" ? "p-2.5" : ""}`}
+            >
             {resolvedMode === "dragDrop" ? (
               <motion.div
                 initial={{ opacity: 0, scale: 0.96, y: 4 }}
@@ -366,6 +388,14 @@ export function TopPillApp() {
                   </motion.div>
                 )}
               </AnimatePresence>
+            )}
+            </motion.div>
+            {isNotch && (
+              <EdgeConcaveWing
+                position="top-right"
+                width={TOP_PILL_NOTCH_WING_WIDTH}
+                height={TOP_PILL_NOTCH_WING_HEIGHT}
+              />
             )}
           </motion.div>
         )}

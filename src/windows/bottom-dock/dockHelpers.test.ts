@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   DEFAULT_SHELL_CUSTOMIZATION_CONFIG,
   SHELL_CUSTOMIZATION_STORAGE_KEY,
+  applyShellAppearanceToDocument,
   isDefaultShellCustomization,
   loadShellCustomizationFromStorage,
   normalizeShellCustomizationConfig,
@@ -24,6 +25,7 @@ import {
   collectPreviewHwnds,
   computeAppMemoryBarRatio,
   computeAppMemoryPercent,
+  computeBottomDockHitTestRects,
   computeBottomDockVisibility,
   computeDragTargetIndex,
   computeIslandTargetMetrics,
@@ -326,6 +328,10 @@ test("computeIslandTargetMetrics computes numeric-only morph targets for idle an
       width: 184,
       height: ISLAND_IDLE_HEIGHT,
       borderRadius: ISLAND_IDLE_RADIUS,
+      borderTopLeftRadius: ISLAND_IDLE_RADIUS,
+      borderTopRightRadius: ISLAND_IDLE_RADIUS,
+      borderBottomLeftRadius: ISLAND_IDLE_RADIUS,
+      borderBottomRightRadius: ISLAND_IDLE_RADIUS,
     },
   );
 
@@ -340,6 +346,10 @@ test("computeIslandTargetMetrics computes numeric-only morph targets for idle an
       width: 320,
       height: ISLAND_IDLE_HEIGHT + 280,
       borderRadius: ISLAND_EXPANDED_RADIUS,
+      borderTopLeftRadius: ISLAND_EXPANDED_RADIUS,
+      borderTopRightRadius: ISLAND_EXPANDED_RADIUS,
+      borderBottomLeftRadius: ISLAND_EXPANDED_RADIUS,
+      borderBottomRightRadius: ISLAND_EXPANDED_RADIUS,
     },
   );
 
@@ -355,6 +365,10 @@ test("computeIslandTargetMetrics computes numeric-only morph targets for idle an
       width: 520,
       height: ISLAND_IDLE_HEIGHT + 196,
       borderRadius: ISLAND_EXPANDED_RADIUS,
+      borderTopLeftRadius: ISLAND_EXPANDED_RADIUS,
+      borderTopRightRadius: ISLAND_EXPANDED_RADIUS,
+      borderBottomLeftRadius: ISLAND_EXPANDED_RADIUS,
+      borderBottomRightRadius: ISLAND_EXPANDED_RADIUS,
     },
   );
 });
@@ -817,4 +831,142 @@ test("normalizeShellCustomizationConfig sanitizes targetMonitorId for valid, emp
     targetMonitorId: "m".repeat(200),
   });
   assert.equal(overlong.targetMonitorId.length, 128);
+});
+
+test("computeIslandTargetMetrics, computeBottomDockHitTestRects, and applyShellAppearanceToDocument support Floating, Attached Island, and Full-Width Bar", () => {
+  // Per-corner radii for attached-island vs floating vs full-width-bar
+  const attachedPillIdle = computeIslandTargetMetrics({
+    isExpanded: false,
+    idleWidth: 184,
+    expandedMinWidth: 320,
+    expandedContentHeight: 240,
+    shapeProfile: "pill",
+    layoutMode: "attached-island",
+  });
+  assert.equal(attachedPillIdle.borderTopLeftRadius, ISLAND_EXPANDED_RADIUS);
+  assert.equal(attachedPillIdle.borderTopRightRadius, ISLAND_EXPANDED_RADIUS);
+  assert.equal(attachedPillIdle.borderBottomLeftRadius, 0);
+  assert.equal(attachedPillIdle.borderBottomRightRadius, 0);
+  assert.ok(attachedPillIdle.borderTopLeftRadius + 16 <= attachedPillIdle.height);
+
+  const attached = computeIslandTargetMetrics({
+    isExpanded: false,
+    idleWidth: 184,
+    expandedMinWidth: 320,
+    expandedContentHeight: 240,
+    shapeProfile: "squircle",
+    layoutMode: "attached-island",
+  });
+  assert.equal(attached.borderTopLeftRadius, 16);
+  assert.equal(attached.borderTopRightRadius, 16);
+  assert.equal(attached.borderBottomLeftRadius, 0);
+  assert.equal(attached.borderBottomRightRadius, 0);
+
+  const attachedSharp = computeIslandTargetMetrics({
+    isExpanded: true,
+    idleWidth: 184,
+    expandedMinWidth: 320,
+    expandedContentHeight: 240,
+    shapeProfile: "sharp",
+    layoutMode: "attached-island",
+  });
+  assert.equal(attachedSharp.borderTopLeftRadius, 8);
+  assert.equal(attachedSharp.borderTopRightRadius, 8);
+  assert.equal(attachedSharp.borderBottomLeftRadius, 0);
+  assert.equal(attachedSharp.borderBottomRightRadius, 0);
+
+  const fullBar = computeIslandTargetMetrics({
+    isExpanded: false,
+    idleWidth: 184,
+    expandedMinWidth: 320,
+    expandedContentHeight: 240,
+    shapeProfile: "pill",
+    layoutMode: "full-width-bar",
+  });
+  assert.equal(fullBar.borderTopLeftRadius, 0);
+  assert.equal(fullBar.borderTopRightRadius, 0);
+  assert.equal(fullBar.borderBottomLeftRadius, 0);
+  assert.equal(fullBar.borderBottomRightRadius, 0);
+
+  // Hit-test rects: attached-island extends to viewport bottom while keeping gaps click-through
+  const attachedRects = computeBottomDockHitTestRects({
+    layoutMode: "attached-island",
+    viewportWidth: 1380,
+    viewportHeight: 560,
+    barHeight: 62,
+    islandRects: [
+      { left: 200, top: 498, width: 170, height: 62 },
+      { left: 500, top: 498, width: 380, height: 62 },
+    ],
+  });
+  assert.equal(attachedRects.length, 2);
+  assert.ok(attachedRects[0].y + attachedRects[0].height >= 560);
+  assert.ok(attachedRects[1].y + attachedRects[1].height >= 560);
+  // Gap between x=372 and x=496 stays click-through
+  assert.ok(attachedRects[0].x + attachedRects[0].width < attachedRects[1].x);
+
+  // Hit-test rects: full-width-bar covers full bottom strip + open overlay only
+  const fullBarRects = computeBottomDockHitTestRects({
+    layoutMode: "full-width-bar",
+    viewportWidth: 1920,
+    viewportHeight: 560,
+    barHeight: 62,
+    islandRects: [],
+    overlayRects: [{ left: 1536, top: 120, width: 372, height: 370 }],
+  });
+  assert.equal(fullBarRects.length, 2);
+  assert.deepEqual(fullBarRects[0], { x: 0, y: 498, width: 1920, height: 62 });
+  assert.ok(fullBarRects[1].y <= 120);
+
+  // Dataset attributes sync via applyShellAppearanceToDocument
+  const attrs = new Map<string, string>();
+  const mockRoot = {
+    setAttribute: (k: string, v: string) => {
+      attrs.set(k, v);
+    },
+  };
+  applyShellAppearanceToDocument(
+    {
+      ...DEFAULT_SHELL_CUSTOMIZATION_CONFIG,
+      topPillLayoutMode: "notch",
+      bottomDockLayoutMode: "full-width-bar",
+    },
+    mockRoot,
+  );
+  assert.equal(attrs.get("data-pill-layout"), "notch");
+  assert.equal(attrs.get("data-dock-layout"), "full-width-bar");
+});
+
+test("attached-island concave wing visibility and max center width stay bounded inside 1380px canvas", async () => {
+  const {
+    BOTTOM_DOCK_ATTACHED_WING_WIDTH,
+    computeBottomDockMaxCenterWidth,
+    shouldRenderAttachedDockWings,
+  } = await import("./dockHelpers.ts");
+
+  assert.equal(shouldRenderAttachedDockWings("attached-island"), true);
+  assert.equal(shouldRenderAttachedDockWings("floating"), false);
+  assert.equal(shouldRenderAttachedDockWings("full-width-bar"), false);
+
+  const maxCenterAttached = computeBottomDockMaxCenterWidth({
+    viewportWidth: BOTTOM_DOCK_CANVAS_MAX_WIDTH,
+    leftReserveWidth: 176,
+    rightReserveWidth: 182,
+    layoutMode: "attached-island",
+  });
+  const totalFootprint =
+    176 + maxCenterAttached + 182 + BOTTOM_DOCK_ATTACHED_WING_WIDTH * 6 + 32;
+  assert.ok(
+    totalFootprint <= BOTTOM_DOCK_CANVAS_MAX_WIDTH,
+    `attached-island total footprint ${totalFootprint} exceeded ${BOTTOM_DOCK_CANVAS_MAX_WIDTH}`,
+  );
+  assert.ok(maxCenterAttached >= 480);
+
+  const maxCenterFloating = computeBottomDockMaxCenterWidth({
+    viewportWidth: BOTTOM_DOCK_CANVAS_MAX_WIDTH,
+    leftReserveWidth: 176,
+    rightReserveWidth: 182,
+    layoutMode: "floating",
+  });
+  assert.ok(maxCenterFloating > maxCenterAttached);
 });

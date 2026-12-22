@@ -14,6 +14,7 @@ import { useQuickControlsState } from "./QuickControlsPill";
 import { RightIsland, type RightIslandMode } from "./RightIsland";
 import { DockContextMenu } from "./components/DockContextMenu";
 import {
+  computeBottomDockMaxCenterWidth,
   computeBottomDockVisibility,
   getBottomDockSizeMetrics,
   type CenterIslandMode,
@@ -65,6 +66,8 @@ export function BottomDockApp() {
     customization.shapeProfile,
     customization.borderStyle,
     customization.accentColor,
+    customization.topPillLayoutMode,
+    customization.bottomDockLayoutMode,
   ]);
 
   const telemetry = useDockTelemetryAndPins();
@@ -248,21 +251,30 @@ export function BottomDockApp() {
     setContextMenu(null);
   };
 
+  const dockLayoutMode = customization.bottomDockLayoutMode;
+  const isFullWidthBar = dockLayoutMode === "full-width-bar";
+  const isAttachedIsland = dockLayoutMode === "attached-island";
+  const isEdgeFlushDock = isAttachedIsland || isFullWidthBar;
   const leftReserveWidth = leftIslandRef.current?.offsetWidth ?? 176;
   const rightReserveWidth = rightIslandRef.current?.offsetWidth ?? 182;
-  const maxCenterWidth = Math.max(
-    480,
-    Math.min(1040, dockSync.viewportWidth - leftReserveWidth - rightReserveWidth - 56),
-  );
+  const maxCenterWidth = computeBottomDockMaxCenterWidth({
+    viewportWidth: dockSync.viewportWidth,
+    leftReserveWidth,
+    rightReserveWidth,
+    layoutMode: dockLayoutMode,
+  });
   const laptopBattery = batteryDevices.find((d) => d.source === "laptop") ?? null;
+  const rowGapPx = isAttachedIsland
+    ? Math.max(8, dockSizeMetrics.islandRowGapPx - 4)
+    : dockSizeMetrics.islandRowGapPx;
 
   return (
     <div
       ref={rootRef}
       onClick={closeAllIslands}
-      className={`relative flex h-full w-full flex-col items-center justify-end bg-transparent px-4 pb-1.5 ${
-        !isDockVisible ? "pointer-events-none" : ""
-      }`}
+      className={`relative flex h-full w-full flex-col items-center justify-end bg-transparent ${
+        isFullWidthBar ? "px-0 pb-0" : isEdgeFlushDock ? "px-4 pb-0" : "px-4 pb-1.5"
+      } ${!isDockVisible ? "pointer-events-none" : ""}`}
     >
       <AnimatePresence>
         {showEdgeIndicator && (
@@ -291,7 +303,9 @@ export function BottomDockApp() {
                 ? springPresets.contentTransition
                 : springPresets.dockEntry
             }
-            className="relative flex flex-col items-center"
+            className={`relative flex flex-col items-center ${
+              isFullWidthBar ? "w-full" : ""
+            }`}
           >
             <AnimatePresence>
               {contextMenu && (
@@ -335,116 +349,130 @@ export function BottomDockApp() {
                 e.stopPropagation();
                 handleOpenContextMenu(null, e.clientX, e.clientY);
               }}
-              style={{ gap: dockSizeMetrics.islandRowGapPx }}
-              className="flex items-end justify-center"
+              style={
+                isFullWidthBar
+                  ? { height: dockSizeMetrics.islandIdleHeight }
+                  : { gap: rowGapPx }
+              }
+              className={
+                isFullWidthBar
+                  ? "glass-surface shell-full-bar grid w-full grid-cols-[1fr_auto_1fr] items-center px-2.5 text-[var(--shell-text-primary)]"
+                  : "flex items-end justify-center"
+              }
             >
-              <ShellErrorBoundary
-                surfaceName="Left Island"
-                variant="island"
-                fallbackRef={leftIslandRef}
-                onErrorStateChange={dockSync.scheduleHitRectSync}
-              >
-                <LeftIsland
-                  islandRef={leftIslandRef}
-                  mode={leftMode}
-                  sizePreset={customization.bottomDockSize}
-                  animationStyle={customization.animationStyle}
-                  stats={systemStats}
-                  weatherConfig={telemetry.weatherConfig}
-                  weatherLocationMode={customization.weatherLocationMode}
-                  weatherManualCity={customization.weatherManualCity}
-                  weatherReading={telemetry.weatherReading}
-                  weatherRefreshing={telemetry.weatherRefreshing}
-                  onToggleMode={handleToggleLeftMode}
-                  onRefreshWeather={telemetry.refreshWeather}
-                  onChangeWeatherConfig={telemetry.handleWeatherConfigChange}
-                  onChangeWeatherLocationPreference={dockSync.handleChangeWeatherLocationPreference}
-                  onBoundsChange={dockSync.scheduleHitRectSync}
-                  onSettled={dockSync.syncDockInteractiveRects}
-                />
-              </ShellErrorBoundary>
+              <div className={isFullWidthBar ? "justify-self-start" : "contents"}>
+                <ShellErrorBoundary
+                  surfaceName="Left Island"
+                  variant="island"
+                  fallbackRef={leftIslandRef}
+                  onErrorStateChange={dockSync.scheduleHitRectSync}
+                >
+                  <LeftIsland
+                    islandRef={leftIslandRef}
+                    mode={leftMode}
+                    sizePreset={customization.bottomDockSize}
+                    animationStyle={customization.animationStyle}
+                    stats={systemStats}
+                    weatherConfig={telemetry.weatherConfig}
+                    weatherLocationMode={customization.weatherLocationMode}
+                    weatherManualCity={customization.weatherManualCity}
+                    weatherReading={telemetry.weatherReading}
+                    weatherRefreshing={telemetry.weatherRefreshing}
+                    onToggleMode={handleToggleLeftMode}
+                    onRefreshWeather={telemetry.refreshWeather}
+                    onChangeWeatherConfig={telemetry.handleWeatherConfigChange}
+                    onChangeWeatherLocationPreference={dockSync.handleChangeWeatherLocationPreference}
+                    onBoundsChange={dockSync.scheduleHitRectSync}
+                    onSettled={dockSync.syncDockInteractiveRects}
+                  />
+                </ShellErrorBoundary>
+              </div>
 
-              <ShellErrorBoundary
-                surfaceName="Center Dock"
-                variant="island"
-                fallbackRef={centerIslandRef}
-                onErrorStateChange={dockSync.scheduleHitRectSync}
-              >
-                <CenterIsland
-                  islandRef={centerIslandRef}
-                  mode={centerMode}
-                  sizePreset={customization.bottomDockSize}
-                  animationStyle={customization.animationStyle}
-                  maxCenterWidth={maxCenterWidth}
-                  previewData={preview.hoverPreview}
-                  searchData={{
-                    openSeq: overlay.searchOpenSeq,
-                    apps: overlay.installedApps,
-                    loadingApps: overlay.loadingApps,
-                    refreshingApps: overlay.refreshingApps,
-                    onRefreshApps: () => overlay.loadInstalledApps(true),
-                    onCloseSearch: () => overlay.closeCenterOverlay(true),
-                    onItemExecuted: () => overlay.closeCenterOverlay(false),
-                    onTogglePinApp: telemetry.handleTogglePinInstalledApp,
-                  }}
-                  switcherData={{
-                    windows: overlay.filteredSwitcherWindows,
-                    selectedIndex: overlay.switcherSelectedIndex,
-                    filterQuery: overlay.switcherFilterQuery,
-                    stickyMode: overlay.switcherStickyMode,
-                    previewsByHwnd: overlay.switcherPreviewsByHwnd,
-                    loadingPreviews: overlay.switcherLoadingPreviews,
-                    onSelectIndex: overlay.handleSelectSwitcherIndex,
-                    onCommitWindow: (hwnd) => overlay.commitSwitcherWindow(hwnd),
-                    onCloseWindowItem: overlay.handleCloseSwitcherWindowItem,
-                    onClearFilter: overlay.handleClearSwitcherFilter,
-                    onToggleSticky: overlay.handleToggleSwitcherSticky,
-                  }}
-                  pinnedApps={telemetry.pinnedApps}
-                  runningApps={telemetry.runningApps}
-                  importedIcons={telemetry.importedIcons}
-                  onIconHoverStart={preview.handleIconHoverStart}
-                  onIconHoverEnd={preview.handleIconHoverEnd}
-                  onIconAction={preview.closeHoverPreviewImmediately}
-                  onPreviewMouseEnter={preview.handlePreviewMouseEnter}
-                  onPreviewMouseLeave={preview.schedulePreviewClose}
-                  onFocusPreviewWindow={preview.handleFocusPreviewWindow}
-                  onClosePreviewWindow={preview.handleClosePreviewWindow}
-                  onContextMenuOpen={handleOpenContextMenu}
-                  onReorderPinnedApps={telemetry.handleReorderPinnedApps}
-                  onBoundsChange={dockSync.scheduleHitRectSync}
-                  onSettled={dockSync.syncDockInteractiveRects}
-                />
-              </ShellErrorBoundary>
+              <div className={isFullWidthBar ? "justify-self-center" : "contents"}>
+                <ShellErrorBoundary
+                  surfaceName="Center Dock"
+                  variant="island"
+                  fallbackRef={centerIslandRef}
+                  onErrorStateChange={dockSync.scheduleHitRectSync}
+                >
+                  <CenterIsland
+                    islandRef={centerIslandRef}
+                    mode={centerMode}
+                    sizePreset={customization.bottomDockSize}
+                    animationStyle={customization.animationStyle}
+                    maxCenterWidth={maxCenterWidth}
+                    previewData={preview.hoverPreview}
+                    searchData={{
+                      openSeq: overlay.searchOpenSeq,
+                      apps: overlay.installedApps,
+                      loadingApps: overlay.loadingApps,
+                      refreshingApps: overlay.refreshingApps,
+                      onRefreshApps: () => overlay.loadInstalledApps(true),
+                      onCloseSearch: () => overlay.closeCenterOverlay(true),
+                      onItemExecuted: () => overlay.closeCenterOverlay(false),
+                      onTogglePinApp: telemetry.handleTogglePinInstalledApp,
+                    }}
+                    switcherData={{
+                      windows: overlay.filteredSwitcherWindows,
+                      selectedIndex: overlay.switcherSelectedIndex,
+                      filterQuery: overlay.switcherFilterQuery,
+                      stickyMode: overlay.switcherStickyMode,
+                      previewsByHwnd: overlay.switcherPreviewsByHwnd,
+                      loadingPreviews: overlay.switcherLoadingPreviews,
+                      onSelectIndex: overlay.handleSelectSwitcherIndex,
+                      onCommitWindow: (hwnd) => overlay.commitSwitcherWindow(hwnd),
+                      onCloseWindowItem: overlay.handleCloseSwitcherWindowItem,
+                      onClearFilter: overlay.handleClearSwitcherFilter,
+                      onToggleSticky: overlay.handleToggleSwitcherSticky,
+                    }}
+                    pinnedApps={telemetry.pinnedApps}
+                    runningApps={telemetry.runningApps}
+                    importedIcons={telemetry.importedIcons}
+                    onIconHoverStart={preview.handleIconHoverStart}
+                    onIconHoverEnd={preview.handleIconHoverEnd}
+                    onIconAction={preview.closeHoverPreviewImmediately}
+                    onPreviewMouseEnter={preview.handlePreviewMouseEnter}
+                    onPreviewMouseLeave={preview.schedulePreviewClose}
+                    onFocusPreviewWindow={preview.handleFocusPreviewWindow}
+                    onClosePreviewWindow={preview.handleClosePreviewWindow}
+                    onContextMenuOpen={handleOpenContextMenu}
+                    onReorderPinnedApps={telemetry.handleReorderPinnedApps}
+                    onBoundsChange={dockSync.scheduleHitRectSync}
+                    onSettled={dockSync.syncDockInteractiveRects}
+                  />
+                </ShellErrorBoundary>
+              </div>
 
-              <ShellErrorBoundary
-                surfaceName="Right Island"
-                variant="island"
-                fallbackRef={rightIslandRef}
-                onErrorStateChange={dockSync.scheduleHitRectSync}
-              >
-                <RightIsland
-                  islandRef={rightIslandRef}
-                  mode={rightMode}
-                  controls={controls}
-                  dndEnabled={telemetry.dndEnabled}
-                  laptopBattery={laptopBattery}
-                  taskbarSettings={taskbarSettings}
-                  customization={customization}
-                  onSelectMode={handleSelectRightMode}
-                  onUpdateControls={setControls}
-                  onRefreshControls={refreshControls}
-                  onToggleDnd={telemetry.handleToggleDnd}
-                  onUpdateTaskbarSettings={dockSync.handleUpdateTaskbarSettings}
-                  onUpdateCustomization={dockSync.handleUpdateCustomization}
-                  onResetCustomization={dockSync.handleResetCustomization}
-                  onWeatherLocationResolved={telemetry.handleWeatherLocationDetected}
-                  onTestPomodoroChime={dockSync.handleTestPomodoroChime}
-                  onQuitLimzShell={handleQuitLimzShell}
-                  onBoundsChange={dockSync.scheduleHitRectSync}
-                  onSettled={dockSync.syncDockInteractiveRects}
-                />
-              </ShellErrorBoundary>
+              <div className={isFullWidthBar ? "justify-self-end" : "contents"}>
+                <ShellErrorBoundary
+                  surfaceName="Right Island"
+                  variant="island"
+                  fallbackRef={rightIslandRef}
+                  onErrorStateChange={dockSync.scheduleHitRectSync}
+                >
+                  <RightIsland
+                    islandRef={rightIslandRef}
+                    mode={rightMode}
+                    controls={controls}
+                    dndEnabled={telemetry.dndEnabled}
+                    laptopBattery={laptopBattery}
+                    taskbarSettings={taskbarSettings}
+                    customization={customization}
+                    onSelectMode={handleSelectRightMode}
+                    onUpdateControls={setControls}
+                    onRefreshControls={refreshControls}
+                    onToggleDnd={telemetry.handleToggleDnd}
+                    onUpdateTaskbarSettings={dockSync.handleUpdateTaskbarSettings}
+                    onUpdateCustomization={dockSync.handleUpdateCustomization}
+                    onResetCustomization={dockSync.handleResetCustomization}
+                    onWeatherLocationResolved={telemetry.handleWeatherLocationDetected}
+                    onTestPomodoroChime={dockSync.handleTestPomodoroChime}
+                    onQuitLimzShell={handleQuitLimzShell}
+                    onBoundsChange={dockSync.scheduleHitRectSync}
+                    onSettled={dockSync.syncDockInteractiveRects}
+                  />
+                </ShellErrorBoundary>
+              </div>
             </div>
           </motion.div>
         )}

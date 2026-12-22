@@ -7,11 +7,19 @@ import {
   type RefObject,
 } from "react";
 import { AnimatePresence, motion, type Transition } from "framer-motion";
+import { EdgeConcaveWing } from "@/components/EdgeConcaveWing";
 import { useShellStore } from "@/stores/useShellStore";
-import type { ShellShapeProfile, ShellSizePreset } from "@/types/ipc";
+import type {
+  BottomDockLayoutMode,
+  ShellShapeProfile,
+  ShellSizePreset,
+} from "@/types/ipc";
 import {
+  BOTTOM_DOCK_ATTACHED_WING_HEIGHT,
+  BOTTOM_DOCK_ATTACHED_WING_WIDTH,
   computeIslandTargetMetrics,
   getBottomDockSizeMetrics,
+  shouldRenderAttachedDockWings,
 } from "./dockHelpers";
 
 export const ISLAND_MORPH_SPRING: Transition = {
@@ -42,6 +50,8 @@ interface MorphingIslandShellProps {
   fallbackExpandedHeight?: number;
   sizePreset?: ShellSizePreset;
   shapeProfile?: ShellShapeProfile;
+  layoutMode?: BottomDockLayoutMode;
+  fullBarAlign?: "left" | "center" | "right";
   morphTransition?: Transition;
   contentRevealTransition?: Transition;
   expandedContent: ReactNode;
@@ -62,6 +72,8 @@ export function MorphingIslandShell({
   fallbackExpandedHeight = 240,
   sizePreset = "default",
   shapeProfile: shapeProfileProp,
+  layoutMode: layoutModeProp,
+  fullBarAlign = "center",
   morphTransition = ISLAND_MORPH_SPRING,
   contentRevealTransition = ISLAND_CONTENT_REVEAL_TRANSITION,
   expandedContent,
@@ -80,7 +92,9 @@ export function MorphingIslandShell({
     fallbackExpandedHeight,
   );
   const storeShapeProfile = useShellStore((s) => s.customization.shapeProfile);
+  const storeLayoutMode = useShellStore((s) => s.customization.bottomDockLayoutMode);
   const shapeProfile = shapeProfileProp ?? storeShapeProfile;
+  const layoutMode = layoutModeProp ?? storeLayoutMode;
   const sizeMetrics = getBottomDockSizeMetrics(sizePreset);
 
   useLayoutEffect(() => {
@@ -129,18 +143,85 @@ export function MorphingIslandShell({
     idleRadius: sizeMetrics.islandIdleRadius,
     expandedRadius: sizeMetrics.islandExpandedRadius,
     shapeProfile,
+    layoutMode,
   });
 
   const expandedLayoutWidth = Math.max(idleWidth, Math.ceil(expandedWidth)) - 2;
+  const isAttached = shouldRenderAttachedDockWings(layoutMode);
 
-  return (
+  if (layoutMode === "full-width-bar") {
+    const anchorClass =
+      fullBarAlign === "left"
+        ? "left-3"
+        : fullBarAlign === "right"
+          ? "right-3"
+          : "left-1/2 -translate-x-1/2";
+
+    return (
+      <>
+        <AnimatePresence initial={false}>
+          {isExpanded && (
+            <motion.div
+              key={`fullbar-panel-${expandedKey}`}
+              data-fullbar-overlay="true"
+              initial={{ opacity: 0, scale: 0.96, y: 8 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.97, y: 6 }}
+              transition={contentRevealTransition}
+              onUpdate={() => onBoundsChange?.()}
+              onAnimationComplete={() => onSettled?.()}
+              onMouseEnter={onMouseEnter}
+              onMouseLeave={onMouseLeave}
+              onClick={(e) => e.stopPropagation()}
+              style={{
+                width: Math.max(idleWidth, Math.ceil(expandedWidth)),
+                bottom: sizeMetrics.islandIdleHeight + 8,
+                transformOrigin:
+                  fullBarAlign === "left"
+                    ? "bottom left"
+                    : fullBarAlign === "right"
+                      ? "bottom right"
+                      : "bottom center",
+                willChange: "transform, opacity",
+              }}
+              className={`glass-surface glass-border pointer-events-auto fixed z-20 overflow-hidden rounded-[var(--shell-radius-panel)] text-[var(--shell-text-primary)] ${anchorClass}`}
+            >
+              <div ref={expandedMeasureRef}>{expandedContent}</div>
+            </motion.div>
+          )}
+        </AnimatePresence>
+
+        <div
+          ref={islandRef}
+          onMouseEnter={onMouseEnter}
+          onMouseLeave={onMouseLeave}
+          onContextMenu={onContextMenu}
+          onClick={(e) => e.stopPropagation()}
+          style={{ height: sizeMetrics.islandIdleHeight }}
+          className={`inline-flex w-max shrink-0 items-center justify-center ${className}`.trim()}
+        >
+          <div
+            ref={idleMeasureRef}
+            className="inline-flex h-full w-max shrink-0 items-center justify-center"
+          >
+            {bottomBar}
+          </div>
+        </div>
+      </>
+    );
+  }
+
+  const islandBody = (
     <motion.div
       ref={islandRef}
       initial={false}
       animate={{
         width: metrics.width,
         height: metrics.height,
-        borderRadius: metrics.borderRadius,
+        borderTopLeftRadius: metrics.borderTopLeftRadius,
+        borderTopRightRadius: metrics.borderTopRightRadius,
+        borderBottomLeftRadius: metrics.borderBottomLeftRadius,
+        borderBottomRightRadius: metrics.borderBottomRightRadius,
       }}
       transition={morphTransition}
       onUpdate={() => onBoundsChange?.()}
@@ -153,7 +234,9 @@ export function MorphingIslandShell({
         transformOrigin: "bottom center",
         willChange: "width, height, border-radius",
       }}
-      className={`glass-surface glass-border relative overflow-hidden text-[var(--shell-text-primary)] ${className}`.trim()}
+      className={`glass-surface glass-border relative shrink-0 pointer-events-auto overflow-hidden text-[var(--shell-text-primary)] ${
+        isAttached ? "shell-attached-island" : ""
+      } ${className}`.trim()}
     >
       {/* Expanded Shelf (anchored seamlessly immediately above the bottom trigger bar) */}
       <AnimatePresence initial={false}>
@@ -202,6 +285,26 @@ export function MorphingIslandShell({
         </div>
       </div>
     </motion.div>
+  );
+
+  if (!isAttached) {
+    return islandBody;
+  }
+
+  return (
+    <div className="pointer-events-none flex items-end justify-center">
+      <EdgeConcaveWing
+        position="bottom-left"
+        width={BOTTOM_DOCK_ATTACHED_WING_WIDTH}
+        height={BOTTOM_DOCK_ATTACHED_WING_HEIGHT}
+      />
+      {islandBody}
+      <EdgeConcaveWing
+        position="bottom-right"
+        width={BOTTOM_DOCK_ATTACHED_WING_WIDTH}
+        height={BOTTOM_DOCK_ATTACHED_WING_HEIGHT}
+      />
+    </div>
   );
 }
 

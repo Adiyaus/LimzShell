@@ -3,11 +3,15 @@ import type {
   ShellNotification,
   ShellShapeProfile,
   ShellSizePreset,
+  TopPillLayoutMode,
 } from "../../types/ipc.ts";
 import { resolveShapeBorderRadius } from "../../stores/shellCustomization.ts";
 
 export const TOP_PILL_CANVAS_MAX_WIDTH = 476;
 export const TOP_PILL_CANVAS_MAX_HEIGHT = 276;
+export const TOP_PILL_NOTCH_WING_WIDTH = 20;
+export const TOP_PILL_NOTCH_WING_HEIGHT = 16;
+export const TOP_PILL_NOTCH_IDLE_EXTRA_CHROME = 8;
 
 export const INCOMING_NOTIFICATION_DURATION_MS = 4500;
 export const HARDWARE_HUD_DURATION_MS = 1500;
@@ -403,6 +407,16 @@ function clampNumericHeight(raw: number, min: number, max: number, fallback: num
   return Math.max(min, Math.min(max, Math.ceil(raw)));
 }
 
+export interface TopPillMorphMetrics {
+  width: number;
+  height: number;
+  borderRadius: number;
+  borderTopLeftRadius: number;
+  borderTopRightRadius: number;
+  borderBottomLeftRadius: number;
+  borderBottomRightRadius: number;
+}
+
 export function computeTopPillMorphMetrics(params: {
   mode: TopPillResolvedMode;
   idleWidth: number;
@@ -411,69 +425,94 @@ export function computeTopPillMorphMetrics(params: {
   measuredToastHeight: number;
   sizePreset?: ShellSizePreset;
   shapeProfile?: ShellShapeProfile;
-}): { width: number; height: number; borderRadius: number } {
+  layoutMode?: TopPillLayoutMode;
+}): TopPillMorphMetrics {
   const preset = getTopPillSizeMetrics(params.sizePreset ?? "default");
   const shape = params.shapeProfile ?? "pill";
+  const isNotch = params.layoutMode === "notch";
+  const maxWidth = isNotch
+    ? TOP_PILL_CANVAS_MAX_WIDTH - TOP_PILL_NOTCH_WING_WIDTH * 2
+    : TOP_PILL_CANVAS_MAX_WIDTH;
+
+  const finish = (
+    rawWidth: number,
+    height: number,
+    borderRadius: number,
+  ): TopPillMorphMetrics => {
+    const width = Math.min(maxWidth, rawWidth);
+    const bottomRadius = isNotch
+      ? Math.min(borderRadius, Math.max(0, height - TOP_PILL_NOTCH_WING_HEIGHT))
+      : borderRadius;
+    return {
+      width,
+      height,
+      borderRadius: bottomRadius,
+      borderTopLeftRadius: isNotch ? 0 : borderRadius,
+      borderTopRightRadius: isNotch ? 0 : borderRadius,
+      borderBottomLeftRadius: bottomRadius,
+      borderBottomRightRadius: bottomRadius,
+    };
+  };
+
   switch (params.mode) {
     case "dragDrop":
-      return {
-        width: preset.dropZoneWidth,
-        height: preset.dropZoneHeight,
-        borderRadius: resolveShapeBorderRadius(shape, preset.dropZoneRadius, "panel"),
-      };
+      return finish(
+        preset.dropZoneWidth,
+        preset.dropZoneHeight,
+        resolveShapeBorderRadius(shape, preset.dropZoneRadius, "panel"),
+      );
     case "manualExpanded":
-      return {
-        width: preset.expandedWidth,
-        height: clampNumericHeight(
+      return finish(
+        preset.expandedWidth,
+        clampNumericHeight(
           params.measuredExpandedHeight,
           preset.expandedMinHeight,
           preset.expandedMaxHeight,
           preset.expandedFallbackHeight,
         ),
-        borderRadius: resolveShapeBorderRadius(shape, preset.expandedRadius, "panel"),
-      };
+        resolveShapeBorderRadius(shape, preset.expandedRadius, "panel"),
+      );
     case "pomodoroAlert":
-      return {
-        width: preset.pomodoroAlertWidth,
-        height: preset.pomodoroAlertHeight,
-        borderRadius: resolveShapeBorderRadius(shape, preset.pomodoroAlertRadius, "panel"),
-      };
+      return finish(
+        preset.pomodoroAlertWidth,
+        preset.pomodoroAlertHeight,
+        resolveShapeBorderRadius(shape, preset.pomodoroAlertRadius, "panel"),
+      );
     case "incomingNotification":
-      return {
-        width: preset.incomingNotifWidth,
-        height: clampNumericHeight(
+      return finish(
+        preset.incomingNotifWidth,
+        clampNumericHeight(
           params.measuredNotifHeight,
           preset.incomingNotifMinHeight,
           preset.incomingNotifMaxHeight,
           preset.incomingNotifFallbackHeight,
         ),
-        borderRadius: resolveShapeBorderRadius(shape, preset.incomingNotifRadius, "panel"),
-      };
+        resolveShapeBorderRadius(shape, preset.incomingNotifRadius, "panel"),
+      );
     case "systemToast":
-      return {
-        width: preset.systemToastWidth,
-        height: clampNumericHeight(
+      return finish(
+        preset.systemToastWidth,
+        clampNumericHeight(
           params.measuredToastHeight,
           preset.systemToastMinHeight,
           preset.systemToastMaxHeight,
           preset.systemToastFallbackHeight,
         ),
-        borderRadius: resolveShapeBorderRadius(shape, preset.systemToastRadius, "panel"),
-      };
+        resolveShapeBorderRadius(shape, preset.systemToastRadius, "panel"),
+      );
     case "hardwareHud":
-      return {
-        width: preset.hudWidth,
-        height: preset.hudHeight,
-        borderRadius: resolveShapeBorderRadius(shape, preset.hudRadius, "pill"),
-      };
+      return finish(
+        preset.hudWidth,
+        preset.hudHeight,
+        resolveShapeBorderRadius(shape, preset.hudRadius, "pill"),
+      );
     case "idle":
-      return {
-        width:
-          Number.isFinite(params.idleWidth) && params.idleWidth > 0
-            ? Math.min(preset.maxIdleWidth, Math.ceil(params.idleWidth))
-            : preset.standardIdleMinWidth + 12,
-        height: preset.idleHeight,
-        borderRadius: resolveShapeBorderRadius(shape, preset.idleRadius, "pill"),
-      };
+      return finish(
+        Number.isFinite(params.idleWidth) && params.idleWidth > 0
+          ? Math.min(preset.maxIdleWidth, Math.ceil(params.idleWidth))
+          : preset.standardIdleMinWidth + 12,
+        preset.idleHeight,
+        resolveShapeBorderRadius(shape, preset.idleRadius, "pill"),
+      );
   }
 }

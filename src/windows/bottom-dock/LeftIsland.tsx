@@ -73,6 +73,7 @@ export function LeftIsland({
       expandedWidth={expandedWidth}
       fallbackExpandedHeight={fallbackExpandedHeight}
       sizePreset={sizePreset}
+      fullBarAlign="left"
       morphTransition={springs.islandTransition}
       contentRevealTransition={springs.contentTransition}
       onBoundsChange={onBoundsChange}

@@ -6,7 +6,8 @@ use std::sync::Mutex;
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::models::{
-    MonitorInfo, ShellCustomizationConfig, WeatherLocationMode, TARGET_MONITOR_PRIMARY,
+    BottomDockLayoutMode, MonitorInfo, ShellCustomizationConfig, TopPillLayoutMode,
+    WeatherLocationMode, TARGET_MONITOR_PRIMARY,
 };
 
 pub const SHELL_CUSTOMIZATION_UPDATED_EVENT: &str = "shell-customization-updated";
@@ -64,6 +65,18 @@ pub fn current_target_monitor_id(app: &AppHandle) -> String {
     app.try_state::<ShellCustomizationSharedState>()
         .and_then(|s| s.config.lock().ok().map(|g| g.target_monitor_id.clone()))
         .unwrap_or_else(|| String::from(TARGET_MONITOR_PRIMARY))
+}
+
+pub fn current_top_pill_layout_mode(app: &AppHandle) -> TopPillLayoutMode {
+    app.try_state::<ShellCustomizationSharedState>()
+        .and_then(|s| s.config.lock().ok().map(|g| g.top_pill_layout_mode))
+        .unwrap_or_default()
+}
+
+pub fn current_bottom_dock_layout_mode(app: &AppHandle) -> BottomDockLayoutMode {
+    app.try_state::<ShellCustomizationSharedState>()
+        .and_then(|s| s.config.lock().ok().map(|g| g.bottom_dock_layout_mode))
+        .unwrap_or_default()
 }
 
 pub fn build_deterministic_monitor_id(

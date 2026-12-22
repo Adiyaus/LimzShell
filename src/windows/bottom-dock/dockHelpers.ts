@@ -1,4 +1,6 @@
 import type {
+  BottomDockLayoutMode,
+  DockRect,
   EdgeIndicatorMode,
   FullscreenMode,
   InstalledApp,
@@ -13,6 +15,36 @@ import { resolveShapeBorderRadius } from "../../stores/shellCustomization.ts";
 
 export const BOTTOM_DOCK_CANVAS_MAX_WIDTH = 1380;
 export const BOTTOM_DOCK_CANVAS_MAX_HEIGHT = 560;
+export const BOTTOM_DOCK_ATTACHED_WING_WIDTH = 18;
+export const BOTTOM_DOCK_ATTACHED_WING_HEIGHT = 16;
+
+export function shouldRenderAttachedDockWings(
+  layoutMode: BottomDockLayoutMode,
+): boolean {
+  return layoutMode === "attached-island";
+}
+
+export function computeBottomDockMaxCenterWidth(params: {
+  viewportWidth: number;
+  leftReserveWidth: number;
+  rightReserveWidth: number;
+  layoutMode: BottomDockLayoutMode;
+}): number {
+  const wingReserve = shouldRenderAttachedDockWings(params.layoutMode)
+    ? BOTTOM_DOCK_ATTACHED_WING_WIDTH * 6
+    : 0;
+  return Math.max(
+    480,
+    Math.min(
+      1040,
+      params.viewportWidth -
+        params.leftReserveWidth -
+        params.rightReserveWidth -
+        56 -
+        wingReserve,
+    ),
+  );
+}
 
 export const PINNED_APPS_STORAGE_KEY = "limzshell:pinned-apps:v1";
 const LEGACY_WEATHER_CONFIG_STORAGE_KEY = "limzshell:weather-config:v1";
@@ -332,6 +364,16 @@ export function getBottomDockSizeMetrics(
   return BOTTOM_DOCK_SIZE_PRESETS[preset] ?? BOTTOM_DOCK_SIZE_PRESETS.default;
 }
 
+export interface IslandTargetMetrics {
+  width: number;
+  height: number;
+  borderRadius: number;
+  borderTopLeftRadius: number;
+  borderTopRightRadius: number;
+  borderBottomLeftRadius: number;
+  borderBottomRightRadius: number;
+}
+
 export function computeIslandTargetMetrics(params: {
   isExpanded: boolean;
   idleWidth: number;
@@ -341,13 +383,15 @@ export function computeIslandTargetMetrics(params: {
   idleRadius?: number;
   expandedRadius?: number;
   shapeProfile?: ShellShapeProfile;
-}): { width: number; height: number; borderRadius: number } {
+  layoutMode?: BottomDockLayoutMode;
+}): IslandTargetMetrics {
   const idleH = Math.max(40, Math.round(params.idleHeight ?? ISLAND_IDLE_HEIGHT));
   const idleW = Math.max(
     48,
     Math.ceil(Number.isFinite(params.idleWidth) ? params.idleWidth : 120),
   );
   const shape = params.shapeProfile ?? "pill";
+  const layoutMode = params.layoutMode ?? "floating";
   const idleR = resolveShapeBorderRadius(
     shape,
     params.idleRadius ?? ISLAND_IDLE_RADIUS,
@@ -359,8 +403,37 @@ export function computeIslandTargetMetrics(params: {
     "panel",
   );
 
+  const buildCorners = (radius: number) => {
+    if (layoutMode === "full-width-bar") {
+      return {
+        borderRadius: 0,
+        borderTopLeftRadius: 0,
+        borderTopRightRadius: 0,
+        borderBottomLeftRadius: 0,
+        borderBottomRightRadius: 0,
+      };
+    }
+    if (layoutMode === "attached-island") {
+      return {
+        borderRadius: radius,
+        borderTopLeftRadius: radius,
+        borderTopRightRadius: radius,
+        borderBottomLeftRadius: 0,
+        borderBottomRightRadius: 0,
+      };
+    }
+    return {
+      borderRadius: radius,
+      borderTopLeftRadius: radius,
+      borderTopRightRadius: radius,
+      borderBottomLeftRadius: radius,
+      borderBottomRightRadius: radius,
+    };
+  };
+
   if (!params.isExpanded) {
-    return { width: idleW, height: idleH, borderRadius: idleR };
+    const restingRadius = layoutMode === "attached-island" ? expandedR : idleR;
+    return { width: idleW, height: idleH, ...buildCorners(restingRadius) };
   }
 
   const expW = Math.max(
@@ -381,8 +454,84 @@ export function computeIslandTargetMetrics(params: {
   return {
     width: expW,
     height: idleH + expContentH,
-    borderRadius: expandedR,
+    ...buildCorners(expandedR),
   };
+}
+
+export interface RawHitTestRect {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+  padX?: number;
+  padTop?: number;
+  padBottom?: number;
+}
+
+export function computeBottomDockHitTestRects(params: {
+  layoutMode: BottomDockLayoutMode;
+  viewportWidth: number;
+  viewportHeight: number;
+  barHeight: number;
+  islandRects: ReadonlyArray<RawHitTestRect>;
+  overlayRects?: ReadonlyArray<RawHitTestRect>;
+}): DockRect[] {
+  const result: DockRect[] = [];
+  const vpW = Math.max(1, Math.ceil(params.viewportWidth));
+  const vpH = Math.max(1, Math.ceil(params.viewportHeight));
+
+  const pushPadded = (r: RawHitTestRect, extendToBottom: boolean) => {
+    if (r.width <= 0 || r.height <= 0) return;
+    const padX = r.padX ?? 2;
+    const padTop = r.padTop ?? 2;
+    const padBottom = r.padBottom ?? 3;
+    const x = Math.max(0, Math.floor(r.left - padX));
+    const y = Math.max(0, Math.floor(r.top - padTop));
+    const width = Math.ceil(r.width + padX * 2);
+    const baseHeight = Math.ceil(r.height + padTop + padBottom);
+    const height = extendToBottom ? Math.max(baseHeight, vpH - y) : baseHeight;
+    result.push({ x, y, width, height });
+  };
+
+  if (params.layoutMode === "full-width-bar") {
+    const safeBarH = Math.max(40, Math.ceil(params.barHeight));
+    const barY = Math.max(0, vpH - safeBarH);
+    result.push({
+      x: 0,
+      y: barY,
+      width: vpW,
+      height: vpH - barY,
+    });
+    for (const overlay of params.overlayRects ?? []) {
+      pushPadded(
+        {
+          ...overlay,
+          padX: overlay.padX ?? 4,
+          padTop: overlay.padTop ?? 4,
+          padBottom: overlay.padBottom ?? 4,
+        },
+        false,
+      );
+    }
+    return result;
+  }
+
+  const flushBottom = params.layoutMode === "attached-island";
+  for (const island of params.islandRects) {
+    pushPadded(island, flushBottom);
+  }
+  for (const overlay of params.overlayRects ?? []) {
+    pushPadded(
+      {
+        ...overlay,
+        padX: overlay.padX ?? 4,
+        padTop: overlay.padTop ?? 4,
+        padBottom: overlay.padBottom ?? 4,
+      },
+      false,
+    );
+  }
+  return result;
 }
 
 export interface DockDisplayItem {

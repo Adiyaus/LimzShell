@@ -1,16 +1,21 @@
-# DESIGN.md: LimzShell v1.2.2 Stealth Matte Obsidian & Ergonomic Craft Specification
+# DESIGN.md: LimzShell v1.6.0 Multi-Material Theme & Layout Specification
 
-> Design Read: Windows 11 split-capsule desktop shell (`top-pill` and `bottom-dock`) for precision-focused desktop users, crafted in a Stealth Matte Obsidian ("Hitam Dope") anodized hardware language with dimensional duotone iconography and calibrated spring motion, dial `ENERGY 1 / RHYTHM 2 / MOTION 2`.
+> Design Read: Windows 11 split-capsule and edge-attached desktop shell (`top-pill` and `bottom-dock`) for precision-focused desktop users, built on a Stealth Matte Obsidian default with 5 pure-CSS material themes, 3 shape profiles, 2 border styles, Top Pill Notch Mode, and Bottom Dock Attached / Full-Width Bar modes, dial `ENERGY 1 / RHYTHM 2 / MOTION 2`.
 
 ---
 
-## 1. Evolution Summary (v1.2 -> v1.2.2)
+## 1. Evolution Summary (v1.2 -> v1.6.0)
 
-Building on v1.2's single-layer flat architecture, v1.2.2 addresses three hardware-craft and readability refinements:
+Building on the single-layer flat architecture, v1.6.0 delivers two coordinated visual system upgrades while keeping **ZERO `backdrop-filter: blur(...)`**:
 
-1. **Stealth Matte Obsidian ("Hitam Dope") Surface:** Deepens the chassis from smoked charcoal into a true matte anodized black gradient (`#0D0E12 -> #07080B -> #040507`) with restrained top specular rim (`0.11` white) and deep sunken `#020304` wells (`rgba(2, 3, 5, 0.76)`), eliminating washed-out grey haze.
-2. **Ergonomic Scale-Up (~15%-20%):** Raises resting capsule heights (`top-pill` idle `40px` default, `bottom-dock` idle `62px` default), base dock app icons (`44px` interactive slot, `30px` crisp icon), search and A-Z list sizing (`22px` icons, `14px` labels), and telemetry/settings legibility (`13px`-`20px`) while strictly respecting fixed native canvases.
-3. **Dimensional Duotone Icons & Coordinated Motion:** Replaces thin 1px wireframe glyphs with layered duotone SVG icons (`ShellIcons.tsx`: `0.2` opacity volume fills, `1.95`-`2.1` contour strokes, subtle active tint/drop-shadow) paired with coordinated `0.16s` ease-out panel reveals, gliding `layoutId` indicators, and spring-interpolated slider/telemetry bars.
+1. **Multi-Material Surface Themes, Shapes & Borders (Sprint A):**
+   - **5 Surface Themes (`data-theme`):** `obsidian` (default Stealth Matte Obsidian `#0D0E12 -> #07080B -> #040507`), `liquid-glass` (optical dark translucency with specular sheen and Fresnel inner rims), `daylight-glass` (true light porcelain with WCAG AA deep ink and saturated accent overrides), `cyber-hud` (pitch void with accent-reactive trace and pure-CSS micro-grid), and `warm-studio` (analog espresso matte with warm cream typography).
+   - **3 Shape Profiles (`data-shape`):** `pill` (default), `squircle`, and `sharp` synchronized across CSS concentric tokens and numeric Framer Motion spring radii.
+   - **2 Border Styles (`data-border`):** `subtle` (default) and `crisp` calibrated independently for all 5 themes.
+2. **Attached & Notch Layout Modes (Sprint B):**
+   - **Top Pill Layout (`data-pill-layout`):** `floating` (default) or `notch` (edge-flush `y = 0`, flat top corners, shape-synced bottom corners, and 2 theme-matched concave SVG bezel wings with zero double-alpha overlap seam).
+   - **Bottom Dock Layout (`data-dock-layout`):** `floating` (default 3-island dock), `attached-island` (edge-flush `bottom: 0`, flat bottom corners, click-through inter-island gaps), or `full-width-bar` (edge-to-edge full-width bottom bar with Left / Center / Right clusters and anchored panels above the bar).
+3. **Ergonomic Scale & Dimensional Duotone Craft:** Preserves calibrated resting heights (`top-pill` idle `40px` default, `bottom-dock` idle `62px` default), layered duotone SVG iconography (`ShellIcons.tsx`), and coordinated `0.16s` ease-out panel reveals.
 
 ---
 
@@ -102,7 +107,7 @@ Building on v1.2's single-layer flat architecture, v1.2.2 addresses three hardwa
 - **Keyboard & Focus:** Native `<button>` controls for actions (and `role="button" tabIndex={0}` with Enter/Space handlers where nested row action buttons prevent native `<button>` nesting), visible periwinkle `:focus-visible` ring (`1.5px solid rgba(139, 157, 255, 0.78)`), `cursor: pointer` on interactive controls, `cursor: not-allowed` when disabled, `aria-label` on icon-only controls, and `aria-hidden="true"` on decorative icons/bars.
 - **Purpose Log (R-31):**
   - *Stealth Matte Obsidian chassis + restrained top rim:* Separates shell hardware sharply from bright or dark Windows 11 wallpapers without `backdrop-filter` bleed-through.
-  - *Pure CSS multi-theme tokens (`data-theme`, `data-shape`, `data-border`, `data-accent`):* Supports 5 distinct material themes (`obsidian` default, `liquid-glass` optical sheen, `daylight-glass` WCAG AA light porcelain, `cyber-hud` accent-reactive trace + micro-grid, `warm-studio` analog espresso), 3 concentric shape profiles (`pill`, `squircle`, `sharp` mirrored in numeric morph radii), and 2 border weights (`subtle`, `crisp`) at 60fps with zero `backdrop-filter: blur(...)`.
+  - *Pure CSS multi-theme & layout tokens (`data-theme`, `data-shape`, `data-border`, `data-accent`, `data-pill-layout`, `data-dock-layout`):* Supports 5 distinct material themes (`obsidian` default, `liquid-glass` optical sheen, `daylight-glass` WCAG AA light porcelain, `cyber-hud` accent-reactive trace + micro-grid, `warm-studio` analog espresso), 3 concentric shape profiles (`pill`, `squircle`, `sharp` mirrored in numeric per-corner morph radii), 2 border weights (`subtle`, `crisp`), Top Pill Notch mode with theme-matched concave wings, and Bottom Dock Attached Island / Full-Width Bar modes at 60fps with zero `backdrop-filter: blur(...)`.
   - *Ergonomic 15%-20% scale-up:* Improves glanceability of clocks, telemetry numerals, dock icons, and settings toggles on high-DPI desktop displays without breaking fixed `476x276` / `1380x560` canvases.
   - *Layered duotone SVG icons:* Eliminates thin 1px wireframe flatness so every icon carries hardware weight equal to the battery glyph.
   - *Coordinated `0.16s` reveals + `layoutId` indicators:* Prevents abrupt interior pop-in during container morphs and gives continuous spatial feedback across active states.

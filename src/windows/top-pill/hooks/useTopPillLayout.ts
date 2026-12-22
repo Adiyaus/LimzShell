@@ -166,6 +166,7 @@ export function useTopPillLayout({
     measuredToastHeight,
     sizePreset: customization.topPillSize,
     shapeProfile: customization.shapeProfile,
+    layoutMode: customization.topPillLayoutMode,
   });
 
   const syncInteractiveRects = useCallback(() => {
@@ -201,6 +202,7 @@ export function useTopPillLayout({
       dropZoneHeight: pillSizeMetrics.dropZoneHeight,
       minWidth: isNonIdle ? morphMetrics.width : 0,
       minHeight: isNonIdle ? morphMetrics.height : 0,
+      layoutMode: customization.topPillLayoutMode,
     });
 
     const expandedFlag = isNonIdle;
@@ -212,6 +214,7 @@ export function useTopPillLayout({
       isExpanded: expandedFlag,
     }).catch(() => {});
   }, [
+    customization.topPillLayoutMode,
     isManualExpanded,
     isPillVisible,
     morphMetrics.height,
@@ -230,21 +233,32 @@ export function useTopPillLayout({
 
     const exclusive = pomodoro.isRunning;
     const sizePreset = customization.topPillSize;
+    const layoutMode = customization.topPillLayoutMode;
     const updateWidth = () => {
-      const next = computeIdlePillWidth(el.offsetWidth, exclusive, sizePreset);
+      const measured = Math.max(
+        el.scrollWidth,
+        el.offsetWidth,
+        Math.ceil(el.getBoundingClientRect().width),
+      );
+      const next = computeIdlePillWidth(measured, exclusive, sizePreset, layoutMode);
       setIdleWidth((prev) => (prev === next ? prev : next));
     };
 
     updateWidth();
+    const raf = window.requestAnimationFrame(updateWidth);
     const observer = new ResizeObserver(updateWidth);
     observer.observe(el);
-    return () => observer.disconnect();
+    return () => {
+      window.cancelAnimationFrame(raf);
+      observer.disconnect();
+    };
   }, [
-    isPillVisible, resolvedMode, customization.topPillSize, customization.showIdleBattery,
-    pomodoro.isRunning, media.hasSession, media.isPlaying, pomodoro.phase, stashCount,
-    batteryDevices.length, laptopBat?.percentage, laptopBat?.isCharging, caffeineActive,
-    privacyStatus.cameraActive, privacyStatus.micActive, privacyStatus.micMuted,
-    notificationsState.unreadCount, notificationsState.dndEnabled,
+    isPillVisible, resolvedMode, customization.topPillSize, customization.topPillLayoutMode,
+    customization.showIdleBattery, pomodoro.isRunning, media.hasSession, media.isPlaying,
+    pomodoro.phase, stashCount, batteryDevices.length, laptopBat?.percentage,
+    laptopBat?.isCharging, caffeineActive, privacyStatus.cameraActive,
+    privacyStatus.micActive, privacyStatus.micMuted, notificationsState.unreadCount,
+    notificationsState.dndEnabled,
   ]);
 
   useLayoutEffect(() => {

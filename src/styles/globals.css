@@ -3,6 +3,8 @@
 :root {
   /* Core semantic surfaces (default: Obsidian + Pill + Subtle + Indigo) */
   --shell-surface-bg: linear-gradient(180deg, #0d0e12 0%, #07080b 55%, #040507 100%);
+  --shell-notch-wing-fill: #0d0e12;
+  --shell-dock-wing-fill: #040507;
   --shell-panel-bg: linear-gradient(180deg, #0d0e12 0%, #07080b 55%, #040507 100%);
   --shell-well-bg: rgba(2, 3, 5, 0.76);
   --shell-well-solid: #020304;
@@ -161,6 +163,8 @@
 
 /* 2. Optical Liquid Glass: controlled dark translucency + curved specular sheen + Fresnel rims */
 :root[data-theme="liquid-glass"] {
+  --shell-notch-wing-fill: rgba(22, 28, 40, 0.64);
+  --shell-dock-wing-fill: rgba(8, 12, 20, 0.74);
   --shell-surface-bg: linear-gradient(
     180deg,
     rgba(22, 28, 40, 0.64) 0%,
@@ -225,6 +229,8 @@
 
 /* 3. Daylight Glass: True Light Mode frosted porcelain + WCAG AA deep ink & accent overrides */
 :root[data-theme="daylight-glass"] {
+  --shell-notch-wing-fill: rgba(246, 248, 252, 0.90);
+  --shell-dock-wing-fill: rgba(230, 236, 246, 0.93);
   --shell-surface-bg: linear-gradient(
     180deg,
     rgba(246, 248, 252, 0.90) 0%,
@@ -357,6 +363,8 @@
 
 /* 4. Cyber HUD: deep pitch void + accent-reactive neon trace + pure-CSS micro-grid */
 :root[data-theme="cyber-hud"] {
+  --shell-notch-wing-fill: #04060d;
+  --shell-dock-wing-fill: #050811;
   --shell-surface-bg: linear-gradient(180deg, #04060d 0%, #070b16 62%, #050811 100%);
   --shell-panel-bg: linear-gradient(180deg, #050811 0%, #070c18 100%);
   --shell-sheen:
@@ -405,6 +413,8 @@
 
 /* 5. Warm Studio: analog espresso matte + warm cream typography + sand borders */
 :root[data-theme="warm-studio"] {
+  --shell-notch-wing-fill: #1b1917;
+  --shell-dock-wing-fill: #0f0e0c;
   --shell-surface-bg: linear-gradient(180deg, #1b1917 0%, #141210 56%, #0f0e0c 100%);
   --shell-panel-bg: linear-gradient(180deg, #1d1a17 0%, #141210 100%);
   --shell-sheen: linear-gradient(
@@ -582,6 +592,23 @@
 
 .glass-border {
   border: 1px solid var(--shell-border);
+}
+
+.shell-notch-surface {
+  border-top: none;
+  box-shadow: var(--shell-shadow);
+}
+
+.shell-attached-island {
+  border-bottom: none;
+}
+
+.shell-full-bar {
+  border-top: 1px solid var(--shell-border);
+  border-right: none;
+  border-bottom: none;
+  border-left: none;
+  border-radius: 0;
 }
 
 .recessed-well,

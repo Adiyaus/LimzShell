@@ -35,9 +35,11 @@ interface UseDockHitTestSyncParams {
   leftIslandRef: RefObject<HTMLDivElement | null>;
   centerIslandRef: RefObject<HTMLDivElement | null>;
   rightIslandRef: RefObject<HTMLDivElement | null>;
+  embeddedPillRef?: RefObject<HTMLDivElement | null>;
   contextMenuRef: RefObject<HTMLDivElement | null>;
   isDockVisible: boolean;
   isControlsPanelOpen: boolean;
+  isEmbeddedPillExpanded?: boolean;
   leftMode: LeftIslandMode;
   rightMode: RightIslandMode;
   centerMode: CenterIslandMode;
@@ -56,9 +58,11 @@ export function useDockHitTestSync({
   leftIslandRef,
   centerIslandRef,
   rightIslandRef,
+  embeddedPillRef,
   contextMenuRef,
   isDockVisible,
   isControlsPanelOpen,
+  isEmbeddedPillExpanded = false,
   leftMode,
   rightMode,
   centerMode,
@@ -92,6 +96,7 @@ export function useDockHitTestSync({
   const [viewportWidth, setViewportWidth] = useState<number>(() =>
     typeof window !== "undefined" ? window.innerWidth : 1380,
   );
+  const [isAlertPeekOnly, setIsAlertPeekOnly] = useState(false);
 
   const lastSentHitRectsRef = useRef<string>("");
   const hitSyncRafRef = useRef<number | null>(null);
@@ -209,6 +214,7 @@ export function useDockHitTestSync({
       }
       if (!payload.autoHidden && !isFullscreenHiddenRef.current) {
         setEdgePeeking(false);
+        setIsAlertPeekOnly(false);
       }
     });
     register<FullscreenEvent>(SHELL_EVENTS.FULLSCREEN_CHANGED, (payload) => {
@@ -222,10 +228,12 @@ export function useDockHitTestSync({
       }
       if (mode !== "borderlessOrVideo") {
         setEdgePeeking(false);
+        setIsAlertPeekOnly(false);
       }
     });
     register<EdgePeekEvent>(SHELL_EVENTS.BOTTOM_DOCK_PEEK_CHANGED, (payload) => {
       setEdgePeeking(payload.peeking);
+      setIsAlertPeekOnly(Boolean(payload.peeking && payload.alertPeekOnly));
       // Do not close open Settings when peek clears solely because auto-hide was turned off.
       if (!payload.peeking && (isAutoHiddenRef.current || isFullscreenHiddenRef.current)) {
         onCloseAllIslandsRef.current();
@@ -289,12 +297,21 @@ export function useDockHitTestSync({
       };
     };
 
-    const leftRect = readNodeRect(leftIslandRef.current, 2, 2, 3);
-    if (leftRect) islandRects.push(leftRect);
-    const centerRect = readNodeRect(centerIslandRef.current, 4, 4, 3);
-    if (centerRect) islandRects.push(centerRect);
-    const rightRect = readNodeRect(rightIslandRef.current, 2, 2, 3);
-    if (rightRect) islandRects.push(rightRect);
+    const isTopSplit = customization.bottomDockLayoutMode === "top-floating-split";
+    const alertOnlyNow = isTopSplit && isAlertPeekOnly;
+
+    if (!alertOnlyNow) {
+      const leftRect = readNodeRect(leftIslandRef.current, 2, 2, 3);
+      if (leftRect) islandRects.push(leftRect);
+      const centerRect = readNodeRect(centerIslandRef.current, 4, 4, 3);
+      if (centerRect) islandRects.push(centerRect);
+      const rightRect = readNodeRect(rightIslandRef.current, 2, 2, 3);
+      if (rightRect) islandRects.push(rightRect);
+    }
+    if (isTopSplit && embeddedPillRef?.current) {
+      const pillRect = readNodeRect(embeddedPillRef.current, 4, 2, 6);
+      if (pillRect) islandRects.push(pillRect);
+    }
 
     if (customization.bottomDockLayoutMode === "full-width-bar") {
       const fullBarOverlays = document.querySelectorAll<HTMLElement>(
@@ -314,6 +331,7 @@ export function useDockHitTestSync({
     const sizeMetrics = getBottomDockSizeMetrics(
       customization.bottomDockSize,
       customization.bottomDockScalePercent,
+      customization.bottomDockLayoutMode,
     );
     const interactiveRects = computeBottomDockHitTestRects({
       layoutMode: customization.bottomDockLayoutMode,
@@ -328,8 +346,9 @@ export function useDockHitTestSync({
       leftMode !== null ||
       rightMode !== null ||
       centerMode !== "idle" ||
-      hasContextMenu;
-    const signature = `${customization.bottomDockLayoutMode}|${hasActiveOverlay ? 1 : 0}|${isControlsPanelOpen ? 1 : 0}|${interactiveRects
+      hasContextMenu ||
+      isEmbeddedPillExpanded;
+    const signature = `${customization.bottomDockLayoutMode}|${alertOnlyNow ? 1 : 0}|${hasActiveOverlay ? 1 : 0}|${isControlsPanelOpen ? 1 : 0}|${interactiveRects
       .map((r) => `${r.x}:${r.y}:${r.width}:${r.height}`)
       .join(",")}`;
     if (lastSentHitRectsRef.current === signature) {
@@ -349,9 +368,12 @@ export function useDockHitTestSync({
     customization.bottomDockLayoutMode,
     customization.bottomDockSize,
     customization.bottomDockScalePercent,
+    embeddedPillRef,
     hasContextMenu,
+    isAlertPeekOnly,
     isControlsPanelOpen,
     isDockVisible,
+    isEmbeddedPillExpanded,
     leftIslandRef,
     leftMode,
     rightIslandRef,
@@ -388,9 +410,10 @@ export function useDockHitTestSync({
       leftIslandRef,
       centerIslandRef,
       rightIslandRef,
+      embeddedPillRef,
       contextMenuRef,
     ]) {
-      if (ref.current) observer.observe(ref.current);
+      if (ref?.current) observer.observe(ref.current);
     }
 
     return () => {
@@ -405,8 +428,11 @@ export function useDockHitTestSync({
     leftIslandRef,
     centerIslandRef,
     rightIslandRef,
+    embeddedPillRef,
     contextMenuRef,
     isDockVisible,
+    isAlertPeekOnly,
+    isEmbeddedPillExpanded,
     leftMode,
     rightMode,
     centerMode,
@@ -484,6 +510,7 @@ export function useDockHitTestSync({
 
   return {
     viewportWidth,
+    isAlertPeekOnly,
     syncDockInteractiveRects,
     scheduleHitRectSync,
     handleUpdateTaskbarSettings,

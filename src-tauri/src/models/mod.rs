@@ -340,6 +340,8 @@ pub enum FullscreenMode {
 #[serde(rename_all = "camelCase")]
 pub struct EdgePeekEvent {
     pub peeking: bool,
+    #[serde(default)]
+    pub alert_peek_only: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default, TS)]
@@ -493,6 +495,7 @@ pub enum BottomDockLayoutMode {
     Floating,
     AttachedIsland,
     FullWidthBar,
+    TopFloatingSplit,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default, TS)]

@@ -1,21 +1,24 @@
-# DESIGN.md: LimzShell v1.6.0 Multi-Material Theme & Layout Specification
+# DESIGN.md: LimzShell v1.7.0 Multi-Material Theme & Layout Specification
 
-> Design Read: Windows 11 split-capsule and edge-attached desktop shell (`top-pill` and `bottom-dock`) for precision-focused desktop users, built on a Stealth Matte Obsidian default with 5 pure-CSS material themes, 3 shape profiles, 2 border styles, Top Pill Notch Mode, and Bottom Dock Attached / Full-Width Bar modes, dial `ENERGY 1 / RHYTHM 2 / MOTION 2`.
+> Design Read: Windows 11 split-capsule and edge-attached desktop shell (`top-pill` and `bottom-dock`) for precision-focused desktop users, built on a Stealth Matte Obsidian default with 5 pure-CSS material themes, 3 shape profiles, 2 border styles, calibrated presets with 75%-115% manual scaling, Top Pill Notch mode, and Bottom Dock Floating / Attached / Full-Width Bar / Top Split modes, dial `ENERGY 1 / RHYTHM 2 / MOTION 2`.
 
 ---
 
-## 1. Evolution Summary (v1.2 -> v1.6.0)
+## 1. Evolution Summary (v1.2 -> v1.7.0)
 
-Building on the single-layer flat architecture, v1.6.0 delivers two coordinated visual system upgrades while keeping **ZERO `backdrop-filter: blur(...)`**:
+Building on the single-layer flat architecture, v1.7.0 keeps **ZERO `backdrop-filter: blur(...)`** across all surfaces and combines these layout and material systems:
 
-1. **Multi-Material Surface Themes, Shapes & Borders (Sprint A):**
-   - **5 Surface Themes (`data-theme`):** `obsidian` (default Stealth Matte Obsidian `#0D0E12 -> #07080B -> #040507`), `liquid-glass` (optical dark translucency with specular sheen and Fresnel inner rims), `daylight-glass` (true light porcelain with WCAG AA deep ink and saturated accent overrides), `cyber-hud` (pitch void with accent-reactive trace and pure-CSS micro-grid), and `warm-studio` (analog espresso matte with warm cream typography).
+1. **Multi-Material Surface Themes, Shapes & Borders:**
+   - **5 Surface Themes (`data-theme`):** `obsidian` (default Stealth Matte Obsidian `#0D0E12 -> #07080B -> #040507`), `liquid-glass` (optical dark translucency with specular sheen and Fresnel inner rims), `daylight-glass` (light porcelain with WCAG AA deep ink and saturated accent overrides), `cyber-hud` (pitch void with accent-reactive trace and pure-CSS micro-grid), and `warm-studio` (analog espresso matte with warm cream typography).
    - **3 Shape Profiles (`data-shape`):** `pill` (default), `squircle`, and `sharp` synchronized across CSS concentric tokens and numeric Framer Motion spring radii.
    - **2 Border Styles (`data-border`):** `subtle` (default) and `crisp` calibrated independently for all 5 themes.
-2. **Attached & Notch Layout Modes (Sprint B):**
+2. **Layout Modes (Top Pill & Bottom Dock):**
    - **Top Pill Layout (`data-pill-layout`):** `floating` (default) or `notch` (edge-flush `y = 0`, flat top corners, shape-synced bottom corners, and 2 theme-matched concave SVG bezel wings with zero double-alpha overlap seam).
-   - **Bottom Dock Layout (`data-dock-layout`):** `floating` (default 3-island dock), `attached-island` (edge-flush `bottom: 0`, flat bottom corners, click-through inter-island gaps), or `full-width-bar` (edge-to-edge full-width bottom bar with Left / Center / Right clusters and anchored panels above the bar).
-3. **Ergonomic Scale & Dimensional Duotone Craft:** Preserves calibrated resting heights (`top-pill` idle `40px` default, `bottom-dock` idle `62px` default), layered duotone SVG iconography (`ShellIcons.tsx`), and coordinated `0.16s` ease-out panel reveals.
+   - **Bottom Dock Layout (`data-dock-layout`):** `floating` (default 3-island dock), `attached-island` (edge-flush `bottom: 0`, flat bottom corners, click-through inter-island gaps), `full-width-bar` (edge-to-edge bottom bar with Left / Center / Right clusters and anchored panels above the bar), or `top-floating-split` (Conditional Unified Top Row inside `bottom-dock` where `top-pill` is suppressed without destroying its HWND and all 4 capsules render in one symmetrical top row: System/Weather left of center, `TopPillCore` locked to screen center, and Apps Dock + Quick Controls right of center, all sharing identical `34px / 38px / 42px` resting heights and `6px / 8px / 10px` gaps, unfolding downward).
+3. **Calibrated Sizing, Manual Scale & Horizontal WinSearch (v1.7.0):**
+   - **Size Calibration & Manual Scale:** Compact, Default, and Large presets use tightened resting heights (`top-pill` idle `28px / 34px / 40px`; `bottom-dock` idle `44px / 50px / 56px`), paired with independent `75%` to `115%` (step `5%`) manual scale sliders.
+   - **Horizontal WinSearch:** `CenterSearchPanel` opens in a horizontal Start-style layout (`480px` to `620px`) with pinned/recent grids, alphabetical A-Z view with quick-jump rail, and bilingual search aliases.
+   - **Dimensional Duotone Craft:** Layered duotone SVG iconography (`ShellIcons.tsx`) and coordinated `0.16s` ease-out panel reveals (`y: 4 -> 0` upward, `y: -4 -> 0` downward in `top-floating-split`).
 
 ---
 
@@ -73,14 +76,17 @@ Building on the single-layer flat architecture, v1.6.0 delivers two coordinated 
 
 ### Ergonomic Scale Presets & Concentric Radii (`R_inner = max(0, R_outer - padding)`)
 
+Base presets below apply at `100%` manual scale (`topPillScalePercent` / `bottomDockScalePercent` adjust from `75%` to `115%` in `5%` increments with floor guards `idleHeight >= 24px` for `top-pill` and `>= 36px` for `bottom-dock`).
+
 | Context | Compact | Default | Large | Concentric Inner Radius |
 | :--- | :--- | :--- | :--- | :--- |
-| Top Pill Idle (`H` / `R`) | `34px` / `17px` | `40px` / `20px` | `46px` / `23px` | `full` inside `4px`-`6px` vertical pad |
+| Top Pill Idle (`H` / `R`) | `28px` / `14px` | `34px` / `17px` | `40px` / `20px` | `full` inside `3px`-`5px` vertical pad |
 | Top Pill Expanded (`W` x `MaxH` / `R`) | `432x256` / `24px` | `454x264` / `28px` | `466x266` / `30px` | `14px` inside `14px` body pad |
 | Top Pill HUD (`W` x `H` / `R`) | `276x42` / `21px` | `304x48` / `24px` | `328x52` / `26px` | `8px` progress bar (`full`) |
-| Bottom Dock Idle (`H` / `R`) | `56px` / `28px` | `62px` / `31px` | `66px` / `33px` | Side triggers `rounded-full`; app tiles `14px`-`16px` |
-| Bottom Dock App Slot / Icon | `38px` / `26px` | `44px` / `30px` | `46px` / `32px` | `14px` slot radius |
-| Bottom Dock Expanded Island (`R`) | `22px` | `24px` | `26px` | `10px` (`p-3.5` `14px` pad) |
+| Bottom Dock Idle (`H` / `R`) | `44px` / `22px` | `50px` / `25px` | `56px` / `28px` | Side triggers `rounded-full`; app tiles `12px`-`14px` |
+| Unified Top Split Row (`H` / `R` / Gap) | `34px` / `17px` / `6px` | `38px` / `19px` / `8px` | `42px` / `21px` / `10px` | Safety floor `28px` at `75%` scale; all 4 capsules share exact `y` and `H` |
+| Bottom Dock App Slot / Icon | `32px` / `22px` | `36px` / `25px` | `42px` / `29px` | `12px` slot radius (`28/32/36px` slots and `20/22/25px` icons in Top Split) |
+| Bottom Dock Expanded Island (`R`) | `18px` | `20px` | `22px` | `10px` (`p-3.5` `14px` pad) |
 | Segmented Well (`12px` R) -> Pill | `12px` outer | `2px` pad | `10px` inner | Exact `12 - 2 = 10px` |
 | Switcher / Preview Card -> Frame | `12px` outer | `6px` pad | `6px` inner | Exact `12 - 6 = 6px` |
 
@@ -107,7 +113,8 @@ Building on the single-layer flat architecture, v1.6.0 delivers two coordinated 
 - **Keyboard & Focus:** Native `<button>` controls for actions (and `role="button" tabIndex={0}` with Enter/Space handlers where nested row action buttons prevent native `<button>` nesting), visible periwinkle `:focus-visible` ring (`1.5px solid rgba(139, 157, 255, 0.78)`), `cursor: pointer` on interactive controls, `cursor: not-allowed` when disabled, `aria-label` on icon-only controls, and `aria-hidden="true"` on decorative icons/bars.
 - **Purpose Log (R-31):**
   - *Stealth Matte Obsidian chassis + restrained top rim:* Separates shell hardware sharply from bright or dark Windows 11 wallpapers without `backdrop-filter` bleed-through.
-  - *Pure CSS multi-theme & layout tokens (`data-theme`, `data-shape`, `data-border`, `data-accent`, `data-pill-layout`, `data-dock-layout`):* Supports 5 distinct material themes (`obsidian` default, `liquid-glass` optical sheen, `daylight-glass` WCAG AA light porcelain, `cyber-hud` accent-reactive trace + micro-grid, `warm-studio` analog espresso), 3 concentric shape profiles (`pill`, `squircle`, `sharp` mirrored in numeric per-corner morph radii), 2 border weights (`subtle`, `crisp`), Top Pill Notch mode with theme-matched concave wings, and Bottom Dock Attached Island / Full-Width Bar modes at 60fps with zero `backdrop-filter: blur(...)`.
-  - *Ergonomic 15%-20% scale-up:* Improves glanceability of clocks, telemetry numerals, dock icons, and settings toggles on high-DPI desktop displays without breaking fixed `476x276` / `1380x560` canvases.
+  - *Pure CSS multi-theme & layout tokens (`data-theme`, `data-shape`, `data-border`, `data-accent`, `data-pill-layout`, `data-dock-layout`):* Supports 5 material themes (`obsidian` default, `liquid-glass`, `daylight-glass`, `cyber-hud`, `warm-studio`), 3 concentric shape profiles (`pill`, `squircle`, `sharp` mirrored in numeric per-corner morph radii), 2 border weights (`subtle`, `crisp`), Top Pill Notch mode with theme-matched concave wings, and Bottom Dock Floating / Attached Island / Full-Width Bar / Top Split modes at 60fps with zero `backdrop-filter: blur(...)`.
+  - *Unified Top Split (`top-floating-split`) spatial discipline:* Suppresses the `top-pill` window while keeping its HWND alive, renders all 4 capsules inside a 3-column symmetrical CSS grid (`grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)]`) so `TopPillCore` stays locked to exact screen center and pushes neighbors outward in the same frame, clamps the right-side Apps Dock to `computeTopSplitAppsMaxWidth` with horizontal wheel scroll so `RightIsland` stays inside the viewport, unfolds all shelves downward, and shows a single centered top edge indicator when hidden.
+  - *Calibrated sizing + manual scale (`75%`-`115%`):* Keeps resting pills compact on 1080p laptops while allowing fine-grained scaling on high-DPI monitors inside the fixed `476x276` and `1380x560` canvases.
   - *Layered duotone SVG icons:* Eliminates thin 1px wireframe flatness so every icon carries hardware weight equal to the battery glyph.
   - *Coordinated `0.16s` reveals + `layoutId` indicators:* Prevents abrupt interior pop-in during container morphs and gives continuous spatial feedback across active states.

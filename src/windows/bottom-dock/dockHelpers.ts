@@ -24,6 +24,40 @@ export function shouldRenderAttachedDockWings(
   return layoutMode === "attached-island";
 }
 
+export function computeTopSplitAppsMaxWidth(params: {
+  viewportWidth: number;
+  leftIslandWidth: number;
+  pillWidth: number;
+  rightIslandWidth: number;
+  rowGapPx: number;
+  edgePadPx?: number;
+}): number {
+  const safeViewport = Number.isFinite(params.viewportWidth)
+    ? params.viewportWidth
+    : 1380;
+  const safeLeft = Number.isFinite(params.leftIslandWidth)
+    ? Math.max(0, params.leftIslandWidth)
+    : 176;
+  const safePill = Number.isFinite(params.pillWidth)
+    ? Math.max(120, params.pillWidth)
+    : 220;
+  const safeRight = Number.isFinite(params.rightIslandWidth)
+    ? Math.max(0, params.rightIslandWidth)
+    : 182;
+  const safeGap = Number.isFinite(params.rowGapPx)
+    ? Math.max(4, params.rowGapPx)
+    : 8;
+  const edgePad = Number.isFinite(params.edgePadPx)
+    ? Math.max(0, params.edgePadPx!)
+    : 12;
+  return Math.max(
+    0,
+    Math.floor(
+      safeViewport - safeLeft - safePill - safeRight - safeGap * 3 - edgePad * 2,
+    ),
+  );
+}
+
 export function computeBottomDockMaxCenterWidth(params: {
   viewportWidth: number;
   leftReserveWidth: number;
@@ -260,11 +294,13 @@ export function computeBottomDockVisibility(params: {
   fullscreenMode: FullscreenMode;
   autoHidden: boolean;
   edgePeeking: boolean;
+  alertPeekOnly?: boolean;
   overlayOpen?: boolean;
   edgeIndicatorMode?: EdgeIndicatorMode;
 }): {
   isExclusiveGame: boolean;
   isDockVisible: boolean;
+  isAlertPeekOnly: boolean;
   showEdgeIndicator: boolean;
 } {
   const isExclusiveGame = params.fullscreenMode === "exclusiveGame";
@@ -272,6 +308,7 @@ export function computeBottomDockVisibility(params: {
     return {
       isExclusiveGame: true,
       isDockVisible: false,
+      isAlertPeekOnly: false,
       showEdgeIndicator: false,
     };
   }
@@ -279,6 +316,9 @@ export function computeBottomDockVisibility(params: {
     params.fullscreenHidden || params.fullscreenMode === "borderlessOrVideo";
   const hidden = isBorderlessFullscreen || params.autoHidden;
   const isDockVisible = !hidden || params.edgePeeking || Boolean(params.overlayOpen);
+  const isAlertPeekOnly = Boolean(
+    params.alertPeekOnly && params.edgePeeking && hidden && !params.overlayOpen,
+  );
   const indicatorMode = params.edgeIndicatorMode ?? "always";
   const indicatorAllowed =
     indicatorMode === "always" ||
@@ -290,6 +330,7 @@ export function computeBottomDockVisibility(params: {
   return {
     isExclusiveGame: false,
     isDockVisible,
+    isAlertPeekOnly,
     showEdgeIndicator,
   };
 }
@@ -358,11 +399,59 @@ const BOTTOM_DOCK_SIZE_PRESETS: Record<ShellSizePreset, BottomDockSizeMetrics> =
   },
 };
 
+const TOP_SPLIT_SIZE_PRESETS: Record<ShellSizePreset, BottomDockSizeMetrics> = {
+  compact: {
+    islandIdleHeight: 34,
+    islandIdleRadius: 17,
+    islandExpandedRadius: 18,
+    dockButtonSizePx: 28,
+    dockIconSizePx: 20,
+    dockGapPx: 3,
+    dockPadXPx: 6,
+    sidePillHeightPx: 26,
+    sideGearSizePx: 26,
+    sideBarPadXPx: 5,
+    sideTextPx: 11,
+    islandRowGapPx: 6,
+  },
+  default: {
+    islandIdleHeight: 38,
+    islandIdleRadius: 19,
+    islandExpandedRadius: 20,
+    dockButtonSizePx: 32,
+    dockIconSizePx: 22,
+    dockGapPx: 4,
+    dockPadXPx: 8,
+    sidePillHeightPx: 30,
+    sideGearSizePx: 30,
+    sideBarPadXPx: 6,
+    sideTextPx: 12,
+    islandRowGapPx: 8,
+  },
+  large: {
+    islandIdleHeight: 42,
+    islandIdleRadius: 21,
+    islandExpandedRadius: 22,
+    dockButtonSizePx: 36,
+    dockIconSizePx: 25,
+    dockGapPx: 5,
+    dockPadXPx: 10,
+    sidePillHeightPx: 34,
+    sideGearSizePx: 34,
+    sideBarPadXPx: 8,
+    sideTextPx: 13,
+    islandRowGapPx: 10,
+  },
+};
+
 export function getBottomDockSizeMetrics(
   preset: ShellSizePreset = "default",
   scalePercent = 100,
+  layoutMode?: BottomDockLayoutMode,
 ): BottomDockSizeMetrics {
-  const base = BOTTOM_DOCK_SIZE_PRESETS[preset] ?? BOTTOM_DOCK_SIZE_PRESETS.default;
+  const isTopSplit = layoutMode === "top-floating-split";
+  const table = isTopSplit ? TOP_SPLIT_SIZE_PRESETS : BOTTOM_DOCK_SIZE_PRESETS;
+  const base = table[preset] ?? table.default;
   const clampedScale = Math.max(
     75,
     Math.min(115, Number.isFinite(scalePercent) ? scalePercent : 100),
@@ -371,27 +460,42 @@ export function getBottomDockSizeMetrics(
     return base;
   }
   const factor = clampedScale / 100;
-  const islandIdleHeight = Math.max(36, Math.round(base.islandIdleHeight * factor));
-  const dockIconSizePx = Math.max(18, Math.round(base.dockIconSizePx * factor));
+  const heightFloor = isTopSplit ? 28 : 36;
+  const iconFloor = isTopSplit ? 16 : 18;
+  const buttonFloor = isTopSplit ? 24 : iconFloor + 6;
+  const sideFloor = isTopSplit ? 22 : 24;
+  const rowGapFloor = isTopSplit ? 4 : 8;
+  const islandIdleHeight = Math.max(
+    heightFloor,
+    Math.round(base.islandIdleHeight * factor),
+  );
+  const dockIconSizePx = Math.max(iconFloor, Math.round(base.dockIconSizePx * factor));
   const dockButtonSizePx = Math.max(
+    buttonFloor,
     dockIconSizePx + 6,
     Math.round(base.dockButtonSizePx * factor),
   );
-  const sidePillHeightPx = Math.max(24, Math.round(base.sidePillHeightPx * factor));
-  const sideGearSizePx = Math.max(24, Math.round(base.sideGearSizePx * factor));
+  const sidePillHeightPx = Math.max(
+    sideFloor,
+    Math.round(base.sidePillHeightPx * factor),
+  );
+  const sideGearSizePx = Math.max(
+    sideFloor,
+    Math.round(base.sideGearSizePx * factor),
+  );
   return {
     islandIdleHeight,
     islandIdleRadius: Math.round(islandIdleHeight / 2),
     islandExpandedRadius: Math.max(14, Math.round(base.islandExpandedRadius * factor)),
     dockButtonSizePx,
     dockIconSizePx,
-    dockGapPx: Math.max(3, Math.round(base.dockGapPx * factor)),
-    dockPadXPx: Math.max(6, Math.round(base.dockPadXPx * factor)),
+    dockGapPx: Math.max(2, Math.round(base.dockGapPx * factor)),
+    dockPadXPx: Math.max(5, Math.round(base.dockPadXPx * factor)),
     sidePillHeightPx,
     sideGearSizePx,
     sideBarPadXPx: Math.max(4, Math.round(base.sideBarPadXPx * factor)),
     sideTextPx: Math.max(10, Math.round(base.sideTextPx * factor)),
-    islandRowGapPx: Math.max(8, Math.round(base.islandRowGapPx * factor)),
+    islandRowGapPx: Math.max(rowGapFloor, Math.round(base.islandRowGapPx * factor)),
   };
 }
 
@@ -416,13 +520,14 @@ export function computeIslandTargetMetrics(params: {
   shapeProfile?: ShellShapeProfile;
   layoutMode?: BottomDockLayoutMode;
 }): IslandTargetMetrics {
-  const idleH = Math.max(36, Math.round(params.idleHeight ?? ISLAND_IDLE_HEIGHT));
+  const shape = params.shapeProfile ?? "pill";
+  const layoutMode = params.layoutMode ?? "floating";
+  const minIdleH = layoutMode === "top-floating-split" ? 28 : 36;
+  const idleH = Math.max(minIdleH, Math.round(params.idleHeight ?? ISLAND_IDLE_HEIGHT));
   const idleW = Math.max(
     48,
     Math.ceil(Number.isFinite(params.idleWidth) ? params.idleWidth : 120),
   );
-  const shape = params.shapeProfile ?? "pill";
-  const layoutMode = params.layoutMode ?? "floating";
   const idleR = resolveShapeBorderRadius(
     shape,
     params.idleRadius ?? ISLAND_IDLE_RADIUS,
@@ -511,15 +616,21 @@ export function computeBottomDockHitTestRects(params: {
   const vpW = Math.max(1, Math.ceil(params.viewportWidth));
   const vpH = Math.max(1, Math.ceil(params.viewportHeight));
 
-  const pushPadded = (r: RawHitTestRect, extendToBottom: boolean) => {
+  const pushPadded = (
+    r: RawHitTestRect,
+    extendToBottom: boolean,
+    extendToTop = false,
+  ) => {
     if (r.width <= 0 || r.height <= 0) return;
     const padX = r.padX ?? 2;
     const padTop = r.padTop ?? 2;
     const padBottom = r.padBottom ?? 3;
     const x = Math.max(0, Math.floor(r.left - padX));
-    const y = Math.max(0, Math.floor(r.top - padTop));
+    const y = extendToTop ? 0 : Math.max(0, Math.floor(r.top - padTop));
     const width = Math.ceil(r.width + padX * 2);
-    const baseHeight = Math.ceil(r.height + padTop + padBottom);
+    const baseHeight = extendToTop
+      ? Math.ceil(r.top + r.height + padBottom)
+      : Math.ceil(r.height + padTop + padBottom);
     const height = extendToBottom ? Math.max(baseHeight, vpH - y) : baseHeight;
     result.push({ x, y, width, height });
   };
@@ -548,8 +659,9 @@ export function computeBottomDockHitTestRects(params: {
   }
 
   const flushBottom = params.layoutMode === "attached-island";
+  const flushTop = params.layoutMode === "top-floating-split";
   for (const island of params.islandRects) {
-    pushPadded(island, flushBottom);
+    pushPadded(island, flushBottom, flushTop);
   }
   for (const overlay of params.overlayRects ?? []) {
     pushPadded(

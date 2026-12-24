@@ -40,6 +40,8 @@ interface RightIslandProps {
   laptopBattery: BatteryDevice | null;
   taskbarSettings: TaskbarSettings;
   customization: ShellCustomizationConfig;
+  unfoldDirection?: "up" | "down";
+  horizontalAlign?: "left" | "center" | "right";
   onSelectMode: (next: RightIslandMode) => void;
   onUpdateControls: (updater: (prev: QuickControlsState) => QuickControlsState) => void;
   onRefreshControls: () => void;
@@ -74,6 +76,8 @@ export function RightIsland({
   laptopBattery,
   taskbarSettings,
   customization,
+  unfoldDirection = "up",
+  horizontalAlign = "center",
   onSelectMode,
   onUpdateControls,
   onRefreshControls,
@@ -92,9 +96,10 @@ export function RightIsland({
   const sizeMetrics = getBottomDockSizeMetrics(
     customization.bottomDockSize,
     customization.bottomDockScalePercent,
+    customization.bottomDockLayoutMode,
   );
   const sideTriggerPadXPx = Math.max(6, sizeMetrics.sideBarPadXPx + 2);
-  const sideIconPx = Math.max(13, sizeMetrics.sideTextPx + 3);
+  const sideIconPx = Math.max(12, Math.min(16, sizeMetrics.sideTextPx + 2));
   const springs = resolveShellSpringPresets(customization.animationStyle);
 
   const expandedWidth =
@@ -133,6 +138,8 @@ export function RightIsland({
       sizePreset={customization.bottomDockSize}
       scalePercent={customization.bottomDockScalePercent}
       fullBarAlign="right"
+      unfoldDirection={unfoldDirection}
+      horizontalAlign={horizontalAlign}
       morphTransition={springs.islandTransition}
       contentRevealTransition={springs.contentTransition}
       onBoundsChange={onBoundsChange}

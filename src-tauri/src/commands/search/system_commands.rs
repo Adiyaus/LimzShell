@@ -79,8 +79,9 @@ pub async fn execute_system_command(
 
     match parsed {
         ParsedSystemCommand::Pomodoro { minutes } => {
+            let target = window_pos::active_pill_window_label(&app);
             let _ = app.emit_to(
-                "top-pill",
+                target,
                 START_POMODORO_EVENT,
                 &StartPomodoroEvent {
                     minutes,

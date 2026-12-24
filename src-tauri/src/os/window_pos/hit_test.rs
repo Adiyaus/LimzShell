@@ -10,10 +10,12 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WS_EX_TRANSPARENT,
 };
 
-use crate::models::{DockControlsOpenEvent, DockRect, FullscreenMode};
+use crate::models::{BottomDockLayoutMode, DockControlsOpenEvent, DockRect, FullscreenMode};
 use crate::os::fullscreen::RectBounds;
 
-use super::positioning::{sync_bottom_dock_peek_state, sync_top_pill_peek_state};
+use super::positioning::{
+    active_pill_window_label, sync_bottom_dock_peek_state, sync_top_pill_peek_state,
+};
 use super::subclass::{apply_frameless_win32_style, enforce_frameless_ex_style_bits};
 use super::{
     normalize_scale, with_overlay_core, BottomDockLayoutState, TopPillLayoutState,
@@ -30,6 +32,7 @@ const HIT_TEST_NEAR_MARGIN_PX: i32 = 40;
 const DOCK_HOVER_HYSTERESIS_PX: f64 = 6.0;
 const TOP_PILL_PEEK_EDGE_PX: i32 = 2;
 const TOP_PILL_PEEK_BAND_HALF_LOGICAL: f64 = 200.0;
+const TOP_SPLIT_SAFE_CORNER_LOGICAL: f64 = 96.0;
 const BOTTOM_DOCK_PEEK_EDGE_PX: i32 = 2;
 const BOTTOM_DOCK_PEEK_BAND_HALF_LOGICAL: f64 = 400.0;
 
@@ -148,6 +151,29 @@ pub fn is_cursor_in_top_pill_peek_zone(
     cursor_x >= center_x - half_band && cursor_x <= center_x + half_band
 }
 
+pub fn is_cursor_in_top_split_peek_zone(
+    cursor_x: i32,
+    cursor_y: i32,
+    monitor: RectBounds,
+    scale_factor: f64,
+) -> bool {
+    let mon_w = monitor.right - monitor.left;
+    if mon_w <= 0 || monitor.bottom <= monitor.top {
+        return false;
+    }
+    if cursor_y < monitor.top || cursor_y > monitor.top + TOP_PILL_PEEK_EDGE_PX {
+        return false;
+    }
+    let safe_corner_px =
+        (TOP_SPLIT_SAFE_CORNER_LOGICAL * normalize_scale(scale_factor)).round() as i32;
+    let left = monitor.left + safe_corner_px;
+    let right = monitor.right - safe_corner_px;
+    if left > right {
+        return false;
+    }
+    cursor_x >= left && cursor_x <= right
+}
+
 pub fn is_cursor_in_bottom_dock_peek_zone(
     cursor_x: i32,
     cursor_y: i32,
@@ -246,10 +272,20 @@ pub fn set_top_pill_interactive_rects(
     Ok(())
 }
 
-/// Marks whether `top-pill` is running an outbound OLE `SHDoDragDrop` so transparent margins pass drops through.
-pub fn set_top_pill_dragging_out(app: &AppHandle, dragging: bool) {
-    if let Some(state) = app.try_state::<TopPillLayoutState>() {
-        state.is_dragging_out.store(dragging, Ordering::Release);
+/// Marks whether an overlay window (`top-pill` or `bottom-dock`) is running an outbound OLE `SHDoDragDrop`.
+pub fn set_overlay_dragging_out(app: &AppHandle, label: &str, dragging: bool) {
+    match label {
+        "top-pill" => {
+            if let Some(state) = app.try_state::<TopPillLayoutState>() {
+                state.is_dragging_out.store(dragging, Ordering::Release);
+            }
+        }
+        "bottom-dock" => {
+            if let Some(state) = app.try_state::<BottomDockLayoutState>() {
+                state.is_dragging_out.store(dragging, Ordering::Release);
+            }
+        }
+        _ => {}
     }
 }
 
@@ -312,8 +348,9 @@ pub fn set_bottom_dock_interactive_rects(
     }
 
     if let Some(open) = controls_changed {
+        let target = active_pill_window_label(&app);
         let _ = app.emit_to(
-            "top-pill",
+            target,
             DOCK_CONTROLS_OPEN_CHANGED_EVENT,
             &DockControlsOpenEvent { open },
         );
@@ -323,6 +360,7 @@ pub fn set_bottom_dock_interactive_rects(
 }
 
 /// Computes whether `bottom-dock` should ignore cursor input, using hysteresis when already hovered.
+#[allow(clippy::too_many_arguments)]
 pub fn compute_bottom_dock_should_ignore(
     cursor_x: i32,
     cursor_y: i32,
@@ -331,11 +369,12 @@ pub fn compute_bottom_dock_should_ignore(
     rects: &[DockRect],
     left_button_held: bool,
     last_ignore: Option<bool>,
+    is_dragging_out: bool,
 ) -> bool {
     if rects.is_empty() {
         return true;
     }
-    if left_button_held && last_ignore == Some(false) {
+    if !is_dragging_out && left_button_held && last_ignore == Some(false) {
         return false;
     }
     let margin = if last_ignore == Some(false) {
@@ -485,7 +524,9 @@ pub fn start_top_pill_hit_tester(app: &AppHandle) {
                     app_handle.get_webview_window("top-pill"),
                 ) {
                     let fs_mode = state.core.fullscreen_mode();
-                    if fs_mode == FullscreenMode::ExclusiveGame {
+                    if state.core.suppressed.load(Ordering::Acquire)
+                        || fs_mode == FullscreenMode::ExclusiveGame
+                    {
                         if let Some(false) = peek_tracker.step(
                             Instant::now(),
                             false,
@@ -665,7 +706,7 @@ pub fn start_bottom_dock_hit_tester(app: &AppHandle) {
                             EDGE_PEEK_DWELL_MS,
                             EDGE_PEEK_HIDE_GRACE_MS,
                         ) {
-                            sync_bottom_dock_peek_state(&app_handle, false);
+                            sync_bottom_dock_peek_state(&app_handle, false, false);
                         }
                         last_ignore = None;
                         prev_mouse_down = false;
@@ -700,20 +741,47 @@ pub fn start_bottom_dock_hit_tester(app: &AppHandle) {
                         .map(|g| g.clone())
                         .unwrap_or_default();
 
+                    let mut alert_peeking_active = false;
                     if can_peek {
+                        let now = Instant::now();
+                        let is_top_split =
+                            crate::commands::system::current_bottom_dock_layout_mode(&app_handle)
+                                == BottomDockLayoutMode::TopFloatingSplit;
+                        let alert_peeking = if is_top_split {
+                            state
+                                .alert_peek_until
+                                .lock()
+                                .ok()
+                                .and_then(|mut g| match *g {
+                                    Some(until) if now < until => Some(true),
+                                    Some(_) => {
+                                        *g = None;
+                                        None
+                                    }
+                                    None => None,
+                                })
+                                .unwrap_or(false)
+                        } else {
+                            false
+                        };
+                        alert_peeking_active = alert_peeking;
                         let in_zone = peek_enabled
                             && has_cursor
                             && mon_rect
                                 .map(|m| {
-                                    is_cursor_in_bottom_dock_peek_zone(
-                                        pt.x,
-                                        pt.y,
-                                        m,
-                                        work_rect.unwrap_or(m),
-                                        scale,
-                                        hide_taskbar,
-                                        fs_mode != FullscreenMode::None,
-                                    )
+                                    if is_top_split {
+                                        is_cursor_in_top_split_peek_zone(pt.x, pt.y, m, scale)
+                                    } else {
+                                        is_cursor_in_bottom_dock_peek_zone(
+                                            pt.x,
+                                            pt.y,
+                                            m,
+                                            work_rect.unwrap_or(m),
+                                            scale,
+                                            hide_taskbar,
+                                            fs_mode != FullscreenMode::None,
+                                        )
+                                    }
                                 })
                                 .unwrap_or(false);
                         let cursor_in_dock = has_cursor
@@ -725,15 +793,27 @@ pub fn start_bottom_dock_hit_tester(app: &AppHandle) {
                                 })
                                 .unwrap_or(false);
                         let keep_open = has_active_overlay || cursor_in_dock;
-                        if let Some(next_peek) = peek_tracker.step(
-                            Instant::now(),
+
+                        // Upgrade an alert-only peek to a full top-row peek if the cursor dwells at the top edge.
+                        if is_top_split
+                            && peek_tracker.peeking
+                            && in_zone
+                            && state.alert_peek_only.load(Ordering::Acquire)
+                        {
+                            sync_bottom_dock_peek_state(&app_handle, true, false);
+                        }
+
+                        if let Some(next_peek) = peek_tracker.step_with_alert(
+                            now,
                             true,
                             in_zone,
                             keep_open,
+                            alert_peeking,
                             dwell_ms,
                             EDGE_PEEK_HIDE_GRACE_MS,
                         ) {
-                            sync_bottom_dock_peek_state(&app_handle, next_peek);
+                            let alert_only = is_top_split && next_peek && alert_peeking && !in_zone;
+                            sync_bottom_dock_peek_state(&app_handle, next_peek, alert_only);
                             if !next_peek {
                                 last_ignore = None;
                                 prev_mouse_down = false;
@@ -747,7 +827,7 @@ pub fn start_bottom_dock_hit_tester(app: &AppHandle) {
                         dwell_ms,
                         EDGE_PEEK_HIDE_GRACE_MS,
                     ) {
-                        sync_bottom_dock_peek_state(&app_handle, false);
+                        sync_bottom_dock_peek_state(&app_handle, false, false);
                     }
 
                     if state.core.is_hidden() {
@@ -755,7 +835,7 @@ pub fn start_bottom_dock_hit_tester(app: &AppHandle) {
                         prev_mouse_down = false;
                         if peek_tracker.is_dwelling() {
                             sleep_ms = HIT_TEST_ACTIVE_MS;
-                        } else if !can_peek || !peek_enabled {
+                        } else if !can_peek || (!peek_enabled && !alert_peeking_active) {
                             sleep_ms = 120;
                         }
                         std::thread::sleep(Duration::from_millis(sleep_ms));
@@ -793,6 +873,7 @@ pub fn start_bottom_dock_hit_tester(app: &AppHandle) {
                         }
                         prev_mouse_down = mouse_down;
 
+                        let dragging_out = state.is_dragging_out.load(Ordering::Acquire);
                         let should_ignore = compute_bottom_dock_should_ignore(
                             pt.x,
                             pt.y,
@@ -801,6 +882,7 @@ pub fn start_bottom_dock_hit_tester(app: &AppHandle) {
                             &rects,
                             left_button_held,
                             last_ignore,
+                            dragging_out,
                         );
 
                         if last_ignore != Some(should_ignore)
@@ -1008,7 +1090,8 @@ mod tests {
             1.0,
             &[],
             false,
-            None
+            None,
+            false
         ));
 
         // Inside capsule is interactive.
@@ -1019,7 +1102,8 @@ mod tests {
             1.0,
             &capsule,
             false,
-            Some(true)
+            Some(true),
+            false
         ));
 
         // 5px above capsule (y = 572 + 435 = 1007) stays click-through when entering from outside...
@@ -1030,7 +1114,8 @@ mod tests {
             1.0,
             &capsule,
             false,
-            Some(true)
+            Some(true),
+            false
         ));
         // ...but stays interactive (hysteresis <= 6px) when already inside to stop edge flapping.
         assert!(!compute_bottom_dock_should_ignore(
@@ -1040,7 +1125,8 @@ mod tests {
             1.0,
             &capsule,
             false,
-            Some(false)
+            Some(false),
+            false
         ));
 
         // 12px outside (y = 572 + 428 = 1000) restores click-through when mouse button is up...
@@ -1051,7 +1137,8 @@ mod tests {
             1.0,
             &capsule,
             false,
-            Some(false)
+            Some(false),
+            false
         ));
         // ...but holds capture while left mouse button is dragged (sliders).
         assert!(!compute_bottom_dock_should_ignore(
@@ -1061,7 +1148,19 @@ mod tests {
             1.0,
             &capsule,
             true,
-            Some(false)
+            Some(false),
+            false
+        ));
+        // During SHDoDragDrop drag-out from embedded Stash in TopFloatingSplit, leaving restores click-through.
+        assert!(compute_bottom_dock_should_ignore(
+            960,
+            1000,
+            bounds,
+            1.0,
+            &capsule,
+            true,
+            Some(false),
+            true
         ));
     }
 
@@ -1269,5 +1368,32 @@ mod tests {
             Some(false)
         );
         assert!(!tracker.peeking);
+    }
+
+    #[test]
+    fn top_split_peek_zone_enforces_96px_corner_dead_zones_and_shared_hold() {
+        let mon = RectBounds {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1080,
+        };
+
+        // 1.0x DPI: safe corners are 0..95 and 1825..1920
+        assert!(!is_cursor_in_top_split_peek_zone(0, 0, mon, 1.0));
+        assert!(!is_cursor_in_top_split_peek_zone(95, 0, mon, 1.0));
+        assert!(is_cursor_in_top_split_peek_zone(96, 0, mon, 1.0));
+        assert!(is_cursor_in_top_split_peek_zone(960, 2, mon, 1.0));
+        assert!(is_cursor_in_top_split_peek_zone(1824, 0, mon, 1.0));
+        assert!(!is_cursor_in_top_split_peek_zone(1825, 0, mon, 1.0));
+        assert!(!is_cursor_in_top_split_peek_zone(1919, 0, mon, 1.0));
+        // Below top 2px edge does not trigger
+        assert!(!is_cursor_in_top_split_peek_zone(960, 6, mon, 1.0));
+
+        // 1.25x DPI: safe corner scales to 120px (96 * 1.25)
+        assert!(!is_cursor_in_top_split_peek_zone(119, 0, mon, 1.25));
+        assert!(is_cursor_in_top_split_peek_zone(120, 0, mon, 1.25));
+        assert!(is_cursor_in_top_split_peek_zone(1800, 0, mon, 1.25));
+        assert!(!is_cursor_in_top_split_peek_zone(1801, 0, mon, 1.25));
     }
 }

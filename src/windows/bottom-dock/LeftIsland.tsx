@@ -8,6 +8,7 @@ import {
 } from "@/components/icons/ShellIcons";
 import { resolveShellSpringPresets } from "@/stores/shellCustomization";
 import type {
+  BottomDockLayoutMode,
   ShellAnimationStyle,
   ShellSizePreset,
   SystemStats,
@@ -25,7 +26,10 @@ interface LeftIslandProps {
   mode: LeftIslandMode;
   sizePreset: ShellSizePreset;
   scalePercent?: number;
+  layoutMode?: BottomDockLayoutMode;
   animationStyle: ShellAnimationStyle;
+  unfoldDirection?: "up" | "down";
+  horizontalAlign?: "left" | "center" | "right";
   stats: SystemStats;
   weatherConfig: WeatherConfig;
   weatherLocationMode: WeatherLocationMode;
@@ -45,7 +49,10 @@ export function LeftIsland({
   mode,
   sizePreset,
   scalePercent = 100,
+  layoutMode,
   animationStyle,
+  unfoldDirection = "up",
+  horizontalAlign = "center",
   stats,
   weatherConfig,
   weatherLocationMode,
@@ -61,9 +68,9 @@ export function LeftIsland({
 }: LeftIslandProps) {
   const cpuPct = Math.round(stats.cpuUsagePercent);
   const ramPct = Math.round(stats.memoryUsagePercent);
-  const sizeMetrics = getBottomDockSizeMetrics(sizePreset, scalePercent);
+  const sizeMetrics = getBottomDockSizeMetrics(sizePreset, scalePercent, layoutMode);
   const sideTriggerPadXPx = Math.max(6, sizeMetrics.sideBarPadXPx + 2);
-  const sideIconPx = Math.max(13, sizeMetrics.sideTextPx + 3);
+  const sideIconPx = Math.max(12, Math.min(16, sizeMetrics.sideTextPx + 2));
   const springs = resolveShellSpringPresets(animationStyle);
 
   const expandedWidth = mode === "weather" ? 356 : 344;
@@ -79,6 +86,8 @@ export function LeftIsland({
       sizePreset={sizePreset}
       scalePercent={scalePercent}
       fullBarAlign="left"
+      unfoldDirection={unfoldDirection}
+      horizontalAlign={horizontalAlign}
       morphTransition={springs.islandTransition}
       contentRevealTransition={springs.contentTransition}
       onBoundsChange={onBoundsChange}

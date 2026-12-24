@@ -1025,16 +1025,17 @@ pub async fn start_stash_drag(app: AppHandle, paths: Vec<String>) -> Result<Stri
         .find(|p| Path::new(p).exists())
         .ok_or_else(|| String::from("No existing file path provided for drag"))?;
 
+    let target_label = crate::os::window_pos::active_pill_window_label(&app);
     let window = app
-        .get_webview_window("top-pill")
-        .ok_or_else(|| String::from("top-pill window is not registered"))?;
+        .get_webview_window(target_label)
+        .ok_or_else(|| format!("{target_label} window is not registered"))?;
     let hwnd_raw = window
         .hwnd()
-        .map_err(|e| format!("Failed to resolve top-pill HWND: {e}"))?
+        .map_err(|e| format!("Failed to resolve {target_label} HWND: {e}"))?
         .0 as isize;
 
     let (tx, rx) = mpsc::channel::<Result<String, String>>();
-    crate::os::window_pos::set_top_pill_dragging_out(&app, true);
+    crate::os::window_pos::set_overlay_dragging_out(&app, target_label, true);
 
     if let Err(err) = app.run_on_main_thread(move || {
         let outcome = (|| -> Result<String, String> {
@@ -1077,7 +1078,7 @@ pub async fn start_stash_drag(app: AppHandle, paths: Vec<String>) -> Result<Stri
         })();
         let _ = tx.send(outcome);
     }) {
-        crate::os::window_pos::set_top_pill_dragging_out(&app, false);
+        crate::os::window_pos::set_overlay_dragging_out(&app, target_label, false);
         return Err(format!("Failed to schedule drag-out on main thread: {err}"));
     }
 
@@ -1087,7 +1088,7 @@ pub async fn start_stash_drag(app: AppHandle, paths: Vec<String>) -> Result<Stri
     })
     .await
     .map_err(|e| format!("Drag-out join failed: {e}"))?;
-    crate::os::window_pos::set_top_pill_dragging_out(&app, false);
+    crate::os::window_pos::set_overlay_dragging_out(&app, target_label, false);
     result
 }
 

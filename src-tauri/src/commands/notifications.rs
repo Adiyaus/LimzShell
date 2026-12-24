@@ -740,7 +740,8 @@ fn emit_notifications_snapshot(app: &AppHandle, snapshot: &NotificationsState) {
 }
 
 fn emit_incoming_notification_banner(app: &AppHandle, notification: &ShellNotification) {
-    let _ = app.emit_to("top-pill", NOTIFICATION_ARRIVED_EVENT, notification);
+    let target = window_pos::active_pill_window_label(app);
+    let _ = app.emit_to(target, NOTIFICATION_ARRIVED_EVENT, notification);
     window_pos::trigger_top_pill_alert_peek(app, INCOMING_NOTIFICATION_PEEK_MS);
 }
 

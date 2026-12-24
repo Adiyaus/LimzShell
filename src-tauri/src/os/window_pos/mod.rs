@@ -88,6 +88,7 @@ pub struct OverlayWindowCore {
     pub(super) overlay_active: AtomicBool,
     pub(super) auto_hidden: AtomicBool,
     pub(super) edge_peeking: AtomicBool,
+    pub(super) suppressed: AtomicBool,
     pub(super) effective_mode: AtomicU8,
 }
 
@@ -106,6 +107,7 @@ impl OverlayWindowCore {
             overlay_active: AtomicBool::new(false),
             auto_hidden: AtomicBool::new(false),
             edge_peeking: AtomicBool::new(false),
+            suppressed: AtomicBool::new(false),
             effective_mode: AtomicU8::new(OverlayHwndMode::InteractiveVisible as u8),
         }
     }
@@ -115,6 +117,9 @@ impl OverlayWindowCore {
     }
 
     pub(super) fn can_peek(&self) -> bool {
+        if self.suppressed.load(Ordering::Acquire) {
+            return false;
+        }
         let fs = self.fullscreen_mode();
         let hidden_for_borderless = fs == FullscreenMode::BorderlessOrVideo
             && self.hide_in_borderless_fullscreen.load(Ordering::Acquire);
@@ -123,6 +128,9 @@ impl OverlayWindowCore {
     }
 
     pub(super) fn desired_hwnd_mode(&self) -> OverlayHwndMode {
+        if self.suppressed.load(Ordering::Acquire) {
+            return OverlayHwndMode::ExclusiveHidden;
+        }
         let fs = self.fullscreen_mode();
         if fs == FullscreenMode::ExclusiveGame {
             return OverlayHwndMode::ExclusiveHidden;
@@ -179,6 +187,9 @@ impl Default for TopPillLayoutState {
 pub struct BottomDockLayoutState {
     pub(super) core: OverlayWindowCore,
     pub(super) interactive_rects: Mutex<Vec<DockRect>>,
+    pub(super) alert_peek_until: Mutex<Option<Instant>>,
+    pub(super) alert_peek_only: AtomicBool,
+    pub(super) is_dragging_out: AtomicBool,
     pub(super) has_active_overlay: AtomicBool,
     pub(super) controls_open: AtomicBool,
     pub(super) hide_taskbar_active: AtomicBool,
@@ -189,6 +200,9 @@ impl Default for BottomDockLayoutState {
         Self {
             core: OverlayWindowCore::new(false),
             interactive_rects: Mutex::new(Vec::new()),
+            alert_peek_until: Mutex::new(None),
+            alert_peek_only: AtomicBool::new(false),
+            is_dragging_out: AtomicBool::new(false),
             has_active_overlay: AtomicBool::new(false),
             controls_open: AtomicBool::new(false),
             hide_taskbar_active: AtomicBool::new(false),

@@ -121,6 +121,7 @@ export const BOTTOM_DOCK_LAYOUT_MODES: ReadonlyArray<{
   { id: "floating", label: "Floating" },
   { id: "attached-island", label: "Attached" },
   { id: "full-width-bar", label: "Full Bar" },
+  { id: "top-floating-split", label: "Top Split" },
 ]);
 
 export const SHELL_CUSTOMIZATION_STORAGE_KEY = "limzshell:shell-customization:v1";
@@ -241,7 +242,8 @@ export function resolveBottomDockLayoutMode(val: unknown): BottomDockLayoutMode 
   if (
     val === "floating" ||
     val === "attached-island" ||
-    val === "full-width-bar"
+    val === "full-width-bar" ||
+    val === "top-floating-split"
   ) {
     return val;
   }

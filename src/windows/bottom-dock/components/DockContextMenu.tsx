@@ -20,6 +20,7 @@ interface DockContextMenuProps {
   item: DockDisplayItem | null;
   x: number;
   bottomOffsetPx: number;
+  unfoldDirection?: "up" | "down";
   transition: Transition;
   pinnedApps: PinnedAppConfig[];
   syncingPins: boolean;
@@ -38,6 +39,7 @@ export function DockContextMenu({
   item,
   x,
   bottomOffsetPx,
+  unfoldDirection = "up",
   transition,
   pinnedApps,
   syncingPins,
@@ -54,18 +56,20 @@ export function DockContextMenu({
   const canMoveLeft = pinIndex > 0;
   const canMoveRight = pinIndex >= 0 && pinIndex < pinnedApps.length - 1;
 
+  const isUnfoldDown = unfoldDirection === "down";
+
   return (
     <motion.div
       ref={menuRef}
-      initial={{ opacity: 0, y: 8, scale: 0.95 }}
+      initial={{ opacity: 0, y: isUnfoldDown ? -4 : 8, scale: 0.95 }}
       animate={{ opacity: 1, y: 0, scale: 1 }}
-      exit={{ opacity: 0, y: 6, scale: 0.96 }}
+      exit={{ opacity: 0, y: isUnfoldDown ? -2 : 6, scale: 0.96 }}
       transition={transition}
       onAnimationComplete={onSettled}
       style={{
-        bottom: bottomOffsetPx,
+        ...(isUnfoldDown ? { top: bottomOffsetPx } : { bottom: bottomOffsetPx }),
         left: x,
-        transformOrigin: "bottom center",
+        transformOrigin: isUnfoldDown ? "top center" : "bottom center",
         willChange: "transform, opacity",
       }}
       onClick={(e) => e.stopPropagation()}

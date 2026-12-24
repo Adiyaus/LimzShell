@@ -41,6 +41,11 @@ const HOVER_CLOSE_DEBOUNCE_MS = 220;
 const WHEEL_STEP_COOLDOWN_MS = 240;
 
 interface UseTopPillLayoutParams {
+  hostMode?: "standalone" | "embedded-top-split";
+  forcedIdleHeightPx?: number;
+  externalPillRef?: MutableRefObject<HTMLDivElement | null>;
+  onBoundsChange?: () => void;
+  onSettled?: () => void;
   isPillVisible: boolean;
   isManualExpanded: boolean;
   resolvedMode: TopPillResolvedMode;
@@ -67,6 +72,11 @@ interface UseTopPillLayoutParams {
 }
 
 export function useTopPillLayout({
+  hostMode = "standalone",
+  forcedIdleHeightPx,
+  externalPillRef,
+  onBoundsChange,
+  onSettled,
   isPillVisible,
   isManualExpanded,
   resolvedMode,
@@ -97,7 +107,18 @@ export function useTopPillLayout({
   const [measuredNotifHeight, setMeasuredNotifHeight] = useState<number>(106);
   const [measuredToastHeight, setMeasuredToastHeight] = useState<number>(100);
 
+  const isEmbedded = hostMode === "embedded-top-split";
+  const effectiveLayoutMode = isEmbedded ? "floating" : customization.topPillLayoutMode;
   const pillRef = useRef<HTMLDivElement | null>(null);
+  const setPillRef = useCallback(
+    (node: HTMLDivElement | null) => {
+      pillRef.current = node;
+      if (externalPillRef) {
+        externalPillRef.current = node;
+      }
+    },
+    [externalPillRef],
+  );
   const idleRowRef = useRef<HTMLDivElement | null>(null);
   const expandedContentRef = useRef<HTMLDivElement | null>(null);
   const incomingNotifRef = useRef<HTMLDivElement | null>(null);
@@ -170,10 +191,17 @@ export function useTopPillLayout({
     sizePreset: customization.topPillSize,
     scalePercent: customization.topPillScalePercent,
     shapeProfile: customization.shapeProfile,
-    layoutMode: customization.topPillLayoutMode,
+    layoutMode: effectiveLayoutMode,
+    forcedIdleHeightPx,
   });
 
   const syncInteractiveRects = useCallback(() => {
+    if (isEmbedded) {
+      onBoundsChange?.();
+      onSettled?.();
+      return;
+    }
+
     if (!isPillVisible) {
       if (lastSentRectKeyRef.current !== "hidden") {
         lastSentRectKeyRef.current = "hidden";
@@ -206,7 +234,7 @@ export function useTopPillLayout({
       dropZoneHeight: pillSizeMetrics.dropZoneHeight,
       minWidth: isNonIdle ? morphMetrics.width : 0,
       minHeight: isNonIdle ? morphMetrics.height : 0,
-      layoutMode: customization.topPillLayoutMode,
+      layoutMode: effectiveLayoutMode,
     });
 
     const expandedFlag = isNonIdle;
@@ -218,11 +246,14 @@ export function useTopPillLayout({
       isExpanded: expandedFlag,
     }).catch(() => {});
   }, [
-    customization.topPillLayoutMode,
+    effectiveLayoutMode,
+    isEmbedded,
     isManualExpanded,
     isPillVisible,
     morphMetrics.height,
     morphMetrics.width,
+    onBoundsChange,
+    onSettled,
     pillSizeMetrics.dropZoneHeight,
     pillSizeMetrics.dropZoneWidth,
     pillSizeMetrics.expandedMinHeight,
@@ -238,7 +269,7 @@ export function useTopPillLayout({
     const exclusive = pomodoro.isRunning;
     const sizePreset = customization.topPillSize;
     const scalePercent = customization.topPillScalePercent;
-    const layoutMode = customization.topPillLayoutMode;
+    const layoutMode = effectiveLayoutMode;
     const updateWidth = () => {
       const measured = Math.max(
         el.scrollWidth,
@@ -265,7 +296,7 @@ export function useTopPillLayout({
     };
   }, [
     isPillVisible, resolvedMode, customization.topPillSize, customization.topPillScalePercent,
-    customization.topPillLayoutMode, customization.showIdleBattery, pomodoro.isRunning,
+    effectiveLayoutMode, forcedIdleHeightPx, customization.showIdleBattery, pomodoro.isRunning,
     media.hasSession, media.isPlaying, pomodoro.phase, stashCount, batteryDevices.length,
     laptopBat?.percentage, laptopBat?.isCharging, caffeineActive, privacyStatus.cameraActive,
     privacyStatus.micActive, privacyStatus.micMuted, notificationsState.unreadCount,
@@ -417,6 +448,7 @@ export function useTopPillLayout({
   return {
     now,
     pillRef,
+    setPillRef,
     idleRowRef,
     expandedContentRef,
     incomingNotifRef,

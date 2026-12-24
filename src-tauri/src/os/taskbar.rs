@@ -35,8 +35,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::models::{
-    DockVisibilityEvent, EmergencyRestoreEvent, FullscreenMode, MaximizedDockBehavior,
-    TaskbarSettings,
+    BottomDockLayoutMode, DockVisibilityEvent, EmergencyRestoreEvent, FullscreenMode,
+    MaximizedDockBehavior, ShellCustomizationConfig, ShellSizePreset, TaskbarSettings,
 };
 use crate::os::{
     flyout_cloak,
@@ -211,6 +211,16 @@ pub struct AutoHideDecision {
     pub reset_leave_timer: bool,
 }
 
+pub fn compute_top_split_reserved_logical_px(config: &ShellCustomizationConfig) -> f64 {
+    let base_row = match config.bottom_dock_size {
+        ShellSizePreset::Compact => 34.0_f64,
+        ShellSizePreset::Default => 38.0_f64,
+        ShellSizePreset::Large => 42.0_f64,
+    };
+    let scale = (config.bottom_dock_scale_percent.clamp(75, 115) as f64) / 100.0;
+    (base_row * scale).round().max(28.0) + 8.0
+}
+
 pub fn compute_target_work_area(
     monitor: RectBounds,
     original_work: RectBounds,
@@ -225,9 +235,12 @@ pub fn compute_target_work_area(
         hide_taskbar,
         behavior,
         false,
+        BottomDockLayoutMode::Floating,
+        DOCK_RESERVED_BOTTOM_LOGICAL,
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn compute_target_work_area_with_idle_hide(
     monitor: RectBounds,
     original_work: RectBounds,
@@ -235,12 +248,14 @@ pub fn compute_target_work_area_with_idle_hide(
     hide_taskbar: bool,
     behavior: MaximizedDockBehavior,
     bottom_dock_idle_auto_hide: bool,
+    layout_mode: BottomDockLayoutMode,
+    reserved_logical_px: f64,
 ) -> RectBounds {
     if !hide_taskbar || behavior == MaximizedDockBehavior::Float {
         return original_work;
     }
 
-    // Idle auto-hide releases Reserve Space so maximized apps fill down to the monitor edge.
+    // Idle auto-hide releases Reserve Space so maximized apps fill to the monitor edge.
     let effective_behavior =
         if bottom_dock_idle_auto_hide && behavior == MaximizedDockBehavior::WorkArea {
             MaximizedDockBehavior::AutoHide
@@ -262,16 +277,27 @@ pub fn compute_target_work_area_with_idle_hide(
             } else {
                 1.0
             };
-            let reserved_px = (DOCK_RESERVED_BOTTOM_LOGICAL * scale).round() as i32;
-            let min_bottom = (original_work.top + 200).min(monitor.bottom);
-            let target_bottom = (monitor.bottom - reserved_px)
-                .max(min_bottom)
-                .min(monitor.bottom);
-            RectBounds {
-                left: original_work.left,
-                top: original_work.top,
-                right: original_work.right,
-                bottom: target_bottom,
+            let reserved_px = (reserved_logical_px.max(1.0) * scale).round() as i32;
+            if layout_mode == BottomDockLayoutMode::TopFloatingSplit {
+                let max_top = (monitor.bottom - 200).max(monitor.top);
+                let target_top = (monitor.top + reserved_px).min(max_top).max(monitor.top);
+                RectBounds {
+                    left: original_work.left,
+                    top: target_top,
+                    right: original_work.right,
+                    bottom: monitor.bottom.max(original_work.bottom),
+                }
+            } else {
+                let min_bottom = (original_work.top + 200).min(monitor.bottom);
+                let target_bottom = (monitor.bottom - reserved_px)
+                    .max(min_bottom)
+                    .min(monitor.bottom);
+                RectBounds {
+                    left: original_work.left,
+                    top: original_work.top,
+                    right: original_work.right,
+                    bottom: target_bottom,
+                }
             }
         }
     }
@@ -696,7 +722,18 @@ fn sync_work_area_for_settings(app: &AppHandle, settings: &TaskbarSettings) {
         let _ = apply_work_area_rect(prev_orig);
     }
 
-    let idle_auto_hide = crate::commands::system::current_bottom_dock_idle_auto_hide(app);
+    let cfg = crate::commands::system::current_shell_customization(app);
+    let layout_mode = cfg.bottom_dock_layout_mode;
+    let idle_auto_hide = if layout_mode == BottomDockLayoutMode::TopFloatingSplit {
+        cfg.top_pill_idle_auto_hide || cfg.bottom_dock_idle_auto_hide
+    } else {
+        cfg.bottom_dock_idle_auto_hide
+    };
+    let reserved_logical = if layout_mode == BottomDockLayoutMode::TopFloatingSplit {
+        compute_top_split_reserved_logical_px(&cfg)
+    } else {
+        DOCK_RESERVED_BOTTOM_LOGICAL
+    };
     let target = compute_target_work_area_with_idle_hide(
         monitor_rect,
         orig,
@@ -704,6 +741,8 @@ fn sync_work_area_for_settings(app: &AppHandle, settings: &TaskbarSettings) {
         settings.hide_taskbar,
         settings.maximized_behavior,
         idle_auto_hide,
+        layout_mode,
+        reserved_logical,
     );
     if current_work != target {
         let _ = apply_work_area_rect(target);
@@ -1043,8 +1082,13 @@ fn start_taskbar_and_autohide_watcher(app: &AppHandle) {
             let fs_mode = fullscreen::current_fullscreen_mode(&app_handle);
             let is_fullscreen = fs_mode != FullscreenMode::None;
             let is_exclusive_game = fs_mode == FullscreenMode::ExclusiveGame;
+            let cfg = crate::commands::system::current_shell_customization(&app_handle);
             let idle_autohide =
-                crate::commands::system::current_bottom_dock_idle_auto_hide(&app_handle);
+                if cfg.bottom_dock_layout_mode == BottomDockLayoutMode::TopFloatingSplit {
+                    cfg.top_pill_idle_auto_hide || cfg.bottom_dock_idle_auto_hide
+                } else {
+                    cfg.bottom_dock_idle_auto_hide
+                };
             let is_autohide_mode = settings.maximized_behavior == MaximizedDockBehavior::AutoHide;
             let overlay_hold = app_handle
                 .try_state::<TaskbarSharedState>()
@@ -1436,6 +1480,8 @@ mod tests {
                 true,
                 MaximizedDockBehavior::WorkArea,
                 true,
+                BottomDockLayoutMode::Floating,
+                DOCK_RESERVED_BOTTOM_LOGICAL,
             ),
             MON_1080
         );
@@ -1447,6 +1493,8 @@ mod tests {
                 true,
                 MaximizedDockBehavior::WorkArea,
                 false,
+                BottomDockLayoutMode::Floating,
+                DOCK_RESERVED_BOTTOM_LOGICAL,
             ),
             RectBounds {
                 left: 0,
@@ -1463,6 +1511,8 @@ mod tests {
                 false,
                 MaximizedDockBehavior::WorkArea,
                 true,
+                BottomDockLayoutMode::Floating,
+                DOCK_RESERVED_BOTTOM_LOGICAL,
             ),
             ORIG_WORK_1080
         );
@@ -1733,5 +1783,101 @@ mod tests {
         let serialized = reg.serialize_originals();
         assert!(serialized.contains("0,0,1920,1032"));
         assert!(serialized.contains("1920,0,3840,1040"));
+    }
+
+    #[test]
+    fn top_floating_split_reserves_dynamic_top_work_area_and_restores_bottom_on_switch() {
+        use crate::models::{BottomDockLayoutMode, ShellCustomizationConfig, ShellSizePreset};
+
+        let compact_cfg = ShellCustomizationConfig {
+            bottom_dock_size: ShellSizePreset::Compact,
+            bottom_dock_scale_percent: 100,
+            ..Default::default()
+        };
+        // Compact 100%: 34 + 8 = 42 logical px
+        assert_eq!(compute_top_split_reserved_logical_px(&compact_cfg), 42.0);
+
+        let compact_floor_cfg = ShellCustomizationConfig {
+            bottom_dock_size: ShellSizePreset::Compact,
+            bottom_dock_scale_percent: 75,
+            ..Default::default()
+        };
+        // Compact 75%: max(round(34*0.75)=26, 28) + 8 = 36 logical px (safety floor 28px)
+        assert_eq!(
+            compute_top_split_reserved_logical_px(&compact_floor_cfg),
+            36.0
+        );
+
+        let default_cfg = ShellCustomizationConfig::default();
+        // Default 100%: 38 + 8 = 46 logical px
+        assert_eq!(compute_top_split_reserved_logical_px(&default_cfg), 46.0);
+
+        let large_scaled_cfg = ShellCustomizationConfig {
+            top_pill_size: ShellSizePreset::Large,
+            bottom_dock_size: ShellSizePreset::Large,
+            top_pill_scale_percent: 115,
+            bottom_dock_scale_percent: 115,
+            ..Default::default()
+        };
+        // Large 115%: round(42*1.15)=48 + 8 = 56 logical px
+        assert_eq!(
+            compute_top_split_reserved_logical_px(&large_scaled_cfg),
+            56.0
+        );
+
+        // TopFloatingSplit + WorkArea reserves top and frees bottom edge (1080)
+        let reserved_top = compute_target_work_area_with_idle_hide(
+            MON_1080,
+            ORIG_WORK_1080,
+            1.25,
+            true,
+            MaximizedDockBehavior::WorkArea,
+            false,
+            BottomDockLayoutMode::TopFloatingSplit,
+            46.0,
+        );
+        assert_eq!(
+            reserved_top,
+            RectBounds {
+                left: 0,
+                top: 58,
+                right: 1920,
+                bottom: 1080,
+            }
+        );
+
+        // Idle auto-hide in TopFloatingSplit releases top reservation back to monitor bounds
+        let released_idle = compute_target_work_area_with_idle_hide(
+            MON_1080,
+            ORIG_WORK_1080,
+            1.25,
+            true,
+            MaximizedDockBehavior::WorkArea,
+            true,
+            BottomDockLayoutMode::TopFloatingSplit,
+            58.0,
+        );
+        assert_eq!(released_idle, MON_1080);
+
+        // Switching back to Floating restores top = original_work.top and reserves bottom
+        let restored_bottom = compute_target_work_area_with_idle_hide(
+            MON_1080,
+            ORIG_WORK_1080,
+            1.0,
+            true,
+            MaximizedDockBehavior::WorkArea,
+            false,
+            BottomDockLayoutMode::Floating,
+            DOCK_RESERVED_BOTTOM_LOGICAL,
+        );
+        assert_eq!(
+            restored_bottom,
+            RectBounds {
+                left: 0,
+                top: 0,
+                right: 1920,
+                bottom: 1016,
+            }
+        );
     }
 }

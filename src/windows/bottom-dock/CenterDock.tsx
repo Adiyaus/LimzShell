@@ -21,6 +21,7 @@ import {
   type ShellSpringPresetBundle,
 } from "@/stores/shellCustomization";
 import type {
+  BottomDockLayoutMode,
   PinnedAppConfig,
   RunningApp,
   ShellAnimationStyle,
@@ -58,7 +59,9 @@ interface CenterDockProps {
   isSearchOpen?: boolean;
   sizePreset?: ShellSizePreset;
   scalePercent?: number;
+  layoutMode?: BottomDockLayoutMode;
   animationStyle?: ShellAnimationStyle;
+  maxWidthPx?: number;
   onIconHoverStart: (
     item: DockDisplayItem,
     clientCenterX: number,
@@ -165,7 +168,7 @@ function DockMotionButton({
   const y = useSpring(rawY, springs.dockMagnify);
 
   return (
-    <div className="relative flex flex-col items-center">
+    <div className="relative flex shrink-0 flex-col items-center">
       <motion.button
         ref={btnRef}
         type="button"
@@ -319,7 +322,9 @@ export function CenterDock({
   isSearchOpen = false,
   sizePreset = "default",
   scalePercent = 100,
+  layoutMode,
   animationStyle = "smooth",
+  maxWidthPx,
   onIconHoverStart,
   onIconHoverEnd,
   onIconAction,
@@ -330,7 +335,7 @@ export function CenterDock({
   const [pinnedIcons, setPinnedIcons] = useState<Record<string, string | null>>({});
   const [dragState, setDragState] = useState<PinDragState | null>(null);
   const mouseX = useMotionValue<number>(Number.POSITIVE_INFINITY);
-  const sizeMetrics = getBottomDockSizeMetrics(sizePreset, scalePercent);
+  const sizeMetrics = getBottomDockSizeMetrics(sizePreset, scalePercent, layoutMode);
   const springs = resolveShellSpringPresets(animationStyle);
 
   const pinWrapperRefs = useRef<Array<HTMLDivElement | null>>([]);
@@ -510,9 +515,67 @@ export function CenterDock({
   };
 
   const isDraggingAny = dragState !== null;
+  const scrollStripRef = useRef<HTMLDivElement | null>(null);
+  const innerMaxWidthPx =
+    maxWidthPx !== undefined ? Math.max(48, maxWidthPx - 2) : undefined;
+  const [scrollEdges, setScrollEdges] = useState({ left: false, right: false });
+
+  const updateScrollEdges = useCallback(() => {
+    const el = scrollStripRef.current;
+    if (!el || innerMaxWidthPx === undefined) {
+      setScrollEdges((prev) =>
+        prev.left || prev.right ? { left: false, right: false } : prev,
+      );
+      return;
+    }
+    const left = el.scrollLeft > 1;
+    const right = el.scrollLeft + el.clientWidth < el.scrollWidth - 1;
+    setScrollEdges((prev) =>
+      prev.left === left && prev.right === right ? prev : { left, right },
+    );
+  }, [innerMaxWidthPx]);
+
+  useEffect(() => {
+    updateScrollEdges();
+    const el = scrollStripRef.current;
+    if (!el || innerMaxWidthPx === undefined) return;
+    const observer = new ResizeObserver(updateScrollEdges);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [
+    updateScrollEdges,
+    innerMaxWidthPx,
+    pinnedItems.length,
+    runningUnpinnedItems.length,
+    sizeMetrics.dockButtonSizePx,
+    sizeMetrics.dockGapPx,
+    sizeMetrics.dockPadXPx,
+  ]);
+
+  const edgeFadeMask =
+    scrollEdges.left && scrollEdges.right
+      ? "linear-gradient(to right, transparent 0px, black 16px, black calc(100% - 16px), transparent 100%)"
+      : scrollEdges.right
+        ? "linear-gradient(to right, black 0px, black calc(100% - 16px), transparent 100%)"
+        : scrollEdges.left
+          ? "linear-gradient(to right, transparent 0px, black 16px, black 100%)"
+          : undefined;
 
   return (
     <div
+      ref={scrollStripRef}
+      onScroll={updateScrollEdges}
+      onWheel={(e) => {
+        const el = scrollStripRef.current;
+        if (!el || innerMaxWidthPx === undefined || el.scrollWidth <= el.clientWidth) {
+          return;
+        }
+        const delta = Math.abs(e.deltaY) >= Math.abs(e.deltaX) ? e.deltaY : e.deltaX;
+        if (delta !== 0) {
+          e.preventDefault();
+          el.scrollLeft += delta;
+        }
+      }}
       onMouseMove={(e) => {
         if (!isDraggingAny) {
           mouseX.set(e.clientX);
@@ -526,8 +589,16 @@ export function CenterDock({
         gap: sizeMetrics.dockGapPx,
         paddingLeft: sizeMetrics.dockPadXPx,
         paddingRight: sizeMetrics.dockPadXPx,
+        ...(innerMaxWidthPx !== undefined ? { maxWidth: innerMaxWidthPx } : {}),
+        ...(edgeFadeMask
+          ? { maskImage: edgeFadeMask, WebkitMaskImage: edgeFadeMask }
+          : {}),
       }}
-      className="flex h-full items-center pt-1"
+      className={`flex h-full items-center ${
+        layoutMode === "top-floating-split" ? "pt-0.5" : "pt-1"
+      } ${
+        innerMaxWidthPx !== undefined ? "no-scrollbar overflow-x-auto overflow-y-hidden" : ""
+      }`.trim()}
     >
       {/* Leftmost Windows / Search Launcher Trigger */}
       <DockMotionButton
@@ -598,7 +669,7 @@ export function CenterDock({
             ref={(el) => {
               pinWrapperRefs.current[idx] = el;
             }}
-            className="relative flex items-center"
+            className="relative flex shrink-0 items-center"
           >
             {isTargetSlot && (
               <span

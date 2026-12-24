@@ -61,7 +61,7 @@ export type WindowInfo = { hwnd: number, title: string, processName: string, exe
 
 export type FullscreenMode = "none" | "borderlessOrVideo" | "exclusiveGame";
 
-export type EdgePeekEvent = { peeking: boolean, };
+export type EdgePeekEvent = { peeking: boolean, alertPeekOnly: boolean, };
 
 export type FullscreenEvent = { isFullscreen: boolean, mode: FullscreenMode, reason: string | null, foregroundHwnd: number | null, bypassHooks: boolean, };
 
@@ -89,7 +89,7 @@ export type ShellBorderStyle = "subtle" | "crisp";
 
 export type TopPillLayoutMode = "floating" | "notch";
 
-export type BottomDockLayoutMode = "floating" | "attached-island" | "full-width-bar";
+export type BottomDockLayoutMode = "floating" | "attached-island" | "full-width-bar" | "top-floating-split";
 
 export type MonitorInfo = { id: string, name: string, width: number, height: number, x: number, y: number, scaleFactor: number, isPrimary: boolean, };
 

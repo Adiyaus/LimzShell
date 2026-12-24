@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -21,8 +21,8 @@ extern "system" {
 
 use crate::models::{
     sanitize_cursor_peek_delay_ms, sanitize_notification_banner_duration_ms, BottomDockLayoutMode,
-    EdgePeekEvent, FullscreenMode, MonitorInfo, ShellCustomizationConfig, TopPillLayoutMode,
-    TARGET_MONITOR_PRIMARY,
+    EdgePeekEvent, FullscreenMode, MonitorInfo, ShellCustomizationConfig, ShellSizePreset,
+    TopPillLayoutMode, TARGET_MONITOR_PRIMARY,
 };
 use crate::os::fullscreen::RectBounds;
 
@@ -47,6 +47,21 @@ const BOTTOM_MARGIN_TASKBAR_HIDDEN_LOGICAL: f64 = 3.0;
 const FULLSCREEN_HIDE_DELAY_MS: u64 = 260;
 const FULLSCREEN_TOPMOST_SETTLE_MS: u64 = 350;
 
+pub fn active_pill_window_label_for_layout(mode: BottomDockLayoutMode) -> &'static str {
+    match mode {
+        BottomDockLayoutMode::TopFloatingSplit => "bottom-dock",
+        BottomDockLayoutMode::Floating
+        | BottomDockLayoutMode::AttachedIsland
+        | BottomDockLayoutMode::FullWidthBar => "top-pill",
+    }
+}
+
+pub fn active_pill_window_label(app: &AppHandle) -> &'static str {
+    active_pill_window_label_for_layout(crate::commands::system::current_bottom_dock_layout_mode(
+        app,
+    ))
+}
+
 pub fn compute_top_pill_top_margin_logical(layout_mode: TopPillLayoutMode) -> f64 {
     match layout_mode {
         TopPillLayoutMode::Notch => 0.0,
@@ -67,7 +82,9 @@ pub fn compute_dock_bottom_margin_for_layout(
     layout_mode: BottomDockLayoutMode,
 ) -> f64 {
     match layout_mode {
-        BottomDockLayoutMode::AttachedIsland | BottomDockLayoutMode::FullWidthBar => 0.0,
+        BottomDockLayoutMode::AttachedIsland
+        | BottomDockLayoutMode::FullWidthBar
+        | BottomDockLayoutMode::TopFloatingSplit => 0.0,
         BottomDockLayoutMode::Floating => compute_dock_bottom_margin_logical(hide_taskbar),
     }
 }
@@ -93,6 +110,24 @@ pub fn compute_bottom_dock_bounds_for_layout(
                 ((logical_height.max(1.0) * scale).round().max(1.0) as u32).min(max_phys_h);
             let area_bottom = area_y as i64 + area_height as i64;
             let y = (area_bottom - height as i64).max(area_y as i64) as i32;
+            TopPillPhysicalBounds {
+                x: area_x,
+                y,
+                width: area_width.max(1),
+                height,
+            }
+        }
+        BottomDockLayoutMode::TopFloatingSplit => {
+            let scale = normalize_scale(scale_factor);
+            let top_margin_px = (compute_top_pill_top_margin_logical(TopPillLayoutMode::Floating)
+                * scale)
+                .round() as i32;
+            let max_phys_h = ((area_height as i64) - (top_margin_px as i64))
+                .max(120)
+                .min(area_height as i64) as u32;
+            let height =
+                ((logical_height.max(1.0) * scale).round().max(1.0) as u32).min(max_phys_h);
+            let y = area_y + top_margin_px;
             TopPillPhysicalBounds {
                 x: area_x,
                 y,
@@ -281,6 +316,22 @@ pub fn focus_bottom_dock(app: &AppHandle) -> Result<(), String> {
 static LAST_APPLIED_TARGET_MONITOR_ID: OnceLock<Mutex<String>> = OnceLock::new();
 static LAST_APPLIED_TOP_PILL_LAYOUT: AtomicU8 = AtomicU8::new(0);
 static LAST_APPLIED_BOTTOM_DOCK_LAYOUT: AtomicU8 = AtomicU8::new(0);
+static LAST_APPLIED_SIZE_SCALE_KEY: AtomicU64 = AtomicU64::new(0);
+
+fn size_preset_to_u8(size: ShellSizePreset) -> u8 {
+    match size {
+        ShellSizePreset::Compact => 0,
+        ShellSizePreset::Default => 1,
+        ShellSizePreset::Large => 2,
+    }
+}
+
+fn pack_size_scale_key(config: &ShellCustomizationConfig) -> u64 {
+    ((size_preset_to_u8(config.top_pill_size) as u64) << 40)
+        | ((size_preset_to_u8(config.bottom_dock_size) as u64) << 32)
+        | ((config.top_pill_scale_percent as u64) << 16)
+        | (config.bottom_dock_scale_percent as u64)
+}
 
 fn top_pill_layout_to_u8(mode: TopPillLayoutMode) -> u8 {
     match mode {
@@ -294,6 +345,7 @@ fn bottom_dock_layout_to_u8(mode: BottomDockLayoutMode) -> u8 {
         BottomDockLayoutMode::Floating => 0,
         BottomDockLayoutMode::AttachedIsland => 1,
         BottomDockLayoutMode::FullWidthBar => 2,
+        BottomDockLayoutMode::TopFloatingSplit => 3,
     }
 }
 
@@ -444,19 +496,20 @@ fn resolve_bottom_dock_bounds(
         .map(|s| s.hide_taskbar_active.load(Ordering::Acquire))
         .unwrap_or(false);
 
-    let (area_x, area_y, area_w, area_h) = if taskbar_hidden {
-        let pos = monitor.position();
-        let size = monitor.size();
-        (pos.x, pos.y, size.width, size.height)
-    } else {
-        let work = monitor.work_area();
-        (
-            work.position.x,
-            work.position.y,
-            work.size.width,
-            work.size.height,
-        )
-    };
+    let (area_x, area_y, area_w, area_h) =
+        if taskbar_hidden || layout_mode == BottomDockLayoutMode::TopFloatingSplit {
+            let pos = monitor.position();
+            let size = monitor.size();
+            (pos.x, pos.y, size.width, size.height)
+        } else {
+            let work = monitor.work_area();
+            (
+                work.position.x,
+                work.position.y,
+                work.size.width,
+                work.size.height,
+            )
+        };
 
     Ok((
         compute_bottom_dock_bounds_for_layout(
@@ -842,8 +895,18 @@ pub fn apply_customization_runtime(app: &AppHandle, config: &ShellCustomizationC
         Ordering::Release,
     );
 
+    let is_top_split = config.bottom_dock_layout_mode == BottomDockLayoutMode::TopFloatingSplit;
+    let effective_dock_idle_hide = if is_top_split {
+        config.top_pill_idle_auto_hide || config.bottom_dock_idle_auto_hide
+    } else {
+        config.bottom_dock_idle_auto_hide
+    };
+
     let mut emit_peek_clear = false;
+    let mut unsuppressed_top_pill = false;
     if let Some(state) = app.try_state::<TopPillLayoutState>() {
+        let was_suppressed = state.core.suppressed.swap(is_top_split, Ordering::AcqRel);
+        unsuppressed_top_pill = was_suppressed && !is_top_split;
         state
             .core
             .hide_in_borderless_fullscreen
@@ -852,7 +915,8 @@ pub fn apply_customization_runtime(app: &AppHandle, config: &ShellCustomizationC
             .core
             .auto_hidden
             .store(config.top_pill_idle_auto_hide, Ordering::Release);
-        if !config.notification_expand_enabled
+        if is_top_split
+            || !config.notification_expand_enabled
             || (!config.top_pill_idle_auto_hide && !config.auto_hide_pill_in_fullscreen)
         {
             if let Ok(mut guard) = state.alert_peek_until.lock() {
@@ -863,12 +927,26 @@ pub fn apply_customization_runtime(app: &AppHandle, config: &ShellCustomizationC
             emit_peek_clear = state.core.edge_peeking.swap(false, Ordering::AcqRel);
         }
     }
+    if let Some(dock_state) = app.try_state::<BottomDockLayoutState>() {
+        if !is_top_split || !config.notification_expand_enabled {
+            if let Ok(mut guard) = dock_state.alert_peek_until.lock() {
+                *guard = None;
+            }
+            dock_state.alert_peek_only.store(false, Ordering::Release);
+        }
+    }
     if emit_peek_clear {
         let _ = app.emit_to(
             "top-pill",
             TOP_PILL_PEEK_CHANGED_EVENT,
-            &EdgePeekEvent { peeking: false },
+            &EdgePeekEvent {
+                peeking: false,
+                alert_peek_only: false,
+            },
         );
+    }
+    if unsuppressed_top_pill {
+        let _ = position_top_pill(app);
     }
     let _ = sync_overlay_visibility(app, "top-pill", || {
         let window = app.get_webview_window("top-pill")?;
@@ -876,10 +954,7 @@ pub fn apply_customization_runtime(app: &AppHandle, config: &ShellCustomizationC
             .ok()
             .map(|b| b.0)
     });
-    crate::os::taskbar::sync_idle_autohide_from_customization(
-        app,
-        config.bottom_dock_idle_auto_hide,
-    );
+    crate::os::taskbar::sync_idle_autohide_from_customization(app, effective_dock_idle_hide);
 
     let monitor_changed = {
         let cell = LAST_APPLIED_TARGET_MONITOR_ID
@@ -903,32 +978,23 @@ pub fn apply_customization_runtime(app: &AppHandle, config: &ShellCustomizationC
         bottom_dock_layout_to_u8(config.bottom_dock_layout_mode),
         Ordering::AcqRel,
     ) != bottom_dock_layout_to_u8(config.bottom_dock_layout_mode);
+    let next_size_scale_key = pack_size_scale_key(config);
+    let size_or_scale_changed = LAST_APPLIED_SIZE_SCALE_KEY
+        .swap(next_size_scale_key, Ordering::AcqRel)
+        != next_size_scale_key;
 
-    if monitor_changed {
+    if monitor_changed || dock_layout_changed || size_or_scale_changed {
         crate::os::taskbar::refresh_work_area_on_display_change(app);
         let _ = position_top_pill(app);
         let _ = position_bottom_dock(app);
-    } else {
-        if pill_layout_changed {
-            let _ = position_top_pill(app);
-        }
-        if dock_layout_changed {
-            let _ = position_bottom_dock(app);
-        }
+    } else if pill_layout_changed {
+        let _ = position_top_pill(app);
     }
 }
 
-/// Briefly peeks `top-pill` for incoming notifications only during idle auto-hide (never during fullscreen).
+/// Briefly peeks the active pill surface for incoming notifications during idle auto-hide (never during fullscreen).
 pub fn trigger_top_pill_alert_peek(app: &AppHandle, fallback_duration_ms: u64) {
     if !NOTIFICATION_EXPAND_ENABLED.load(Ordering::Acquire) {
-        return;
-    }
-    let Some(state) = app.try_state::<TopPillLayoutState>() else {
-        return;
-    };
-    if state.core.fullscreen_mode() != FullscreenMode::None
-        || !state.core.auto_hidden.load(Ordering::Acquire)
-    {
         return;
     }
     let banner_ms = NOTIFICATION_BANNER_DURATION_MS.load(Ordering::Acquire);
@@ -938,6 +1004,31 @@ pub fn trigger_top_pill_alert_peek(app: &AppHandle, fallback_duration_ms: u64) {
         fallback_duration_ms
     };
     let deadline = Instant::now() + Duration::from_millis(duration_ms.max(500));
+
+    if active_pill_window_label(app) == "bottom-dock" {
+        let Some(state) = app.try_state::<BottomDockLayoutState>() else {
+            return;
+        };
+        if state.core.fullscreen_mode() != FullscreenMode::None
+            || !state.core.auto_hidden.load(Ordering::Acquire)
+        {
+            return;
+        }
+        if let Ok(mut guard) = state.alert_peek_until.lock() {
+            *guard = Some(deadline);
+        }
+        sync_bottom_dock_peek_state(app, true, true);
+        return;
+    }
+
+    let Some(state) = app.try_state::<TopPillLayoutState>() else {
+        return;
+    };
+    if state.core.fullscreen_mode() != FullscreenMode::None
+        || !state.core.auto_hidden.load(Ordering::Acquire)
+    {
+        return;
+    }
     if let Ok(mut guard) = state.alert_peek_until.lock() {
         *guard = Some(deadline);
     }
@@ -951,6 +1042,12 @@ pub fn clear_top_pill_alert_peek(app: AppHandle) {
         if let Ok(mut guard) = state.alert_peek_until.lock() {
             *guard = None;
         }
+    }
+    if let Some(state) = app.try_state::<BottomDockLayoutState>() {
+        if let Ok(mut guard) = state.alert_peek_until.lock() {
+            *guard = None;
+        }
+        state.alert_peek_only.store(false, Ordering::Release);
     }
 }
 
@@ -975,7 +1072,10 @@ pub fn set_top_pill_fullscreen_mode(app: &AppHandle, mode: FullscreenMode) -> Re
         let _ = app.emit_to(
             "top-pill",
             TOP_PILL_PEEK_CHANGED_EVENT,
-            &EdgePeekEvent { peeking: false },
+            &EdgePeekEvent {
+                peeking: false,
+                alert_peek_only: false,
+            },
         );
     }
     sync_overlay_visibility(app, "top-pill", || {
@@ -1018,7 +1118,11 @@ pub fn position_bottom_dock(app: &AppHandle) -> Result<(), String> {
         .map(|s| s.hide_taskbar_active.load(Ordering::Acquire))
         .unwrap_or(false);
     let layout_mode = crate::commands::system::current_bottom_dock_layout_mode(app);
-    let area = if taskbar_hidden { mon_rect } else { work_rect };
+    let area = if taskbar_hidden || layout_mode == BottomDockLayoutMode::TopFloatingSplit {
+        mon_rect
+    } else {
+        work_rect
+    };
     let area_w = (area.right - area.left).max(1) as u32;
     let area_h = (area.bottom - area.top).max(1) as u32;
 
@@ -1067,6 +1171,12 @@ pub fn set_bottom_dock_fullscreen_mode(
             .core
             .fullscreen_mode
             .store(fullscreen_mode_to_u8(mode), Ordering::Release);
+        if mode != FullscreenMode::None {
+            if let Ok(mut guard) = state.alert_peek_until.lock() {
+                *guard = None;
+            }
+            state.alert_peek_only.store(false, Ordering::Release);
+        }
         if mode == FullscreenMode::ExclusiveGame || !state.core.can_peek() {
             emit_peek_clear = state.core.edge_peeking.swap(false, Ordering::AcqRel);
         }
@@ -1075,7 +1185,10 @@ pub fn set_bottom_dock_fullscreen_mode(
         let _ = app.emit_to(
             "bottom-dock",
             BOTTOM_DOCK_PEEK_CHANGED_EVENT,
-            &EdgePeekEvent { peeking: false },
+            &EdgePeekEvent {
+                peeking: false,
+                alert_peek_only: false,
+            },
         );
     }
     sync_overlay_visibility(app, "bottom-dock", || current_bottom_dock_bounds(app))
@@ -1094,6 +1207,12 @@ pub fn set_bottom_dock_auto_hidden(app: &AppHandle, hidden: bool) -> Result<(), 
     let mut emit_peek_clear = false;
     if let Some(state) = app.try_state::<BottomDockLayoutState>() {
         state.core.auto_hidden.store(hidden, Ordering::Release);
+        if !hidden {
+            if let Ok(mut guard) = state.alert_peek_until.lock() {
+                *guard = None;
+            }
+            state.alert_peek_only.store(false, Ordering::Release);
+        }
         if !state.core.can_peek() {
             emit_peek_clear = state.core.edge_peeking.swap(false, Ordering::AcqRel);
         }
@@ -1102,7 +1221,10 @@ pub fn set_bottom_dock_auto_hidden(app: &AppHandle, hidden: bool) -> Result<(), 
         let _ = app.emit_to(
             "bottom-dock",
             BOTTOM_DOCK_PEEK_CHANGED_EVENT,
-            &EdgePeekEvent { peeking: false },
+            &EdgePeekEvent {
+                peeking: false,
+                alert_peek_only: false,
+            },
         );
     }
     sync_overlay_visibility(app, "bottom-dock", || current_bottom_dock_bounds(app))
@@ -1138,7 +1260,10 @@ pub(super) fn sync_top_pill_peek_state(app: &AppHandle, peeking: bool) {
     let _ = app.emit_to(
         "top-pill",
         TOP_PILL_PEEK_CHANGED_EVENT,
-        &EdgePeekEvent { peeking },
+        &EdgePeekEvent {
+            peeking,
+            alert_peek_only: false,
+        },
     );
     let _ = sync_overlay_visibility(app, "top-pill", || {
         let window = app.get_webview_window("top-pill")?;
@@ -1148,14 +1273,21 @@ pub(super) fn sync_top_pill_peek_state(app: &AppHandle, peeking: bool) {
     });
 }
 
-pub(super) fn sync_bottom_dock_peek_state(app: &AppHandle, peeking: bool) {
+pub(super) fn sync_bottom_dock_peek_state(app: &AppHandle, peeking: bool, alert_peek_only: bool) {
+    let effective_alert_only = peeking && alert_peek_only;
     if let Some(state) = app.try_state::<BottomDockLayoutState>() {
         state.core.edge_peeking.store(peeking, Ordering::Release);
+        state
+            .alert_peek_only
+            .store(effective_alert_only, Ordering::Release);
     }
     let _ = app.emit_to(
         "bottom-dock",
         BOTTOM_DOCK_PEEK_CHANGED_EVENT,
-        &EdgePeekEvent { peeking },
+        &EdgePeekEvent {
+            peeking,
+            alert_peek_only: effective_alert_only,
+        },
     );
     let _ = sync_overlay_visibility(app, "bottom-dock", || current_bottom_dock_bounds(app));
 }
@@ -1473,5 +1605,111 @@ mod tests {
         assert_eq!(full_bar_hidpi.width, 2560);
         assert_eq!(full_bar_hidpi.height, 700);
         assert_eq!(full_bar_hidpi.y + full_bar_hidpi.height as i32, 1440);
+    }
+
+    #[test]
+    fn top_floating_split_anchors_to_top_edge_across_dpi_scales_and_origins() {
+        use crate::models::{BottomDockLayoutMode, TopPillLayoutMode};
+
+        // 1.0x DPI on 1920x1080 primary
+        let split_1x = compute_bottom_dock_bounds_for_layout(
+            0,
+            0,
+            1920,
+            1080,
+            1.0,
+            BOTTOM_DOCK_CANVAS_WIDTH,
+            BOTTOM_DOCK_CANVAS_HEIGHT,
+            true,
+            BottomDockLayoutMode::TopFloatingSplit,
+        );
+        let expected_top_1x =
+            (compute_top_pill_top_margin_logical(TopPillLayoutMode::Floating) * 1.0).round() as i32;
+        assert_eq!(split_1x.x, 0);
+        assert_eq!(split_1x.y, expected_top_1x);
+        assert_eq!(split_1x.width, 1920);
+        assert_eq!(split_1x.height, 560);
+
+        // 1.25x DPI on negative-origin secondary 2560x1440
+        let split_125 = compute_bottom_dock_bounds_for_layout(
+            -2560,
+            120,
+            2560,
+            1440,
+            1.25,
+            BOTTOM_DOCK_CANVAS_WIDTH,
+            BOTTOM_DOCK_CANVAS_HEIGHT,
+            false,
+            BottomDockLayoutMode::TopFloatingSplit,
+        );
+        let expected_top_125 = 120
+            + (compute_top_pill_top_margin_logical(TopPillLayoutMode::Floating) * 1.25).round()
+                as i32;
+        assert_eq!(split_125.x, -2560);
+        assert_eq!(split_125.y, expected_top_125);
+        assert_eq!(split_125.width, 2560);
+        assert_eq!(split_125.height, 700);
+
+        // 1.5x DPI on 1920x1080 clamps height safely inside monitor height
+        let split_150 = compute_bottom_dock_bounds_for_layout(
+            0,
+            0,
+            1920,
+            1080,
+            1.5,
+            BOTTOM_DOCK_CANVAS_WIDTH,
+            BOTTOM_DOCK_CANVAS_HEIGHT,
+            true,
+            BottomDockLayoutMode::TopFloatingSplit,
+        );
+        let expected_top_150 =
+            (compute_top_pill_top_margin_logical(TopPillLayoutMode::Floating) * 1.5).round() as i32;
+        assert_eq!(split_150.x, 0);
+        assert_eq!(split_150.y, expected_top_150);
+        assert_eq!(split_150.width, 1920);
+        assert_eq!(split_150.height, 840);
+        assert!(split_150.y + split_150.height as i32 <= 1080);
+    }
+
+    #[test]
+    fn active_pill_window_label_routes_to_bottom_dock_only_in_top_floating_split() {
+        assert_eq!(
+            active_pill_window_label_for_layout(BottomDockLayoutMode::TopFloatingSplit),
+            "bottom-dock"
+        );
+        assert_eq!(
+            active_pill_window_label_for_layout(BottomDockLayoutMode::Floating),
+            "top-pill"
+        );
+        assert_eq!(
+            active_pill_window_label_for_layout(BottomDockLayoutMode::AttachedIsland),
+            "top-pill"
+        );
+        assert_eq!(
+            active_pill_window_label_for_layout(BottomDockLayoutMode::FullWidthBar),
+            "top-pill"
+        );
+    }
+
+    #[test]
+    fn suppressed_top_pill_state_hides_and_disables_peek_until_restored() {
+        let state = TopPillLayoutState::default();
+        assert_eq!(
+            state.core.desired_hwnd_mode(),
+            OverlayHwndMode::InteractiveVisible
+        );
+        state.core.suppressed.store(true, Ordering::Release);
+        assert_eq!(
+            state.core.desired_hwnd_mode(),
+            OverlayHwndMode::ExclusiveHidden
+        );
+        assert!(!state.core.can_peek());
+        assert!(state.core.is_hidden());
+
+        state.core.suppressed.store(false, Ordering::Release);
+        assert_eq!(
+            state.core.desired_hwnd_mode(),
+            OverlayHwndMode::InteractiveVisible
+        );
     }
 }

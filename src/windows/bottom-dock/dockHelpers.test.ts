@@ -381,7 +381,7 @@ test("computeBottomDockVisibility handles desktop, maximized autohide, borderles
       autoHidden: false,
       edgePeeking: false,
     }),
-    { isExclusiveGame: false, isDockVisible: true, showEdgeIndicator: false },
+    { isExclusiveGame: false, isDockVisible: true, isAlertPeekOnly: false, showEdgeIndicator: false },
   );
   assert.deepEqual(
     computeBottomDockVisibility({
@@ -390,7 +390,7 @@ test("computeBottomDockVisibility handles desktop, maximized autohide, borderles
       autoHidden: true,
       edgePeeking: false,
     }),
-    { isExclusiveGame: false, isDockVisible: false, showEdgeIndicator: true },
+    { isExclusiveGame: false, isDockVisible: false, isAlertPeekOnly: false, showEdgeIndicator: true },
   );
   assert.deepEqual(
     computeBottomDockVisibility({
@@ -399,7 +399,7 @@ test("computeBottomDockVisibility handles desktop, maximized autohide, borderles
       autoHidden: true,
       edgePeeking: true,
     }),
-    { isExclusiveGame: false, isDockVisible: true, showEdgeIndicator: false },
+    { isExclusiveGame: false, isDockVisible: true, isAlertPeekOnly: false, showEdgeIndicator: false },
   );
   assert.deepEqual(
     computeBottomDockVisibility({
@@ -408,7 +408,7 @@ test("computeBottomDockVisibility handles desktop, maximized autohide, borderles
       autoHidden: false,
       edgePeeking: false,
     }),
-    { isExclusiveGame: false, isDockVisible: false, showEdgeIndicator: true },
+    { isExclusiveGame: false, isDockVisible: false, isAlertPeekOnly: false, showEdgeIndicator: true },
   );
   // Search/Switcher overlay reveals dock during borderless fullscreen or idle auto-hide, never during exclusiveGame.
   assert.deepEqual(
@@ -419,7 +419,7 @@ test("computeBottomDockVisibility handles desktop, maximized autohide, borderles
       edgePeeking: false,
       overlayOpen: true,
     }),
-    { isExclusiveGame: false, isDockVisible: true, showEdgeIndicator: false },
+    { isExclusiveGame: false, isDockVisible: true, isAlertPeekOnly: false, showEdgeIndicator: false },
   );
   assert.deepEqual(
     computeBottomDockVisibility({
@@ -429,7 +429,7 @@ test("computeBottomDockVisibility handles desktop, maximized autohide, borderles
       edgePeeking: true,
       overlayOpen: true,
     }),
-    { isExclusiveGame: true, isDockVisible: false, showEdgeIndicator: false },
+    { isExclusiveGame: true, isDockVisible: false, isAlertPeekOnly: false, showEdgeIndicator: false },
   );
   assert.deepEqual(
     computeBottomDockVisibility({
@@ -438,7 +438,7 @@ test("computeBottomDockVisibility handles desktop, maximized autohide, borderles
       autoHidden: true,
       edgePeeking: true,
     }),
-    { isExclusiveGame: true, isDockVisible: false, showEdgeIndicator: false },
+    { isExclusiveGame: true, isDockVisible: false, isAlertPeekOnly: false, showEdgeIndicator: false },
   );
 });
 
@@ -1010,4 +1010,166 @@ test("attached-island concave wing visibility and max center width stay bounded 
     layoutMode: "floating",
   });
   assert.ok(maxCenterFloating > maxCenterAttached);
+});
+
+test("top-floating-split computes unified 34/38/42 metrics, right-side apps max width, alertPeekOnly, and extendToTop hit-test rects", async () => {
+  const { computeTopSplitAppsMaxWidth } = await import("./dockHelpers.ts");
+
+  const compactSplit = getBottomDockSizeMetrics("compact", 100, "top-floating-split");
+  assert.deepEqual(compactSplit, {
+    islandIdleHeight: 34,
+    islandIdleRadius: 17,
+    islandExpandedRadius: 18,
+    dockButtonSizePx: 28,
+    dockIconSizePx: 20,
+    dockGapPx: 3,
+    dockPadXPx: 6,
+    sidePillHeightPx: 26,
+    sideGearSizePx: 26,
+    sideBarPadXPx: 5,
+    sideTextPx: 11,
+    islandRowGapPx: 6,
+  });
+
+  const defaultSplit = getBottomDockSizeMetrics("default", 100, "top-floating-split");
+  assert.deepEqual(defaultSplit, {
+    islandIdleHeight: 38,
+    islandIdleRadius: 19,
+    islandExpandedRadius: 20,
+    dockButtonSizePx: 32,
+    dockIconSizePx: 22,
+    dockGapPx: 4,
+    dockPadXPx: 8,
+    sidePillHeightPx: 30,
+    sideGearSizePx: 30,
+    sideBarPadXPx: 6,
+    sideTextPx: 12,
+    islandRowGapPx: 8,
+  });
+
+  const largeSplit = getBottomDockSizeMetrics("large", 100, "top-floating-split");
+  assert.deepEqual(largeSplit, {
+    islandIdleHeight: 42,
+    islandIdleRadius: 21,
+    islandExpandedRadius: 22,
+    dockButtonSizePx: 36,
+    dockIconSizePx: 25,
+    dockGapPx: 5,
+    dockPadXPx: 10,
+    sidePillHeightPx: 34,
+    sideGearSizePx: 34,
+    sideBarPadXPx: 8,
+    sideTextPx: 13,
+    islandRowGapPx: 10,
+  });
+
+  // Safety floors at 75% manual scale on compact top-floating-split
+  const floorSplit = getBottomDockSizeMetrics("compact", 75, "top-floating-split");
+  assert.equal(floorSplit.islandIdleHeight, 28);
+  assert.ok(floorSplit.dockButtonSizePx >= 24);
+  assert.ok(floorSplit.dockIconSizePx >= 16);
+  assert.ok(floorSplit.sidePillHeightPx >= 22);
+  assert.ok(floorSplit.sideTextPx >= 10);
+
+  // Full-viewport Apps Dock budget keeps all 4 centered capsules inside viewport across 1920px, 1536px (125% DPI), 1366px, and narrow screens
+  const budgetCases = [
+    { viewportWidth: 1920, leftIslandWidth: 176, pillWidth: 220, rightIslandWidth: 182, rowGapPx: 8, edgePadPx: 12, expected: 1294 },
+    { viewportWidth: 1536, leftIslandWidth: 176, pillWidth: 220, rightIslandWidth: 182, rowGapPx: 8, edgePadPx: 12, expected: 910 },
+    { viewportWidth: 1366, leftIslandWidth: 176, pillWidth: 220, rightIslandWidth: 182, rowGapPx: 8, edgePadPx: 12, expected: 740 },
+    { viewportWidth: 960, leftIslandWidth: 176, pillWidth: 220, rightIslandWidth: 182, rowGapPx: 8, edgePadPx: 12, expected: 334 },
+  ];
+  for (const c of budgetCases) {
+    const appsMax = computeTopSplitAppsMaxWidth(c);
+    assert.equal(appsMax, c.expected);
+    assert.ok(appsMax >= 220);
+    const totalRowWidth =
+      c.leftIslandWidth + c.pillWidth + appsMax + c.rightIslandWidth + c.rowGapPx * 3;
+    assert.ok(
+      totalRowWidth <= c.viewportWidth - c.edgePadPx * 2,
+      `row ${totalRowWidth} overflowed viewport ${c.viewportWidth - c.edgePadPx * 2}`,
+    );
+  }
+
+  // Narrow viewport clamps below 220 floor if needed so total row never overflows viewport
+  const narrowAppsMax = computeTopSplitAppsMaxWidth({
+    viewportWidth: 800,
+    leftIslandWidth: 176,
+    pillWidth: 220,
+    rightIslandWidth: 182,
+    rowGapPx: 8,
+    edgePadPx: 12,
+  });
+  assert.equal(narrowAppsMax, 174);
+  assert.ok(176 + 220 + narrowAppsMax + 182 + 8 * 3 <= 800 - 12 * 2);
+
+  // Extreme narrow / expanded pill never returns negative width
+  const extremeNarrowAppsMax = computeTopSplitAppsMaxWidth({
+    viewportWidth: 800,
+    leftIslandWidth: 176,
+    pillWidth: 454,
+    rightIslandWidth: 190,
+    rowGapPx: 8,
+    edgePadPx: 12,
+  });
+  assert.equal(extremeNarrowAppsMax, 0);
+
+  // Compact top-split resting height (28..34px) is honored by computeIslandTargetMetrics
+  const topSplitCompactIdle = computeIslandTargetMetrics({
+    isExpanded: false,
+    idleWidth: 180,
+    idleHeight: 28,
+    idleRadius: 14,
+    expandedMinWidth: 340,
+    expandedContentHeight: 0,
+    shapeProfile: "pill",
+    layoutMode: "top-floating-split",
+  });
+  assert.equal(topSplitCompactIdle.height, 28);
+  assert.equal(topSplitCompactIdle.borderTopLeftRadius, 14);
+
+  const topSplitExpanded = computeIslandTargetMetrics({
+    isExpanded: true,
+    idleWidth: 260,
+    idleHeight: 38,
+    idleRadius: 19,
+    expandedMinWidth: 360,
+    expandedContentHeight: 240,
+    shapeProfile: "pill",
+    layoutMode: "top-floating-split",
+  });
+  assert.equal(topSplitExpanded.width, 360);
+  assert.equal(topSplitExpanded.height, 278);
+  assert.equal(topSplitExpanded.borderTopLeftRadius, ISLAND_EXPANDED_RADIUS);
+  assert.equal(topSplitExpanded.borderBottomRightRadius, ISLAND_EXPANDED_RADIUS);
+
+  // Alert-peek-only visibility reveals only the center pill while auto-hidden
+  const alertPeekVis = computeBottomDockVisibility({
+    fullscreenHidden: false,
+    fullscreenMode: "none",
+    autoHidden: true,
+    edgePeeking: true,
+    alertPeekOnly: true,
+    edgeIndicatorMode: "always",
+  });
+  assert.equal(alertPeekVis.isDockVisible, true);
+  assert.equal(alertPeekVis.isAlertPeekOnly, true);
+
+  // Hit-test rects: unified top-floating-split extends to y=0 for all 4 capsules
+  const topSplitRects = computeBottomDockHitTestRects({
+    layoutMode: "top-floating-split",
+    viewportWidth: 1920,
+    viewportHeight: 560,
+    barHeight: 38,
+    islandRects: [
+      { left: 668, top: 4, width: 170, height: 38 },
+      { left: 846, top: 4, width: 228, height: 38 },
+      { left: 1082, top: 4, width: 260, height: 38 },
+      { left: 1350, top: 4, width: 186, height: 38 },
+    ],
+  });
+  assert.equal(topSplitRects.length, 4);
+  for (const r of topSplitRects) {
+    assert.equal(r.y, 0);
+    assert.ok(r.height >= 42 && r.height < 70);
+  }
 });

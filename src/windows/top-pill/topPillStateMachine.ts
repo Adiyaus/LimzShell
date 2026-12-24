@@ -451,6 +451,7 @@ export function computeTopPillMorphMetrics(params: {
   scalePercent?: number;
   shapeProfile?: ShellShapeProfile;
   layoutMode?: TopPillLayoutMode;
+  forcedIdleHeightPx?: number;
 }): TopPillMorphMetrics {
   const preset = getTopPillSizeMetrics(
     params.sizePreset ?? "default",
@@ -534,13 +535,22 @@ export function computeTopPillMorphMetrics(params: {
         preset.hudHeight,
         resolveShapeBorderRadius(shape, preset.hudRadius, "pill"),
       );
-    case "idle":
+    case "idle": {
+      const hasForcedHeight =
+        params.forcedIdleHeightPx !== undefined &&
+        Number.isFinite(params.forcedIdleHeightPx) &&
+        params.forcedIdleHeightPx > 0;
+      const idleH = hasForcedHeight
+        ? Math.max(24, Math.round(params.forcedIdleHeightPx!))
+        : preset.idleHeight;
+      const idleR = hasForcedHeight ? Math.round(idleH / 2) : preset.idleRadius;
       return finish(
         Number.isFinite(params.idleWidth) && params.idleWidth > 0
           ? Math.min(preset.maxIdleWidth, Math.ceil(params.idleWidth))
           : preset.standardIdleMinWidth + 12,
-        preset.idleHeight,
-        resolveShapeBorderRadius(shape, preset.idleRadius, "pill"),
+        idleH,
+        resolveShapeBorderRadius(shape, idleR, "pill"),
       );
+    }
   }
 }

@@ -79,6 +79,12 @@ pub fn current_bottom_dock_layout_mode(app: &AppHandle) -> BottomDockLayoutMode 
         .unwrap_or_default()
 }
 
+pub fn current_shell_customization(app: &AppHandle) -> ShellCustomizationConfig {
+    app.try_state::<ShellCustomizationSharedState>()
+        .and_then(|s| s.config.lock().ok().map(|g| g.clone()))
+        .unwrap_or_default()
+}
+
 pub fn build_deterministic_monitor_id(
     name: Option<&str>,
     x: i32,

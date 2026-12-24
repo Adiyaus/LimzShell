@@ -53,6 +53,8 @@ interface MorphingIslandShellProps {
   shapeProfile?: ShellShapeProfile;
   layoutMode?: BottomDockLayoutMode;
   fullBarAlign?: "left" | "center" | "right";
+  unfoldDirection?: "up" | "down";
+  horizontalAlign?: "left" | "center" | "right";
   morphTransition?: Transition;
   contentRevealTransition?: Transition;
   expandedContent: ReactNode;
@@ -76,6 +78,8 @@ export function MorphingIslandShell({
   shapeProfile: shapeProfileProp,
   layoutMode: layoutModeProp,
   fullBarAlign = "center",
+  unfoldDirection = "up",
+  horizontalAlign = "center",
   morphTransition = ISLAND_MORPH_SPRING,
   contentRevealTransition = ISLAND_CONTENT_REVEAL_TRANSITION,
   expandedContent,
@@ -99,14 +103,17 @@ export function MorphingIslandShell({
   const shapeProfile = shapeProfileProp ?? storeShapeProfile;
   const layoutMode = layoutModeProp ?? storeLayoutMode;
   const scalePercent = scalePercentProp ?? storeScalePercent;
-  const sizeMetrics = getBottomDockSizeMetrics(sizePreset, scalePercent);
+  const sizeMetrics = getBottomDockSizeMetrics(sizePreset, scalePercent, layoutMode);
 
   useLayoutEffect(() => {
     const el = idleMeasureRef.current;
     if (!el) return;
 
     const measure = () => {
-      const next = Math.max(48, Math.ceil(el.offsetWidth) + 2);
+      const rectW = el.getBoundingClientRect().width;
+      const contentW = rectW > 0 ? rectW : el.offsetWidth;
+      if (contentW <= 0) return;
+      const next = Math.max(48, Math.ceil(contentW) + 2);
       setIdleWidth((prev) => (prev === next ? prev : next));
     };
 
@@ -114,7 +121,7 @@ export function MorphingIslandShell({
     const observer = new ResizeObserver(measure);
     observer.observe(el);
     return () => observer.disconnect();
-  }, [sizePreset, scalePercent]);
+  }, [sizePreset, scalePercent, layoutMode]);
 
   useLayoutEffect(() => {
     if (!isExpanded) return;
@@ -152,6 +159,14 @@ export function MorphingIslandShell({
 
   const expandedLayoutWidth = Math.max(idleWidth, Math.ceil(expandedWidth)) - 2;
   const isAttached = shouldRenderAttachedDockWings(layoutMode);
+  const isUnfoldDown = unfoldDirection === "down";
+  const shellTransformOrigin = `${isUnfoldDown ? "top" : "bottom"} ${horizontalAlign}`;
+  const shelfAlignClass =
+    horizontalAlign === "left"
+      ? "left-0"
+      : horizontalAlign === "right"
+        ? "right-0"
+        : "left-1/2 -translate-x-1/2";
 
   if (layoutMode === "full-width-bar") {
     const anchorClass =
@@ -235,14 +250,14 @@ export function MorphingIslandShell({
       onContextMenu={onContextMenu}
       onClick={(e) => e.stopPropagation()}
       style={{
-        transformOrigin: "bottom center",
+        transformOrigin: shellTransformOrigin,
         willChange: "width, height, border-radius",
       }}
       className={`glass-surface glass-border relative shrink-0 pointer-events-auto overflow-hidden text-[var(--shell-text-primary)] ${
         isAttached ? "shell-attached-island" : ""
       } ${className}`.trim()}
     >
-      {/* Expanded Shelf (anchored seamlessly immediately above the bottom trigger bar) */}
+      {/* Expanded Shelf (anchored above the trigger bar when unfolding up, or below when unfolding down) */}
       <AnimatePresence initial={false}>
         {isExpanded && (
           <motion.div
@@ -256,16 +271,22 @@ export function MorphingIslandShell({
             ref={expandedMeasureRef}
             style={{
               width: expandedLayoutWidth,
-              bottom: sizeMetrics.islandIdleHeight,
+              ...(isUnfoldDown
+                ? { top: sizeMetrics.islandIdleHeight }
+                : { bottom: sizeMetrics.islandIdleHeight }),
             }}
-            className="pointer-events-auto absolute left-1/2 -translate-x-1/2 border-b border-[var(--shell-divider)]"
+            className={`pointer-events-auto absolute ${shelfAlignClass} ${
+              isUnfoldDown
+                ? "border-t border-[var(--shell-divider)]"
+                : "border-b border-[var(--shell-divider)]"
+            }`}
           >
             <AnimatePresence mode="popLayout" initial={false}>
               <motion.div
                 key={expandedKey}
-                initial={{ opacity: 0, scale: 0.96, y: 4 }}
+                initial={{ opacity: 0, scale: 0.96, y: isUnfoldDown ? -4 : 4 }}
                 animate={{ opacity: 1, scale: 1, y: 0 }}
-                exit={{ opacity: 0, scale: 0.97, y: 2 }}
+                exit={{ opacity: 0, scale: 0.97, y: isUnfoldDown ? -2 : 2 }}
                 transition={contentRevealTransition}
                 style={{ willChange: "transform, opacity" }}
               >
@@ -276,10 +297,18 @@ export function MorphingIslandShell({
         )}
       </AnimatePresence>
 
-      {/* Bottom Dock / Trigger Bar (always seated inside the same Surface 0 chassis) */}
+      {/* Dock / Trigger Bar (always seated inside the same Surface 0 chassis) */}
       <div
         style={{ height: sizeMetrics.islandIdleHeight }}
-        className="absolute inset-x-0 bottom-0 flex items-center justify-center"
+        className={`absolute inset-x-0 ${
+          isUnfoldDown ? "top-0" : "bottom-0"
+        } flex items-center ${
+          horizontalAlign === "left"
+            ? "justify-start"
+            : horizontalAlign === "right"
+              ? "justify-end"
+              : "justify-center"
+        }`}
       >
         <div
           ref={idleMeasureRef}

@@ -547,3 +547,37 @@ test("buildEdgeConcaveWingPaths generates tangent-continuous cubic Bezier flare 
     assert.ok(strokePath.includes(".5"), `${pos} strokePath must be sub-pixel aligned`);
   }
 });
+
+test("computeTopPillMorphMetrics locks idle height and radius to forcedIdleHeightPx for unified top-split row", () => {
+  const unifiedCompact = computeTopPillMorphMetrics({
+    mode: "idle",
+    idleWidth: 204,
+    measuredExpandedHeight: 220,
+    measuredNotifHeight: 96,
+    measuredToastHeight: 92,
+    sizePreset: "compact",
+    scalePercent: 100,
+    shapeProfile: "pill",
+    layoutMode: "floating",
+    forcedIdleHeightPx: 34,
+  });
+  assert.equal(unifiedCompact.height, 34);
+  assert.equal(unifiedCompact.borderRadius, 17);
+  assert.equal(unifiedCompact.borderTopLeftRadius, 17);
+
+  const unifiedDefault = computeTopPillMorphMetrics({
+    mode: "idle",
+    idleWidth: 210,
+    measuredExpandedHeight: 220,
+    measuredNotifHeight: 96,
+    measuredToastHeight: 92,
+    sizePreset: "default",
+    scalePercent: 100,
+    shapeProfile: "pill",
+    layoutMode: "notch",
+    forcedIdleHeightPx: 38,
+  });
+  // Embedded top-split disables notch flat top corners when forcedIdleHeightPx is used in floating layout
+  assert.equal(unifiedDefault.height, 38);
+  assert.equal(unifiedDefault.borderRadius, 19);
+});

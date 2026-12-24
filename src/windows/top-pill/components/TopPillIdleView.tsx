@@ -214,6 +214,7 @@ interface TopPillIdleViewProps {
   isPillVisible: boolean;
   topPillSize: ShellSizePreset;
   topPillScalePercent?: number;
+  forcedIdleHeightPx?: number;
   showIdleBattery: boolean;
   media: MediaState;
   pomodoro: PomodoroState;
@@ -237,6 +238,7 @@ export function TopPillIdleView({
   isPillVisible,
   topPillSize,
   topPillScalePercent = 100,
+  forcedIdleHeightPx,
   showIdleBattery,
   media,
   pomodoro,
@@ -257,13 +259,17 @@ export function TopPillIdleView({
   const isExclusivePomodoro = pomodoro.isRunning;
 
   const pillMetrics = getTopPillSizeMetrics(topPillSize, topPillScalePercent);
-  const idleInnerRowHeightPx = Math.max(18, pillMetrics.idleHeight - 8);
-  const idleGapPx = Math.max(6, Math.round(pillMetrics.idleHeight * 0.24));
-  const timeFontPx = Math.max(11, Math.round(pillMetrics.idleHeight * 0.39));
-  const dateFontPx = Math.max(10, Math.round(pillMetrics.idleHeight * 0.35));
-  const iconPx = Math.max(12, Math.round(pillMetrics.idleHeight * 0.44));
-  const artPx = Math.max(15, Math.min(22, Math.round(pillMetrics.idleHeight * 0.54)));
-  const batSvgHeightPx = Math.max(9, Math.round(pillMetrics.idleHeight * 0.32));
+  const effectiveIdleHeight =
+    forcedIdleHeightPx !== undefined && Number.isFinite(forcedIdleHeightPx) && forcedIdleHeightPx > 0
+      ? Math.max(24, Math.round(forcedIdleHeightPx))
+      : pillMetrics.idleHeight;
+  const idleInnerRowHeightPx = Math.max(18, effectiveIdleHeight - 8);
+  const idleGapPx = Math.max(6, Math.round(effectiveIdleHeight * 0.24));
+  const timeFontPx = Math.max(11, Math.round(effectiveIdleHeight * 0.37));
+  const dateFontPx = Math.max(10, Math.round(effectiveIdleHeight * 0.33));
+  const iconPx = Math.max(12, Math.round(effectiveIdleHeight * 0.42));
+  const artPx = Math.max(15, Math.min(22, Math.round(effectiveIdleHeight * 0.54)));
+  const batSvgHeightPx = Math.max(9, Math.round(effectiveIdleHeight * 0.31));
   const batSvgWidthPx = Math.round((batSvgHeightPx * 19) / 12);
 
   const pomodoroRatio = computeProgressRatio(pomodoro.remainingSecs, pomodoro.totalSecs);

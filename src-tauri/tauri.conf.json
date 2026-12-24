@@ -40,6 +40,7 @@
         "skipTaskbar": true,
         "resizable": false,
         "focus": false,
+        "dragDropEnabled": true,
         "additionalBrowserArgs": "--disable-extensions --disable-sync --disable-background-networking --disable-component-update --disable-features=Translate,msEdgeSidebarV2,msUndersideButton,msWebOOUI,msPdfOOUI,msSmartScreenProtection"
       }
     ],

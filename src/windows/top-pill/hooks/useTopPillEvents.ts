@@ -10,6 +10,7 @@ import {
   type CaffeineStatus,
   type ClipboardItem,
   type DockControlsOpenEvent,
+  type DockVisibilityEvent,
   type EdgePeekEvent,
   type EmergencyRestoreEvent,
   type FullscreenEvent,
@@ -18,7 +19,6 @@ import {
   type MicrophoneStatus,
   type NotificationsState,
   type PrivacyIndicatorState,
-  type ShellCustomizationConfig,
   type ShellNotification,
   type StartPomodoroEvent,
   type StashItem,
@@ -49,6 +49,8 @@ const DEFAULT_NOTIFICATIONS_STATE: NotificationsState = {
 };
 
 interface UseTopPillEventsParams {
+  hostMode?: "standalone" | "embedded-top-split";
+  isPillVisible: boolean;
   isManualExpanded: boolean;
   resolvedMode: TopPillResolvedMode;
   incomingNotification: ShellNotification | null;
@@ -61,6 +63,8 @@ interface UseTopPillEventsParams {
 }
 
 export function useTopPillEvents({
+  hostMode = "standalone",
+  isPillVisible,
   isManualExpanded,
   resolvedMode,
   incomingNotification,
@@ -81,8 +85,8 @@ export function useTopPillEvents({
     activePillTab,
     setFullscreenHidden,
     setFullscreenMode,
+    setAutoHidden,
     setEdgePeeking,
-    setCustomization,
     setMedia,
     setStashItems,
     setClipboardItems,
@@ -102,6 +106,9 @@ export function useTopPillEvents({
   const dockControlsOpenRef = useRef(false);
   const hudSeqRef = useRef(0);
 
+  const isEmbedded = hostMode === "embedded-top-split";
+  const isPillVisibleRef = useRef(isPillVisible);
+  isPillVisibleRef.current = isPillVisible;
   const resolvedModeRef = useRef(resolvedMode);
   resolvedModeRef.current = resolvedMode;
   const customizationRef = useRef(customization);
@@ -237,13 +244,6 @@ export function useTopPillEvents({
     void invoke<MediaState>("get_current_media")
       .then((v) => active && setMedia(v))
       .catch((err) => recordDiagnosticError("pill.get_current_media", err));
-    void invoke<FullscreenEvent>("get_fullscreen_state")
-      .then((initial) => {
-        if (!active) return;
-        setFullscreenHidden(initial.isFullscreen);
-        setFullscreenMode(initial.mode ?? (initial.isFullscreen ? "borderlessOrVideo" : "none"));
-      })
-      .catch((err) => recordDiagnosticError("pill.get_fullscreen_state", err));
     void invoke<StashItem[]>("get_stash_items")
       .then((v) => active && setStashItems(v))
       .catch((err) => recordDiagnosticError("pill.get_stash_items", err));
@@ -260,18 +260,30 @@ export function useTopPillEvents({
         setNotificationsState(initial);
       })
       .catch((err) => recordDiagnosticError("pill.get_notifications_state", err));
-    void invoke<ShellCustomizationConfig>("get_shell_customization")
-      .then((v) => active && setCustomization(v))
-      .catch((err) => recordDiagnosticError("pill.get_shell_customization", err));
-    void invoke<CaffeineStatus>("get_caffeine_status")
-      .then((v) => active && setCaffeineStatus(v))
-      .catch((err) => recordDiagnosticError("pill.get_caffeine_status", err));
-    void invoke<MicrophoneStatus>("get_microphone_status")
-      .then((v) => active && setMicStatus(v))
-      .catch((err) => recordDiagnosticError("pill.get_microphone_status", err));
-    void invoke<PrivacyIndicatorState>("get_privacy_status")
-      .then((v) => active && setPrivacyStatus(v))
-      .catch((err) => recordDiagnosticError("pill.get_privacy_status", err));
+
+    if (!isEmbedded) {
+      void invoke<FullscreenEvent>("get_fullscreen_state")
+        .then((initial) => {
+          if (!active) return;
+          setFullscreenHidden(initial.isFullscreen);
+          setFullscreenMode(initial.mode ?? (initial.isFullscreen ? "borderlessOrVideo" : "none"));
+        })
+        .catch((err) => recordDiagnosticError("pill.get_fullscreen_state", err));
+      void invoke<DockVisibilityEvent>("get_dock_visibility_state")
+        .then((initial) => {
+          if (active) setAutoHidden(initial.autoHidden);
+        })
+        .catch((err) => recordDiagnosticError("pill.get_dock_visibility_state", err));
+      void invoke<CaffeineStatus>("get_caffeine_status")
+        .then((v) => active && setCaffeineStatus(v))
+        .catch((err) => recordDiagnosticError("pill.get_caffeine_status", err));
+      void invoke<MicrophoneStatus>("get_microphone_status")
+        .then((v) => active && setMicStatus(v))
+        .catch((err) => recordDiagnosticError("pill.get_microphone_status", err));
+      void invoke<PrivacyIndicatorState>("get_privacy_status")
+        .then((v) => active && setPrivacyStatus(v))
+        .catch((err) => recordDiagnosticError("pill.get_privacy_status", err));
+    }
 
     const register = <T,>(eventName: string, handler: (payload: T) => void) => {
       void listen<T>(eventName, (event) => {
@@ -285,9 +297,6 @@ export function useTopPillEvents({
     register<StashItem[]>(SHELL_EVENTS.STASH_UPDATED, setStashItems);
     register<ClipboardItem[]>(SHELL_EVENTS.CLIPBOARD_UPDATED, setClipboardItems);
     register<BatteryDevice[]>(SHELL_EVENTS.BATTERY_UPDATED, applyBatterySnapshot);
-    register<ShellCustomizationConfig>(SHELL_EVENTS.SHELL_CUSTOMIZATION_UPDATED, setCustomization);
-    register<CaffeineStatus>(SHELL_EVENTS.CAFFEINE_STATUS_CHANGED, setCaffeineStatus);
-    register<PrivacyIndicatorState>(SHELL_EVENTS.PRIVACY_STATUS_CHANGED, setPrivacyStatus);
     register<MicrophoneStatus>(SHELL_EVENTS.MIC_STATUS_CHANGED, (payload) => {
       setMicStatus(payload);
       if (payload.available) {
@@ -332,35 +341,44 @@ export function useTopPillEvents({
       showLiveToast(createEmergencyRestoreToast(p.message)),
     );
     register<StartPomodoroEvent>(SHELL_EVENTS.START_POMODORO, (p) => onStartPomodoroRef.current(p));
-    register<FullscreenEvent>(SHELL_EVENTS.FULLSCREEN_CHANGED, (payload) => {
-      const hidden = payload.isFullscreen;
-      const mode: FullscreenMode = payload.mode ?? (hidden ? "borderlessOrVideo" : "none");
-      setFullscreenHidden(hidden);
-      setFullscreenMode(mode);
-      if (mode === "exclusiveGame" || (hidden && customizationRef.current.autoHidePillInFullscreen)) {
-        dispatch({ type: "FULLSCREEN_HIDDEN" });
-      }
-      if (mode !== "borderlessOrVideo") setEdgePeeking(false);
-    });
-    register<EdgePeekEvent>(SHELL_EVENTS.TOP_PILL_PEEK_CHANGED, (payload) => {
-      setEdgePeeking(payload.peeking);
-      if (!payload.peeking) {
-        dispatch({ type: "FULLSCREEN_HIDDEN" });
-        dispatch({ type: "DISMISS_INCOMING_NOTIFICATION" });
-      }
-    });
+
+    if (!isEmbedded) {
+      register<CaffeineStatus>(SHELL_EVENTS.CAFFEINE_STATUS_CHANGED, setCaffeineStatus);
+      register<PrivacyIndicatorState>(SHELL_EVENTS.PRIVACY_STATUS_CHANGED, setPrivacyStatus);
+      register<FullscreenEvent>(SHELL_EVENTS.FULLSCREEN_CHANGED, (payload) => {
+        const hidden = payload.isFullscreen;
+        const mode: FullscreenMode = payload.mode ?? (hidden ? "borderlessOrVideo" : "none");
+        setFullscreenHidden(hidden);
+        setFullscreenMode(mode);
+        if (mode === "exclusiveGame" || (hidden && customizationRef.current.autoHidePillInFullscreen)) {
+          dispatch({ type: "FULLSCREEN_HIDDEN" });
+        }
+        if (mode !== "borderlessOrVideo") setEdgePeeking(false);
+      });
+      register<EdgePeekEvent>(SHELL_EVENTS.TOP_PILL_PEEK_CHANGED, (payload) => {
+        setEdgePeeking(payload.peeking);
+        if (!payload.peeking) {
+          dispatch({ type: "FULLSCREEN_HIDDEN" });
+          dispatch({ type: "DISMISS_INCOMING_NOTIFICATION" });
+        }
+      });
+      register<DockVisibilityEvent>(SHELL_EVENTS.DOCK_VISIBILITY_CHANGED, (payload) => {
+        setAutoHidden(payload.autoHidden);
+      });
+    }
 
     void getCurrentWebview()
       .onDragDropEvent((event) => {
-        const snap = useShellStore.getState();
-        const visibleNow = computeTopPillVisibility({
-          fullscreenHidden: snap.isFullscreenHidden,
-          fullscreenMode: snap.fullscreenMode,
-          edgePeeking: snap.isEdgePeeking,
-          autoHidePillInFullscreen: snap.customization.autoHidePillInFullscreen,
-          idleAutoHide: snap.customization.topPillIdleAutoHide,
-          edgeIndicatorMode: snap.customization.edgeIndicatorMode,
-        }).isPillVisible;
+        const visibleNow = isEmbedded
+          ? isPillVisibleRef.current
+          : computeTopPillVisibility({
+              fullscreenHidden: useShellStore.getState().isFullscreenHidden,
+              fullscreenMode: useShellStore.getState().fullscreenMode,
+              edgePeeking: useShellStore.getState().isEdgePeeking,
+              autoHidePillInFullscreen: useShellStore.getState().customization.autoHidePillInFullscreen,
+              idleAutoHide: useShellStore.getState().customization.topPillIdleAutoHide,
+              edgeIndicatorMode: useShellStore.getState().customization.edgeIndicatorMode,
+            }).isPillVisible;
         if (!active || !visibleNow) return;
         const payload = event.payload;
         if (payload.type === "enter") {
@@ -397,8 +415,8 @@ export function useTopPillEvents({
       for (const unlisten of unlisteners) unlisten();
     };
   }, [
-    applyBatterySnapshot, dispatch, isSuppressedByFullscreenNow, scheduleIncomingNotifExpiry, selectTab,
-    setCaffeineStatus, setClipboardItems, setCustomization, setEdgePeeking, setFullscreenHidden,
+    applyBatterySnapshot, dispatch, isEmbedded, isSuppressedByFullscreenNow, scheduleIncomingNotifExpiry, selectTab,
+    setAutoHidden, setCaffeineStatus, setClipboardItems, setEdgePeeking, setFullscreenHidden,
     setFullscreenMode, setMedia, setMicStatus, setPrivacyStatus, setStashItems, setStashSubTab,
     showLiveToast, triggerHardwareHud,
   ]);

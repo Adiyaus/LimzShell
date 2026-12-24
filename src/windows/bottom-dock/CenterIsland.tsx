@@ -2,6 +2,7 @@ import { useCallback, useRef, useState, type RefObject } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { resolveShellSpringPresets } from "@/stores/shellCustomization";
 import type {
+  BottomDockLayoutMode,
   InstalledApp,
   PinnedAppConfig,
   RunningApp,
@@ -61,8 +62,12 @@ interface CenterIslandProps {
   mode: CenterIslandMode;
   sizePreset: ShellSizePreset;
   scalePercent?: number;
+  layoutMode?: BottomDockLayoutMode;
   animationStyle: ShellAnimationStyle;
   maxCenterWidth: number;
+  maxDockWidthPx?: number;
+  unfoldDirection?: "up" | "down";
+  horizontalAlign?: "left" | "center" | "right";
   previewData: CenterPreviewData | null;
   searchData: CenterSearchData;
   switcherData: CenterSwitcherData;
@@ -95,8 +100,12 @@ export function CenterIsland({
   mode,
   sizePreset,
   scalePercent = 100,
+  layoutMode,
   animationStyle,
   maxCenterWidth,
+  maxDockWidthPx,
+  unfoldDirection = "up",
+  horizontalAlign = "center",
   previewData,
   searchData,
   switcherData,
@@ -171,7 +180,7 @@ export function CenterIsland({
           ? 218
           : 0;
 
-  const sizeMetrics = getBottomDockSizeMetrics(sizePreset, scalePercent);
+  const sizeMetrics = getBottomDockSizeMetrics(sizePreset, scalePercent, layoutMode);
   const springs = resolveShellSpringPresets(animationStyle);
 
   const morphTransition =
@@ -186,21 +195,34 @@ export function CenterIsland({
     mode === "search" ||
     mode === "switcher";
 
+  const isUnfoldDown = unfoldDirection === "down";
+
   return (
-    <div ref={wrapperRef} className="relative flex flex-col items-center">
+    <div
+      ref={wrapperRef}
+      className={`relative flex flex-col ${
+        horizontalAlign === "left"
+          ? "items-start"
+          : horizontalAlign === "right"
+            ? "items-end"
+            : "items-center"
+      }`}
+    >
       {/* Unclipped hover label rendered only while Center Island is idle */}
       <AnimatePresence>
         {mode === "idle" && tooltip && (
           <motion.div
             key={tooltip.label}
-            initial={{ opacity: 0, y: 4, scale: 0.95 }}
+            initial={{ opacity: 0, y: isUnfoldDown ? -4 : 4, scale: 0.95 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: 2, scale: 0.96 }}
+            exit={{ opacity: 0, y: isUnfoldDown ? -2 : 2, scale: 0.96 }}
             transition={
               springs.isReduced ? springs.contentTransition : springs.microButton
             }
             style={{
-              bottom: sizeMetrics.islandIdleHeight + 8,
+              ...(isUnfoldDown
+                ? { top: sizeMetrics.islandIdleHeight + 8 }
+                : { bottom: sizeMetrics.islandIdleHeight + 8 }),
               left: tooltip.localX,
               transform: "translateX(-50%)",
               willChange: "transform, opacity",
@@ -221,6 +243,8 @@ export function CenterIsland({
         sizePreset={sizePreset}
         scalePercent={scalePercent}
         fullBarAlign="center"
+        unfoldDirection={unfoldDirection}
+        horizontalAlign={horizontalAlign}
         morphTransition={morphTransition}
         contentRevealTransition={springs.contentTransition}
         onMouseLeave={() => {
@@ -288,7 +312,9 @@ export function CenterIsland({
             isSearchOpen={mode === "search"}
             sizePreset={sizePreset}
             scalePercent={scalePercent}
+            layoutMode={layoutMode}
             animationStyle={animationStyle}
+            maxWidthPx={maxDockWidthPx}
             onIconHoverStart={onIconHoverStart}
             onIconHoverEnd={onIconHoverEnd}
             onIconAction={onIconAction}

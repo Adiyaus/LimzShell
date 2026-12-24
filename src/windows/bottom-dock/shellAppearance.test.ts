@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  BOTTOM_DOCK_LAYOUT_MODES,
   SHELL_BORDER_STYLES,
   SHELL_SHAPE_PROFILES,
   SURFACE_THEME_PRESETS,
@@ -8,6 +9,7 @@ import {
   createDefaultShellCustomizationConfig,
   isDefaultShellCustomization,
   normalizeShellCustomizationConfig,
+  resolveBottomDockLayoutMode,
   resolveShapeBorderRadius,
   resolveShellBorderStyle,
   resolveShellShapeProfile,
@@ -188,4 +190,29 @@ test("sanitizeShellScalePercent clamps 75-115, snaps to step 5, and integrates w
   assert.equal(defaults.topPillScalePercent, 100);
   assert.equal(defaults.bottomDockScalePercent, 100);
   assert.equal(isDefaultShellCustomization(defaults), true);
+});
+
+test("top-floating-split layout mode is registered, normalized, and synced to data-dock-layout", () => {
+  assert.ok(
+    BOTTOM_DOCK_LAYOUT_MODES.some(
+      (m) => m.id === "top-floating-split" && m.label === "Top Split",
+    ),
+  );
+  assert.equal(
+    resolveBottomDockLayoutMode("top-floating-split"),
+    "top-floating-split",
+  );
+  const normalized = normalizeShellCustomizationConfig({
+    bottomDockLayoutMode: "top-floating-split",
+  });
+  assert.equal(normalized.bottomDockLayoutMode, "top-floating-split");
+  assert.equal(isDefaultShellCustomization(normalized), false);
+
+  const attrs = new Map<string, string>();
+  applyShellAppearanceToDocument(normalized, {
+    setAttribute(name, value) {
+      attrs.set(name, value);
+    },
+  });
+  assert.equal(attrs.get("data-dock-layout"), "top-floating-split");
 });

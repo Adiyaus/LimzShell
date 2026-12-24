@@ -24,6 +24,7 @@ interface LeftIslandProps {
   islandRef: RefObject<HTMLDivElement | null>;
   mode: LeftIslandMode;
   sizePreset: ShellSizePreset;
+  scalePercent?: number;
   animationStyle: ShellAnimationStyle;
   stats: SystemStats;
   weatherConfig: WeatherConfig;
@@ -43,6 +44,7 @@ export function LeftIsland({
   islandRef,
   mode,
   sizePreset,
+  scalePercent = 100,
   animationStyle,
   stats,
   weatherConfig,
@@ -59,7 +61,9 @@ export function LeftIsland({
 }: LeftIslandProps) {
   const cpuPct = Math.round(stats.cpuUsagePercent);
   const ramPct = Math.round(stats.memoryUsagePercent);
-  const sizeMetrics = getBottomDockSizeMetrics(sizePreset);
+  const sizeMetrics = getBottomDockSizeMetrics(sizePreset, scalePercent);
+  const sideTriggerPadXPx = Math.max(6, sizeMetrics.sideBarPadXPx + 2);
+  const sideIconPx = Math.max(13, sizeMetrics.sideTextPx + 3);
   const springs = resolveShellSpringPresets(animationStyle);
 
   const expandedWidth = mode === "weather" ? 356 : 344;
@@ -73,6 +77,7 @@ export function LeftIsland({
       expandedWidth={expandedWidth}
       fallbackExpandedHeight={fallbackExpandedHeight}
       sizePreset={sizePreset}
+      scalePercent={scalePercent}
       fullBarAlign="left"
       morphTransition={springs.islandTransition}
       contentRevealTransition={springs.contentTransition}
@@ -110,8 +115,10 @@ export function LeftIsland({
             style={{
               height: sizeMetrics.sidePillHeightPx,
               fontSize: sizeMetrics.sideTextPx,
+              paddingLeft: sideTriggerPadXPx,
+              paddingRight: sideTriggerPadXPx,
             }}
-            className={`ui-transition relative flex items-center gap-2 rounded-[var(--shell-radius-pill)] px-3 ${
+            className={`ui-transition relative flex items-center gap-1.5 rounded-[var(--shell-radius-pill)] ${
               mode === "system"
                 ? "text-[var(--shell-text-primary)]"
                 : "text-[var(--shell-text-body)] hover:bg-[var(--shell-hover-bg)] hover:text-[var(--shell-text-primary)]"
@@ -123,29 +130,31 @@ export function LeftIsland({
                 transition={springs.indicatorTransition}
                 className="surface-selected pointer-events-none absolute inset-0 rounded-[var(--shell-radius-pill)]"
               >
-                <span className="active-indicator-h absolute inset-x-3.5 bottom-0" />
+                <span className="active-indicator-h absolute inset-x-3 bottom-0" />
               </motion.span>
             )}
-            <span className="relative z-10 flex items-center gap-1.5 tabular-nums">
+            <span className="relative z-10 flex items-center gap-1 tabular-nums">
               <IconCpu
                 active={mode === "system"}
-                className={`h-[18px] w-[18px] ${
+                style={{ width: sideIconPx, height: sideIconPx }}
+                className={
                   mode === "system"
                     ? "text-[var(--shell-text-primary)]"
                     : "text-[var(--shell-text-secondary)]"
-                }`}
+                }
               />
               <span className="font-medium tracking-[-0.015em]">{cpuPct}%</span>
             </span>
             <span className="relative z-10 h-3.5 w-px bg-[var(--shell-divider-zone)]" aria-hidden="true" />
-            <span className="relative z-10 flex items-center gap-1.5 tabular-nums">
+            <span className="relative z-10 flex items-center gap-1 tabular-nums">
               <IconMemory
                 active={mode === "system"}
-                className={`h-[18px] w-[18px] ${
+                style={{ width: sideIconPx, height: sideIconPx }}
+                className={
                   mode === "system"
                     ? "text-[var(--shell-text-primary)]"
                     : "text-[var(--shell-text-secondary)]"
-                }`}
+                }
               />
               <span className="font-medium tracking-[-0.015em]">{ramPct}%</span>
             </span>
@@ -165,8 +174,10 @@ export function LeftIsland({
             style={{
               height: sizeMetrics.sidePillHeightPx,
               fontSize: sizeMetrics.sideTextPx,
+              paddingLeft: sideTriggerPadXPx,
+              paddingRight: sideTriggerPadXPx,
             }}
-            className={`ui-transition relative flex items-center gap-1.5 rounded-[var(--shell-radius-pill)] px-3 ${
+            className={`ui-transition relative flex items-center gap-1.5 rounded-[var(--shell-radius-pill)] ${
               mode === "weather"
                 ? "text-[var(--shell-text-primary)]"
                 : "text-[var(--shell-text-body)] hover:bg-[var(--shell-hover-bg)] hover:text-[var(--shell-text-primary)]"
@@ -178,18 +189,21 @@ export function LeftIsland({
                 transition={springs.indicatorTransition}
                 className="surface-selected pointer-events-none absolute inset-0 rounded-[var(--shell-radius-pill)]"
               >
-                <span className="active-indicator-h absolute inset-x-3.5 bottom-0" />
+                <span className="active-indicator-h absolute inset-x-3 bottom-0" />
               </motion.span>
             )}
-            <span className="relative z-10 flex items-center gap-1.5">
+            <span className="relative z-10 flex items-center gap-1">
               {!weatherConfig.enabled ? (
-                <IconCloudOff className="h-[18px] w-[18px] text-[var(--shell-text-secondary)]" />
+                <IconCloudOff
+                  style={{ width: sideIconPx, height: sideIconPx }}
+                  className="text-[var(--shell-text-secondary)]"
+                />
               ) : weatherReading ? (
                 <>
                   <WeatherGlyph
                     kind={weatherReading.iconKind}
                     active={mode === "weather"}
-                    className="h-[18px] w-[18px]"
+                    style={{ width: sideIconPx, height: sideIconPx }}
                   />
                   <span className="font-medium tracking-[-0.015em] tabular-nums">
                     {weatherReading.temperatureC}°C
@@ -197,7 +211,10 @@ export function LeftIsland({
                 </>
               ) : (
                 <>
-                  <IconWeatherCloud className="h-[18px] w-[18px] text-[var(--shell-text-secondary)]" />
+                  <IconWeatherCloud
+                    style={{ width: sideIconPx, height: sideIconPx }}
+                    className="text-[var(--shell-text-secondary)]"
+                  />
                   <span className="text-[var(--shell-text-secondary)] tabular-nums">--°</span>
                 </>
               )}

@@ -26,7 +26,11 @@ import {
   getIdleNotificationBadgeState,
   shouldRenderIdleBattery,
 } from "../topPillHelpers";
-import type { PillToastPayload, TopPillResolvedMode } from "../topPillStateMachine";
+import {
+  getTopPillSizeMetrics,
+  type PillToastPayload,
+  type TopPillResolvedMode,
+} from "../topPillStateMachine";
 import { TopPillSystemToastStrip } from "./TopPillHudBanner";
 
 function formatIdleDate(date: Date): string {
@@ -70,11 +74,15 @@ export function AudioVisualizerBars({ active }: { active: boolean }) {
 function IdleBatteryGlyph({
   percentage,
   isCharging,
-  sizePreset = "default",
+  svgWidthPx,
+  svgHeightPx,
+  fontSizePx,
 }: {
   percentage: number;
   isCharging: boolean;
-  sizePreset?: ShellSizePreset;
+  svgWidthPx: number;
+  svgHeightPx: number;
+  fontSizePx: number;
 }) {
   const clamped = Math.min(100, Math.max(0, Math.round(percentage)));
   const tone = getIdleBatteryTone(clamped, isCharging);
@@ -91,26 +99,15 @@ function IdleBatteryGlyph({
       : tone === "low"
         ? "text-[var(--semantic-crimson)]"
         : "text-[var(--shell-text-primary)]";
-  const svgSizeClass =
-    sizePreset === "compact"
-      ? "h-[11px] w-[17px]"
-      : sizePreset === "large"
-        ? "h-[13px] w-[21px]"
-        : "h-[12px] w-[19px]";
-  const labelSizeClass =
-    sizePreset === "compact"
-      ? "text-[11.5px]"
-      : sizePreset === "large"
-        ? "text-[14px]"
-        : "text-[13px]";
 
   return (
     <span
-      className={`inline-flex items-center gap-1.5 ${textColor}`}
+      className={`inline-flex items-center gap-1 ${textColor}`}
       title={`Battery ${clamped}%${isCharging ? " (Charging)" : ""}`}
     >
       <svg
-        className={`${svgSizeClass} shrink-0`}
+        style={{ width: svgWidthPx, height: svgHeightPx }}
+        className="shrink-0"
         viewBox="0 0 19 12"
         fill="none"
         aria-hidden="true"
@@ -145,10 +142,14 @@ function IdleBatteryGlyph({
         <IconZap
           active
           glowColor="var(--semantic-emerald-border)"
-          className="-ml-0.5 h-3 w-3 shrink-0 text-[var(--semantic-emerald)]"
+          style={{ width: Math.max(10, fontSizePx - 1), height: Math.max(10, fontSizePx - 1) }}
+          className="-ml-0.5 shrink-0 text-[var(--semantic-emerald)]"
         />
       )}
-      <span className={`${labelSizeClass} leading-none font-semibold tracking-[-0.015em] tabular-nums`}>
+      <span
+        style={{ fontSize: fontSizePx }}
+        className="leading-none font-semibold tracking-[-0.015em] tabular-nums"
+      >
         {clamped}%
       </span>
     </span>
@@ -158,9 +159,11 @@ function IdleBatteryGlyph({
 function MiniProgressRing({
   ratio,
   phase,
+  sizePx = 15,
 }: {
   ratio: number;
   phase: PomodoroPhase;
+  sizePx?: number;
 }) {
   const radius = 6.5;
   const circumference = 2 * Math.PI * radius;
@@ -169,8 +172,16 @@ function MiniProgressRing({
   const accentColor = isBreak ? "var(--semantic-amber)" : "var(--semantic-emerald)";
 
   return (
-    <span className="relative flex h-[17px] w-[17px] shrink-0 items-center justify-center">
-      <svg className="h-[17px] w-[17px] -rotate-90" viewBox="0 0 18 18" aria-hidden="true">
+    <span
+      style={{ width: sizePx, height: sizePx }}
+      className="relative flex shrink-0 items-center justify-center"
+    >
+      <svg
+        style={{ width: sizePx, height: sizePx }}
+        className="-rotate-90"
+        viewBox="0 0 18 18"
+        aria-hidden="true"
+      >
         <circle
           cx="9"
           cy="9"
@@ -202,6 +213,7 @@ interface TopPillIdleViewProps {
   resolvedMode: TopPillResolvedMode;
   isPillVisible: boolean;
   topPillSize: ShellSizePreset;
+  topPillScalePercent?: number;
   showIdleBattery: boolean;
   media: MediaState;
   pomodoro: PomodoroState;
@@ -224,6 +236,7 @@ export function TopPillIdleView({
   resolvedMode,
   isPillVisible,
   topPillSize,
+  topPillScalePercent = 100,
   showIdleBattery,
   media,
   pomodoro,
@@ -243,30 +256,15 @@ export function TopPillIdleView({
   const showIdleBatteryGlyph = shouldRenderIdleBattery(showIdleBattery, laptopBattery);
   const isExclusivePomodoro = pomodoro.isRunning;
 
-  const idleInnerRowHeightClass =
-    topPillSize === "compact"
-      ? "h-[24px]"
-      : topPillSize === "large"
-        ? "h-[32px]"
-        : "h-[28px]";
-  const idleGapClass =
-    topPillSize === "compact"
-      ? "gap-2"
-      : topPillSize === "large"
-        ? "gap-3"
-        : "gap-2.5";
-  const idleTimeClass =
-    topPillSize === "compact"
-      ? "text-[13px]"
-      : topPillSize === "large"
-        ? "text-[16px]"
-        : "text-[14px]";
-  const idleDateClass =
-    topPillSize === "compact"
-      ? "text-[11.5px]"
-      : topPillSize === "large"
-        ? "text-[14px]"
-        : "text-[13px]";
+  const pillMetrics = getTopPillSizeMetrics(topPillSize, topPillScalePercent);
+  const idleInnerRowHeightPx = Math.max(18, pillMetrics.idleHeight - 8);
+  const idleGapPx = Math.max(6, Math.round(pillMetrics.idleHeight * 0.24));
+  const timeFontPx = Math.max(11, Math.round(pillMetrics.idleHeight * 0.39));
+  const dateFontPx = Math.max(10, Math.round(pillMetrics.idleHeight * 0.35));
+  const iconPx = Math.max(12, Math.round(pillMetrics.idleHeight * 0.44));
+  const artPx = Math.max(15, Math.min(22, Math.round(pillMetrics.idleHeight * 0.54)));
+  const batSvgHeightPx = Math.max(9, Math.round(pillMetrics.idleHeight * 0.32));
+  const batSvgWidthPx = Math.round((batSvgHeightPx * 19) / 12);
 
   const pomodoroRatio = computeProgressRatio(pomodoro.remainingSecs, pomodoro.totalSecs);
   const idleNotifBadge = getIdleNotificationBadgeState(pillDndEnabled, unreadCount);
@@ -295,35 +293,47 @@ export function TopPillIdleView({
             onIdleClick();
           }
         }}
-        className={`inline-flex ${idleInnerRowHeightClass} w-max shrink-0 cursor-pointer items-center justify-center whitespace-nowrap`}
+        style={{ height: idleInnerRowHeightPx }}
+        className="inline-flex w-max shrink-0 cursor-pointer items-center justify-center whitespace-nowrap"
       >
         <motion.div
           key={isExclusivePomodoro ? "pomo-exclusive" : "idle-standard"}
           initial={{ opacity: 0, scale: 0.96 }}
           animate={{ opacity: 1, scale: 1 }}
           transition={contentTransition}
-          className={`inline-flex items-center justify-center ${idleGapClass}`}
+          style={{ gap: idleGapPx }}
+          className="inline-flex items-center justify-center"
         >
           {isExclusivePomodoro ? (
-            <div className="inline-flex items-center gap-2">
-              <MiniProgressRing ratio={pomodoroRatio} phase={pomodoro.phase} />
-              <IconTimer className="h-[17px] w-[17px] shrink-0 text-[var(--shell-text-secondary)]" />
-              <span className={`${idleTimeClass} leading-none font-semibold tracking-[-0.015em] text-[var(--shell-text-primary)] tabular-nums`}>
+            <div className="inline-flex items-center gap-1.5">
+              <MiniProgressRing
+                ratio={pomodoroRatio}
+                phase={pomodoro.phase}
+                sizePx={iconPx}
+              />
+              <IconTimer
+                style={{ width: iconPx, height: iconPx }}
+                className="shrink-0 text-[var(--shell-text-secondary)]"
+              />
+              <span
+                style={{ fontSize: timeFontPx }}
+                className="leading-none font-semibold tracking-[-0.015em] text-[var(--shell-text-primary)] tabular-nums"
+              >
                 {formatDurationSecs(pomodoro.remainingSecs)}
               </span>
             </div>
           ) : (
             <>
-              <div className="flex items-baseline gap-2">
+              <div className="flex items-baseline gap-1.5">
                 <span
-                  className={`${idleTimeClass} leading-none font-semibold tracking-[-0.015em] text-[var(--shell-text-primary)] tabular-nums`}
-                  style={{ textBox: "trim-both cap alphabetic" }}
+                  className="leading-none font-semibold tracking-[-0.015em] text-[var(--shell-text-primary)] tabular-nums"
+                  style={{ fontSize: timeFontPx, textBox: "trim-both cap alphabetic" }}
                 >
                   {formatHeaderTime(now)}
                 </span>
                 <span
-                  className={`${idleDateClass} leading-none font-normal text-[var(--shell-text-secondary)] tabular-nums`}
-                  style={{ textBox: "trim-both cap alphabetic" }}
+                  className="leading-none font-normal text-[var(--shell-text-secondary)] tabular-nums"
+                  style={{ fontSize: dateFontPx, textBox: "trim-both cap alphabetic" }}
                 >
                   {formatIdleDate(now)}
                 </span>
@@ -332,23 +342,29 @@ export function TopPillIdleView({
               {hasIdleMiddleZone && (
                 <>
                   <span className="h-3.5 w-px shrink-0 bg-[var(--shell-divider-zone)]" aria-hidden="true" />
-                  <div className="flex items-center gap-2.5">
+                  <div style={{ gap: Math.max(6, idleGapPx) }} className="flex items-center">
                     {showIdleMedia && (
-                      <div className="flex items-center gap-2">
-                        <div className="h-5 w-5 shrink-0 overflow-hidden rounded-full bg-[var(--shell-well-solid)] ring-1 ring-[var(--shell-border)]">
+                      <div className="flex items-center gap-1.5">
+                        <div
+                          style={{ width: artPx, height: artPx }}
+                          className="shrink-0 overflow-hidden rounded-full bg-[var(--shell-well-solid)] ring-1 ring-[var(--shell-border)]"
+                        >
                           {media.thumbnailBase64 ? (
                             <img
                               key={buildMediaTrackKey(media)}
                               src={media.thumbnailBase64}
                               alt={media.title || "Track art"}
-                              width={20}
-                              height={20}
+                              width={artPx}
+                              height={artPx}
                               className="h-full w-full object-cover"
                               draggable={false}
                             />
                           ) : (
                             <div className="flex h-full w-full items-center justify-center text-[var(--accent-primary)]">
-                              <IconMediaDisc active className="h-4 w-4" />
+                              <IconMediaDisc
+                                active
+                                style={{ width: iconPx - 2, height: iconPx - 2 }}
+                              />
                             </div>
                           )}
                         </div>
@@ -358,16 +374,29 @@ export function TopPillIdleView({
 
                     {showIdlePomodoro && (
                       <div className="flex items-center gap-1.5">
-                        <MiniProgressRing ratio={pomodoroRatio} phase={pomodoro.phase} />
-                        <span className="text-[13px] font-medium text-[var(--shell-text-body)] tabular-nums">
+                        <MiniProgressRing
+                          ratio={pomodoroRatio}
+                          phase={pomodoro.phase}
+                          sizePx={iconPx}
+                        />
+                        <span
+                          style={{ fontSize: dateFontPx }}
+                          className="font-medium text-[var(--shell-text-body)] tabular-nums"
+                        >
                           {formatDurationSecs(pomodoro.remainingSecs)}
                         </span>
                       </div>
                     )}
 
                     {stashCount > 0 && (
-                      <span className="flex items-center gap-1 text-[12.5px] font-medium text-[var(--shell-text-body)] tabular-nums">
-                        <IconFolderArchive className="h-4 w-4 text-[var(--shell-text-secondary)]" />
+                      <span
+                        style={{ fontSize: dateFontPx }}
+                        className="flex items-center gap-1 font-medium text-[var(--shell-text-body)] tabular-nums"
+                      >
+                        <IconFolderArchive
+                          style={{ width: iconPx, height: iconPx }}
+                          className="text-[var(--shell-text-secondary)]"
+                        />
                         {stashCount}
                       </span>
                     )}
@@ -378,7 +407,10 @@ export function TopPillIdleView({
                         aria-label="Keep Awake Active"
                         className="flex items-center text-[var(--accent-primary)]"
                       >
-                        <IconCoffee active className="h-3.5 w-3.5" />
+                        <IconCoffee
+                          active
+                          style={{ width: iconPx - 1, height: iconPx - 1 }}
+                        />
                       </span>
                     )}
 
@@ -423,16 +455,22 @@ export function TopPillIdleView({
                             : `${unreadCount} unread notifications`
                         }
                         aria-label="Open Notifications"
-                        className="ui-transition flex items-center gap-1 text-[12.5px] font-medium text-[var(--shell-text-primary)] tabular-nums hover:text-[var(--accent-primary)]"
+                        style={{ fontSize: dateFontPx }}
+                        className="ui-transition flex items-center gap-1 font-medium text-[var(--shell-text-primary)] tabular-nums hover:text-[var(--accent-primary)]"
                       >
                         {pillDndEnabled ? (
                           <IconBellOff
                             active
                             glowColor="var(--semantic-amber-border)"
-                            className="h-4 w-4 text-[var(--semantic-amber)]"
+                            style={{ width: iconPx, height: iconPx }}
+                            className="text-[var(--semantic-amber)]"
                           />
                         ) : (
-                          <IconBell active className="h-4 w-4 text-[var(--accent-primary)]" />
+                          <IconBell
+                            active
+                            style={{ width: iconPx, height: iconPx }}
+                            className="text-[var(--accent-primary)]"
+                          />
                         )}
                         {idleNotifBadge.showUnreadCount && (
                           <span>{idleNotifBadge.badgeText}</span>
@@ -449,7 +487,9 @@ export function TopPillIdleView({
                   <IdleBatteryGlyph
                     percentage={laptopBattery.percentage}
                     isCharging={laptopBattery.isCharging}
-                    sizePreset={topPillSize}
+                    svgWidthPx={batSvgWidthPx}
+                    svgHeightPx={batSvgHeightPx}
+                    fontSizePx={dateFontPx}
                   />
                 </>
               )}

@@ -49,6 +49,7 @@ interface MorphingIslandShellProps {
   expandedWidth: number;
   fallbackExpandedHeight?: number;
   sizePreset?: ShellSizePreset;
+  scalePercent?: number;
   shapeProfile?: ShellShapeProfile;
   layoutMode?: BottomDockLayoutMode;
   fullBarAlign?: "left" | "center" | "right";
@@ -71,6 +72,7 @@ export function MorphingIslandShell({
   expandedWidth,
   fallbackExpandedHeight = 240,
   sizePreset = "default",
+  scalePercent: scalePercentProp,
   shapeProfile: shapeProfileProp,
   layoutMode: layoutModeProp,
   fullBarAlign = "center",
@@ -93,9 +95,11 @@ export function MorphingIslandShell({
   );
   const storeShapeProfile = useShellStore((s) => s.customization.shapeProfile);
   const storeLayoutMode = useShellStore((s) => s.customization.bottomDockLayoutMode);
+  const storeScalePercent = useShellStore((s) => s.customization.bottomDockScalePercent);
   const shapeProfile = shapeProfileProp ?? storeShapeProfile;
   const layoutMode = layoutModeProp ?? storeLayoutMode;
-  const sizeMetrics = getBottomDockSizeMetrics(sizePreset);
+  const scalePercent = scalePercentProp ?? storeScalePercent;
+  const sizeMetrics = getBottomDockSizeMetrics(sizePreset, scalePercent);
 
   useLayoutEffect(() => {
     const el = idleMeasureRef.current;
@@ -110,7 +114,7 @@ export function MorphingIslandShell({
     const observer = new ResizeObserver(measure);
     observer.observe(el);
     return () => observer.disconnect();
-  }, [sizePreset]);
+  }, [sizePreset, scalePercent]);
 
   useLayoutEffect(() => {
     if (!isExpanded) return;
@@ -351,6 +355,9 @@ export function OledSlider({
   onChange,
   ariaLabel,
   accentClass,
+  min = 0,
+  max = 100,
+  step = 1,
   disabled = false,
   compact = false,
 }: {
@@ -358,11 +365,15 @@ export function OledSlider({
   onChange: (nextValue: number) => void;
   ariaLabel: string;
   accentClass: string;
+  min?: number;
+  max?: number;
+  step?: number;
   disabled?: boolean;
   compact?: boolean;
 }) {
   const [dragging, setDragging] = useState(false);
-  const clamped = Math.max(0, Math.min(100, value));
+  const clamped = Math.max(min, Math.min(max, value));
+  const fillRatio = max > min ? (clamped - min) / (max - min) : 0;
 
   return (
     <div
@@ -375,7 +386,7 @@ export function OledSlider({
       } ${disabled ? "opacity-40" : ""}`}
     >
       <motion.div
-        animate={{ scaleX: clamped / 100 }}
+        animate={{ scaleX: fillRatio }}
         transition={
           dragging
             ? { duration: 0.03 }
@@ -386,8 +397,9 @@ export function OledSlider({
       />
       <input
         type="range"
-        min={0}
-        max={100}
+        min={min}
+        max={max}
+        step={step}
         value={clamped}
         disabled={disabled}
         onPointerDown={() => setDragging(true)}

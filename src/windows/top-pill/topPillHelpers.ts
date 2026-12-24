@@ -16,11 +16,11 @@ import {
 } from "./topPillStateMachine.ts";
 export type { PillToastPayload } from "./topPillStateMachine.ts";
 
-export const DEFAULT_IDLE_PILL_WIDTH = 224;
-export const STANDARD_IDLE_MIN_WIDTH = 214;
-export const EXCLUSIVE_POMODORO_MIN_WIDTH = 148;
+export const DEFAULT_IDLE_PILL_WIDTH = 198;
+export const STANDARD_IDLE_MIN_WIDTH = 186;
+export const EXCLUSIVE_POMODORO_MIN_WIDTH = 132;
 export const MAX_IDLE_PILL_WIDTH = 452;
-export const IDLE_PILL_HORIZONTAL_CHROME = 30; // px-3.5 (28px) + 1px border each side (2px)
+export const IDLE_PILL_HORIZONTAL_CHROME = 24; // 11px pad each side + 1px border each side
 
 export const PILL_TABS = ["media", "pomodoro", "stash", "battery", "notifications"] as const;
 export type PillTabId = (typeof PILL_TABS)[number];
@@ -108,8 +108,9 @@ export function computeIdlePillWidth(
   isExclusivePomodoro: boolean,
   sizePreset: ShellSizePreset = "default",
   layoutMode: TopPillLayoutMode = "floating",
+  scalePercent = 100,
 ): number {
-  const preset = getTopPillSizeMetrics(sizePreset);
+  const preset = getTopPillSizeMetrics(sizePreset, scalePercent);
   const isNotch = layoutMode === "notch";
   const extraChrome = isNotch ? TOP_PILL_NOTCH_IDLE_EXTRA_CHROME : 0;
   const minWidth =

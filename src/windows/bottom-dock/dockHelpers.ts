@@ -294,9 +294,9 @@ export function computeBottomDockVisibility(params: {
   };
 }
 
-export const ISLAND_IDLE_HEIGHT = 62;
-export const ISLAND_IDLE_RADIUS = 31;
-export const ISLAND_EXPANDED_RADIUS = 24;
+export const ISLAND_IDLE_HEIGHT = 50;
+export const ISLAND_IDLE_RADIUS = 25;
+export const ISLAND_EXPANDED_RADIUS = 20;
 
 export interface BottomDockSizeMetrics {
   readonly islandIdleHeight: number;
@@ -315,53 +315,84 @@ export interface BottomDockSizeMetrics {
 
 const BOTTOM_DOCK_SIZE_PRESETS: Record<ShellSizePreset, BottomDockSizeMetrics> = {
   compact: {
-    islandIdleHeight: 56,
-    islandIdleRadius: 28,
-    islandExpandedRadius: 22,
-    dockButtonSizePx: 38,
-    dockIconSizePx: 26,
-    dockGapPx: 6,
-    dockPadXPx: 10,
-    sidePillHeightPx: 38,
-    sideGearSizePx: 38,
-    sideBarPadXPx: 8,
-    sideTextPx: 12,
-    islandRowGapPx: 12,
+    islandIdleHeight: 44,
+    islandIdleRadius: 22,
+    islandExpandedRadius: 18,
+    dockButtonSizePx: 32,
+    dockIconSizePx: 22,
+    dockGapPx: 4,
+    dockPadXPx: 8,
+    sidePillHeightPx: 30,
+    sideGearSizePx: 30,
+    sideBarPadXPx: 6,
+    sideTextPx: 11,
+    islandRowGapPx: 10,
   },
   default: {
     islandIdleHeight: ISLAND_IDLE_HEIGHT,
     islandIdleRadius: ISLAND_IDLE_RADIUS,
     islandExpandedRadius: ISLAND_EXPANDED_RADIUS,
-    dockButtonSizePx: 44,
-    dockIconSizePx: 30,
-    dockGapPx: 7,
+    dockButtonSizePx: 36,
+    dockIconSizePx: 25,
+    dockGapPx: 5,
+    dockPadXPx: 10,
+    sidePillHeightPx: 34,
+    sideGearSizePx: 34,
+    sideBarPadXPx: 8,
+    sideTextPx: 12,
+    islandRowGapPx: 12,
+  },
+  large: {
+    islandIdleHeight: 56,
+    islandIdleRadius: 28,
+    islandExpandedRadius: 22,
+    dockButtonSizePx: 42,
+    dockIconSizePx: 29,
+    dockGapPx: 6,
     dockPadXPx: 12,
-    sidePillHeightPx: 42,
-    sideGearSizePx: 42,
+    sidePillHeightPx: 40,
+    sideGearSizePx: 40,
     sideBarPadXPx: 10,
     sideTextPx: 13,
     islandRowGapPx: 14,
-  },
-  large: {
-    islandIdleHeight: 66,
-    islandIdleRadius: 33,
-    islandExpandedRadius: 26,
-    dockButtonSizePx: 46,
-    dockIconSizePx: 32,
-    dockGapPx: 8,
-    dockPadXPx: 14,
-    sidePillHeightPx: 46,
-    sideGearSizePx: 46,
-    sideBarPadXPx: 12,
-    sideTextPx: 14,
-    islandRowGapPx: 16,
   },
 };
 
 export function getBottomDockSizeMetrics(
   preset: ShellSizePreset = "default",
+  scalePercent = 100,
 ): BottomDockSizeMetrics {
-  return BOTTOM_DOCK_SIZE_PRESETS[preset] ?? BOTTOM_DOCK_SIZE_PRESETS.default;
+  const base = BOTTOM_DOCK_SIZE_PRESETS[preset] ?? BOTTOM_DOCK_SIZE_PRESETS.default;
+  const clampedScale = Math.max(
+    75,
+    Math.min(115, Number.isFinite(scalePercent) ? scalePercent : 100),
+  );
+  if (clampedScale === 100) {
+    return base;
+  }
+  const factor = clampedScale / 100;
+  const islandIdleHeight = Math.max(36, Math.round(base.islandIdleHeight * factor));
+  const dockIconSizePx = Math.max(18, Math.round(base.dockIconSizePx * factor));
+  const dockButtonSizePx = Math.max(
+    dockIconSizePx + 6,
+    Math.round(base.dockButtonSizePx * factor),
+  );
+  const sidePillHeightPx = Math.max(24, Math.round(base.sidePillHeightPx * factor));
+  const sideGearSizePx = Math.max(24, Math.round(base.sideGearSizePx * factor));
+  return {
+    islandIdleHeight,
+    islandIdleRadius: Math.round(islandIdleHeight / 2),
+    islandExpandedRadius: Math.max(14, Math.round(base.islandExpandedRadius * factor)),
+    dockButtonSizePx,
+    dockIconSizePx,
+    dockGapPx: Math.max(3, Math.round(base.dockGapPx * factor)),
+    dockPadXPx: Math.max(6, Math.round(base.dockPadXPx * factor)),
+    sidePillHeightPx,
+    sideGearSizePx,
+    sideBarPadXPx: Math.max(4, Math.round(base.sideBarPadXPx * factor)),
+    sideTextPx: Math.max(10, Math.round(base.sideTextPx * factor)),
+    islandRowGapPx: Math.max(8, Math.round(base.islandRowGapPx * factor)),
+  };
 }
 
 export interface IslandTargetMetrics {
@@ -385,7 +416,7 @@ export function computeIslandTargetMetrics(params: {
   shapeProfile?: ShellShapeProfile;
   layoutMode?: BottomDockLayoutMode;
 }): IslandTargetMetrics {
-  const idleH = Math.max(40, Math.round(params.idleHeight ?? ISLAND_IDLE_HEIGHT));
+  const idleH = Math.max(36, Math.round(params.idleHeight ?? ISLAND_IDLE_HEIGHT));
   const idleW = Math.max(
     48,
     Math.ceil(Number.isFinite(params.idleWidth) ? params.idleWidth : 120),
@@ -494,7 +525,7 @@ export function computeBottomDockHitTestRects(params: {
   };
 
   if (params.layoutMode === "full-width-bar") {
-    const safeBarH = Math.max(40, Math.ceil(params.barHeight));
+    const safeBarH = Math.max(36, Math.ceil(params.barHeight));
     const barY = Math.max(0, vpH - safeBarH);
     result.push({
       x: 0,

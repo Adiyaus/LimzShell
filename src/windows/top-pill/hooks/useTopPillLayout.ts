@@ -157,7 +157,10 @@ export function useTopPillLayout({
     };
   }, [isPillVisible, needSubMinuteClock]);
 
-  const pillSizeMetrics = getTopPillSizeMetrics(customization.topPillSize);
+  const pillSizeMetrics = getTopPillSizeMetrics(
+    customization.topPillSize,
+    customization.topPillScalePercent,
+  );
   const morphMetrics = computeTopPillMorphMetrics({
     mode: resolvedMode,
     idleWidth,
@@ -165,6 +168,7 @@ export function useTopPillLayout({
     measuredNotifHeight,
     measuredToastHeight,
     sizePreset: customization.topPillSize,
+    scalePercent: customization.topPillScalePercent,
     shapeProfile: customization.shapeProfile,
     layoutMode: customization.topPillLayoutMode,
   });
@@ -233,6 +237,7 @@ export function useTopPillLayout({
 
     const exclusive = pomodoro.isRunning;
     const sizePreset = customization.topPillSize;
+    const scalePercent = customization.topPillScalePercent;
     const layoutMode = customization.topPillLayoutMode;
     const updateWidth = () => {
       const measured = Math.max(
@@ -240,7 +245,13 @@ export function useTopPillLayout({
         el.offsetWidth,
         Math.ceil(el.getBoundingClientRect().width),
       );
-      const next = computeIdlePillWidth(measured, exclusive, sizePreset, layoutMode);
+      const next = computeIdlePillWidth(
+        measured,
+        exclusive,
+        sizePreset,
+        layoutMode,
+        scalePercent,
+      );
       setIdleWidth((prev) => (prev === next ? prev : next));
     };
 
@@ -253,10 +264,10 @@ export function useTopPillLayout({
       observer.disconnect();
     };
   }, [
-    isPillVisible, resolvedMode, customization.topPillSize, customization.topPillLayoutMode,
-    customization.showIdleBattery, pomodoro.isRunning, media.hasSession, media.isPlaying,
-    pomodoro.phase, stashCount, batteryDevices.length, laptopBat?.percentage,
-    laptopBat?.isCharging, caffeineActive, privacyStatus.cameraActive,
+    isPillVisible, resolvedMode, customization.topPillSize, customization.topPillScalePercent,
+    customization.topPillLayoutMode, customization.showIdleBattery, pomodoro.isRunning,
+    media.hasSession, media.isPlaying, pomodoro.phase, stashCount, batteryDevices.length,
+    laptopBat?.percentage, laptopBat?.isCharging, caffeineActive, privacyStatus.cameraActive,
     privacyStatus.micActive, privacyStatus.micMuted, notificationsState.unreadCount,
     notificationsState.dndEnabled,
   ]);

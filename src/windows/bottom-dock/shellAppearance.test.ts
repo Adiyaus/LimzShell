@@ -12,6 +12,7 @@ import {
   resolveShellBorderStyle,
   resolveShellShapeProfile,
   resolveSurfaceThemePreset,
+  sanitizeShellScalePercent,
 } from "../../stores/shellCustomization.ts";
 import { computeTopPillMorphMetrics } from "../top-pill/topPillStateMachine.ts";
 import { computeIslandTargetMetrics } from "./dockHelpers.ts";
@@ -162,4 +163,29 @@ test("resolveShapeBorderRadius and morph metrics return numeric radii per shape 
     shapeProfile: "sharp",
   });
   assert.equal(dockExpandedSharp.borderRadius, 8);
+});
+
+test("sanitizeShellScalePercent clamps 75-115, snaps to step 5, and integrates with customization normalization", () => {
+  assert.equal(sanitizeShellScalePercent(undefined), 100);
+  assert.equal(sanitizeShellScalePercent(Number.NaN), 100);
+  assert.equal(sanitizeShellScalePercent(0), 75);
+  assert.equal(sanitizeShellScalePercent(77), 75);
+  assert.equal(sanitizeShellScalePercent(78), 80);
+  assert.equal(sanitizeShellScalePercent(100), 100);
+  assert.equal(sanitizeShellScalePercent(103), 105);
+  assert.equal(sanitizeShellScalePercent(113), 115);
+  assert.equal(sanitizeShellScalePercent(180), 115);
+
+  const normalized = normalizeShellCustomizationConfig({
+    topPillScalePercent: 60,
+    bottomDockScalePercent: 112,
+  });
+  assert.equal(normalized.topPillScalePercent, 75);
+  assert.equal(normalized.bottomDockScalePercent, 110);
+  assert.equal(isDefaultShellCustomization(normalized), false);
+
+  const defaults = createDefaultShellCustomizationConfig();
+  assert.equal(defaults.topPillScalePercent, 100);
+  assert.equal(defaults.bottomDockScalePercent, 100);
+  assert.equal(isDefaultShellCustomization(defaults), true);
 });

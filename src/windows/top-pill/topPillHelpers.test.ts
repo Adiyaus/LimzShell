@@ -172,12 +172,12 @@ test("computeActivePillInteractiveRect expands immediately on open and stays tig
 });
 
 test("computeIdlePillWidth computes compact symmetric numeric widths for standard and exclusive pomodoro modes", () => {
-  assert.equal(computeIdlePillWidth(0, false), 214);
-  assert.equal(computeIdlePillWidth(Number.NaN, true), 148);
-  assert.equal(computeIdlePillWidth(84, true), 148);
-  assert.equal(computeIdlePillWidth(140, true), 170);
-  assert.equal(computeIdlePillWidth(150, false), 214);
-  assert.equal(computeIdlePillWidth(220, false), 250);
+  assert.equal(computeIdlePillWidth(0, false), 186);
+  assert.equal(computeIdlePillWidth(Number.NaN, true), 132);
+  assert.equal(computeIdlePillWidth(84, true), 132);
+  assert.equal(computeIdlePillWidth(140, true), 164);
+  assert.equal(computeIdlePillWidth(150, false), 186);
+  assert.equal(computeIdlePillWidth(220, false), 244);
   assert.equal(computeIdlePillWidth(430, false), MAX_IDLE_PILL_WIDTH);
   assert.equal(computeIdlePillWidth(480, false), MAX_IDLE_PILL_WIDTH);
   assert.ok(MAX_IDLE_PILL_WIDTH < 476);
@@ -305,17 +305,21 @@ test("shouldRenderIdleBattery respects showIdleBattery customization toggle and 
 });
 
 test("computeIdlePillWidth scales compact, default, and large presets within 476px canvas", () => {
-  assert.equal(computeIdlePillWidth(130, false, "compact"), 190);
-  assert.equal(computeIdlePillWidth(140, false, "default"), 214);
-  assert.equal(computeIdlePillWidth(140, false, "large"), 236);
+  assert.equal(computeIdlePillWidth(130, false, "compact"), 164);
+  assert.equal(computeIdlePillWidth(140, false, "default"), 186);
+  assert.equal(computeIdlePillWidth(140, false, "large"), 210);
 
-  assert.equal(computeIdlePillWidth(70, true, "compact"), 134);
-  assert.equal(computeIdlePillWidth(70, true, "default"), 148);
-  assert.equal(computeIdlePillWidth(70, true, "large"), 162);
+  assert.equal(computeIdlePillWidth(70, true, "compact"), 118);
+  assert.equal(computeIdlePillWidth(70, true, "default"), 132);
+  assert.equal(computeIdlePillWidth(70, true, "large"), 148);
 
-  assert.ok(computeIdlePillWidth(500, false, "compact") < 476);
-  assert.ok(computeIdlePillWidth(500, false, "default") < 476);
-  assert.ok(computeIdlePillWidth(500, false, "large") < 476);
+  // Manual scalePercent scales idle chrome & minimum widths safely
+  assert.equal(computeIdlePillWidth(0, false, "default", "floating", 75), 140);
+  assert.equal(computeIdlePillWidth(0, false, "default", "floating", 115), 214);
+
+  assert.ok(computeIdlePillWidth(500, false, "compact", "floating", 115) < 476);
+  assert.ok(computeIdlePillWidth(500, false, "default", "floating", 115) < 476);
+  assert.ok(computeIdlePillWidth(500, false, "large", "floating", 115) < 476);
 });
 
 test("computeTopPillVisibility respects autoHidePillInFullscreen and edgeIndicatorMode while keeping exclusiveGame hidden", () => {

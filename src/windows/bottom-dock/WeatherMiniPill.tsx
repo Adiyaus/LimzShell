@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type FormEvent,
+} from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { motion } from "framer-motion";
 import {
@@ -339,10 +346,12 @@ export function useOpenMeteoWeather(
 export function WeatherGlyph({
   kind,
   className,
+  style,
   active = false,
 }: {
   kind: WeatherIconKind;
   className?: string;
+  style?: CSSProperties;
   active?: boolean;
 }) {
   switch (kind) {
@@ -351,6 +360,7 @@ export function WeatherGlyph({
         <IconSun
           active={active}
           glowColor="var(--semantic-amber-border)"
+          style={style}
           className={`text-[var(--semantic-amber)] ${className ?? ""}`}
         />
       );
@@ -358,6 +368,7 @@ export function WeatherGlyph({
       return (
         <IconWeatherMoon
           active={active}
+          style={style}
           className={`text-[var(--shell-text-body)] ${className ?? ""}`}
         />
       );
@@ -365,6 +376,7 @@ export function WeatherGlyph({
       return (
         <IconWeatherRain
           active={active}
+          style={style}
           className={`text-[var(--shell-text-body)] ${className ?? ""}`}
         />
       );
@@ -372,6 +384,7 @@ export function WeatherGlyph({
       return (
         <IconWeatherSnow
           active={active}
+          style={style}
           className={`text-[var(--shell-text-body)] ${className ?? ""}`}
         />
       );
@@ -380,6 +393,7 @@ export function WeatherGlyph({
         <IconWeatherStorm
           active={active}
           glowColor="var(--semantic-amber-border)"
+          style={style}
           className={`text-[var(--semantic-amber)] ${className ?? ""}`}
         />
       );
@@ -387,6 +401,7 @@ export function WeatherGlyph({
       return (
         <IconWeatherCloud
           active={active}
+          style={style}
           className={`text-[var(--shell-text-secondary)] ${className ?? ""}`}
         />
       );

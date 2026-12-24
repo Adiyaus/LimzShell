@@ -311,7 +311,10 @@ export function useDockHitTestSync({
       if (menuRect) overlayRects.push(menuRect);
     }
 
-    const sizeMetrics = getBottomDockSizeMetrics(customization.bottomDockSize);
+    const sizeMetrics = getBottomDockSizeMetrics(
+      customization.bottomDockSize,
+      customization.bottomDockScalePercent,
+    );
     const interactiveRects = computeBottomDockHitTestRects({
       layoutMode: customization.bottomDockLayoutMode,
       viewportWidth: window.innerWidth || 1380,
@@ -345,6 +348,7 @@ export function useDockHitTestSync({
     contextMenuRef,
     customization.bottomDockLayoutMode,
     customization.bottomDockSize,
+    customization.bottomDockScalePercent,
     hasContextMenu,
     isControlsPanelOpen,
     isDockVisible,
@@ -415,6 +419,7 @@ export function useDockHitTestSync({
     weatherEnabled,
     weatherTemp,
     customization.bottomDockSize,
+    customization.bottomDockScalePercent,
     customization.bottomDockLayoutMode,
   ]);
 

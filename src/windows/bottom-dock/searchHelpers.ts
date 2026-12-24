@@ -656,6 +656,66 @@ export function compactLaunchPath(launchPath: string): string {
   return `...\\${parts.slice(-2).join("\\")}`;
 }
 
+export type SearchNavigationKey =
+  | "ArrowUp"
+  | "ArrowDown"
+  | "ArrowLeft"
+  | "ArrowRight";
+
+export function resolveSearchNextIndex(params: {
+  currentIndex: number;
+  key: SearchNavigationKey;
+  totalCount: number;
+  frequentCount: number;
+  isHorizontalFrequentActive: boolean;
+}): number | null {
+  const total = Math.floor(params.totalCount);
+  if (!Number.isFinite(total) || total <= 0) {
+    return null;
+  }
+
+  const rawCur = Number.isFinite(params.currentIndex)
+    ? Math.trunc(params.currentIndex)
+    : 0;
+  const current = ((rawCur % total) + total) % total;
+  const freq = Math.max(0, Math.min(total, Math.floor(params.frequentCount)));
+
+  if (params.isHorizontalFrequentActive && freq > 0) {
+    if (current < freq) {
+      switch (params.key) {
+        case "ArrowRight":
+          return (current + 1) % freq;
+        case "ArrowLeft":
+          return (current - 1 + freq) % freq;
+        case "ArrowDown":
+          return total > freq ? freq : current;
+        case "ArrowUp":
+          return total - 1;
+      }
+    }
+
+    switch (params.key) {
+      case "ArrowDown":
+        return (current + 1) % total;
+      case "ArrowUp":
+        return current === freq ? 0 : current - 1;
+      case "ArrowLeft":
+      case "ArrowRight":
+        return null;
+    }
+  }
+
+  switch (params.key) {
+    case "ArrowDown":
+      return (current + 1) % total;
+    case "ArrowUp":
+      return (current - 1 + total) % total;
+    case "ArrowLeft":
+    case "ArrowRight":
+      return null;
+  }
+}
+
 export function buildSearchResults(
   rawQuery: string,
   apps: InstalledApp[],

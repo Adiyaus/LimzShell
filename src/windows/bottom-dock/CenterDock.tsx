@@ -57,6 +57,7 @@ interface CenterDockProps {
   activePreviewKey: string | null;
   isSearchOpen?: boolean;
   sizePreset?: ShellSizePreset;
+  scalePercent?: number;
   animationStyle?: ShellAnimationStyle;
   onIconHoverStart: (
     item: DockDisplayItem,
@@ -317,6 +318,7 @@ export function CenterDock({
   activePreviewKey,
   isSearchOpen = false,
   sizePreset = "default",
+  scalePercent = 100,
   animationStyle = "smooth",
   onIconHoverStart,
   onIconHoverEnd,
@@ -328,7 +330,7 @@ export function CenterDock({
   const [pinnedIcons, setPinnedIcons] = useState<Record<string, string | null>>({});
   const [dragState, setDragState] = useState<PinDragState | null>(null);
   const mouseX = useMotionValue<number>(Number.POSITIVE_INFINITY);
-  const sizeMetrics = getBottomDockSizeMetrics(sizePreset);
+  const sizeMetrics = getBottomDockSizeMetrics(sizePreset, scalePercent);
   const springs = resolveShellSpringPresets(animationStyle);
 
   const pinWrapperRefs = useRef<Array<HTMLDivElement | null>>([]);

@@ -32,7 +32,7 @@ export const TOP_PILL_HUD_WIDTH = 304;
 export const TOP_PILL_HUD_HEIGHT = 48;
 export const TOP_PILL_DROP_ZONE_WIDTH = 348;
 export const TOP_PILL_DROP_ZONE_HEIGHT = 96;
-export const TOP_PILL_IDLE_HEIGHT = 40;
+export const TOP_PILL_IDLE_HEIGHT = 34;
 
 export interface TopPillSizeMetrics {
   readonly idleHeight: number;
@@ -69,12 +69,12 @@ export interface TopPillSizeMetrics {
 
 const TOP_PILL_SIZE_PRESETS: Record<ShellSizePreset, TopPillSizeMetrics> = {
   compact: {
-    idleHeight: 34,
-    idleRadius: 17,
-    standardIdleMinWidth: 190,
-    exclusivePomodoroMinWidth: 134,
+    idleHeight: 28,
+    idleRadius: 14,
+    standardIdleMinWidth: 164,
+    exclusivePomodoroMinWidth: 118,
     maxIdleWidth: 428,
-    idleHorizontalChrome: 26,
+    idleHorizontalChrome: 20,
     expandedWidth: 432,
     expandedMinHeight: 196,
     expandedMaxHeight: 256,
@@ -102,11 +102,11 @@ const TOP_PILL_SIZE_PRESETS: Record<ShellSizePreset, TopPillSizeMetrics> = {
   },
   default: {
     idleHeight: TOP_PILL_IDLE_HEIGHT,
-    idleRadius: 20,
-    standardIdleMinWidth: 214,
-    exclusivePomodoroMinWidth: 148,
+    idleRadius: 17,
+    standardIdleMinWidth: 186,
+    exclusivePomodoroMinWidth: 132,
     maxIdleWidth: 452,
-    idleHorizontalChrome: 30,
+    idleHorizontalChrome: 24,
     expandedWidth: TOP_PILL_EXPANDED_WIDTH,
     expandedMinHeight: TOP_PILL_EXPANDED_MIN_HEIGHT,
     expandedMaxHeight: TOP_PILL_EXPANDED_MAX_HEIGHT,
@@ -133,12 +133,12 @@ const TOP_PILL_SIZE_PRESETS: Record<ShellSizePreset, TopPillSizeMetrics> = {
     dropZoneRadius: 24,
   },
   large: {
-    idleHeight: 46,
-    idleRadius: 23,
-    standardIdleMinWidth: 236,
-    exclusivePomodoroMinWidth: 162,
+    idleHeight: 40,
+    idleRadius: 20,
+    standardIdleMinWidth: 210,
+    exclusivePomodoroMinWidth: 148,
     maxIdleWidth: 464,
-    idleHorizontalChrome: 34,
+    idleHorizontalChrome: 28,
     expandedWidth: 466,
     expandedMinHeight: 222,
     expandedMaxHeight: 266,
@@ -168,8 +168,32 @@ const TOP_PILL_SIZE_PRESETS: Record<ShellSizePreset, TopPillSizeMetrics> = {
 
 export function getTopPillSizeMetrics(
   preset: ShellSizePreset = "default",
+  scalePercent = 100,
 ): TopPillSizeMetrics {
-  return TOP_PILL_SIZE_PRESETS[preset] ?? TOP_PILL_SIZE_PRESETS.default;
+  const base = TOP_PILL_SIZE_PRESETS[preset] ?? TOP_PILL_SIZE_PRESETS.default;
+  const clampedScale = Math.max(
+    75,
+    Math.min(115, Number.isFinite(scalePercent) ? scalePercent : 100),
+  );
+  if (clampedScale === 100) {
+    return base;
+  }
+  const factor = clampedScale / 100;
+  const idleHeight = Math.max(24, Math.round(base.idleHeight * factor));
+  return {
+    ...base,
+    idleHeight,
+    idleRadius: Math.round(idleHeight / 2),
+    standardIdleMinWidth: Math.min(
+      base.maxIdleWidth,
+      Math.round(base.standardIdleMinWidth * factor),
+    ),
+    exclusivePomodoroMinWidth: Math.min(
+      base.maxIdleWidth,
+      Math.round(base.exclusivePomodoroMinWidth * factor),
+    ),
+    idleHorizontalChrome: Math.max(16, Math.round(base.idleHorizontalChrome * factor)),
+  };
 }
 
 export interface PillToastPayload {
@@ -424,10 +448,14 @@ export function computeTopPillMorphMetrics(params: {
   measuredNotifHeight: number;
   measuredToastHeight: number;
   sizePreset?: ShellSizePreset;
+  scalePercent?: number;
   shapeProfile?: ShellShapeProfile;
   layoutMode?: TopPillLayoutMode;
 }): TopPillMorphMetrics {
-  const preset = getTopPillSizeMetrics(params.sizePreset ?? "default");
+  const preset = getTopPillSizeMetrics(
+    params.sizePreset ?? "default",
+    params.scalePercent ?? 100,
+  );
   const shape = params.shapeProfile ?? "pill";
   const isNotch = params.layoutMode === "notch";
   const maxWidth = isNotch

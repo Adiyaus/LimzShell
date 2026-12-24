@@ -687,33 +687,74 @@ test("getBottomDockSizeMetrics and resolveShellSpringPresets keep compact, defau
   const presets: ShellSizePreset[] = ["compact", "default", "large"];
   const springs = resolveShellSpringPresets("smooth");
 
-  for (const preset of presets) {
-    const m = getBottomDockSizeMetrics(preset);
-    // Hover magnification + lift + bottom indicator must fit inside idle island capsule without clipping
-    const hoverTopNeeded =
-      m.dockButtonSizePx * springs.dockMagnifyPeakScale +
-      Math.abs(springs.dockMagnifyPeakLiftPx) +
-      7;
-    assert.ok(
-      hoverTopNeeded < m.islandIdleHeight,
-      `${preset} hover zoom ${hoverTopNeeded} clipped idle height ${m.islandIdleHeight}`,
-    );
+  assert.equal(getBottomDockSizeMetrics("compact").islandIdleHeight, 44);
+  assert.equal(getBottomDockSizeMetrics("compact").dockButtonSizePx, 32);
+  assert.equal(getBottomDockSizeMetrics("compact").dockIconSizePx, 22);
+  assert.equal(getBottomDockSizeMetrics("default").islandIdleHeight, 50);
+  assert.equal(getBottomDockSizeMetrics("default").dockButtonSizePx, 36);
+  assert.equal(getBottomDockSizeMetrics("default").dockIconSizePx, 25);
+  assert.equal(getBottomDockSizeMetrics("large").islandIdleHeight, 56);
+  assert.equal(getBottomDockSizeMetrics("large").dockButtonSizePx, 42);
+  assert.equal(getBottomDockSizeMetrics("large").dockIconSizePx, 29);
 
-    // Tallest expanded island (Settings Customization: ~444px content + idleHeight + 8px bottom margin) must stay <= 560px
-    const settingsMetrics = computeIslandTargetMetrics({
-      isExpanded: true,
-      idleWidth: 184,
-      idleHeight: m.islandIdleHeight,
-      expandedMinWidth: 344,
-      expandedContentHeight: 456,
-      idleRadius: m.islandIdleRadius,
-      expandedRadius: m.islandExpandedRadius,
-    });
-    assert.ok(settingsMetrics.width <= BOTTOM_DOCK_CANVAS_MAX_WIDTH);
-    assert.ok(
-      settingsMetrics.height + 8 <= BOTTOM_DOCK_CANVAS_MAX_HEIGHT,
-      `${preset} expanded settings height ${settingsMetrics.height + 8} exceeded 560`,
-    );
+  // Safety floors at 75% compact scale
+  const minScaled = getBottomDockSizeMetrics("compact", 75);
+  assert.equal(minScaled.islandIdleHeight, 36);
+  assert.equal(minScaled.dockIconSizePx, 18);
+  assert.equal(minScaled.sideTextPx, 10);
+
+  // Clamping out-of-range scales to 75%-115%
+  assert.deepEqual(getBottomDockSizeMetrics("compact", 40), minScaled);
+  assert.deepEqual(
+    getBottomDockSizeMetrics("large", 160),
+    getBottomDockSizeMetrics("large", 115),
+  );
+
+  // computeIslandTargetMetrics must respect 36px floor for 75% compact dock
+  const minIslandTarget = computeIslandTargetMetrics({
+    isExpanded: false,
+    idleWidth: 160,
+    idleHeight: minScaled.islandIdleHeight,
+    expandedMinWidth: 320,
+    expandedContentHeight: 200,
+    idleRadius: minScaled.islandIdleRadius,
+    expandedRadius: minScaled.islandExpandedRadius,
+  });
+  assert.equal(minIslandTarget.height, 36);
+
+  for (const preset of presets) {
+    for (const scale of [75, 100, 115]) {
+      const m = getBottomDockSizeMetrics(preset, scale);
+      assert.ok(m.islandIdleHeight >= 36);
+      assert.ok(m.dockIconSizePx >= 18);
+      assert.ok(m.sideTextPx >= 10);
+
+      // Hover magnification + lift + bottom indicator must fit inside idle island capsule without clipping
+      const hoverTopNeeded =
+        m.dockButtonSizePx * springs.dockMagnifyPeakScale +
+        Math.abs(springs.dockMagnifyPeakLiftPx) +
+        7;
+      assert.ok(
+        hoverTopNeeded < m.islandIdleHeight,
+        `${preset}@${scale}% hover zoom ${hoverTopNeeded} clipped idle height ${m.islandIdleHeight}`,
+      );
+
+      // Tallest expanded island (Settings Customization: ~444px content + idleHeight + 8px bottom margin) must stay <= 560px
+      const settingsMetrics = computeIslandTargetMetrics({
+        isExpanded: true,
+        idleWidth: 184,
+        idleHeight: m.islandIdleHeight,
+        expandedMinWidth: 344,
+        expandedContentHeight: 456,
+        idleRadius: m.islandIdleRadius,
+        expandedRadius: m.islandExpandedRadius,
+      });
+      assert.ok(settingsMetrics.width <= BOTTOM_DOCK_CANVAS_MAX_WIDTH);
+      assert.ok(
+        settingsMetrics.height + 8 <= BOTTOM_DOCK_CANVAS_MAX_HEIGHT,
+        `${preset}@${scale}% expanded settings height ${settingsMetrics.height + 8} exceeded 560`,
+      );
+    }
   }
 
   // All 3 motion styles must remain strictly numeric spring definitions with calibrated v1.2.2 runtime transitions

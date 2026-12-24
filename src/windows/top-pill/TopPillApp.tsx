@@ -31,6 +31,7 @@ import {
   INITIAL_TOP_PILL_MACHINE_STATE,
   TOP_PILL_NOTCH_WING_HEIGHT,
   TOP_PILL_NOTCH_WING_WIDTH,
+  getTopPillSizeMetrics,
   reduceTopPillState,
   resolveTopPillMode,
 } from "./topPillStateMachine";
@@ -160,17 +161,14 @@ export function TopPillApp() {
   clearPendingCloseRef.current = layout.clearPendingClose;
 
   const isNotch = customization.topPillLayoutMode === "notch";
-  const idleOuterPadClass = isNotch
-    ? customization.topPillSize === "compact"
-      ? "px-3.5 py-[4px]"
-      : customization.topPillSize === "large"
-        ? "px-[18px] py-[6px]"
-        : "px-4 py-[5px]"
-    : customization.topPillSize === "compact"
-      ? "px-3 py-[4px]"
-      : customization.topPillSize === "large"
-        ? "px-4 py-[6px]"
-        : "px-3.5 py-[5px]";
+  const idleSizeMetrics = getTopPillSizeMetrics(
+    customization.topPillSize,
+    customization.topPillScalePercent,
+  );
+  const idleOuterPadX =
+    Math.max(7, Math.round((idleSizeMetrics.idleHorizontalChrome - 2) / 2)) +
+    (isNotch ? 4 : 0);
+  const idleOuterPadY = Math.max(2, Math.round((idleSizeMetrics.idleHeight - 24) / 4));
   const idleNotifBadge = getIdleNotificationBadgeState(
     events.notificationsState.dndEnabled,
     events.notificationsState.unreadCount,
@@ -354,8 +352,16 @@ export function TopPillApp() {
                     animate={{ opacity: 1, scale: 1, y: 0 }}
                     exit={{ opacity: 0, scale: 0.97, y: 2 }}
                     transition={springPresets.contentTransition}
-                    style={{ willChange: "transform, opacity" }}
-                    className={`flex flex-col items-center ${idleOuterPadClass}`}
+                    style={{
+                      willChange: "transform, opacity",
+                      paddingLeft: idleOuterPadX,
+                      paddingRight: idleOuterPadX,
+                      paddingTop: resolvedMode === "systemToast" ? idleOuterPadY : 0,
+                      paddingBottom: resolvedMode === "systemToast" ? idleOuterPadY : 0,
+                    }}
+                    className={`flex flex-col items-center ${
+                      resolvedMode === "idle" ? "h-full justify-center" : ""
+                    }`}
                   >
                     <ShellErrorBoundary
                       surfaceName="Top Pill"
@@ -370,6 +376,7 @@ export function TopPillApp() {
                         resolvedMode={resolvedMode}
                         isPillVisible={isPillVisible}
                         topPillSize={customization.topPillSize}
+                        topPillScalePercent={customization.topPillScalePercent}
                         showIdleBattery={customization.showIdleBattery}
                         media={media}
                         pomodoro={pomodoro}

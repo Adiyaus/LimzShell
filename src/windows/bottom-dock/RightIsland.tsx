@@ -89,7 +89,12 @@ export function RightIsland({
 }: RightIslandProps) {
   const isControlsGroupActive =
     mode === "controls" || mode === "wifi" || mode === "bluetooth" || mode === "sound";
-  const sizeMetrics = getBottomDockSizeMetrics(customization.bottomDockSize);
+  const sizeMetrics = getBottomDockSizeMetrics(
+    customization.bottomDockSize,
+    customization.bottomDockScalePercent,
+  );
+  const sideTriggerPadXPx = Math.max(6, sizeMetrics.sideBarPadXPx + 2);
+  const sideIconPx = Math.max(13, sizeMetrics.sideTextPx + 3);
   const springs = resolveShellSpringPresets(customization.animationStyle);
 
   const expandedWidth =
@@ -126,6 +131,7 @@ export function RightIsland({
       expandedWidth={expandedWidth}
       fallbackExpandedHeight={fallbackExpandedHeight}
       sizePreset={customization.bottomDockSize}
+      scalePercent={customization.bottomDockScalePercent}
       fullBarAlign="right"
       morphTransition={springs.islandTransition}
       contentRevealTransition={springs.contentTransition}
@@ -171,8 +177,10 @@ export function RightIsland({
             style={{
               height: sizeMetrics.sidePillHeightPx,
               fontSize: sizeMetrics.sideTextPx,
+              paddingLeft: sideTriggerPadXPx,
+              paddingRight: sideTriggerPadXPx,
             }}
-            className={`ui-transition relative flex items-center gap-2 rounded-[var(--shell-radius-pill)] px-3 ${
+            className={`ui-transition relative flex items-center gap-1.5 rounded-[var(--shell-radius-pill)] ${
               isControlsGroupActive
                 ? "text-[var(--shell-text-primary)]"
                 : "text-[var(--shell-text-body)] hover:bg-[var(--shell-hover-bg)] hover:text-[var(--shell-text-primary)]"
@@ -184,36 +192,64 @@ export function RightIsland({
                 transition={springs.indicatorTransition}
                 className="surface-selected pointer-events-none absolute inset-0 rounded-[var(--shell-radius-pill)]"
               >
-                <span className="active-indicator-h absolute inset-x-3.5 bottom-0" />
+                <span className="active-indicator-h absolute inset-x-3 bottom-0" />
               </motion.span>
             )}
 
-            <span className="relative z-10 flex items-center gap-2">
+            <span className="relative z-10 flex items-center gap-1.5">
               {controls.wifiConnected ? (
-                <IconWifi active={isControlsGroupActive} className="h-[17px] w-[17px] text-[var(--shell-text-primary)]" />
+                <IconWifi
+                  active={isControlsGroupActive}
+                  style={{ width: sideIconPx, height: sideIconPx }}
+                  className="text-[var(--shell-text-primary)]"
+                />
               ) : controls.wifiEnabled ? (
-                <IconWifi className="h-[17px] w-[17px] text-[var(--shell-text-secondary)]" />
+                <IconWifi
+                  style={{ width: sideIconPx, height: sideIconPx }}
+                  className="text-[var(--shell-text-secondary)]"
+                />
               ) : (
-                <IconWifiOff className="h-[17px] w-[17px] text-[var(--shell-icon-muted)]" />
+                <IconWifiOff
+                  style={{ width: sideIconPx, height: sideIconPx }}
+                  className="text-[var(--shell-icon-muted)]"
+                />
               )}
 
               {controls.bluetoothEnabled ? (
-                <IconBluetooth active={isControlsGroupActive} className="h-[17px] w-[17px] text-[var(--shell-text-primary)]" />
+                <IconBluetooth
+                  active={isControlsGroupActive}
+                  style={{ width: sideIconPx, height: sideIconPx }}
+                  className="text-[var(--shell-text-primary)]"
+                />
               ) : (
-                <IconBluetoothOff className="h-[17px] w-[17px] text-[var(--shell-icon-muted)]" />
+                <IconBluetoothOff
+                  style={{ width: sideIconPx, height: sideIconPx }}
+                  className="text-[var(--shell-icon-muted)]"
+                />
               )}
 
               {dndEnabled && (
-                <IconMoon active className="h-[16px] w-[16px] text-[var(--accent-primary)]" />
+                <IconMoon
+                  active
+                  style={{ width: Math.max(12, sideIconPx - 1), height: Math.max(12, sideIconPx - 1) }}
+                  className="text-[var(--accent-primary)]"
+                />
               )}
 
               <span className="h-3.5 w-px bg-[var(--shell-divider-zone)]" aria-hidden="true" />
 
-              <span className="flex items-center gap-1.5 tabular-nums">
+              <span className="flex items-center gap-1 tabular-nums">
                 {controls.isMuted ? (
-                  <IconVolumeMute active className="h-[17px] w-[17px] text-[var(--semantic-crimson)]" />
+                  <IconVolumeMute
+                    active
+                    style={{ width: sideIconPx, height: sideIconPx }}
+                    className="text-[var(--semantic-crimson)]"
+                  />
                 ) : (
-                  <IconVolumeHigh className="h-[17px] w-[17px] text-[var(--shell-text-secondary)]" />
+                  <IconVolumeHigh
+                    style={{ width: sideIconPx, height: sideIconPx }}
+                    className="text-[var(--shell-text-secondary)]"
+                  />
                 )}
                 <span className="font-medium tracking-[-0.015em]">
                   {controls.isMuted ? "0%" : `${controls.volumePercent}%`}
@@ -223,18 +259,23 @@ export function RightIsland({
               {laptopBattery && (
                 <>
                   <span className="h-3.5 w-px bg-[var(--shell-divider-zone)]" aria-hidden="true" />
-                  <span className="flex items-center gap-1.5 tabular-nums">
+                  <span className="flex items-center gap-1 tabular-nums">
                     {laptopBattery.isCharging ? (
-                      <IconBatteryCharging active className="h-[17px] w-[17px] text-[var(--semantic-emerald)]" />
+                      <IconBatteryCharging
+                        active
+                        style={{ width: sideIconPx, height: sideIconPx }}
+                        className="text-[var(--semantic-emerald)]"
+                      />
                     ) : (
                       <IconBattery
                         active={laptopBattery.percentage <= 20}
                         glowColor="var(--semantic-crimson-border)"
-                        className={`h-[17px] w-[17px] ${
+                        style={{ width: sideIconPx, height: sideIconPx }}
+                        className={
                           laptopBattery.percentage <= 20
                             ? "text-[var(--semantic-crimson)]"
                             : "text-[var(--shell-text-secondary)]"
-                        }`}
+                        }
                       />
                     )}
                     <span className="font-medium tracking-[-0.015em]">
@@ -271,10 +312,14 @@ export function RightIsland({
                 transition={springs.indicatorTransition}
                 className="surface-selected pointer-events-none absolute inset-0 rounded-[var(--shell-radius-pill)]"
               >
-                <span className="active-indicator-h absolute inset-x-3 bottom-0" />
+                <span className="active-indicator-h absolute inset-x-2.5 bottom-0" />
               </motion.span>
             )}
-            <IconSettings active={mode === "shell"} className="relative z-10 h-[18px] w-[18px]" />
+            <IconSettings
+              active={mode === "shell"}
+              style={{ width: sideIconPx, height: sideIconPx }}
+              className="relative z-10"
+            />
           </motion.button>
         </div>
       }

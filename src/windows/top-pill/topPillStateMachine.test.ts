@@ -236,11 +236,11 @@ test("computeTopPillMorphMetrics produces strictly numeric dimensions inside 476
   assert.deepEqual(idle, {
     width: 220,
     height: TOP_PILL_IDLE_HEIGHT,
-    borderRadius: 20,
-    borderTopLeftRadius: 20,
-    borderTopRightRadius: 20,
-    borderBottomLeftRadius: 20,
-    borderBottomRightRadius: 20,
+    borderRadius: 17,
+    borderTopLeftRadius: 17,
+    borderTopRightRadius: 17,
+    borderBottomLeftRadius: 17,
+    borderBottomRightRadius: 17,
   });
 
   const hud = computeTopPillMorphMetrics({
@@ -502,6 +502,40 @@ test("computeTopPillMorphMetrics and computeActivePillInteractiveRect support No
   });
   assert.equal(notchHitRect.y, 0);
   assert.ok(notchHitRect.height >= 40);
+});
+
+test("getTopPillSizeMetrics applies calibrated presets, manual scaling, and idleHeight >= 24 safety floor", () => {
+  assert.equal(getTopPillSizeMetrics("compact").idleHeight, 28);
+  assert.equal(getTopPillSizeMetrics("compact").idleRadius, 14);
+  assert.equal(getTopPillSizeMetrics("compact").idleHorizontalChrome, 20);
+  assert.equal(getTopPillSizeMetrics("default").idleHeight, 34);
+  assert.equal(getTopPillSizeMetrics("default").idleRadius, 17);
+  assert.equal(getTopPillSizeMetrics("default").idleHorizontalChrome, 24);
+  assert.equal(getTopPillSizeMetrics("large").idleHeight, 40);
+  assert.equal(getTopPillSizeMetrics("large").idleRadius, 20);
+  assert.equal(getTopPillSizeMetrics("large").idleHorizontalChrome, 28);
+
+  const minScaled = getTopPillSizeMetrics("compact", 75);
+  assert.equal(minScaled.idleHeight, 24);
+  assert.equal(minScaled.idleRadius, 12);
+  assert.deepEqual(getTopPillSizeMetrics("compact", 40), minScaled);
+
+  const maxScaled = getTopPillSizeMetrics("large", 115);
+  assert.equal(maxScaled.idleHeight, 46);
+  assert.equal(maxScaled.idleRadius, 23);
+  assert.deepEqual(getTopPillSizeMetrics("large", 160), maxScaled);
+
+  const scaledMorph = computeTopPillMorphMetrics({
+    mode: "idle",
+    idleWidth: 200,
+    measuredExpandedHeight: 220,
+    measuredNotifHeight: 96,
+    measuredToastHeight: 92,
+    sizePreset: "large",
+    scalePercent: 115,
+  });
+  assert.equal(scaledMorph.height, 46);
+  assert.equal(scaledMorph.borderRadius, 23);
 });
 
 test("buildEdgeConcaveWingPaths generates tangent-continuous cubic Bezier flare paths for all four edge orientations", () => {

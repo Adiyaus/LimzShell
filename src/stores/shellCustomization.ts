@@ -129,6 +129,8 @@ export const DEFAULT_SHELL_CUSTOMIZATION_CONFIG: Readonly<ShellCustomizationConf
   Object.freeze({
     topPillSize: "default",
     bottomDockSize: "default",
+    topPillScalePercent: 100,
+    bottomDockScalePercent: 100,
     edgeIndicatorMode: "always",
     autoHidePillInFullscreen: true,
     topPillIdleAutoHide: false,
@@ -305,6 +307,23 @@ export function applyShellAppearanceToDocument(
   );
 }
 
+export const SHELL_SCALE_MIN_PERCENT = 75;
+export const SHELL_SCALE_MAX_PERCENT = 115;
+export const SHELL_SCALE_STEP_PERCENT = 5;
+
+export function sanitizeShellScalePercent(raw: unknown): number {
+  if (typeof raw !== "number" || !Number.isFinite(raw)) {
+    return 100;
+  }
+  const clamped = Math.max(
+    SHELL_SCALE_MIN_PERCENT,
+    Math.min(SHELL_SCALE_MAX_PERCENT, raw),
+  );
+  return (
+    Math.round(clamped / SHELL_SCALE_STEP_PERCENT) * SHELL_SCALE_STEP_PERCENT
+  );
+}
+
 export function sanitizeTargetMonitorId(raw: unknown): string {
   if (typeof raw !== "string") return "primary";
   const cleaned = raw
@@ -342,6 +361,14 @@ export function normalizeShellCustomizationConfig(
     bottomDockSize: isShellSizePreset(obj.bottomDockSize)
       ? obj.bottomDockSize
       : fallback.bottomDockSize,
+    topPillScalePercent:
+      obj.topPillScalePercent !== undefined
+        ? sanitizeShellScalePercent(obj.topPillScalePercent)
+        : fallback.topPillScalePercent,
+    bottomDockScalePercent:
+      obj.bottomDockScalePercent !== undefined
+        ? sanitizeShellScalePercent(obj.bottomDockScalePercent)
+        : fallback.bottomDockScalePercent,
     edgeIndicatorMode: isEdgeIndicatorMode(obj.edgeIndicatorMode)
       ? obj.edgeIndicatorMode
       : fallback.edgeIndicatorMode,
@@ -444,6 +471,8 @@ export function isDefaultShellCustomization(
   return (
     config.topPillSize === d.topPillSize &&
     config.bottomDockSize === d.bottomDockSize &&
+    config.topPillScalePercent === d.topPillScalePercent &&
+    config.bottomDockScalePercent === d.bottomDockScalePercent &&
     config.edgeIndicatorMode === d.edgeIndicatorMode &&
     config.autoHidePillInFullscreen === d.autoHidePillInFullscreen &&
     config.topPillIdleAutoHide === d.topPillIdleAutoHide &&
@@ -584,10 +613,10 @@ const SHELL_SPRING_PRESETS: Record<ShellAnimationStyle, ShellSpringPresetBundle>
     indicatorTransition: { type: "spring", stiffness: 420, damping: 32, mass: 0.72 },
     progressBarTransition: { type: "spring", stiffness: 320, damping: 30, mass: 0.75 },
     dockMagnify: { stiffness: 400, damping: 28, mass: 0.6 },
-    dockMagnifyPeakScale: 1.14,
-    dockMagnifyNeighborScale: 1.05,
-    dockMagnifyPeakLiftPx: -2.8,
-    dockMagnifyNeighborLiftPx: -1.1,
+    dockMagnifyPeakScale: 1.06,
+    dockMagnifyNeighborScale: 1.02,
+    dockMagnifyPeakLiftPx: -1.0,
+    dockMagnifyNeighborLiftPx: -0.4,
   },
   snappy: {
     isReduced: false,
@@ -608,10 +637,10 @@ const SHELL_SPRING_PRESETS: Record<ShellAnimationStyle, ShellSpringPresetBundle>
     indicatorTransition: { type: "spring", stiffness: 520, damping: 35, mass: 0.65 },
     progressBarTransition: { type: "spring", stiffness: 440, damping: 34, mass: 0.65 },
     dockMagnify: { stiffness: 540, damping: 32, mass: 0.5 },
-    dockMagnifyPeakScale: 1.14,
-    dockMagnifyNeighborScale: 1.05,
-    dockMagnifyPeakLiftPx: -2.8,
-    dockMagnifyNeighborLiftPx: -1.1,
+    dockMagnifyPeakScale: 1.06,
+    dockMagnifyNeighborScale: 1.02,
+    dockMagnifyPeakLiftPx: -1.0,
+    dockMagnifyNeighborLiftPx: -0.4,
   },
   reduced: {
     isReduced: true,

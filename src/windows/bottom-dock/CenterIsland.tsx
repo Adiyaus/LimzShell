@@ -60,6 +60,7 @@ interface CenterIslandProps {
   islandRef: RefObject<HTMLDivElement | null>;
   mode: CenterIslandMode;
   sizePreset: ShellSizePreset;
+  scalePercent?: number;
   animationStyle: ShellAnimationStyle;
   maxCenterWidth: number;
   previewData: CenterPreviewData | null;
@@ -93,6 +94,7 @@ export function CenterIsland({
   islandRef,
   mode,
   sizePreset,
+  scalePercent = 100,
   animationStyle,
   maxCenterWidth,
   previewData,
@@ -169,7 +171,7 @@ export function CenterIsland({
           ? 218
           : 0;
 
-  const sizeMetrics = getBottomDockSizeMetrics(sizePreset);
+  const sizeMetrics = getBottomDockSizeMetrics(sizePreset, scalePercent);
   const springs = resolveShellSpringPresets(animationStyle);
 
   const morphTransition =
@@ -217,6 +219,7 @@ export function CenterIsland({
         expandedWidth={expandedWidth}
         fallbackExpandedHeight={fallbackExpandedHeight}
         sizePreset={sizePreset}
+        scalePercent={scalePercent}
         fullBarAlign="center"
         morphTransition={morphTransition}
         contentRevealTransition={springs.contentTransition}
@@ -284,6 +287,7 @@ export function CenterIsland({
             activePreviewKey={previewData?.item.key ?? null}
             isSearchOpen={mode === "search"}
             sizePreset={sizePreset}
+            scalePercent={scalePercent}
             animationStyle={animationStyle}
             onIconHoverStart={onIconHoverStart}
             onIconHoverEnd={onIconHoverEnd}

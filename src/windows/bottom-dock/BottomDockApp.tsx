@@ -56,7 +56,10 @@ export function BottomDockApp() {
   const rightIslandRef = useRef<HTMLDivElement | null>(null);
   const contextMenuRef = useRef<HTMLDivElement | null>(null);
 
-  const dockSizeMetrics = getBottomDockSizeMetrics(customization.bottomDockSize);
+  const dockSizeMetrics = getBottomDockSizeMetrics(
+    customization.bottomDockSize,
+    customization.bottomDockScalePercent,
+  );
   const springPresets = resolveShellSpringPresets(customization.animationStyle);
 
   useEffect(() => {
@@ -371,6 +374,7 @@ export function BottomDockApp() {
                     islandRef={leftIslandRef}
                     mode={leftMode}
                     sizePreset={customization.bottomDockSize}
+                    scalePercent={customization.bottomDockScalePercent}
                     animationStyle={customization.animationStyle}
                     stats={systemStats}
                     weatherConfig={telemetry.weatherConfig}
@@ -399,6 +403,7 @@ export function BottomDockApp() {
                     islandRef={centerIslandRef}
                     mode={centerMode}
                     sizePreset={customization.bottomDockSize}
+                    scalePercent={customization.bottomDockScalePercent}
                     animationStyle={customization.animationStyle}
                     maxCenterWidth={maxCenterWidth}
                     previewData={preview.hoverPreview}

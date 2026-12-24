@@ -56,6 +56,7 @@ import {
   normalizeAppLaunchKey,
   resolveActiveAlphabetLetter,
   resolveRailLetterFromPointerY,
+  resolveSearchNextIndex,
   type SearchResultItem,
 } from "./searchHelpers";
 
@@ -251,6 +252,10 @@ export function CenterSearchPanel({
   );
   const frequentSectionCount =
     trimmedQuery.length === 0 ? defaultSearchView.frequentCount : 0;
+  const isHorizontalFrequentActive =
+    viewMode === "search" &&
+    trimmedQuery.length === 0 &&
+    frequentSectionCount > 0;
   const alphabetGroups = useMemo(() => groupAppsAlphabetically(apps), [apps]);
   const availableAlphabetSet = useMemo(
     () => new Set(alphabetGroups.map((g) => g.letter)),
@@ -681,17 +686,24 @@ export function CenterSearchPanel({
 
     if (viewMode === "all" || results.length === 0) return;
 
-    if (e.key === "ArrowDown") {
-      e.preventDefault();
-      setConfirmCommandId(null);
-      setSelectedIndex((prev) => (prev + 1) % results.length);
-      return;
-    }
-
-    if (e.key === "ArrowUp") {
-      e.preventDefault();
-      setConfirmCommandId(null);
-      setSelectedIndex((prev) => (prev - 1 + results.length) % results.length);
+    if (
+      e.key === "ArrowDown" ||
+      e.key === "ArrowUp" ||
+      e.key === "ArrowLeft" ||
+      e.key === "ArrowRight"
+    ) {
+      const nextIndex = resolveSearchNextIndex({
+        currentIndex: selectedIndex,
+        key: e.key,
+        totalCount: results.length,
+        frequentCount: frequentSectionCount,
+        isHorizontalFrequentActive,
+      });
+      if (nextIndex !== null) {
+        e.preventDefault();
+        setConfirmCommandId(null);
+        setSelectedIndex(nextIndex);
+      }
       return;
     }
 
@@ -1044,7 +1056,97 @@ export function CenterSearchPanel({
             </div>
           ) : (
             <div className="flex flex-col">
-              {results.map((item, idx) => {
+              {isHorizontalFrequentActive && (
+                <>
+                  <div className="flex items-center gap-2.5 px-3 pt-1 pb-1.5">
+                    <span className="text-[11.5px] font-semibold text-[var(--shell-text-secondary)]">
+                      Frequently Used
+                    </span>
+                    <span
+                      className="h-px flex-1 bg-[var(--shell-divider)]"
+                      aria-hidden="true"
+                    />
+                  </div>
+                  <div className="grid grid-cols-5 gap-1.5 px-3 pb-1.5">
+                    {results.slice(0, frequentSectionCount).map((item, idx) => {
+                      if (item.kind !== "app") return null;
+                      const isSelected = idx === selectedIndex;
+                      const appIconSrc = resolveAppIconSrc(item.app);
+                      return (
+                        <div
+                          key={item.id}
+                          ref={(el) => {
+                            itemRefs.current[idx] = el;
+                          }}
+                          role="button"
+                          tabIndex={0}
+                          title={item.title}
+                          onMouseEnter={() => setSelectedIndex(idx)}
+                          onClick={() => executeItem(item)}
+                          onContextMenu={(e) => openAppRowContextMenu(item.app, e)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter" || e.key === " ") {
+                              e.preventDefault();
+                              executeItem(item);
+                            }
+                          }}
+                          className={`group ui-transition relative flex min-w-0 cursor-pointer flex-col items-center justify-center gap-1.5 rounded-[var(--shell-radius-sm)] px-1.5 py-2 text-center ${
+                            isSelected ? "" : "hover:bg-[var(--shell-hover-bg)]"
+                          }`}
+                        >
+                          {isSelected && (
+                            <motion.span
+                              layoutId="center-search-active-highlight"
+                              transition={HIGHLIGHT_SPRING}
+                              className="surface-selected pointer-events-none absolute inset-0 rounded-[var(--shell-radius-sm)]"
+                            >
+                              <span className="active-indicator-h absolute inset-x-3 bottom-0" />
+                            </motion.span>
+                          )}
+                          <span className="relative z-10 flex h-[28px] w-[28px] shrink-0 items-center justify-center">
+                            {appIconSrc ? (
+                              <img
+                                src={appIconSrc}
+                                alt=""
+                                width={28}
+                                height={28}
+                                draggable={false}
+                                className="h-[28px] w-[28px] object-contain"
+                              />
+                            ) : (
+                              <IconAppWindow
+                                active={isSelected}
+                                className={`h-[28px] w-[28px] ${
+                                  isSelected
+                                    ? "text-[var(--shell-text-primary)]"
+                                    : "text-[var(--shell-text-secondary)]"
+                                }`}
+                              />
+                            )}
+                          </span>
+                          <span
+                            className={`relative z-10 max-w-full truncate text-[11px] leading-tight font-medium ${
+                              isSelected
+                                ? "text-[var(--shell-text-primary)]"
+                                : "text-[var(--shell-text-body)] group-hover:text-[var(--shell-text-primary)]"
+                            }`}
+                          >
+                            {item.title}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </>
+              )}
+
+              {(isHorizontalFrequentActive
+                ? results.slice(frequentSectionCount)
+                : results
+              ).map((item, localIdx) => {
+                const idx = isHorizontalFrequentActive
+                  ? frequentSectionCount + localIdx
+                  : localIdx;
                 const isSelected = idx === selectedIndex;
 
                 if (item.kind === "calculator") {
@@ -1209,21 +1311,12 @@ export function CenterSearchPanel({
 
                 const isPinned = isInstalledAppPinned(pinnedApps, item.app);
                 const appIconSrc = resolveAppIconSrc(item.app);
-                const showFrequentHeader = frequentSectionCount > 0 && idx === 0;
                 const showSuggestedHeader =
-                  frequentSectionCount > 0 && idx === frequentSectionCount;
+                  isHorizontalFrequentActive && idx === frequentSectionCount;
                 return (
                   <div key={item.id}>
-                    {showFrequentHeader && (
-                      <div className="flex items-center gap-2.5 px-3 pt-1 pb-1">
-                        <span className="text-[11.5px] font-semibold text-[var(--shell-text-secondary)]">
-                          Frequently Used
-                        </span>
-                        <span className="h-px flex-1 bg-[var(--shell-divider)]" aria-hidden="true" />
-                      </div>
-                    )}
                     {showSuggestedHeader && (
-                      <div className="flex items-center gap-2.5 px-3 pt-2.5 pb-1">
+                      <div className="flex items-center gap-2.5 px-3 pt-2 pb-1">
                         <span className="text-[11.5px] font-semibold text-[var(--shell-text-secondary)]">
                           Apps
                         </span>

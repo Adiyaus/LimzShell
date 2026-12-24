@@ -571,11 +571,24 @@ pub fn sanitize_notification_banner_duration_ms(raw: u64) -> u64 {
     }
 }
 
+fn default_shell_scale_percent() -> u16 {
+    100
+}
+
+pub fn sanitize_shell_scale_percent(value: u16) -> u16 {
+    let clamped = value.clamp(75, 115);
+    ((clamped + 2) / 5) * 5
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ShellCustomizationConfig {
     pub top_pill_size: ShellSizePreset,
     pub bottom_dock_size: ShellSizePreset,
+    #[serde(default = "default_shell_scale_percent")]
+    pub top_pill_scale_percent: u16,
+    #[serde(default = "default_shell_scale_percent")]
+    pub bottom_dock_scale_percent: u16,
     pub edge_indicator_mode: EdgeIndicatorMode,
     pub auto_hide_pill_in_fullscreen: bool,
     pub top_pill_idle_auto_hide: bool,
@@ -613,6 +626,8 @@ impl Default for ShellCustomizationConfig {
         Self {
             top_pill_size: ShellSizePreset::Default,
             bottom_dock_size: ShellSizePreset::Default,
+            top_pill_scale_percent: default_shell_scale_percent(),
+            bottom_dock_scale_percent: default_shell_scale_percent(),
             edge_indicator_mode: EdgeIndicatorMode::Always,
             auto_hide_pill_in_fullscreen: true,
             top_pill_idle_auto_hide: false,
@@ -642,6 +657,9 @@ impl Default for ShellCustomizationConfig {
 
 impl ShellCustomizationConfig {
     pub fn sanitized(mut self) -> Self {
+        self.top_pill_scale_percent = sanitize_shell_scale_percent(self.top_pill_scale_percent);
+        self.bottom_dock_scale_percent =
+            sanitize_shell_scale_percent(self.bottom_dock_scale_percent);
         self.cursor_peek_delay_ms = sanitize_cursor_peek_delay_ms(self.cursor_peek_delay_ms);
         self.notification_banner_duration_ms =
             sanitize_notification_banner_duration_ms(self.notification_banner_duration_ms);
@@ -1311,5 +1329,49 @@ mod tests {
         assert_eq!(privacy["micApps"][0], "Discord");
         assert_eq!(privacy["cameraApps"].as_array().unwrap().len(), 0);
         assert_eq!(privacy["micMuted"], true);
+    }
+
+    #[test]
+    fn sanitize_shell_scale_percent_clamps_and_snaps_to_step_5() {
+        assert_eq!(sanitize_shell_scale_percent(0), 75);
+        assert_eq!(sanitize_shell_scale_percent(74), 75);
+        assert_eq!(sanitize_shell_scale_percent(75), 75);
+        assert_eq!(sanitize_shell_scale_percent(77), 75);
+        assert_eq!(sanitize_shell_scale_percent(78), 80);
+        assert_eq!(sanitize_shell_scale_percent(97), 95);
+        assert_eq!(sanitize_shell_scale_percent(98), 100);
+        assert_eq!(sanitize_shell_scale_percent(100), 100);
+        assert_eq!(sanitize_shell_scale_percent(102), 100);
+        assert_eq!(sanitize_shell_scale_percent(103), 105);
+        assert_eq!(sanitize_shell_scale_percent(113), 115);
+        assert_eq!(sanitize_shell_scale_percent(115), 115);
+        assert_eq!(sanitize_shell_scale_percent(250), 115);
+    }
+
+    #[test]
+    fn shell_customization_scale_fields_backward_compat_v160_and_sanitize() {
+        let v160_json = r#"{
+            "topPillSize": "default",
+            "bottomDockSize": "compact",
+            "surfaceTheme": "obsidian",
+            "shapeProfile": "pill",
+            "borderStyle": "subtle",
+            "topPillLayoutMode": "floating",
+            "bottomDockLayoutMode": "floating"
+        }"#;
+        let loaded: ShellCustomizationConfig = serde_json::from_str(v160_json).unwrap();
+        assert_eq!(loaded.top_pill_scale_percent, 100);
+        assert_eq!(loaded.bottom_dock_scale_percent, 100);
+
+        let dirty: ShellCustomizationConfig =
+            serde_json::from_str(r#"{"topPillScalePercent":62,"bottomDockScalePercent":113}"#)
+                .unwrap();
+        let clean = dirty.sanitized();
+        assert_eq!(clean.top_pill_scale_percent, 75);
+        assert_eq!(clean.bottom_dock_scale_percent, 115);
+
+        let serialized = serde_json::to_value(&clean).unwrap();
+        assert_eq!(serialized["topPillScalePercent"], 75);
+        assert_eq!(serialized["bottomDockScalePercent"], 115);
     }
 }

@@ -11,6 +11,7 @@ import {
   matchQuickCommand,
   resolveActiveAlphabetLetter,
   resolveRailLetterFromPointerY,
+  resolveSearchNextIndex,
   selectFrequentApps,
 } from "./searchHelpers.ts";
 
@@ -338,4 +339,164 @@ test("A-Z jump rail helpers resolve active scroll-spy letter and pointer scrub t
   assert.equal(resolveRailLetterFromPointerY(369, 100, 270, ALPHABET_RAIL_LETTERS), "#");
   assert.equal(resolveRailLetterFromPointerY(500, 100, 270, ALPHABET_RAIL_LETTERS), "#");
   assert.equal(resolveRailLetterFromPointerY(100, 100, 0, ALPHABET_RAIL_LETTERS), null);
+});
+
+test("resolveSearchNextIndex handles 2D horizontal frequent strip and vertical apps list transitions", () => {
+  // Horizontal strip (indices 0..4) + vertical apps list (indices 5..9)
+  assert.equal(
+    resolveSearchNextIndex({
+      currentIndex: 0,
+      key: "ArrowRight",
+      totalCount: 10,
+      frequentCount: 5,
+      isHorizontalFrequentActive: true,
+    }),
+    1,
+  );
+  assert.equal(
+    resolveSearchNextIndex({
+      currentIndex: 4,
+      key: "ArrowRight",
+      totalCount: 10,
+      frequentCount: 5,
+      isHorizontalFrequentActive: true,
+    }),
+    0,
+  );
+  assert.equal(
+    resolveSearchNextIndex({
+      currentIndex: 0,
+      key: "ArrowLeft",
+      totalCount: 10,
+      frequentCount: 5,
+      isHorizontalFrequentActive: true,
+    }),
+    4,
+  );
+  assert.equal(
+    resolveSearchNextIndex({
+      currentIndex: 2,
+      key: "ArrowDown",
+      totalCount: 10,
+      frequentCount: 5,
+      isHorizontalFrequentActive: true,
+    }),
+    5,
+  );
+  assert.equal(
+    resolveSearchNextIndex({
+      currentIndex: 2,
+      key: "ArrowUp",
+      totalCount: 10,
+      frequentCount: 5,
+      isHorizontalFrequentActive: true,
+    }),
+    9,
+  );
+
+  // When frequentCount === totalCount (no Apps rows below), ArrowDown stays on current tile
+  assert.equal(
+    resolveSearchNextIndex({
+      currentIndex: 2,
+      key: "ArrowDown",
+      totalCount: 3,
+      frequentCount: 3,
+      isHorizontalFrequentActive: true,
+    }),
+    2,
+  );
+
+  // Vertical list zone (currentIndex >= frequentCount)
+  assert.equal(
+    resolveSearchNextIndex({
+      currentIndex: 5,
+      key: "ArrowUp",
+      totalCount: 10,
+      frequentCount: 5,
+      isHorizontalFrequentActive: true,
+    }),
+    0,
+  );
+  assert.equal(
+    resolveSearchNextIndex({
+      currentIndex: 7,
+      key: "ArrowUp",
+      totalCount: 10,
+      frequentCount: 5,
+      isHorizontalFrequentActive: true,
+    }),
+    6,
+  );
+  assert.equal(
+    resolveSearchNextIndex({
+      currentIndex: 9,
+      key: "ArrowDown",
+      totalCount: 10,
+      frequentCount: 5,
+      isHorizontalFrequentActive: true,
+    }),
+    0,
+  );
+  assert.equal(
+    resolveSearchNextIndex({
+      currentIndex: 6,
+      key: "ArrowLeft",
+      totalCount: 10,
+      frequentCount: 5,
+      isHorizontalFrequentActive: true,
+    }),
+    null,
+  );
+  assert.equal(
+    resolveSearchNextIndex({
+      currentIndex: 6,
+      key: "ArrowRight",
+      totalCount: 10,
+      frequentCount: 5,
+      isHorizontalFrequentActive: true,
+    }),
+    null,
+  );
+
+  // Standard vertical mode (active query or no frequent apps)
+  assert.equal(
+    resolveSearchNextIndex({
+      currentIndex: 0,
+      key: "ArrowUp",
+      totalCount: 6,
+      frequentCount: 0,
+      isHorizontalFrequentActive: false,
+    }),
+    5,
+  );
+  assert.equal(
+    resolveSearchNextIndex({
+      currentIndex: 5,
+      key: "ArrowDown",
+      totalCount: 6,
+      frequentCount: 0,
+      isHorizontalFrequentActive: false,
+    }),
+    0,
+  );
+  assert.equal(
+    resolveSearchNextIndex({
+      currentIndex: 2,
+      key: "ArrowLeft",
+      totalCount: 6,
+      frequentCount: 3,
+      isHorizontalFrequentActive: false,
+    }),
+    null,
+  );
+  assert.equal(
+    resolveSearchNextIndex({
+      currentIndex: 0,
+      key: "ArrowDown",
+      totalCount: 0,
+      frequentCount: 0,
+      isHorizontalFrequentActive: true,
+    }),
+    null,
+  );
 });

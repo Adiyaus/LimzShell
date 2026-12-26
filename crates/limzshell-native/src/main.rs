@@ -4,7 +4,9 @@
 mod bridge;
 mod graphics;
 mod layout;
+mod pomodoro;
 mod spring;
+mod state_machine;
 mod theme;
 mod window;
 

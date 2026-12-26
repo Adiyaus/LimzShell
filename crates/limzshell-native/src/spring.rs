@@ -1,9 +1,16 @@
-use crate::theme::{EXPANDED_HEIGHT, EXPANDED_RADIUS, EXPANDED_WIDTH, IDLE_HEIGHT, IDLE_RADIUS};
+use limzshell_core::models::ShellAnimationStyle;
+
+use crate::state_machine::TopPillMorphTarget;
 
 const MAX_DT_SECS: f32 = 0.033;
-const SMOOTH_STIFFNESS: f32 = 360.0;
-const SMOOTH_DAMPING: f32 = 30.0;
-const SMOOTH_MASS: f32 = 0.85;
+
+fn spring_params(style: ShellAnimationStyle) -> (f32, f32, f32) {
+    match style {
+        ShellAnimationStyle::Smooth => (360.0, 30.0, 0.85),
+        ShellAnimationStyle::Snappy => (480.0, 34.0, 0.75),
+        ShellAnimationStyle::Reduced => (900.0, 65.0, 0.40),
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SpringValue {
@@ -25,6 +32,13 @@ impl SpringValue {
             damping,
             mass,
         }
+    }
+
+    #[cfg(test)]
+    pub fn set_physics(&mut self, stiffness: f32, damping: f32, mass: f32) {
+        self.stiffness = stiffness;
+        self.damping = damping;
+        self.mass = mass;
     }
 
     pub fn set_target(&mut self, target: f32) {
@@ -56,7 +70,6 @@ impl SpringValue {
             1.0
         };
 
-        // Two semi-implicit Euler substeps stay stable up to high stiffness across 30-240Hz.
         let sub_dt = dt * 0.5;
         for _ in 0..2 {
             let displacement = self.position - self.target;
@@ -80,49 +93,67 @@ impl SpringValue {
 pub struct PillAnimator {
     pub width: SpringValue,
     pub height: SpringValue,
-    pub radius: SpringValue,
+    pub top_radius: SpringValue,
+    pub bottom_radius: SpringValue,
     pub expand_progress: SpringValue,
+    pub style: ShellAnimationStyle,
 }
 
 impl PillAnimator {
-    pub fn new(initial_idle_width: f32) -> Self {
+    pub fn new(initial: TopPillMorphTarget, style: ShellAnimationStyle) -> Self {
+        let (k, d, m) = spring_params(style);
         Self {
-            width: SpringValue::new(
-                initial_idle_width,
-                SMOOTH_STIFFNESS,
-                SMOOTH_DAMPING,
-                SMOOTH_MASS,
-            ),
-            height: SpringValue::new(IDLE_HEIGHT, SMOOTH_STIFFNESS, SMOOTH_DAMPING, SMOOTH_MASS),
-            radius: SpringValue::new(IDLE_RADIUS, SMOOTH_STIFFNESS, SMOOTH_DAMPING, SMOOTH_MASS),
-            expand_progress: SpringValue::new(0.0, SMOOTH_STIFFNESS, SMOOTH_DAMPING, SMOOTH_MASS),
+            width: SpringValue::new(initial.width, k, d, m),
+            height: SpringValue::new(initial.height, k, d, m),
+            top_radius: SpringValue::new(initial.top_radius, k, d, m),
+            bottom_radius: SpringValue::new(initial.bottom_radius, k, d, m),
+            expand_progress: SpringValue::new(0.0, k, d, m),
+            style,
         }
     }
 
-    pub fn set_state(&mut self, expanded: bool, idle_width: f32) {
-        if expanded {
-            self.width.set_target(EXPANDED_WIDTH);
-            self.height.set_target(EXPANDED_HEIGHT);
-            self.radius.set_target(EXPANDED_RADIUS);
-            self.expand_progress.set_target(1.0);
-        } else {
-            self.width.set_target(idle_width);
-            self.height.set_target(IDLE_HEIGHT);
-            self.radius.set_target(IDLE_RADIUS);
-            self.expand_progress.set_target(0.0);
-        }
+    #[cfg(test)]
+    pub fn set_style(&mut self, style: ShellAnimationStyle) {
+        self.style = style;
+        let (k, d, m) = spring_params(style);
+        self.width.set_physics(k, d, m);
+        self.height.set_physics(k, d, m);
+        self.top_radius.set_physics(k, d, m);
+        self.bottom_radius.set_physics(k, d, m);
+        self.expand_progress.set_physics(k, d, m);
     }
 
-    pub fn step(&mut self, dt_secs: f32, reduced_motion: bool) {
-        self.width.step(dt_secs, reduced_motion);
-        self.height.step(dt_secs, reduced_motion);
-        self.radius.step(dt_secs, reduced_motion);
-        self.expand_progress.step(dt_secs, reduced_motion);
+    pub fn set_target(&mut self, target: TopPillMorphTarget, content_progress: f32) {
+        self.width.set_target(target.width);
+        self.height.set_target(target.height);
+        self.top_radius.set_target(target.top_radius);
+        self.bottom_radius.set_target(target.bottom_radius);
+        self.expand_progress
+            .set_target(content_progress.clamp(0.0, 1.0));
+    }
+
+    pub fn snap_target(&mut self, target: TopPillMorphTarget, content_progress: f32) {
+        self.width.snap_to(target.width);
+        self.height.snap_to(target.height);
+        self.top_radius.snap_to(target.top_radius);
+        self.bottom_radius.snap_to(target.bottom_radius);
+        self.expand_progress
+            .snap_to(content_progress.clamp(0.0, 1.0));
+    }
+
+    pub fn step(&mut self, dt_secs: f32, os_reduced_motion: bool) {
+        let instant = os_reduced_motion || self.style == ShellAnimationStyle::Reduced;
+        self.width.step(dt_secs, instant);
+        self.height.step(dt_secs, instant);
+        self.top_radius.step(dt_secs, instant);
+        self.bottom_radius.step(dt_secs, instant);
+        self.expand_progress.step(dt_secs, instant);
 
         if !self.is_active() {
             self.width.snap_to(self.width.target);
             self.height.snap_to(self.height.target);
-            self.radius.snap_to(self.radius.target);
+            self.top_radius.snap_to(self.top_radius.target);
+            self.bottom_radius.snap_to(self.bottom_radius.target);
             self.expand_progress.snap_to(self.expand_progress.target);
         }
     }
@@ -130,7 +161,8 @@ impl PillAnimator {
     pub fn is_active(&self) -> bool {
         !(self.width.is_settled(0.15, 0.5)
             && self.height.is_settled(0.15, 0.5)
-            && self.radius.is_settled(0.1, 0.5)
+            && self.top_radius.is_settled(0.1, 0.5)
+            && self.bottom_radius.is_settled(0.1, 0.5)
             && self.expand_progress.is_settled(0.005, 0.02))
     }
 }
@@ -142,7 +174,7 @@ mod tests {
     #[test]
     fn spring_converges_smoothly_without_nan_or_wild_overshoot() {
         let mut spring = SpringValue::new(34.0, 360.0, 30.0, 0.85);
-        spring.set_target(148.0);
+        spring.set_target(224.0);
 
         let mut max_pos = 34.0_f32;
         for _ in 0..240 {
@@ -152,15 +184,15 @@ mod tests {
             max_pos = max_pos.max(spring.position);
         }
 
-        assert!(max_pos < 160.0, "overshoot too large: {max_pos}");
+        assert!(max_pos < 245.0, "overshoot too large: {max_pos}");
         assert!(spring.is_settled(0.1, 0.5));
-        assert!((spring.position - 148.0).abs() < 0.1);
+        assert!((spring.position - 224.0).abs() < 0.1);
     }
 
     #[test]
     fn spring_clamps_huge_or_invalid_dt_safely() {
         let mut spring = SpringValue::new(186.0, 360.0, 30.0, 0.85);
-        spring.set_target(420.0);
+        spring.set_target(454.0);
 
         spring.step(f32::NAN, false);
         assert!(spring.position.is_finite());
@@ -168,26 +200,27 @@ mod tests {
         assert!(spring.position.is_finite());
         spring.step(2.0, false);
         assert!(spring.position.is_finite());
-        assert!(spring.position > 186.0 && spring.position < 500.0);
+        assert!(spring.position > 186.0 && spring.position < 520.0);
     }
 
     #[test]
-    fn spring_snaps_instantly_when_reduced_motion_enabled() {
-        let mut spring = SpringValue::new(17.0, 360.0, 30.0, 0.85);
-        spring.set_target(26.0);
-        spring.step(1.0 / 120.0, true);
-
-        assert_eq!(spring.position, 26.0);
-        assert_eq!(spring.velocity, 0.0);
-        assert!(spring.is_settled(0.05, 0.05));
-    }
-
-    #[test]
-    fn pill_animator_settles_to_zero_activity_after_morph() {
-        let mut anim = PillAnimator::new(220.0);
+    fn pill_animator_settles_and_honors_reduced_animation_style() {
+        let initial = TopPillMorphTarget {
+            width: 220.0,
+            height: 34.0,
+            top_radius: 17.0,
+            bottom_radius: 17.0,
+        };
+        let expanded = TopPillMorphTarget {
+            width: 454.0,
+            height: 224.0,
+            top_radius: 28.0,
+            bottom_radius: 28.0,
+        };
+        let mut anim = PillAnimator::new(initial, ShellAnimationStyle::Smooth);
         assert!(!anim.is_active());
 
-        anim.set_state(true, 220.0);
+        anim.set_target(expanded, 1.0);
         assert!(anim.is_active());
 
         for _ in 0..240 {
@@ -198,9 +231,16 @@ mod tests {
         }
 
         assert!(!anim.is_active());
-        assert_eq!(anim.width.position, EXPANDED_WIDTH);
-        assert_eq!(anim.height.position, EXPANDED_HEIGHT);
-        assert_eq!(anim.radius.position, EXPANDED_RADIUS);
+        assert_eq!(anim.width.position, expanded.width);
+        assert_eq!(anim.height.position, expanded.height);
+        assert_eq!(anim.top_radius.position, expanded.top_radius);
+        assert_eq!(anim.bottom_radius.position, expanded.bottom_radius);
         assert_eq!(anim.expand_progress.position, 1.0);
+
+        anim.set_style(ShellAnimationStyle::Reduced);
+        anim.set_target(initial, 0.0);
+        anim.step(1.0 / 120.0, false);
+        assert!(!anim.is_active());
+        assert_eq!(anim.width.position, initial.width);
     }
 }

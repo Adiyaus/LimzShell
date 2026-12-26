@@ -1733,23 +1733,36 @@ dependencies = [
 name = "limzshell"
 version = "1.7.1"
 dependencies = [
- "base64 0.23.1",
+ "limzshell-core",
  "serde",
  "serde_json",
- "sysinfo",
  "tauri",
  "tauri-build",
  "tauri-plugin-updater",
  "tokio",
  "tracing",
- "tracing-appender",
- "tracing-subscriber",
  "ts-rs",
  "webview2-com",
  "windows 0.58.0",
  "windows-core 0.58.0",
  "windows-core 0.62.2",
  "zip 2.6.1",
+]
+
+[[package]]
+name = "limzshell-core"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "serde",
+ "sysinfo",
+ "tokio",
+ "tracing",
+ "tracing-appender",
+ "tracing-subscriber",
+ "ts-rs",
+ "windows 0.58.0",
+ "windows-core 0.58.0",
 ]
 
 [[package]]

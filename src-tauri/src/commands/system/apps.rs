@@ -2,7 +2,7 @@ use std::collections::HashSet;
 use std::env;
 use std::fs;
 use std::os::windows::process::CommandExt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Command;
 
 use tauri::{AppHandle, Manager};
@@ -31,14 +31,7 @@ pub(crate) use super::win32_icons::get_or_extract_icon;
 use super::win32_icons::parse_taskbar_lnk_pin;
 use super::AppsSharedState;
 
-pub fn normalize_app_key(process_or_path: &str) -> String {
-    let base = Path::new(process_or_path.trim())
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or(process_or_path.trim());
-    let lower = base.to_ascii_lowercase();
-    lower.strip_suffix(".exe").unwrap_or(&lower).to_string()
-}
+pub use limzshell_core::services::stats::normalize_app_key;
 
 pub fn clean_shortcut_display_name(raw_stem: &str) -> String {
     let trimmed = raw_stem.trim();

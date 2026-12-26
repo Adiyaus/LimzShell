@@ -5,6 +5,7 @@ use std::ptr::null_mut;
 use std::sync::atomic::{AtomicI32, AtomicIsize, Ordering};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
+use limzshell_core::events::HardwareHudKind;
 use limzshell_core::models::{
     BatteryDevice, BatterySourceKind, ClipboardItem, MediaState, NotificationsState, PomodoroPhase,
     ShellCustomizationConfig, StashItem, TopPillLayoutMode,
@@ -13,6 +14,7 @@ use limzshell_core::services::dropzone::is_supported_dropzone_image_ext;
 use limzshell_core::services::media::{format_mm_ss, progress_ratio, MediaAction};
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{BOOL, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Dwm::{DwmGetCompositionTimingInfo, DWM_TIMING_INFO};
 use windows::Win32::Graphics::Gdi::{
     ClientToScreen, GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, ScreenToClient,
     MONITORINFO, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY,
@@ -54,14 +56,14 @@ use crate::layout::{
     compute_alert_layout, compute_drag_over_layout, compute_expanded_layout,
     compute_hardware_hud_layout, compute_idle_layout, compute_idle_width,
     compute_incoming_notif_layout, compute_morph_pill_rect, compute_toast_layout, hit_test_point,
-    seek_ratio_from_x, AlertLayout, DragOverLayout, ExpandedLayout, HardwareHudLayout, HitTarget,
-    IdleLayout, IncomingNotifLayout, RectF, ToastLayout, VISIBLE_LIST_ROWS,
+    max_list_scroll_y, seek_ratio_from_x, AlertLayout, DragOverLayout, ExpandedLayout,
+    HardwareHudLayout, HitTarget, IdleLayout, IncomingNotifLayout, RectF, ToastLayout,
 };
 use crate::pomodoro::{
     play_completion_chime, stop_completion_chime, PomodoroEngine, FOCUS_PRESET_MINUTES,
     LONG_BREAK_MINUTES, SHORT_BREAK_MINUTES,
 };
-use crate::spring::PillAnimator;
+use crate::spring::{PillAnimator, MAX_DT_SECS};
 use crate::state_machine::{
     compute_morph_target, detect_battery_toast_event, ActiveTab, PillToastKind, PillToastPayload,
     PomodoroAlertPayload, StashFilter, TimerAction, TopPillMode, TopPillStateMachine,
@@ -79,6 +81,10 @@ const TIMER_TOAST_EXPIRE_ID: usize = 4;
 const TIMER_POMODORO_TICK_ID: usize = 5;
 const TIMER_NOTIF_EXPIRE_ID: usize = 6;
 const TIMER_HUD_EXPIRE_ID: usize = 7;
+const TIMER_GPU_TRIM_ID: usize = 8;
+
+const GPU_TRIM_COOLDOWN_MS: u32 = 8000;
+const WM_DISPLAYCHANGE: u32 = 0x007E;
 
 const HOTKEY_QUIT_ID: i32 = 1;
 const HOTKEY_TOGGLE_ID: i32 = 2;
@@ -157,6 +163,81 @@ pub fn compute_top_center_bounds(
     (x, y, width, height)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GpuTrimCommand {
+    None,
+    ArmTimer(u32),
+    CancelTimer,
+    ExecuteTrim,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct GpuTrimScheduler {
+    rendered_since_trim: bool,
+    timer_armed: bool,
+}
+
+impl GpuTrimScheduler {
+    fn on_frame_rendered(&mut self) -> GpuTrimCommand {
+        self.rendered_since_trim = true;
+        if self.timer_armed {
+            self.timer_armed = false;
+            GpuTrimCommand::CancelTimer
+        } else {
+            GpuTrimCommand::None
+        }
+    }
+
+    fn on_interaction(&mut self) -> GpuTrimCommand {
+        if self.timer_armed {
+            self.timer_armed = false;
+            GpuTrimCommand::CancelTimer
+        } else {
+            GpuTrimCommand::None
+        }
+    }
+
+    fn on_settled_idle(&mut self) -> GpuTrimCommand {
+        if self.rendered_since_trim && !self.timer_armed {
+            self.timer_armed = true;
+            GpuTrimCommand::ArmTimer(GPU_TRIM_COOLDOWN_MS)
+        } else {
+            GpuTrimCommand::None
+        }
+    }
+
+    fn on_timer_fired(&mut self, is_animating: bool) -> GpuTrimCommand {
+        self.timer_armed = false;
+        if is_animating || !self.rendered_since_trim {
+            return GpuTrimCommand::None;
+        }
+        self.rendered_since_trim = false;
+        GpuTrimCommand::ExecuteTrim
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct IdleLayoutKey {
+    width_bits: u32,
+    height_bits: u32,
+    has_media: bool,
+    show_pomo: bool,
+    show_bat: bool,
+    show_notif: bool,
+    layout_mode: TopPillLayoutMode,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ExpandedLayoutKey {
+    width_bits: u32,
+    height_bits: u32,
+    layout_mode: TopPillLayoutMode,
+    active_tab: ActiveTab,
+    battery_count: usize,
+    notif_count: usize,
+    stash_flags: Vec<(bool, bool)>,
+}
+
 struct TopPillState {
     hwnd: HWND,
     scale: f32,
@@ -170,7 +251,9 @@ struct TopPillState {
     seeking: bool,
     seek_preview_ratio: f32,
     dirty: bool,
-    needs_gpu_trim: bool,
+    gpu_trim: GpuTrimScheduler,
+    animation_just_woke: bool,
+    nominal_frame_dt: f32,
     last_frame: Instant,
     clock_text: String,
     date_time_text: String,
@@ -178,13 +261,15 @@ struct TopPillState {
     batteries: Vec<BatteryDevice>,
     had_initial_battery: bool,
     notifications: NotificationsState,
-    notif_scroll_offset: usize,
+    notif_scroll_target: f32,
     stash_items: Vec<StashItem>,
     clipboard_items: Vec<ClipboardItem>,
-    stash_scroll_offset: usize,
+    stash_scroll_target: f32,
     pomodoro: PomodoroEngine,
     machine: TopPillStateMachine,
     idle_width: f32,
+    last_idle_layout_key: Option<IdleLayoutKey>,
+    last_expanded_layout_key: Option<ExpandedLayoutKey>,
     idle_layout: IdleLayout,
     expanded_layout: ExpandedLayout,
     alert_layout: AlertLayout,
@@ -259,6 +344,44 @@ impl TopPillState {
         )
     }
 
+    fn apply_gpu_trim_command(&self, cmd: GpuTrimCommand) {
+        match cmd {
+            GpuTrimCommand::None => {}
+            GpuTrimCommand::ArmTimer(ms) => unsafe {
+                let _ = SetTimer(self.hwnd, TIMER_GPU_TRIM_ID, ms, None);
+            },
+            GpuTrimCommand::CancelTimer => unsafe {
+                let _ = KillTimer(self.hwnd, TIMER_GPU_TRIM_ID);
+            },
+            GpuTrimCommand::ExecuteTrim => {
+                self.graphics.trim_gpu_memory();
+            }
+        }
+    }
+
+    fn note_user_interaction(&mut self) {
+        let cmd = self.gpu_trim.on_interaction();
+        self.apply_gpu_trim_command(cmd);
+    }
+
+    fn switch_active_tab(&mut self, next: ActiveTab) {
+        let prev = self.machine.active_tab;
+        if prev == next {
+            return;
+        }
+        let prev_idx = ActiveTab::ALL.iter().position(|&t| t == prev).unwrap_or(0) as i32;
+        let next_idx = ActiveTab::ALL.iter().position(|&t| t == next).unwrap_or(0) as i32;
+        let dir = if next_idx > prev_idx { 1.0 } else { -1.0 };
+
+        self.machine.active_tab = next;
+        if next == ActiveTab::Notifications && self.notifications.unread_count > 0 {
+            self.notifications = self.core.mark_notifications_read();
+        }
+        self.recompute_layouts_and_targets(false);
+        self.animator
+            .trigger_tab_transition(dir, self.reduced_motion);
+    }
+
     fn recompute_layouts_and_targets(&mut self, snap: bool) {
         let mode = self.machine.mode();
         let has_media = self.media.has_session;
@@ -284,50 +407,43 @@ impl TopPillState {
             self.config.shape_profile,
             self.config.top_pill_layout_mode,
         );
-        if let Ok(layout) = compute_idle_layout(
-            TOP_PILL_CANVAS_WIDTH,
-            idle_target.width,
-            idle_target.height,
+        let idle_key = IdleLayoutKey {
+            width_bits: idle_target.width.to_bits(),
+            height_bits: idle_target.height.to_bits(),
             has_media,
             show_pomo,
             show_bat,
             show_notif,
-            self.config.top_pill_layout_mode,
-        ) {
-            self.idle_layout = layout;
+            layout_mode: self.config.top_pill_layout_mode,
+        };
+        if self.last_idle_layout_key != Some(idle_key) {
+            if let Ok(layout) = compute_idle_layout(
+                TOP_PILL_CANVAS_WIDTH,
+                idle_target.width,
+                idle_target.height,
+                has_media,
+                show_pomo,
+                show_bat,
+                show_notif,
+                self.config.top_pill_layout_mode,
+            ) {
+                self.idle_layout = layout;
+                self.last_idle_layout_key = Some(idle_key);
+            }
         }
 
         let notif_total = self.notifications.items.len();
-        self.notif_scroll_offset = self
-            .notif_scroll_offset
-            .min(notif_total.saturating_sub(VISIBLE_LIST_ROWS));
-        let notif_visible = notif_total
-            .saturating_sub(self.notif_scroll_offset)
-            .min(VISIBLE_LIST_ROWS);
-
-        let stash_flags: Vec<(bool, bool)> = {
-            let entries = self.filtered_stash_entries();
-            let total = entries.len();
-            let clamped = self
-                .stash_scroll_offset
-                .min(total.saturating_sub(VISIBLE_LIST_ROWS));
-            entries
-                .into_iter()
-                .skip(clamped)
-                .take(VISIBLE_LIST_ROWS)
-                .map(|entry| match entry {
-                    StashListEntry::File(f) => (
-                        true,
-                        !f.is_dir && is_supported_dropzone_image_ext(Path::new(&f.path)),
-                    ),
-                    StashListEntry::Clipboard(_) => (false, false),
-                })
-                .collect()
-        };
-        let stash_total = self.filtered_stash_entries().len();
-        self.stash_scroll_offset = self
-            .stash_scroll_offset
-            .min(stash_total.saturating_sub(VISIBLE_LIST_ROWS));
+        let stash_flags: Vec<(bool, bool)> = self
+            .filtered_stash_entries()
+            .into_iter()
+            .map(|entry| match entry {
+                StashListEntry::File(f) => (
+                    true,
+                    !f.is_dir && is_supported_dropzone_image_ext(Path::new(&f.path)),
+                ),
+                StashListEntry::Clipboard(_) => (false, false),
+            })
+            .collect();
 
         let exp_target = compute_morph_target(
             TopPillMode::ManualExpanded {
@@ -339,18 +455,70 @@ impl TopPillState {
             self.config.shape_profile,
             self.config.top_pill_layout_mode,
         );
-        if let Ok(layout) = compute_expanded_layout(
-            TOP_PILL_CANVAS_WIDTH,
-            exp_target.width,
-            exp_target.height,
-            self.config.top_pill_layout_mode,
-            self.machine.active_tab,
-            self.batteries.len(),
-            notif_visible,
-            &stash_flags,
-        ) {
-            self.expanded_layout = layout;
+        let exp_key = ExpandedLayoutKey {
+            width_bits: exp_target.width.to_bits(),
+            height_bits: exp_target.height.to_bits(),
+            layout_mode: self.config.top_pill_layout_mode,
+            active_tab: self.machine.active_tab,
+            battery_count: self.batteries.len(),
+            notif_count: notif_total,
+            stash_flags: stash_flags.clone(),
+        };
+        if self.last_expanded_layout_key.as_ref() != Some(&exp_key) {
+            if let Ok(layout) = compute_expanded_layout(
+                TOP_PILL_CANVAS_WIDTH,
+                exp_target.width,
+                exp_target.height,
+                self.config.top_pill_layout_mode,
+                self.machine.active_tab,
+                self.batteries.len(),
+                notif_total,
+                &stash_flags,
+            ) {
+                self.expanded_layout = layout;
+                self.last_expanded_layout_key = Some(exp_key);
+            }
         }
+
+        let max_notif_scroll = max_list_scroll_y(
+            notif_total,
+            self.expanded_layout.notifications.row_height,
+            self.expanded_layout.notifications.row_gap,
+            self.expanded_layout.notifications.list_rect.height,
+        );
+        self.notif_scroll_target = self.notif_scroll_target.clamp(0.0, max_notif_scroll);
+        self.animator
+            .set_notif_scroll_target(self.notif_scroll_target, snap || self.reduced_motion);
+
+        let max_stash_scroll = max_list_scroll_y(
+            stash_flags.len(),
+            self.expanded_layout.stash.row_height,
+            self.expanded_layout.stash.row_gap,
+            self.expanded_layout.stash.list_rect.height,
+        );
+        self.stash_scroll_target = self.stash_scroll_target.clamp(0.0, max_stash_scroll);
+        self.animator
+            .set_stash_scroll_target(self.stash_scroll_target, snap || self.reduced_motion);
+
+        let active_tab_rect = self.expanded_layout.tab_rect(self.machine.active_tab);
+        self.animator.set_tab_indicator(
+            active_tab_rect.x,
+            active_tab_rect.width,
+            snap || self.reduced_motion || !self.machine.is_expanded(),
+        );
+
+        let pomo_rem = (1.0 - self.pomodoro.progress_ratio()).clamp(0.0, 1.0);
+        self.animator
+            .set_pomodoro_progress(pomo_rem, snap || self.reduced_motion);
+
+        let (pos_secs, dur_secs) = self.core.live_timeline_secs();
+        let media_ratio = if self.seeking {
+            self.seek_preview_ratio
+        } else {
+            progress_ratio(pos_secs, dur_secs)
+        };
+        self.animator
+            .set_media_progress(media_ratio, snap || self.seeking || self.reduced_motion);
 
         let alert_target = compute_morph_target(
             TopPillMode::PomodoroAlert,
@@ -656,8 +824,20 @@ impl TopPillState {
         if !self.config.hardware_hud_enabled {
             return;
         }
+        let was_same_hud = self
+            .machine
+            .hardware_hud
+            .is_some_and(|prev| prev.kind == hud.kind)
+            && self.machine.mode() == TopPillMode::HardwareHud;
         let action = self.machine.receive_hardware_hud(hud);
         if action != TimerAction::None {
+            let ratio = if hud.kind == HardwareHudKind::Volume && hud.muted {
+                0.0
+            } else {
+                (hud.level.min(100) as f32) / 100.0
+            };
+            self.animator
+                .set_hud_level(ratio, !was_same_hud || self.reduced_motion);
             self.apply_timer_action(action);
             self.recompute_layouts_and_targets(false);
         }
@@ -731,9 +911,20 @@ impl TopPillState {
         self.recompute_layouts_and_targets(false);
     }
 
+    fn on_animation_wakeup(&mut self) {
+        self.animation_just_woke = true;
+        self.last_frame = Instant::now();
+        self.note_user_interaction();
+    }
+
     fn step_and_render(&mut self) {
         let now = Instant::now();
-        let dt = now.saturating_duration_since(self.last_frame).as_secs_f32();
+        let dt = if self.animation_just_woke {
+            self.animation_just_woke = false;
+            self.nominal_frame_dt
+        } else {
+            now.saturating_duration_since(self.last_frame).as_secs_f32()
+        };
         self.last_frame = now;
 
         if self.animator.is_active() {
@@ -752,7 +943,7 @@ impl TopPillState {
         let ratio = if self.seeking {
             self.seek_preview_ratio
         } else {
-            progress_ratio(pos_secs, dur_secs)
+            self.animator.media_display_progress.position
         };
         let shown_pos = if self.seeking && dur_secs > 0.0 {
             dur_secs * (self.seek_preview_ratio as f64)
@@ -791,6 +982,13 @@ impl TopPillState {
             pill_rect: self.current_pill_rect(),
             bottom_radius: self.animator.bottom_radius.position,
             expand_progress: self.animator.expand_progress.position,
+            tab_indicator_x: self.animator.tab_indicator_x.position,
+            tab_indicator_w: self.animator.tab_indicator_w.position,
+            tab_content_t: self.animator.tab_content_t.position,
+            tab_slide_dir: self.animator.tab_slide_dir,
+            hud_display_level: self.animator.hud_display_level.position,
+            pomodoro_ring_progress: self.animator.pomodoro_ring_progress.position,
+            hover_t: self.animator.hover_t.position,
             clock_text: &self.clock_text,
             date_time_text: &self.date_time_text,
             now_ms,
@@ -809,9 +1007,9 @@ impl TopPillState {
             batteries: &self.batteries,
             notifications: &self.notifications,
             notification_access: self.core.notification_access_status(),
-            notif_scroll_offset: self.notif_scroll_offset,
+            notif_scroll_y: self.animator.notif_scroll_y.position,
             stash_entries: &stash_entries,
-            stash_scroll_offset: self.stash_scroll_offset,
+            stash_scroll_y: self.animator.stash_scroll_y.position,
             pomodoro_alert: self.machine.pomodoro_alert,
             incoming_notification: self.machine.incoming_notification.as_ref(),
             hardware_hud: self.machine.hardware_hud,
@@ -827,14 +1025,15 @@ impl TopPillState {
             toast_layout: &self.toast_layout,
         };
         if self.graphics.render(&state, thumb.as_deref()).is_ok() {
-            self.needs_gpu_trim = true;
+            let cmd = self.gpu_trim.on_frame_rendered();
+            self.apply_gpu_trim_command(cmd);
         }
     }
 
-    fn trim_gpu_if_idle(&mut self) {
-        if self.needs_gpu_trim && !self.dirty && !self.animator.is_active() {
-            self.graphics.trim_gpu_memory();
-            self.needs_gpu_trim = false;
+    fn schedule_gpu_trim_if_idle(&mut self) {
+        if !self.dirty && !self.animator.is_active() {
+            let cmd = self.gpu_trim.on_settled_idle();
+            self.apply_gpu_trim_command(cmd);
         }
     }
 
@@ -849,6 +1048,8 @@ impl TopPillState {
             Some(&self.alert_layout),
             Some(&self.incoming_layout),
             Some(&self.toast_layout),
+            self.animator.notif_scroll_y.position,
+            self.animator.stash_scroll_y.position,
         )
     }
 
@@ -1061,7 +1262,9 @@ impl TopPillHost {
             seeking: false,
             seek_preview_ratio: 0.0,
             dirty: true,
-            needs_gpu_trim: false,
+            gpu_trim: GpuTrimScheduler::default(),
+            animation_just_woke: false,
+            nominal_frame_dt: query_nominal_frame_dt_secs(),
             last_frame: Instant::now(),
             clock_text: String::new(),
             date_time_text: String::new(),
@@ -1069,13 +1272,15 @@ impl TopPillHost {
             batteries: Vec::new(),
             had_initial_battery: false,
             notifications: NotificationsState::default(),
-            notif_scroll_offset: 0,
+            notif_scroll_target: 0.0,
             stash_items: Vec::new(),
             clipboard_items: Vec::new(),
-            stash_scroll_offset: 0,
+            stash_scroll_target: 0.0,
             pomodoro: PomodoroEngine::default(),
             machine: TopPillStateMachine::default(),
             idle_width,
+            last_idle_layout_key: None,
+            last_expanded_layout_key: None,
             idle_layout,
             expanded_layout,
             alert_layout,
@@ -1108,12 +1313,16 @@ impl TopPillHost {
             state: state_ptr,
         };
         host.render_if_dirty();
-        host.trim_gpu_if_idle();
+        host.schedule_gpu_trim_if_idle();
         Ok(host)
     }
 
     pub fn is_animating(&self) -> bool {
         unsafe { (*self.state).animator.is_active() }
+    }
+
+    pub fn on_animation_wakeup(&self) {
+        unsafe { (*self.state).on_animation_wakeup() };
     }
 
     pub fn step_and_render(&self) {
@@ -1124,8 +1333,8 @@ impl TopPillHost {
         unsafe { (*self.state).render_if_dirty() };
     }
 
-    pub fn trim_gpu_if_idle(&self) {
-        unsafe { (*self.state).trim_gpu_if_idle() };
+    pub fn schedule_gpu_trim_if_idle(&self) {
+        unsafe { (*self.state).schedule_gpu_trim_if_idle() };
     }
 }
 
@@ -1141,6 +1350,7 @@ impl Drop for TopPillHost {
                 TIMER_POMODORO_TICK_ID,
                 TIMER_NOTIF_EXPIRE_ID,
                 TIMER_HUD_EXPIRE_ID,
+                TIMER_GPU_TRIM_ID,
             ] {
                 let _ = KillTimer(self.hwnd, timer_id);
             }
@@ -1240,6 +1450,9 @@ unsafe extern "system" fn wnd_proc(
             if state.seeking {
                 state.seek_preview_ratio =
                     seek_ratio_from_x(lx, state.expanded_layout.media.seek_track);
+                state
+                    .animator
+                    .set_media_progress(state.seek_preview_ratio, true);
                 state.dirty = true;
                 return LRESULT(0);
             }
@@ -1248,6 +1461,7 @@ unsafe extern "system" fn wnd_proc(
             let now_inside = target != HitTarget::Outside;
             if now_inside && !state.cursor_inside_pill {
                 state.cursor_inside_pill = true;
+                state.note_user_interaction();
                 let action = if state.machine.mode() == TopPillMode::Idle {
                     state.machine.on_hover_enter_idle()
                 } else {
@@ -1262,6 +1476,13 @@ unsafe extern "system" fn wnd_proc(
 
             if target != state.hovered {
                 state.hovered = target;
+                let hover_highlight = !matches!(
+                    target,
+                    HitTarget::Outside | HitTarget::PillBody | HitTarget::HeaderBar
+                );
+                state
+                    .animator
+                    .trigger_hover_transition(hover_highlight, state.reduced_motion);
                 state.dirty = true;
             }
             LRESULT(0)
@@ -1274,6 +1495,9 @@ unsafe extern "system" fn wnd_proc(
             if state.hovered != HitTarget::Outside || state.pressed != HitTarget::Outside {
                 state.hovered = HitTarget::Outside;
                 state.pressed = HitTarget::Outside;
+                state
+                    .animator
+                    .trigger_hover_transition(false, state.reduced_motion);
                 state.dirty = true;
             }
             LRESULT(0)
@@ -1311,6 +1535,7 @@ unsafe extern "system" fn wnd_proc(
                 state.seeking = false;
                 let _ = ReleaseCapture();
                 let ratio = seek_ratio_from_x(lx, state.expanded_layout.media.seek_track);
+                state.animator.set_media_progress(ratio, true);
                 let (_, dur_secs) = state.core.live_timeline_secs();
                 if dur_secs > 0.0 {
                     let target_ms = (ratio as f64 * dur_secs * 1000.0).round().max(0.0) as u64;
@@ -1365,33 +1590,40 @@ unsafe extern "system" fn wnd_proc(
                     && state.expanded_layout.stash.list_rect.contains(lx, ly);
 
                 if on_notif_list {
-                    let max_off = state
-                        .notifications
-                        .items
-                        .len()
-                        .saturating_sub(VISIBLE_LIST_ROWS);
-                    let next = if wheel_delta > 0 {
-                        state.notif_scroll_offset.saturating_sub(1)
-                    } else {
-                        (state.notif_scroll_offset + 1).min(max_off)
-                    };
-                    if next != state.notif_scroll_offset {
-                        state.notif_scroll_offset = next;
-                        state.recompute_layouts_and_targets(true);
+                    let n_layout = &state.expanded_layout.notifications;
+                    let max_scroll = max_list_scroll_y(
+                        state.notifications.items.len(),
+                        n_layout.row_height,
+                        n_layout.row_gap,
+                        n_layout.list_rect.height,
+                    );
+                    let stride = n_layout.row_height + n_layout.row_gap;
+                    let delta_px = -(wheel_delta as f32 / 120.0) * stride * 0.85;
+                    let next = (state.notif_scroll_target + delta_px).clamp(0.0, max_scroll);
+                    if (next - state.notif_scroll_target).abs() > 0.01 {
+                        state.notif_scroll_target = next;
+                        state
+                            .animator
+                            .set_notif_scroll_target(next, state.reduced_motion);
+                        state.dirty = true;
                     }
                 } else if on_stash_list {
-                    let max_off = state
-                        .filtered_stash_entries()
-                        .len()
-                        .saturating_sub(VISIBLE_LIST_ROWS);
-                    let next = if wheel_delta > 0 {
-                        state.stash_scroll_offset.saturating_sub(1)
-                    } else {
-                        (state.stash_scroll_offset + 1).min(max_off)
-                    };
-                    if next != state.stash_scroll_offset {
-                        state.stash_scroll_offset = next;
-                        state.recompute_layouts_and_targets(true);
+                    let s_layout = &state.expanded_layout.stash;
+                    let max_scroll = max_list_scroll_y(
+                        state.filtered_stash_entries().len(),
+                        s_layout.row_height,
+                        s_layout.row_gap,
+                        s_layout.list_rect.height,
+                    );
+                    let stride = s_layout.row_height + s_layout.row_gap;
+                    let delta_px = -(wheel_delta as f32 / 120.0) * stride * 0.85;
+                    let next = (state.stash_scroll_target + delta_px).clamp(0.0, max_scroll);
+                    if (next - state.stash_scroll_target).abs() > 0.01 {
+                        state.stash_scroll_target = next;
+                        state
+                            .animator
+                            .set_stash_scroll_target(next, state.reduced_motion);
+                        state.dirty = true;
                     }
                 } else if state.expanded_layout.header_row.contains(lx, ly)
                     || !matches!(
@@ -1400,13 +1632,8 @@ unsafe extern "system" fn wnd_proc(
                     )
                 {
                     let step = if wheel_delta > 0 { -1 } else { 1 };
-                    state.machine.active_tab = state.machine.active_tab.step(step);
-                    if state.machine.active_tab == ActiveTab::Notifications
-                        && state.notifications.unread_count > 0
-                    {
-                        state.notifications = state.core.mark_notifications_read();
-                    }
-                    state.recompute_layouts_and_targets(true);
+                    let next = state.machine.active_tab.step(step);
+                    state.switch_active_tab(next);
                 }
             }
             LRESULT(0)
@@ -1430,21 +1657,11 @@ unsafe extern "system" fn wnd_proc(
                     state.recompute_layouts_and_targets(false);
                 }
             } else if state.machine.is_expanded() && vk == VK_LEFT.0 {
-                state.machine.active_tab = state.machine.active_tab.step(-1);
-                if state.machine.active_tab == ActiveTab::Notifications
-                    && state.notifications.unread_count > 0
-                {
-                    state.notifications = state.core.mark_notifications_read();
-                }
-                state.recompute_layouts_and_targets(true);
+                let next = state.machine.active_tab.step(-1);
+                state.switch_active_tab(next);
             } else if state.machine.is_expanded() && vk == VK_RIGHT.0 {
-                state.machine.active_tab = state.machine.active_tab.step(1);
-                if state.machine.active_tab == ActiveTab::Notifications
-                    && state.notifications.unread_count > 0
-                {
-                    state.notifications = state.core.mark_notifications_read();
-                }
-                state.recompute_layouts_and_targets(true);
+                let next = state.machine.active_tab.step(1);
+                state.switch_active_tab(next);
             }
             LRESULT(0)
         }
@@ -1474,13 +1691,19 @@ unsafe extern "system" fn wnd_proc(
         }
         WM_DPICHANGED => {
             let new_dpi = ((wparam.0 >> 16) & 0xFFFF) as u32;
+            state.nominal_frame_dt = query_nominal_frame_dt_secs();
             state.handle_dpi_changed(new_dpi);
+            LRESULT(0)
+        }
+        WM_DISPLAYCHANGE => {
+            state.nominal_frame_dt = query_nominal_frame_dt_secs();
             LRESULT(0)
         }
         WM_POWERBROADCAST => {
             let event = wparam.0 as u32;
             state.core.notify_power_changed();
             if event == PBT_APMRESUMEAUTOMATIC || event == PBT_APMRESUMESUSPEND {
+                state.nominal_frame_dt = query_nominal_frame_dt_secs();
                 state.refresh_clock_strings();
                 state.schedule_clock_timer();
                 state.dirty = true;
@@ -1496,6 +1719,16 @@ unsafe extern "system" fn wnd_proc(
                 TIMER_CLOCK_ID => {
                     state.refresh_clock_strings();
                     state.schedule_clock_timer();
+                    if state.machine.is_expanded()
+                        && state.machine.active_tab == ActiveTab::Media
+                        && state.media.has_session
+                        && !state.seeking
+                    {
+                        let (pos, dur) = state.core.live_timeline_secs();
+                        state
+                            .animator
+                            .set_media_progress(progress_ratio(pos, dur), state.reduced_motion);
+                    }
                     state.dirty = true;
                 }
                 TIMER_HOVER_EXPAND_ID => {
@@ -1538,6 +1771,11 @@ unsafe extern "system" fn wnd_proc(
                     if state.machine.expire_hardware_hud() {
                         state.recompute_layouts_and_targets(false);
                     }
+                }
+                TIMER_GPU_TRIM_ID => {
+                    let _ = KillTimer(hwnd, TIMER_GPU_TRIM_ID);
+                    let cmd = state.gpu_trim.on_timer_fired(state.animator.is_active());
+                    state.apply_gpu_trim_command(cmd);
                 }
                 _ => {}
             }
@@ -1616,8 +1854,7 @@ fn handle_click_target(state: &mut TopPillState, target: HitTarget) {
                 state.pomodoro.is_running,
             );
             state.apply_timer_action(action);
-            state.machine.active_tab = ActiveTab::Media;
-            state.recompute_layouts_and_targets(true);
+            state.switch_active_tab(ActiveTab::Media);
         }
         HitTarget::TabPomodoro => {
             let action = state.machine.on_pill_click(
@@ -1626,8 +1863,7 @@ fn handle_click_target(state: &mut TopPillState, target: HitTarget) {
                 state.pomodoro.is_running,
             );
             state.apply_timer_action(action);
-            state.machine.active_tab = ActiveTab::Pomodoro;
-            state.recompute_layouts_and_targets(true);
+            state.switch_active_tab(ActiveTab::Pomodoro);
         }
         HitTarget::TabStash => {
             let action = state.machine.on_pill_click(
@@ -1636,8 +1872,7 @@ fn handle_click_target(state: &mut TopPillState, target: HitTarget) {
                 state.pomodoro.is_running,
             );
             state.apply_timer_action(action);
-            state.machine.active_tab = ActiveTab::Stash;
-            state.recompute_layouts_and_targets(true);
+            state.switch_active_tab(ActiveTab::Stash);
         }
         HitTarget::TabBattery => {
             let action = state.machine.on_pill_click(
@@ -1646,8 +1881,7 @@ fn handle_click_target(state: &mut TopPillState, target: HitTarget) {
                 state.pomodoro.is_running,
             );
             state.apply_timer_action(action);
-            state.machine.active_tab = ActiveTab::Battery;
-            state.recompute_layouts_and_targets(true);
+            state.switch_active_tab(ActiveTab::Battery);
         }
         HitTarget::TabNotifications => {
             let action = state.machine.on_pill_click(
@@ -1656,11 +1890,7 @@ fn handle_click_target(state: &mut TopPillState, target: HitTarget) {
                 state.pomodoro.is_running,
             );
             state.apply_timer_action(action);
-            state.machine.active_tab = ActiveTab::Notifications;
-            if state.notifications.unread_count > 0 {
-                state.notifications = state.core.mark_notifications_read();
-            }
-            state.recompute_layouts_and_targets(true);
+            state.switch_active_tab(ActiveTab::Notifications);
         }
         HitTarget::MediaPrev => {
             if state.media.has_session {
@@ -1722,11 +1952,10 @@ fn handle_click_target(state: &mut TopPillState, target: HitTarget) {
         }
         HitTarget::NotifClearAll => {
             state.notifications = state.core.clear_all_notifications();
-            state.notif_scroll_offset = 0;
+            state.notif_scroll_target = 0.0;
             state.recompute_layouts_and_targets(true);
         }
-        HitTarget::NotifDismissRow(row_idx) => {
-            let idx = state.notif_scroll_offset + row_idx;
+        HitTarget::NotifDismissRow(idx) => {
             if let Some(id) = state.notifications.items.get(idx).map(|n| n.id.clone()) {
                 state.notifications = state.core.dismiss_notification(&id);
                 state.recompute_layouts_and_targets(true);
@@ -1734,28 +1963,27 @@ fn handle_click_target(state: &mut TopPillState, target: HitTarget) {
         }
         HitTarget::StashFilterAll => {
             state.machine.stash_filter = StashFilter::All;
-            state.stash_scroll_offset = 0;
+            state.stash_scroll_target = 0.0;
             state.recompute_layouts_and_targets(true);
         }
         HitTarget::StashFilterClipboard => {
             state.machine.stash_filter = StashFilter::Clipboard;
-            state.stash_scroll_offset = 0;
+            state.stash_scroll_target = 0.0;
             state.recompute_layouts_and_targets(true);
         }
         HitTarget::StashFilterFiles => {
             state.machine.stash_filter = StashFilter::Files;
-            state.stash_scroll_offset = 0;
+            state.stash_scroll_target = 0.0;
             state.recompute_layouts_and_targets(true);
         }
         HitTarget::StashClearUnpinned => {
             let (stash_items, clip_items) = state.core.clear_unpinned_stash_and_clipboard();
             state.stash_items = stash_items;
             state.clipboard_items = clip_items;
-            state.stash_scroll_offset = 0;
+            state.stash_scroll_target = 0.0;
             state.recompute_layouts_and_targets(true);
         }
-        HitTarget::StashRowCopy(row_idx) => {
-            let idx = state.stash_scroll_offset + row_idx;
+        HitTarget::StashRowCopy(idx) => {
             let action = state
                 .filtered_stash_entries()
                 .get(idx)
@@ -1771,8 +1999,7 @@ fn handle_click_target(state: &mut TopPillState, target: HitTarget) {
                 }
             }
         }
-        HitTarget::StashRowPin(row_idx) => {
-            let idx = state.stash_scroll_offset + row_idx;
+        HitTarget::StashRowPin(idx) => {
             let clip_id = state
                 .filtered_stash_entries()
                 .get(idx)
@@ -1785,8 +2012,7 @@ fn handle_click_target(state: &mut TopPillState, target: HitTarget) {
                 state.recompute_layouts_and_targets(true);
             }
         }
-        HitTarget::StashRowZip(row_idx) => {
-            let idx = state.stash_scroll_offset + row_idx;
+        HitTarget::StashRowZip(idx) => {
             let file_path =
                 state
                     .filtered_stash_entries()
@@ -1799,8 +2025,7 @@ fn handle_click_target(state: &mut TopPillState, target: HitTarget) {
                 state.core.dropzone_zip_async(path);
             }
         }
-        HitTarget::StashRowConvertPng(row_idx) => {
-            let idx = state.stash_scroll_offset + row_idx;
+        HitTarget::StashRowConvertPng(idx) => {
             let file_path =
                 state
                     .filtered_stash_entries()
@@ -1813,8 +2038,7 @@ fn handle_click_target(state: &mut TopPillState, target: HitTarget) {
                 state.core.dropzone_convert_png_async(path);
             }
         }
-        HitTarget::StashRowReveal(row_idx) => {
-            let idx = state.stash_scroll_offset + row_idx;
+        HitTarget::StashRowReveal(idx) => {
             let file_path =
                 state
                     .filtered_stash_entries()
@@ -1827,8 +2051,7 @@ fn handle_click_target(state: &mut TopPillState, target: HitTarget) {
                 state.core.dropzone_reveal_async(path);
             }
         }
-        HitTarget::StashRowDelete(row_idx) => {
-            let idx = state.stash_scroll_offset + row_idx;
+        HitTarget::StashRowDelete(idx) => {
             let target = state
                 .filtered_stash_entries()
                 .get(idx)
@@ -1927,6 +2150,23 @@ fn monitor_rect_for_window(hwnd: HWND) -> RECT {
     }
 }
 
+fn query_nominal_frame_dt_secs() -> f32 {
+    let mut info = DWM_TIMING_INFO {
+        cbSize: size_of::<DWM_TIMING_INFO>() as u32,
+        ..Default::default()
+    };
+    if unsafe { DwmGetCompositionTimingInfo(HWND(null_mut()), &mut info) }.is_ok()
+        && info.rateRefresh.uiNumerator > 0
+        && info.rateRefresh.uiDenominator > 0
+    {
+        let hz = info.rateRefresh.uiNumerator as f32 / info.rateRefresh.uiDenominator as f32;
+        if hz.is_finite() && (30.0..=480.0).contains(&hz) {
+            return (1.0 / hz).clamp(1.0 / 240.0, MAX_DT_SECS);
+        }
+    }
+    1.0 / 120.0
+}
+
 fn query_reduced_motion() -> bool {
     let mut animations_enabled = BOOL(1);
     let ok = unsafe {
@@ -1976,5 +2216,41 @@ mod tests {
             compute_top_center_bounds(-2560, 100, 2560, 1.5, TopPillLayoutMode::Notch),
             (-1637, 100, 714, 414)
         );
+    }
+
+    #[test]
+    fn gpu_trim_scheduler_delays_trim_cancels_on_interaction_and_fires_once() {
+        let mut sched = GpuTrimScheduler::default();
+
+        // Idle before any render does not arm a trim timer.
+        assert_eq!(sched.on_settled_idle(), GpuTrimCommand::None);
+
+        // Rendering then settling arms the 8000ms cooldown once.
+        assert_eq!(sched.on_frame_rendered(), GpuTrimCommand::None);
+        assert_eq!(
+            sched.on_settled_idle(),
+            GpuTrimCommand::ArmTimer(GPU_TRIM_COOLDOWN_MS)
+        );
+        assert_eq!(sched.on_settled_idle(), GpuTrimCommand::None);
+
+        // User interaction before cooldown expires cancels the timer to keep VRAM hot.
+        assert_eq!(sched.on_interaction(), GpuTrimCommand::CancelTimer);
+        assert_eq!(sched.on_interaction(), GpuTrimCommand::None);
+
+        // Re-settling arms cooldown again; timer firing while animating is ignored.
+        assert_eq!(
+            sched.on_settled_idle(),
+            GpuTrimCommand::ArmTimer(GPU_TRIM_COOLDOWN_MS)
+        );
+        assert_eq!(sched.on_timer_fired(true), GpuTrimCommand::None);
+
+        // Re-settling and firing while truly idle executes Trim() exactly once.
+        assert_eq!(
+            sched.on_settled_idle(),
+            GpuTrimCommand::ArmTimer(GPU_TRIM_COOLDOWN_MS)
+        );
+        assert_eq!(sched.on_timer_fired(false), GpuTrimCommand::ExecuteTrim);
+        assert_eq!(sched.on_settled_idle(), GpuTrimCommand::None);
+        assert_eq!(sched.on_timer_fired(false), GpuTrimCommand::None);
     }
 }

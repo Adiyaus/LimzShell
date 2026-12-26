@@ -54,15 +54,15 @@ use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_SAMPLE_DESC,
 };
 use windows::Win32::Graphics::Dxgi::{
-    IDXGIAdapter, IDXGIDevice, IDXGIDevice3, IDXGIFactory2, IDXGISurface, IDXGISwapChain1,
-    DXGI_ERROR_DEVICE_REMOVED, DXGI_ERROR_DEVICE_RESET, DXGI_PRESENT, DXGI_SCALING_STRETCH,
-    DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_CHAIN_FLAG, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
-    DXGI_USAGE_RENDER_TARGET_OUTPUT,
+    IDXGIAdapter, IDXGIDevice, IDXGIDevice1, IDXGIDevice3, IDXGIFactory2, IDXGISurface,
+    IDXGISwapChain1, DXGI_ERROR_DEVICE_REMOVED, DXGI_ERROR_DEVICE_RESET, DXGI_PRESENT,
+    DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_CHAIN_FLAG,
+    DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL, DXGI_USAGE_RENDER_TARGET_OUTPUT,
 };
 
 use crate::layout::{
-    AlertLayout, DragOverLayout, ExpandedLayout, HardwareHudLayout, HitTarget, IdleLayout,
-    IncomingNotifLayout, RectF, ToastLayout, VISIBLE_LIST_ROWS,
+    max_list_scroll_y, AlertLayout, DragOverLayout, ExpandedLayout, HardwareHudLayout, HitTarget,
+    IdleLayout, IncomingNotifLayout, RectF, ToastLayout,
 };
 use crate::pomodoro::{format_duration_secs, PomodoroEngine};
 use crate::state_machine::{
@@ -88,6 +88,13 @@ pub struct RenderState<'a> {
     pub pill_rect: RectF,
     pub bottom_radius: f32,
     pub expand_progress: f32,
+    pub tab_indicator_x: f32,
+    pub tab_indicator_w: f32,
+    pub tab_content_t: f32,
+    pub tab_slide_dir: f32,
+    pub hud_display_level: f32,
+    pub pomodoro_ring_progress: f32,
+    pub hover_t: f32,
     pub clock_text: &'a str,
     pub date_time_text: &'a str,
     pub now_ms: u64,
@@ -106,9 +113,9 @@ pub struct RenderState<'a> {
     pub batteries: &'a [BatteryDevice],
     pub notifications: &'a NotificationsState,
     pub notification_access: NotificationAccessStatus,
-    pub notif_scroll_offset: usize,
+    pub notif_scroll_y: f32,
     pub stash_entries: &'a [StashListEntry<'a>],
-    pub stash_scroll_offset: usize,
+    pub stash_scroll_y: f32,
     pub pomodoro_alert: Option<PomodoroAlertPayload>,
     pub incoming_notification: Option<&'a ShellNotification>,
     pub hardware_hud: Option<HardwareHudEvent>,
@@ -127,6 +134,27 @@ pub struct RenderState<'a> {
 struct CachedAlbumArt {
     track_key: String,
     bitmap: ID2D1Bitmap1,
+}
+
+struct CachedSurfaceGradient {
+    top: Rgba,
+    mid: Rgba,
+    bottom: Rgba,
+    brush: ID2D1LinearGradientBrush,
+}
+
+struct CachedGlyphs {
+    bell: ID2D1PathGeometry1,
+    moon: ID2D1PathGeometry1,
+    speaker: ID2D1PathGeometry1,
+    timer_hands: ID2D1PathGeometry1,
+    coffee_cup: ID2D1PathGeometry1,
+    coffee_handle: ID2D1PathGeometry1,
+    prev_tri: ID2D1PathGeometry1,
+    next_tri: ID2D1PathGeometry1,
+    play_tri: ID2D1PathGeometry1,
+    chevron_up: ID2D1PathGeometry1,
+    charging_bolt: ID2D1PathGeometry1,
 }
 
 struct TextFormats {
@@ -168,6 +196,10 @@ pub struct GraphicsEngine {
     _dcomp_visual: IDCompositionVisual,
     round_stroke: ID2D1StrokeStyle1,
     dashed_stroke: ID2D1StrokeStyle1,
+    solid_brush: ID2D1SolidColorBrush,
+    surface_gradient: Option<CachedSurfaceGradient>,
+    sheen_gradient: Option<(bool, ID2D1LinearGradientBrush)>,
+    glyphs: CachedGlyphs,
     album_art: Option<CachedAlbumArt>,
 }
 
@@ -185,6 +217,11 @@ impl GraphicsEngine {
         let dxgi_device: IDXGIDevice = d3d_device
             .cast()
             .map_err(|e| format!("IDXGIDevice cast failed: {e}"))?;
+        if let Ok(dxgi_device1) = d3d_device.cast::<IDXGIDevice1>() {
+            unsafe {
+                let _ = dxgi_device1.SetMaximumFrameLatency(1);
+            }
+        }
         let dxgi_device3: Option<IDXGIDevice3> = d3d_device.cast().ok();
         let dxgi_adapter: IDXGIAdapter =
             unsafe { dxgi_device.GetAdapter() }.map_err(|e| format!("GetAdapter failed: {e}"))?;
@@ -263,6 +300,20 @@ impl GraphicsEngine {
         let dashes = [4.0_f32, 4.0_f32];
         let dashed_stroke = unsafe { d2d_factory.CreateStrokeStyle(&dashed_props, Some(&dashes)) }
             .map_err(|e| format!("CreateStrokeStyle(dashed) failed: {e}"))?;
+        let solid_brush = unsafe {
+            d2d_ctx.CreateSolidColorBrush(
+                &D2D1_COLOR_F {
+                    r: 1.0,
+                    g: 1.0,
+                    b: 1.0,
+                    a: 1.0,
+                },
+                None,
+            )
+        }
+        .map_err(|e| format!("CreateSolidColorBrush failed: {e}"))?;
+        let glyphs = build_cached_glyphs(&d2d_factory)
+            .map_err(|e| format!("build_cached_glyphs failed: {e}"))?;
 
         Ok(Self {
             hwnd,
@@ -283,6 +334,10 @@ impl GraphicsEngine {
             _dcomp_visual: dcomp_visual,
             round_stroke,
             dashed_stroke,
+            solid_brush,
+            surface_gradient: None,
+            sheen_gradient: None,
+            glyphs,
             album_art: None,
         })
     }
@@ -418,9 +473,10 @@ impl GraphicsEngine {
         }
     }
 
-    fn draw_frame(&self, state: &RenderState<'_>) -> windows::core::Result<()> {
+    fn draw_frame(&mut self, state: &RenderState<'_>) -> windows::core::Result<()> {
         unsafe {
             self.d2d_ctx.BeginDraw();
+            self.d2d_ctx.SetTransform(&Matrix3x2::identity());
             self.d2d_ctx.Clear(Some(&D2D1_COLOR_F {
                 r: 0.0,
                 g: 0.0,
@@ -429,6 +485,7 @@ impl GraphicsEngine {
             }));
 
             let draw_res = self.paint_capsule(state);
+            self.d2d_ctx.SetTransform(&Matrix3x2::identity());
             let end_res = self.d2d_ctx.EndDraw(None, None);
             draw_res?;
             end_res?;
@@ -442,10 +499,10 @@ impl GraphicsEngine {
         Ok(())
     }
 
-    fn paint_capsule(&self, state: &RenderState<'_>) -> windows::core::Result<()> {
+    fn paint_capsule(&mut self, state: &RenderState<'_>) -> windows::core::Result<()> {
         let pill = state.pill_rect;
         let palette = state.palette;
-        let bg_brush = self.create_surface_gradient(pill, palette)?;
+        let bg_brush = self.cached_surface_gradient(pill, palette)?;
 
         if state.is_notch {
             let br = state
@@ -463,9 +520,9 @@ impl GraphicsEngine {
                 height: pill.height + 4.0,
             };
             let shadow_geom = self.build_notch_fill_geometry(shadow_pill, br + 1.0)?;
-            let shadow_brush = self.solid_brush(palette.shadow_outer)?;
+            let shadow_brush = self.solid_brush(palette.shadow_outer);
             unsafe {
-                self.d2d_ctx.FillGeometry(&shadow_geom, &shadow_brush, None);
+                self.d2d_ctx.FillGeometry(&shadow_geom, shadow_brush, None);
                 self.d2d_ctx.FillGeometry(&fill_geom, &bg_brush, None);
             }
 
@@ -497,10 +554,10 @@ impl GraphicsEngine {
             decor_res?;
             content_res?;
 
-            let rim_brush = self.solid_brush(palette.border)?;
+            let rim_brush = self.solid_brush(palette.border);
             unsafe {
                 self.d2d_ctx
-                    .DrawGeometry(&stroke_geom, &rim_brush, 1.0, None);
+                    .DrawGeometry(&stroke_geom, rim_brush, 1.0, None);
             }
             return Ok(());
         }
@@ -565,70 +622,28 @@ impl GraphicsEngine {
             height: (pill.height - 1.0).max(1.0),
         };
         let rim_rr = to_rounded_rect(rim_rect, (radius - 0.5).max(0.5));
-        let rim_brush = self.solid_brush(palette.border)?;
+        let rim_brush = self.solid_brush(palette.border);
         unsafe {
             self.d2d_ctx
-                .DrawRoundedRectangle(&rim_rr, &rim_brush, 1.0, None);
+                .DrawRoundedRectangle(&rim_rr, rim_brush, 1.0, None);
         }
         Ok(())
     }
 
     fn paint_material_overlays(
-        &self,
+        &mut self,
         pill: RectF,
         palette: ThemePalette,
     ) -> windows::core::Result<()> {
         if palette.has_liquid_sheen {
-            let sheen_top = if palette.is_light {
-                Rgba::from_hex(0xFFFFFF, 0.55)
-            } else {
-                Rgba::from_hex(0xFFFFFF, 0.16)
-            };
-            let sheen_mid = if palette.is_light {
-                Rgba::from_hex(0xFFFFFF, 0.12)
-            } else {
-                Rgba::from_hex(0xFFFFFF, 0.04)
-            };
-            let stops = [
-                D2D1_GRADIENT_STOP {
-                    position: 0.0,
-                    color: sheen_top.to_d2d(),
-                },
-                D2D1_GRADIENT_STOP {
-                    position: 0.34,
-                    color: sheen_mid.to_d2d(),
-                },
-                D2D1_GRADIENT_STOP {
-                    position: 0.65,
-                    color: Rgba::from_hex(0xFFFFFF, 0.0).to_d2d(),
-                },
-            ];
-            let col = unsafe {
-                ID2D1RenderTarget::CreateGradientStopCollection(
-                    &self.d2d_ctx,
-                    &stops,
-                    D2D1_GAMMA_2_2,
-                    D2D1_EXTEND_MODE_CLAMP,
-                )?
-            };
-            let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
-                startPoint: D2D_POINT_2F {
-                    x: pill.x,
-                    y: pill.y,
-                },
-                endPoint: D2D_POINT_2F {
-                    x: pill.x + pill.width * 0.45,
-                    y: pill.bottom(),
-                },
-            };
-            let brush = unsafe { self.d2d_ctx.CreateLinearGradientBrush(&props, None, &col)? };
+            let brush = self.cached_sheen_gradient(pill, palette.is_light)?;
             unsafe {
                 self.d2d_ctx.FillRectangle(&to_d2d_rect(pill), &brush);
             }
         }
 
         if palette.has_cyber_grid {
-            let grid_brush = self.solid_brush(Rgba::from_hex(0x94A3B8, 0.055))?;
+            let grid_brush = self.solid_brush(Rgba::from_hex(0x94A3B8, 0.055));
             let step = 16.0;
             let mut gx = (pill.x / step).ceil() * step;
             while gx < pill.right() {
@@ -639,7 +654,7 @@ impl GraphicsEngine {
                             x: gx,
                             y: pill.bottom(),
                         },
-                        &grid_brush,
+                        grid_brush,
                         1.0,
                         None,
                     );
@@ -655,14 +670,14 @@ impl GraphicsEngine {
                             x: pill.right(),
                             y: gy,
                         },
-                        &grid_brush,
+                        grid_brush,
                         1.0,
                         None,
                     );
                 }
                 gy += step;
             }
-            let accent_wash = self.solid_brush(palette.accent_soft.with_alpha(0.35))?;
+            let accent_wash = self.solid_brush(palette.accent_soft.with_alpha(0.35));
             let strip = RectF {
                 x: pill.x,
                 y: pill.y,
@@ -670,8 +685,7 @@ impl GraphicsEngine {
                 height: (pill.height * 0.22).min(24.0),
             };
             unsafe {
-                self.d2d_ctx
-                    .FillRectangle(&to_d2d_rect(strip), &accent_wash);
+                self.d2d_ctx.FillRectangle(&to_d2d_rect(strip), accent_wash);
             }
         }
         Ok(())
@@ -684,7 +698,7 @@ impl GraphicsEngine {
         palette: ThemePalette,
     ) -> windows::core::Result<()> {
         let inset_x = (radius * 0.65).min(pill.width * 0.3);
-        let spec_brush = self.solid_brush(palette.specular_top)?;
+        let spec_brush = self.solid_brush(palette.specular_top);
         unsafe {
             self.d2d_ctx.DrawLine(
                 D2D_POINT_2F {
@@ -695,13 +709,13 @@ impl GraphicsEngine {
                     x: pill.right() - inset_x,
                     y: pill.y + 1.0,
                 },
-                &spec_brush,
+                spec_brush,
                 1.0,
                 None,
             );
         }
         if palette.inner_bottom_rim.a > 0.001 {
-            let bot_brush = self.solid_brush(palette.inner_bottom_rim)?;
+            let bot_brush = self.solid_brush(palette.inner_bottom_rim);
             unsafe {
                 self.d2d_ctx.DrawLine(
                     D2D_POINT_2F {
@@ -712,7 +726,7 @@ impl GraphicsEngine {
                         x: pill.right() - inset_x,
                         y: pill.bottom() - 1.0,
                     },
-                    &bot_brush,
+                    bot_brush,
                     1.0,
                     None,
                 );
@@ -877,23 +891,23 @@ impl GraphicsEngine {
 
     fn paint_interior(&self, state: &RenderState<'_>) -> windows::core::Result<()> {
         let p = state.expand_progress.clamp(0.0, 1.0);
-        if p < 0.45 {
-            let alpha = (1.0 - p / 0.45).clamp(0.0, 1.0);
-            self.paint_idle_content(state, alpha)?;
+        if p < 0.36 {
+            let alpha = (1.0 - p / 0.36).clamp(0.0, 1.0);
+            let dy = -2.5 * (1.0 - alpha);
+            self.with_translation(0.0, dy, || self.paint_idle_content(state, alpha))?;
         }
-        if p > 0.25 {
-            let alpha = ((p - 0.25) / 0.75).clamp(0.0, 1.0);
-            match state.mode {
-                TopPillMode::DragOverActive => self.paint_drag_over(state, alpha)?,
-                TopPillMode::ManualExpanded { .. } => self.paint_expanded_content(state, alpha)?,
-                TopPillMode::PomodoroAlert => self.paint_pomodoro_alert(state, alpha)?,
-                TopPillMode::IncomingNotification => {
-                    self.paint_incoming_notification(state, alpha)?
-                }
-                TopPillMode::HardwareHud => self.paint_hardware_hud(state, alpha)?,
-                TopPillMode::SystemToast => self.paint_system_toast(state, alpha)?,
-                TopPillMode::Idle => {}
-            }
+        if p > 0.30 {
+            let alpha = ((p - 0.30) / 0.70).clamp(0.0, 1.0);
+            let dy = 5.0 * (1.0 - alpha);
+            self.with_translation(0.0, dy, || match state.mode {
+                TopPillMode::DragOverActive => self.paint_drag_over(state, alpha),
+                TopPillMode::ManualExpanded { .. } => self.paint_expanded_content(state, alpha),
+                TopPillMode::PomodoroAlert => self.paint_pomodoro_alert(state, alpha),
+                TopPillMode::IncomingNotification => self.paint_incoming_notification(state, alpha),
+                TopPillMode::HardwareHud => self.paint_hardware_hud(state, alpha),
+                TopPillMode::SystemToast => self.paint_system_toast(state, alpha),
+                TopPillMode::Idle => Ok(()),
+            })?;
         }
         Ok(())
     }
@@ -1047,24 +1061,44 @@ impl GraphicsEngine {
             ),
         ];
         let tab_r = ThemePalette::small_radius(state.shape);
+        let active_rect = layout.tab_rect(state.active_tab);
+        let ind_x = if state.tab_indicator_w > 1.0 {
+            state.tab_indicator_x
+        } else {
+            active_rect.x
+        };
+        let ind_w = if state.tab_indicator_w > 1.0 {
+            state.tab_indicator_w
+        } else {
+            active_rect.width
+        };
+        let indicator_rect = RectF {
+            x: ind_x,
+            y: active_rect.y,
+            width: ind_w,
+            height: active_rect.height,
+        };
+        self.fill_rounded(indicator_rect, tab_r, p.accent_soft.with_alpha(alpha))?;
+        self.stroke_rounded(indicator_rect, tab_r, p.accent_border.with_alpha(alpha))?;
+        let glow_bar = RectF {
+            x: indicator_rect.x + 12.0,
+            y: indicator_rect.bottom() - 2.0,
+            width: (indicator_rect.width - 24.0).max(8.0),
+            height: 2.0,
+        };
+        self.fill_rounded(glow_bar, 1.0, p.accent.with_alpha(alpha))?;
+
+        let hover_scale = state.hover_t.clamp(0.0, 1.0);
         for (tab, hit, rect) in tab_specs {
             let is_active = state.active_tab == tab;
             let is_hovered = state.hovered == hit;
             let is_pressed = state.pressed == hit;
-            if is_active {
-                self.fill_rounded(rect, tab_r, p.accent_soft.with_alpha(alpha))?;
-                self.stroke_rounded(rect, tab_r, p.accent_border.with_alpha(alpha))?;
-                let bar = RectF {
-                    x: rect.x + 12.0,
-                    y: rect.bottom() - 2.0,
-                    width: (rect.width - 24.0).max(8.0),
-                    height: 2.0,
-                };
-                self.fill_rounded(bar, 1.0, p.accent.with_alpha(alpha))?;
-            } else if is_pressed {
-                self.fill_rounded(rect, tab_r, p.pressed_bg.with_alpha(alpha))?;
-            } else if is_hovered {
-                self.fill_rounded(rect, tab_r, p.hover_bg.with_alpha(alpha))?;
+            if !is_active {
+                if is_pressed {
+                    self.fill_rounded(rect, tab_r, p.pressed_bg.with_alpha(alpha))?;
+                } else if is_hovered && hover_scale > 0.01 {
+                    self.fill_rounded(rect, tab_r, p.hover_bg.with_alpha(alpha * hover_scale))?;
+                }
             }
 
             let fg = if is_active || is_hovered {
@@ -1128,18 +1162,22 @@ impl GraphicsEngine {
             tab_r,
             p,
             alpha,
+            state.hover_t,
         )?;
         self.draw_chevron_up(layout.close_btn, p.text_secondary.with_alpha(alpha))?;
 
         self.draw_horizontal_hairline(layout.header_divider, p.divider.with_alpha(alpha))?;
 
-        match state.active_tab {
-            ActiveTab::Media => self.paint_media_tab(state, alpha),
-            ActiveTab::Pomodoro => self.paint_pomodoro_tab(state, alpha),
-            ActiveTab::Stash => self.paint_stash_tab(state, alpha),
-            ActiveTab::Battery => self.paint_battery_tab(state, alpha),
-            ActiveTab::Notifications => self.paint_notifications_tab(state, alpha),
-        }
+        let tab_t = state.tab_content_t.clamp(0.0, 1.0);
+        let body_alpha = alpha * tab_t;
+        let body_dx = state.tab_slide_dir * 6.0 * (1.0 - tab_t);
+        self.with_translation(body_dx, 0.0, || match state.active_tab {
+            ActiveTab::Media => self.paint_media_tab(state, body_alpha),
+            ActiveTab::Pomodoro => self.paint_pomodoro_tab(state, body_alpha),
+            ActiveTab::Stash => self.paint_stash_tab(state, body_alpha),
+            ActiveTab::Battery => self.paint_battery_tab(state, body_alpha),
+            ActiveTab::Notifications => self.paint_notifications_tab(state, body_alpha),
+        })
     }
 
     fn paint_media_tab(&self, state: &RenderState<'_>, alpha: f32) -> windows::core::Result<()> {
@@ -1162,7 +1200,7 @@ impl GraphicsEngine {
         } else {
             self.draw_disc_glyph(m.art, p.text_muted.with_alpha(alpha))?;
         }
-        let art_rim = self.solid_brush(p.border.with_alpha(alpha))?;
+        let art_rim = self.solid_brush(p.border.with_alpha(alpha));
         let art_rr = to_rounded_rect(
             RectF {
                 x: m.art.x + 0.5,
@@ -1174,7 +1212,7 @@ impl GraphicsEngine {
         );
         unsafe {
             self.d2d_ctx
-                .DrawRoundedRectangle(&art_rr, &art_rim, 1.0, None);
+                .DrawRoundedRectangle(&art_rr, art_rim, 1.0, None);
         }
 
         let (title_text, artist_text) = if state.has_session {
@@ -1257,8 +1295,7 @@ impl GraphicsEngine {
             let thumb_x = track_rect.x + track_rect.width * ratio;
             let thumb_y = track_rect.y + track_rect.height * 0.5;
             let thumb_r = if state.is_seeking { 5.5 } else { 4.8 };
-            let outer_brush = self.solid_brush(p.accent.with_alpha(alpha))?;
-            let inner_brush = self.solid_brush(p.text_primary.with_alpha(alpha))?;
+            let outer_brush = self.solid_brush(p.accent.with_alpha(alpha));
             unsafe {
                 self.d2d_ctx.FillEllipse(
                     &D2D1_ELLIPSE {
@@ -1269,8 +1306,11 @@ impl GraphicsEngine {
                         radiusX: thumb_r,
                         radiusY: thumb_r,
                     },
-                    &outer_brush,
+                    outer_brush,
                 );
+            }
+            let inner_brush = self.solid_brush(p.text_primary.with_alpha(alpha));
+            unsafe {
                 self.d2d_ctx.FillEllipse(
                     &D2D1_ELLIPSE {
                         point: D2D_POINT_2F {
@@ -1280,7 +1320,7 @@ impl GraphicsEngine {
                         radiusX: thumb_r - 1.8,
                         radiusY: thumb_r - 1.8,
                     },
-                    &inner_brush,
+                    inner_brush,
                 );
             }
         }
@@ -1320,6 +1360,7 @@ impl GraphicsEngine {
             ctrl_r,
             p,
             alpha,
+            state.hover_t,
         )?;
         self.draw_prev_glyph(m.prev_btn, side_col)?;
 
@@ -1338,6 +1379,7 @@ impl GraphicsEngine {
             primary_r,
             p,
             alpha,
+            state.hover_t,
         )?;
         let play_glyph_col = if state.has_session {
             p.text_on_accent.with_alpha(alpha)
@@ -1360,6 +1402,7 @@ impl GraphicsEngine {
             ctrl_r,
             p,
             alpha,
+            state.hover_t,
         )?;
         self.draw_next_glyph(m.next_btn, side_col)?;
 
@@ -1377,7 +1420,7 @@ impl GraphicsEngine {
         let cy = pm.ring_box.y + pm.ring_box.height * 0.5;
         let radius = (pm.ring_box.width * 0.5) - 5.0;
         let track_alpha = if p.is_light { 0.10 } else { 0.09 };
-        let track_brush = self.solid_brush(p.text_primary.with_alpha(track_alpha * alpha))?;
+        let track_brush = self.solid_brush(p.text_primary.with_alpha(track_alpha * alpha));
         unsafe {
             self.d2d_ctx.DrawEllipse(
                 &D2D1_ELLIPSE {
@@ -1385,12 +1428,12 @@ impl GraphicsEngine {
                     radiusX: radius,
                     radiusY: radius,
                 },
-                &track_brush,
+                track_brush,
                 3.75,
                 None,
             );
         }
-        let remaining_ratio = (1.0 - engine.progress_ratio()).clamp(0.0, 1.0);
+        let remaining_ratio = state.pomodoro_ring_progress.clamp(0.0, 1.0);
         if remaining_ratio > 0.005 {
             self.draw_progress_arc(
                 cx,
@@ -1569,6 +1612,7 @@ impl GraphicsEngine {
             ctrl_r,
             p,
             alpha,
+            state.hover_t,
         )?;
         self.stroke_rounded(pm.reset_btn, ctrl_r, p.divider.with_alpha(alpha))?;
         self.draw_text(
@@ -1589,6 +1633,7 @@ impl GraphicsEngine {
             ctrl_r,
             p,
             alpha,
+            state.hover_t,
         )?;
         self.stroke_rounded(pm.skip_btn, ctrl_r, p.divider.with_alpha(alpha))?;
         self.draw_text(
@@ -1626,6 +1671,7 @@ impl GraphicsEngine {
             small_r,
             p,
             alpha,
+            state.hover_t,
         )?;
         self.draw_text(
             "Scan",
@@ -1806,6 +1852,7 @@ impl GraphicsEngine {
             btn_r,
             p,
             alpha,
+            state.hover_t,
         )?;
         self.draw_text(
             action_label,
@@ -1825,6 +1872,7 @@ impl GraphicsEngine {
             btn_r,
             p,
             alpha,
+            state.hover_t,
         )?;
         self.draw_text(
             "Dismiss",
@@ -1881,6 +1929,7 @@ impl GraphicsEngine {
             btn_r,
             p,
             alpha,
+            state.hover_t,
         )?;
         let dnd_fg = if state.notifications.dnd_enabled {
             p.semantic_amber
@@ -1906,6 +1955,7 @@ impl GraphicsEngine {
             btn_r,
             p,
             alpha,
+            state.hover_t,
         )?;
         let clear_fg = if has_items {
             p.text_secondary
@@ -1943,63 +1993,91 @@ impl GraphicsEngine {
         }
 
         let total = state.notifications.items.len();
-        let max_offset = total.saturating_sub(VISIBLE_LIST_ROWS);
-        let offset = state.notif_scroll_offset.min(max_offset);
+        let max_scroll = max_list_scroll_y(total, n.row_height, n.row_gap, n.list_rect.height);
+        let scroll_y = state.notif_scroll_y.clamp(0.0, max_scroll);
+        let hover_scale = state.hover_t.clamp(0.0, 1.0);
 
-        for (row_idx, row_layout) in n.rows.iter().enumerate() {
-            let Some(item) = state.notifications.items.get(offset + row_idx) else {
-                break;
-            };
-            let is_dismiss_hover = state.hovered == HitTarget::NotifDismissRow(row_idx);
-            if is_dismiss_hover {
-                self.fill_rounded(row_layout.row, btn_r, p.hover_bg.with_alpha(alpha))?;
-            }
+        unsafe {
+            self.d2d_ctx
+                .PushAxisAlignedClip(&to_d2d_rect(n.list_rect), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+        }
+        let list_res = self.with_translation(0.0, -scroll_y, || {
+            for (idx, row_layout) in n.rows.iter().enumerate() {
+                let vis_top = row_layout.row.y - scroll_y;
+                let vis_bot = row_layout.row.bottom() - scroll_y;
+                if vis_bot < n.list_rect.y || vis_top > n.list_rect.bottom() {
+                    continue;
+                }
+                let Some(item) = state.notifications.items.get(idx) else {
+                    break;
+                };
+                if state.hovered == HitTarget::NotifDismissRow(idx) && hover_scale > 0.01 {
+                    self.fill_rounded(
+                        row_layout.row,
+                        btn_r,
+                        p.hover_bg.with_alpha(alpha * hover_scale),
+                    )?;
+                }
 
-            if !item.is_read {
-                self.fill_dot(row_layout.unread_dot, p.accent.with_alpha(alpha))?;
-            }
-            let rel = format_relative_time(item.timestamp_ms, state.now_ms);
-            let meta = format!("{}  {}", item.app_name, rel);
-            self.draw_text(
-                &meta,
-                &self.formats.row_sub,
-                row_layout.app_time,
-                p.text_secondary.with_alpha(alpha),
-                true,
-            )?;
-            self.draw_text(
-                &item.title,
-                &self.formats.row_title,
-                row_layout.title,
-                p.text_primary.with_alpha(alpha),
-                false,
-            )?;
-            if !item.body.is_empty() {
+                if !item.is_read {
+                    self.fill_dot(row_layout.unread_dot, p.accent.with_alpha(alpha))?;
+                }
+                let rel = format_relative_time(item.timestamp_ms, state.now_ms);
+                let meta = format!("{}  {}", item.app_name, rel);
                 self.draw_text(
-                    &item.body,
+                    &meta,
                     &self.formats.row_sub,
-                    row_layout.body,
-                    p.text_body.with_alpha(alpha * 0.88),
+                    row_layout.app_time,
+                    p.text_secondary.with_alpha(alpha),
+                    true,
+                )?;
+                self.draw_text(
+                    &item.title,
+                    &self.formats.row_title,
+                    row_layout.title,
+                    p.text_primary.with_alpha(alpha),
                     false,
                 )?;
-            }
+                if !item.body.is_empty() {
+                    self.draw_text(
+                        &item.body,
+                        &self.formats.row_sub,
+                        row_layout.body,
+                        p.text_body.with_alpha(alpha * 0.88),
+                        false,
+                    )?;
+                }
 
-            self.paint_button_bg(
-                row_layout.dismiss_btn,
-                HitTarget::NotifDismissRow(row_idx),
-                state.hovered,
-                state.pressed,
-                None,
-                true,
-                5.0,
+                self.paint_button_bg(
+                    row_layout.dismiss_btn,
+                    HitTarget::NotifDismissRow(idx),
+                    state.hovered,
+                    state.pressed,
+                    None,
+                    true,
+                    5.0,
+                    p,
+                    alpha,
+                    state.hover_t,
+                )?;
+                self.draw_close_x(row_layout.dismiss_btn, p.text_secondary.with_alpha(alpha))?;
+            }
+            Ok(())
+        });
+        unsafe {
+            self.d2d_ctx.PopAxisAlignedClip();
+        }
+        list_res?;
+
+        if max_scroll > 0.5 {
+            self.paint_scrollbar(
+                n.scrollbar_track,
+                scroll_y,
+                max_scroll,
+                n.list_rect.height,
                 p,
                 alpha,
             )?;
-            self.draw_close_x(row_layout.dismiss_btn, p.text_secondary.with_alpha(alpha))?;
-        }
-
-        if total > VISIBLE_LIST_ROWS {
-            self.paint_scrollbar(n.scrollbar_track, offset, total, p, alpha)?;
         }
         Ok(())
     }
@@ -2030,14 +2108,15 @@ impl GraphicsEngine {
                 s.filter_files,
             ),
         ];
+        let hover_scale = state.hover_t.clamp(0.0, 1.0);
         let seg_r = (btn_r - 2.0).max(3.0);
         for (filter, label, hit, rect) in segs {
             let active = state.stash_filter == filter;
             if active {
                 self.fill_rounded(rect, seg_r, p.accent_soft.with_alpha(alpha))?;
                 self.stroke_rounded(rect, seg_r, p.accent_border.with_alpha(alpha))?;
-            } else if state.hovered == hit {
-                self.fill_rounded(rect, seg_r, p.hover_bg.with_alpha(alpha))?;
+            } else if state.hovered == hit && hover_scale > 0.01 {
+                self.fill_rounded(rect, seg_r, p.hover_bg.with_alpha(alpha * hover_scale))?;
             }
             let fg = if active || state.hovered == hit {
                 p.text_primary
@@ -2064,6 +2143,7 @@ impl GraphicsEngine {
             btn_r,
             p,
             alpha,
+            state.hover_t,
         )?;
         self.draw_text(
             "Clear",
@@ -2096,58 +2176,92 @@ impl GraphicsEngine {
         }
 
         let total = state.stash_entries.len();
-        let max_offset = total.saturating_sub(VISIBLE_LIST_ROWS);
-        let offset = state.stash_scroll_offset.min(max_offset);
+        let max_scroll = max_list_scroll_y(total, s.row_height, s.row_gap, s.list_rect.height);
+        let scroll_y = state.stash_scroll_y.clamp(0.0, max_scroll);
 
-        for (row_idx, row_layout) in s.rows.iter().enumerate() {
-            let Some(entry) = state.stash_entries.get(offset + row_idx) else {
-                break;
-            };
-            let row_hover = matches!(
-                state.hovered,
-                HitTarget::StashRowCopy(i)
-                    | HitTarget::StashRowPin(i)
-                    | HitTarget::StashRowZip(i)
-                    | HitTarget::StashRowConvertPng(i)
-                    | HitTarget::StashRowReveal(i)
-                    | HitTarget::StashRowDelete(i) if i == row_idx
-            );
-            if row_hover {
-                self.fill_rounded(row_layout.row, btn_r, p.hover_bg.with_alpha(alpha))?;
-            }
+        unsafe {
+            self.d2d_ctx
+                .PushAxisAlignedClip(&to_d2d_rect(s.list_rect), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+        }
+        let list_res = self.with_translation(0.0, -scroll_y, || {
+            for (idx, row_layout) in s.rows.iter().enumerate() {
+                let vis_top = row_layout.row.y - scroll_y;
+                let vis_bot = row_layout.row.bottom() - scroll_y;
+                if vis_bot < s.list_rect.y || vis_top > s.list_rect.bottom() {
+                    continue;
+                }
+                let Some(entry) = state.stash_entries.get(idx) else {
+                    break;
+                };
+                let row_hover = matches!(
+                    state.hovered,
+                    HitTarget::StashRowCopy(i)
+                        | HitTarget::StashRowPin(i)
+                        | HitTarget::StashRowZip(i)
+                        | HitTarget::StashRowConvertPng(i)
+                        | HitTarget::StashRowReveal(i)
+                        | HitTarget::StashRowDelete(i) if i == idx
+                );
+                if row_hover && hover_scale > 0.01 {
+                    self.fill_rounded(
+                        row_layout.row,
+                        btn_r,
+                        p.hover_bg.with_alpha(alpha * hover_scale),
+                    )?;
+                }
 
-            match *entry {
-                StashListEntry::File(file) => {
-                    self.draw_stash_item_glyph(
-                        row_layout.icon,
-                        true,
-                        false,
-                        p.accent.with_alpha(alpha),
-                    )?;
-                    self.draw_text(
-                        &file.name,
-                        &self.formats.row_title,
-                        row_layout.title,
-                        p.text_primary.with_alpha(alpha),
-                        false,
-                    )?;
-                    let sub = if file.is_dir {
-                        String::from("Folder  click to copy")
-                    } else {
-                        format!("{}  click to copy", format_byte_size(file.size_bytes))
-                    };
-                    self.draw_text(
-                        &sub,
-                        &self.formats.row_sub,
-                        row_layout.subtitle,
-                        p.text_secondary.with_alpha(alpha),
-                        true,
-                    )?;
+                match *entry {
+                    StashListEntry::File(file) => {
+                        self.draw_stash_item_glyph(
+                            row_layout.icon,
+                            true,
+                            false,
+                            p.accent.with_alpha(alpha),
+                        )?;
+                        self.draw_text(
+                            &file.name,
+                            &self.formats.row_title,
+                            row_layout.title,
+                            p.text_primary.with_alpha(alpha),
+                            false,
+                        )?;
+                        let sub = if file.is_dir {
+                            String::from("Folder  click to copy")
+                        } else {
+                            format!("{}  click to copy", format_byte_size(file.size_bytes))
+                        };
+                        self.draw_text(
+                            &sub,
+                            &self.formats.row_sub,
+                            row_layout.subtitle,
+                            p.text_secondary.with_alpha(alpha),
+                            true,
+                        )?;
 
-                    if row_layout.is_image_file {
+                        if row_layout.is_image_file {
+                            self.paint_button_bg(
+                                row_layout.convert_btn,
+                                HitTarget::StashRowConvertPng(idx),
+                                state.hovered,
+                                state.pressed,
+                                None,
+                                true,
+                                5.0,
+                                p,
+                                alpha,
+                                state.hover_t,
+                            )?;
+                            self.draw_text(
+                                "PNG",
+                                &self.formats.small_center,
+                                row_layout.convert_btn,
+                                p.text_primary.with_alpha(alpha),
+                                false,
+                            )?;
+                        }
                         self.paint_button_bg(
-                            row_layout.convert_btn,
-                            HitTarget::StashRowConvertPng(row_idx),
+                            row_layout.zip_btn,
+                            HitTarget::StashRowZip(idx),
                             state.hovered,
                             state.pressed,
                             None,
@@ -2155,135 +2269,133 @@ impl GraphicsEngine {
                             5.0,
                             p,
                             alpha,
+                            state.hover_t,
                         )?;
                         self.draw_text(
-                            "PNG",
+                            "Zip",
                             &self.formats.small_center,
-                            row_layout.convert_btn,
+                            row_layout.zip_btn,
                             p.text_primary.with_alpha(alpha),
                             false,
                         )?;
+                        self.paint_button_bg(
+                            row_layout.reveal_btn,
+                            HitTarget::StashRowReveal(idx),
+                            state.hovered,
+                            state.pressed,
+                            None,
+                            true,
+                            5.0,
+                            p,
+                            alpha,
+                            state.hover_t,
+                        )?;
+                        self.draw_text(
+                            "Show",
+                            &self.formats.small_center,
+                            row_layout.reveal_btn,
+                            p.text_secondary.with_alpha(alpha),
+                            false,
+                        )?;
                     }
-                    self.paint_button_bg(
-                        row_layout.zip_btn,
-                        HitTarget::StashRowZip(row_idx),
-                        state.hovered,
-                        state.pressed,
-                        None,
-                        true,
-                        5.0,
-                        p,
-                        alpha,
-                    )?;
-                    self.draw_text(
-                        "Zip",
-                        &self.formats.small_center,
-                        row_layout.zip_btn,
-                        p.text_primary.with_alpha(alpha),
-                        false,
-                    )?;
-                    self.paint_button_bg(
-                        row_layout.reveal_btn,
-                        HitTarget::StashRowReveal(row_idx),
-                        state.hovered,
-                        state.pressed,
-                        None,
-                        true,
-                        5.0,
-                        p,
-                        alpha,
-                    )?;
-                    self.draw_text(
-                        "Show",
-                        &self.formats.small_center,
-                        row_layout.reveal_btn,
-                        p.text_secondary.with_alpha(alpha),
-                        false,
-                    )?;
-                }
-                StashListEntry::Clipboard(clip) => {
-                    let is_img = clip.kind == ClipboardItemKind::Image;
-                    let is_files = clip.kind == ClipboardItemKind::Files;
-                    let icon_col = if clip.pinned {
-                        p.semantic_amber
-                    } else {
-                        p.text_secondary
-                    };
-                    self.draw_stash_item_glyph(
-                        row_layout.icon,
-                        is_files,
-                        is_img,
-                        icon_col.with_alpha(alpha),
-                    )?;
-                    self.draw_text(
-                        &clip.preview_text,
-                        &self.formats.row_title,
-                        row_layout.title,
-                        p.text_primary.with_alpha(alpha),
-                        false,
-                    )?;
-                    let kind_label = match clip.kind {
-                        ClipboardItemKind::Text => "Text",
-                        ClipboardItemKind::Image => "Image",
-                        ClipboardItemKind::Files => "Files",
-                    };
-                    let sub = if clip.pinned {
-                        format!("{kind_label}  Pinned  click to copy")
-                    } else {
-                        format!("{kind_label}  click to copy")
-                    };
-                    self.draw_text(
-                        &sub,
-                        &self.formats.row_sub,
-                        row_layout.subtitle,
-                        p.text_secondary.with_alpha(alpha),
-                        false,
-                    )?;
-
-                    let pin_tone = if clip.pinned {
-                        Some(p.semantic_amber)
-                    } else {
-                        None
-                    };
-                    self.paint_button_bg(
-                        row_layout.pin_btn,
-                        HitTarget::StashRowPin(row_idx),
-                        state.hovered,
-                        state.pressed,
-                        pin_tone,
-                        true,
-                        5.0,
-                        p,
-                        alpha,
-                    )?;
-                    self.draw_pin_glyph(
-                        row_layout.pin_btn,
-                        clip.pinned,
-                        if clip.pinned {
-                            p.semantic_amber.with_alpha(alpha)
+                    StashListEntry::Clipboard(clip) => {
+                        let is_img = clip.kind == ClipboardItemKind::Image;
+                        let is_files = clip.kind == ClipboardItemKind::Files;
+                        let icon_col = if clip.pinned {
+                            p.semantic_amber
                         } else {
-                            p.text_secondary.with_alpha(alpha)
-                        },
-                    )?;
-                }
-            }
+                            p.text_secondary
+                        };
+                        self.draw_stash_item_glyph(
+                            row_layout.icon,
+                            is_files,
+                            is_img,
+                            icon_col.with_alpha(alpha),
+                        )?;
+                        self.draw_text(
+                            &clip.preview_text,
+                            &self.formats.row_title,
+                            row_layout.title,
+                            p.text_primary.with_alpha(alpha),
+                            false,
+                        )?;
+                        let kind_label = match clip.kind {
+                            ClipboardItemKind::Text => "Text",
+                            ClipboardItemKind::Image => "Image",
+                            ClipboardItemKind::Files => "Files",
+                        };
+                        let sub = if clip.pinned {
+                            format!("{kind_label}  Pinned  click to copy")
+                        } else {
+                            format!("{kind_label}  click to copy")
+                        };
+                        self.draw_text(
+                            &sub,
+                            &self.formats.row_sub,
+                            row_layout.subtitle,
+                            p.text_secondary.with_alpha(alpha),
+                            false,
+                        )?;
 
-            self.paint_button_bg(
-                row_layout.delete_btn,
-                HitTarget::StashRowDelete(row_idx),
-                state.hovered,
-                state.pressed,
-                None,
-                true,
-                5.0,
+                        let pin_tone = if clip.pinned {
+                            Some(p.semantic_amber)
+                        } else {
+                            None
+                        };
+                        self.paint_button_bg(
+                            row_layout.pin_btn,
+                            HitTarget::StashRowPin(idx),
+                            state.hovered,
+                            state.pressed,
+                            pin_tone,
+                            true,
+                            5.0,
+                            p,
+                            alpha,
+                            state.hover_t,
+                        )?;
+                        self.draw_pin_glyph(
+                            row_layout.pin_btn,
+                            clip.pinned,
+                            if clip.pinned {
+                                p.semantic_amber.with_alpha(alpha)
+                            } else {
+                                p.text_secondary.with_alpha(alpha)
+                            },
+                        )?;
+                    }
+                }
+
+                self.paint_button_bg(
+                    row_layout.delete_btn,
+                    HitTarget::StashRowDelete(idx),
+                    state.hovered,
+                    state.pressed,
+                    None,
+                    true,
+                    5.0,
+                    p,
+                    alpha,
+                    state.hover_t,
+                )?;
+                self.draw_close_x(row_layout.delete_btn, p.text_secondary.with_alpha(alpha))?;
+            }
+            Ok(())
+        });
+        unsafe {
+            self.d2d_ctx.PopAxisAlignedClip();
+        }
+        list_res?;
+
+        if max_scroll > 0.5 {
+            self.paint_scrollbar(
+                s.scrollbar_track,
+                scroll_y,
+                max_scroll,
+                s.list_rect.height,
                 p,
                 alpha,
             )?;
-            self.draw_close_x(row_layout.delete_btn, p.text_secondary.with_alpha(alpha))?;
-        }
-
-        if total > VISIBLE_LIST_ROWS {
-            self.paint_scrollbar(s.scrollbar_track, offset, total, p, alpha)?;
         }
         Ok(())
     }
@@ -2291,17 +2403,22 @@ impl GraphicsEngine {
     fn paint_scrollbar(
         &self,
         track: RectF,
-        offset: usize,
-        total: usize,
+        scroll_y: f32,
+        max_scroll: f32,
+        viewport_h: f32,
         p: ThemePalette,
         alpha: f32,
     ) -> windows::core::Result<()> {
         self.fill_rounded(track, 1.5, p.well_bg.with_alpha(alpha))?;
-        let visible = VISIBLE_LIST_ROWS.min(total) as f32;
-        let thumb_h = (track.height * (visible / total as f32)).clamp(16.0, track.height);
-        let max_offset = total.saturating_sub(VISIBLE_LIST_ROWS).max(1) as f32;
+        let content_h = (viewport_h + max_scroll).max(1.0);
+        let thumb_h = (track.height * (viewport_h / content_h)).clamp(16.0, track.height);
         let travel = (track.height - thumb_h).max(0.0);
-        let thumb_y = track.y + travel * (offset as f32 / max_offset).clamp(0.0, 1.0);
+        let ratio = if max_scroll > 0.0 {
+            (scroll_y / max_scroll).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let thumb_y = track.y + travel * ratio;
         self.fill_rounded(
             RectF {
                 x: track.x,
@@ -2375,6 +2492,7 @@ impl GraphicsEngine {
             btn_r,
             p,
             alpha,
+            state.hover_t,
         )?;
         self.draw_close_x(layout.dismiss_btn, p.text_secondary.with_alpha(alpha))?;
         Ok(())
@@ -2406,12 +2524,8 @@ impl GraphicsEngine {
 
         let track_r = layout.bar_track.height * 0.5;
         self.fill_rounded(layout.bar_track, track_r, p.well_bg.with_alpha(alpha))?;
-        let ratio = if is_muted {
-            0.0
-        } else {
-            (hud.level.min(100) as f32) / 100.0
-        };
-        let fill_w = (layout.bar_track.width * ratio).max(if ratio > 0.0 { 4.0 } else { 0.0 });
+        let ratio = state.hud_display_level.clamp(0.0, 1.0);
+        let fill_w = (layout.bar_track.width * ratio).max(if ratio > 0.005 { 4.0 } else { 0.0 });
         if fill_w > 0.0 {
             self.fill_rounded(
                 RectF {
@@ -2451,10 +2565,10 @@ impl GraphicsEngine {
             p.accent_soft.with_alpha(alpha * 0.7),
         )?;
         let rr = to_rounded_rect(layout.dashed_box, box_r);
-        let brush = self.solid_brush(p.accent.with_alpha(alpha))?;
+        let brush = self.solid_brush(p.accent.with_alpha(alpha));
         unsafe {
             self.d2d_ctx
-                .DrawRoundedRectangle(&rr, &brush, 1.5, &self.dashed_stroke);
+                .DrawRoundedRectangle(&rr, brush, 1.5, &self.dashed_stroke);
         }
 
         self.draw_drop_arrow_glyph(layout.icon, p.accent.with_alpha(alpha))?;
@@ -2479,7 +2593,7 @@ impl GraphicsEngine {
         match tab {
             ActiveTab::Media => self.draw_mini_disc_glyph(r, color),
             ActiveTab::Pomodoro => {
-                let brush = self.solid_brush(color)?;
+                let brush = self.solid_brush(color);
                 let cx = r.x + r.width * 0.5;
                 let cy = r.y + r.height * 0.54;
                 let rad = (r.width.min(r.height) * 0.36).max(3.5);
@@ -2490,7 +2604,7 @@ impl GraphicsEngine {
                             radiusX: rad,
                             radiusY: rad,
                         },
-                        &brush,
+                        brush,
                         1.4,
                         &self.round_stroke,
                     );
@@ -2500,7 +2614,7 @@ impl GraphicsEngine {
                             x: cx,
                             y: cy - rad * 0.55,
                         },
-                        &brush,
+                        brush,
                         1.4,
                         &self.round_stroke,
                     );
@@ -2510,7 +2624,7 @@ impl GraphicsEngine {
                             x: cx + rad * 0.45,
                             y: cy + rad * 0.15,
                         },
-                        &brush,
+                        brush,
                         1.4,
                         &self.round_stroke,
                     );
@@ -2524,42 +2638,27 @@ impl GraphicsEngine {
     }
 
     fn draw_bell_glyph(&self, r: RectF, color: Rgba) -> windows::core::Result<()> {
-        let brush = self.solid_brush(color)?;
+        let sx = r.width / 14.0;
+        let sy = r.height / 14.0;
+        let stroke_w = 1.35 / sx.min(sy).max(0.5);
+        let mat = Matrix3x2 {
+            M11: sx,
+            M12: 0.0,
+            M21: 0.0,
+            M22: sy,
+            M31: r.x,
+            M32: r.y,
+        };
+        let brush = self.solid_brush(color);
+        self.with_transform(mat, || {
+            unsafe {
+                self.d2d_ctx
+                    .DrawGeometry(&self.glyphs.bell, brush, stroke_w, &self.round_stroke);
+            }
+            Ok(())
+        })?;
         let cx = r.x + r.width * 0.5;
-        let top = r.y + r.height * 0.14;
-        let bot = r.y + r.height * 0.74;
-        let hw = r.width * 0.34;
-        let geom: ID2D1PathGeometry1 = unsafe { self.d2d_factory.CreatePathGeometry()? };
-        let sink = unsafe { geom.Open()? };
         unsafe {
-            sink.BeginFigure(
-                D2D_POINT_2F { x: cx - hw, y: bot },
-                D2D1_FIGURE_BEGIN_HOLLOW,
-            );
-            sink.AddLine(D2D_POINT_2F {
-                x: cx - hw * 0.78,
-                y: top + r.height * 0.24,
-            });
-            sink.AddBezier(&D2D1_BEZIER_SEGMENT {
-                point1: D2D_POINT_2F {
-                    x: cx - hw * 0.78,
-                    y: top,
-                },
-                point2: D2D_POINT_2F {
-                    x: cx + hw * 0.78,
-                    y: top,
-                },
-                point3: D2D_POINT_2F {
-                    x: cx + hw * 0.78,
-                    y: top + r.height * 0.24,
-                },
-            });
-            sink.AddLine(D2D_POINT_2F { x: cx + hw, y: bot });
-            sink.AddLine(D2D_POINT_2F { x: cx - hw, y: bot });
-            sink.EndFigure(D2D1_FIGURE_END_CLOSED);
-            sink.Close()?;
-            self.d2d_ctx
-                .DrawGeometry(&geom, &brush, 1.35, &self.round_stroke);
             self.d2d_ctx.DrawLine(
                 D2D_POINT_2F {
                     x: cx - 1.5,
@@ -2569,7 +2668,7 @@ impl GraphicsEngine {
                     x: cx + 1.5,
                     y: r.y + r.height * 0.88,
                 },
-                &brush,
+                brush,
                 1.5,
                 &self.round_stroke,
             );
@@ -2578,40 +2677,25 @@ impl GraphicsEngine {
     }
 
     fn draw_moon_glyph(&self, r: RectF, color: Rgba) -> windows::core::Result<()> {
-        let brush = self.solid_brush(color)?;
-        let cx = r.x + r.width * 0.5;
-        let cy = r.y + r.height * 0.5;
-        let rad = r.width.min(r.height) * 0.42;
-        let geom: ID2D1PathGeometry1 = unsafe { self.d2d_factory.CreatePathGeometry()? };
-        let sink = unsafe { geom.Open()? };
-        unsafe {
-            sink.BeginFigure(
-                D2D_POINT_2F {
-                    x: cx + rad * 0.15,
-                    y: cy - rad,
-                },
-                D2D1_FIGURE_BEGIN_HOLLOW,
-            );
-            sink.AddArc(&D2D1_ARC_SEGMENT {
-                point: D2D_POINT_2F {
-                    x: cx + rad * 0.85,
-                    y: cy + rad * 0.45,
-                },
-                size: D2D_SIZE_F {
-                    width: rad,
-                    height: rad,
-                },
-                rotationAngle: 0.0,
-                sweepDirection:
-                    windows::Win32::Graphics::Direct2D::D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE,
-                arcSize: D2D1_ARC_SIZE_LARGE,
-            });
-            sink.EndFigure(D2D1_FIGURE_END_OPEN);
-            sink.Close()?;
-            self.d2d_ctx
-                .DrawGeometry(&geom, &brush, 1.5, &self.round_stroke);
-        }
-        Ok(())
+        let sx = r.width / 10.0;
+        let sy = r.height / 10.0;
+        let stroke_w = 1.5 / sx.min(sy).max(0.5);
+        let mat = Matrix3x2 {
+            M11: sx,
+            M12: 0.0,
+            M21: 0.0,
+            M22: sy,
+            M31: r.x,
+            M32: r.y,
+        };
+        let brush = self.solid_brush(color);
+        self.with_transform(mat, || {
+            unsafe {
+                self.d2d_ctx
+                    .DrawGeometry(&self.glyphs.moon, brush, stroke_w, &self.round_stroke);
+            }
+            Ok(())
+        })
     }
 
     fn draw_stash_item_glyph(
@@ -2621,7 +2705,7 @@ impl GraphicsEngine {
         is_image: bool,
         color: Rgba,
     ) -> windows::core::Result<()> {
-        let brush = self.solid_brush(color)?;
+        let brush = self.solid_brush(color);
         let box_r = RectF {
             x: r.x + 1.5,
             y: r.y + 1.5,
@@ -2631,7 +2715,7 @@ impl GraphicsEngine {
         let rr = to_rounded_rect(box_r, 2.5);
         unsafe {
             self.d2d_ctx
-                .DrawRoundedRectangle(&rr, &brush, 1.35, &self.round_stroke);
+                .DrawRoundedRectangle(&rr, brush, 1.35, &self.round_stroke);
             if is_image {
                 let cx = box_r.x + box_r.width * 0.34;
                 let cy = box_r.y + box_r.height * 0.36;
@@ -2641,7 +2725,7 @@ impl GraphicsEngine {
                         radiusX: 1.4,
                         radiusY: 1.4,
                     },
-                    &brush,
+                    brush,
                 );
                 self.d2d_ctx.DrawLine(
                     D2D_POINT_2F {
@@ -2652,7 +2736,7 @@ impl GraphicsEngine {
                         x: box_r.x + box_r.width * 0.65,
                         y: box_r.y + box_r.height * 0.52,
                     },
-                    &brush,
+                    brush,
                     1.2,
                     &self.round_stroke,
                 );
@@ -2666,7 +2750,7 @@ impl GraphicsEngine {
                         x: box_r.right() - 2.5,
                         y: box_r.y + box_r.height * 0.36,
                     },
-                    &brush,
+                    brush,
                     1.2,
                     &self.round_stroke,
                 );
@@ -2682,7 +2766,7 @@ impl GraphicsEngine {
                         x: box_r.right() - 2.5,
                         y: y1,
                     },
-                    &brush,
+                    brush,
                     1.2,
                     &self.round_stroke,
                 );
@@ -2695,7 +2779,7 @@ impl GraphicsEngine {
                         x: box_r.right() - 4.0,
                         y: y2,
                     },
-                    &brush,
+                    brush,
                     1.2,
                     &self.round_stroke,
                 );
@@ -2705,7 +2789,7 @@ impl GraphicsEngine {
     }
 
     fn draw_pin_glyph(&self, r: RectF, pinned: bool, color: Rgba) -> windows::core::Result<()> {
-        let brush = self.solid_brush(color)?;
+        let brush = self.solid_brush(color);
         let cx = r.x + r.width * 0.5;
         let cy = r.y + r.height * 0.44;
         unsafe {
@@ -2715,15 +2799,15 @@ impl GraphicsEngine {
                 radiusY: 2.8,
             };
             if pinned {
-                self.d2d_ctx.FillEllipse(&ell, &brush);
+                self.d2d_ctx.FillEllipse(&ell, brush);
             } else {
                 self.d2d_ctx
-                    .DrawEllipse(&ell, &brush, 1.3, &self.round_stroke);
+                    .DrawEllipse(&ell, brush, 1.3, &self.round_stroke);
             }
             self.d2d_ctx.DrawLine(
                 D2D_POINT_2F { x: cx, y: cy + 2.8 },
                 D2D_POINT_2F { x: cx, y: cy + 6.2 },
-                &brush,
+                brush,
                 1.3,
                 &self.round_stroke,
             );
@@ -2738,42 +2822,15 @@ impl GraphicsEngine {
         muted: bool,
         color: Rgba,
     ) -> windows::core::Result<()> {
-        let brush = self.solid_brush(color)?;
         let cy = r.y + r.height * 0.5;
-        let geom: ID2D1PathGeometry1 = unsafe { self.d2d_factory.CreatePathGeometry()? };
-        let sink = unsafe { geom.Open()? };
+        let brush = self.solid_brush(color);
+        self.with_translation(r.x, cy, || {
+            unsafe {
+                self.d2d_ctx.FillGeometry(&self.glyphs.speaker, brush, None);
+            }
+            Ok(())
+        })?;
         unsafe {
-            sink.BeginFigure(
-                D2D_POINT_2F {
-                    x: r.x + 1.5,
-                    y: cy - 3.0,
-                },
-                D2D1_FIGURE_BEGIN_FILLED,
-            );
-            sink.AddLine(D2D_POINT_2F {
-                x: r.x + 5.0,
-                y: cy - 3.0,
-            });
-            sink.AddLine(D2D_POINT_2F {
-                x: r.x + 9.2,
-                y: cy - 6.5,
-            });
-            sink.AddLine(D2D_POINT_2F {
-                x: r.x + 9.2,
-                y: cy + 6.5,
-            });
-            sink.AddLine(D2D_POINT_2F {
-                x: r.x + 5.0,
-                y: cy + 3.0,
-            });
-            sink.AddLine(D2D_POINT_2F {
-                x: r.x + 1.5,
-                y: cy + 3.0,
-            });
-            sink.EndFigure(D2D1_FIGURE_END_CLOSED);
-            sink.Close()?;
-            self.d2d_ctx.FillGeometry(&geom, &brush, None);
-
             if muted || level == 0 {
                 self.d2d_ctx.DrawLine(
                     D2D_POINT_2F {
@@ -2784,7 +2841,7 @@ impl GraphicsEngine {
                         x: r.x + 16.5,
                         y: cy + 3.2,
                     },
-                    &brush,
+                    brush,
                     1.6,
                     &self.round_stroke,
                 );
@@ -2797,7 +2854,7 @@ impl GraphicsEngine {
                         x: r.x + 12.0,
                         y: cy + 3.2,
                     },
-                    &brush,
+                    brush,
                     1.6,
                     &self.round_stroke,
                 );
@@ -2811,7 +2868,7 @@ impl GraphicsEngine {
                         x: r.x + 12.5,
                         y: cy + 3.0,
                     },
-                    &brush,
+                    brush,
                     1.5,
                     &self.round_stroke,
                 );
@@ -2825,7 +2882,7 @@ impl GraphicsEngine {
                             x: r.x + 15.8,
                             y: cy + 5.2,
                         },
-                        &brush,
+                        brush,
                         1.5,
                         &self.round_stroke,
                     );
@@ -2836,7 +2893,7 @@ impl GraphicsEngine {
     }
 
     fn draw_sun_glyph(&self, r: RectF, color: Rgba) -> windows::core::Result<()> {
-        let brush = self.solid_brush(color)?;
+        let brush = self.solid_brush(color);
         let cx = r.x + r.width * 0.5;
         let cy = r.y + r.height * 0.5;
         unsafe {
@@ -2846,7 +2903,7 @@ impl GraphicsEngine {
                     radiusX: 3.4,
                     radiusY: 3.4,
                 },
-                &brush,
+                brush,
             );
             for i in 0..8 {
                 let angle = (i as f32) * std::f32::consts::FRAC_PI_4;
@@ -2860,7 +2917,7 @@ impl GraphicsEngine {
                         x: cx + c * 7.6,
                         y: cy + s * 7.6,
                     },
-                    &brush,
+                    brush,
                     1.4,
                     &self.round_stroke,
                 );
@@ -2870,7 +2927,7 @@ impl GraphicsEngine {
     }
 
     fn draw_drop_arrow_glyph(&self, r: RectF, color: Rgba) -> windows::core::Result<()> {
-        let brush = self.solid_brush(color)?;
+        let brush = self.solid_brush(color);
         let cx = r.x + r.width * 0.5;
         unsafe {
             self.d2d_ctx.DrawLine(
@@ -2882,7 +2939,7 @@ impl GraphicsEngine {
                     x: cx,
                     y: r.bottom() - 6.0,
                 },
-                &brush,
+                brush,
                 1.8,
                 &self.round_stroke,
             );
@@ -2895,7 +2952,7 @@ impl GraphicsEngine {
                     x: cx,
                     y: r.bottom() - 6.0,
                 },
-                &brush,
+                brush,
                 1.8,
                 &self.round_stroke,
             );
@@ -2908,7 +2965,7 @@ impl GraphicsEngine {
                     x: cx,
                     y: r.bottom() - 6.0,
                 },
-                &brush,
+                brush,
                 1.8,
                 &self.round_stroke,
             );
@@ -2921,7 +2978,7 @@ impl GraphicsEngine {
                     x: r.right() - 3.0,
                     y: r.bottom() - 2.0,
                 },
-                &brush,
+                brush,
                 1.8,
                 &self.round_stroke,
             );
@@ -2984,6 +3041,7 @@ impl GraphicsEngine {
             btn_r,
             p,
             alpha,
+            state.hover_t,
         )?;
         self.draw_close_x(layout.dismiss_btn, p.text_secondary.with_alpha(alpha))?;
         Ok(())
@@ -3001,9 +3059,11 @@ impl GraphicsEngine {
         radius: f32,
         palette: ThemePalette,
         alpha: f32,
+        hover_t: f32,
     ) -> windows::core::Result<()> {
         let is_pressed = enabled && pressed == target;
         let is_hovered = enabled && hovered == target;
+        let ht = hover_t.clamp(0.0, 1.0);
 
         let color = if !enabled {
             base_bg.map(|c| c.with_alpha(0.45))
@@ -3011,14 +3071,14 @@ impl GraphicsEngine {
             if is_pressed {
                 Some(base.with_alpha(0.84))
             } else if is_hovered {
-                Some(base.with_alpha(0.94))
+                Some(base.with_alpha(1.0 - 0.06 * ht))
             } else {
                 Some(base)
             }
         } else if is_pressed {
             Some(palette.pressed_bg)
-        } else if is_hovered {
-            Some(palette.hover_bg)
+        } else if is_hovered && ht > 0.01 {
+            Some(palette.hover_bg.with_alpha(ht))
         } else {
             None
         };
@@ -3088,7 +3148,7 @@ impl GraphicsEngine {
         stroke_width: f32,
         color: Rgba,
     ) -> windows::core::Result<()> {
-        let brush = self.solid_brush(color)?;
+        let brush = self.solid_brush(color);
         if ratio >= 0.999 {
             unsafe {
                 self.d2d_ctx.DrawEllipse(
@@ -3097,7 +3157,7 @@ impl GraphicsEngine {
                         radiusX: radius,
                         radiusY: radius,
                     },
-                    &brush,
+                    brush,
                     stroke_width,
                     None,
                 );
@@ -3137,7 +3197,7 @@ impl GraphicsEngine {
             sink.EndFigure(D2D1_FIGURE_END_OPEN);
             sink.Close()?;
             self.d2d_ctx
-                .DrawGeometry(&geom, &brush, stroke_width, &self.round_stroke);
+                .DrawGeometry(&geom, brush, stroke_width, &self.round_stroke);
         }
         Ok(())
     }
@@ -3146,23 +3206,25 @@ impl GraphicsEngine {
         let cx = rect.x + rect.width * 0.5;
         let cy = rect.y + rect.height * 0.5;
         let outer_r = (rect.width.min(rect.height) * 0.34).max(4.5);
-        let brush = self.solid_brush(color)?;
-        let fill = self.solid_brush(color.with_alpha(0.18))?;
+        let outer = D2D1_ELLIPSE {
+            point: D2D_POINT_2F { x: cx, y: cy },
+            radiusX: outer_r,
+            radiusY: outer_r,
+        };
+        let fill = self.solid_brush(color.with_alpha(0.18));
         unsafe {
-            let outer = D2D1_ELLIPSE {
-                point: D2D_POINT_2F { x: cx, y: cy },
-                radiusX: outer_r,
-                radiusY: outer_r,
-            };
-            self.d2d_ctx.FillEllipse(&outer, &fill);
-            self.d2d_ctx.DrawEllipse(&outer, &brush, 1.3, None);
+            self.d2d_ctx.FillEllipse(&outer, fill);
+        }
+        let brush = self.solid_brush(color);
+        unsafe {
+            self.d2d_ctx.DrawEllipse(&outer, brush, 1.3, None);
             self.d2d_ctx.FillEllipse(
                 &D2D1_ELLIPSE {
                     point: D2D_POINT_2F { x: cx, y: cy },
                     radiusX: 1.8,
                     radiusY: 1.8,
                 },
-                &brush,
+                brush,
             );
         }
         Ok(())
@@ -3216,30 +3278,18 @@ impl GraphicsEngine {
         let cx = rect.x + rect.width * 0.5;
         let cy = rect.y + rect.height * 0.5 + 1.5;
         let r = 8.0;
-        let brush = self.solid_brush(color)?;
-        let fill = self.solid_brush(color.with_alpha(0.14))?;
-        let hands: ID2D1PathGeometry1 = unsafe { self.d2d_factory.CreatePathGeometry()? };
-        let sink = unsafe { hands.Open()? };
+        let dial = D2D1_ELLIPSE {
+            point: D2D_POINT_2F { x: cx, y: cy },
+            radiusX: r,
+            radiusY: r,
+        };
+        let fill = self.solid_brush(color.with_alpha(0.14));
         unsafe {
-            sink.BeginFigure(
-                D2D_POINT_2F { x: cx, y: cy - 4.2 },
-                D2D1_FIGURE_BEGIN_HOLLOW,
-            );
-            sink.AddLine(D2D_POINT_2F { x: cx, y: cy });
-            sink.AddLine(D2D_POINT_2F {
-                x: cx + 3.2,
-                y: cy + 1.8,
-            });
-            sink.EndFigure(D2D1_FIGURE_END_OPEN);
-            sink.Close()?;
-
-            let dial = D2D1_ELLIPSE {
-                point: D2D_POINT_2F { x: cx, y: cy },
-                radiusX: r,
-                radiusY: r,
-            };
-            self.d2d_ctx.FillEllipse(&dial, &fill);
-            self.d2d_ctx.DrawEllipse(&dial, &brush, 1.7, None);
+            self.d2d_ctx.FillEllipse(&dial, fill);
+        }
+        let brush = self.solid_brush(color);
+        unsafe {
+            self.d2d_ctx.DrawEllipse(&dial, brush, 1.7, None);
             self.d2d_ctx.DrawLine(
                 D2D_POINT_2F {
                     x: cx - 3.0,
@@ -3249,79 +3299,44 @@ impl GraphicsEngine {
                     x: cx + 3.0,
                     y: cy - r - 2.6,
                 },
-                &brush,
+                brush,
                 1.7,
                 &self.round_stroke,
             );
-            self.d2d_ctx
-                .DrawGeometry(&hands, &brush, 1.7, &self.round_stroke);
         }
-        Ok(())
+        self.with_translation(cx, cy, || {
+            unsafe {
+                self.d2d_ctx
+                    .DrawGeometry(&self.glyphs.timer_hands, brush, 1.7, &self.round_stroke);
+            }
+            Ok(())
+        })
     }
 
     fn draw_coffee_glyph(&self, rect: RectF, color: Rgba) -> windows::core::Result<()> {
         let cx = rect.x + rect.width * 0.5 - 1.0;
         let cy = rect.y + rect.height * 0.5 + 1.5;
-        let brush = self.solid_brush(color)?;
-        let fill = self.solid_brush(color.with_alpha(0.14))?;
-
-        let cup: ID2D1PathGeometry1 = unsafe { self.d2d_factory.CreatePathGeometry()? };
-        let sink = unsafe { cup.Open()? };
+        self.with_translation(cx, cy, || {
+            let fill = self.solid_brush(color.with_alpha(0.14));
+            unsafe {
+                self.d2d_ctx
+                    .FillGeometry(&self.glyphs.coffee_cup, fill, None);
+            }
+            let brush = self.solid_brush(color);
+            unsafe {
+                self.d2d_ctx
+                    .DrawGeometry(&self.glyphs.coffee_cup, brush, 1.6, &self.round_stroke);
+                self.d2d_ctx.DrawGeometry(
+                    &self.glyphs.coffee_handle,
+                    brush,
+                    1.6,
+                    &self.round_stroke,
+                );
+            }
+            Ok(())
+        })?;
+        let brush = self.solid_brush(color);
         unsafe {
-            sink.BeginFigure(
-                D2D_POINT_2F {
-                    x: cx - 6.5,
-                    y: cy - 4.5,
-                },
-                D2D1_FIGURE_BEGIN_FILLED,
-            );
-            sink.AddLine(D2D_POINT_2F {
-                x: cx + 5.5,
-                y: cy - 4.5,
-            });
-            sink.AddLine(D2D_POINT_2F {
-                x: cx + 4.5,
-                y: cy + 4.5,
-            });
-            sink.AddLine(D2D_POINT_2F {
-                x: cx - 5.5,
-                y: cy + 4.5,
-            });
-            sink.EndFigure(D2D1_FIGURE_END_CLOSED);
-            sink.Close()?;
-        }
-
-        let handle: ID2D1PathGeometry1 = unsafe { self.d2d_factory.CreatePathGeometry()? };
-        let hsink = unsafe { handle.Open()? };
-        unsafe {
-            hsink.BeginFigure(
-                D2D_POINT_2F {
-                    x: cx + 5.5,
-                    y: cy - 3.0,
-                },
-                D2D1_FIGURE_BEGIN_HOLLOW,
-            );
-            hsink.AddArc(&D2D1_ARC_SEGMENT {
-                point: D2D_POINT_2F {
-                    x: cx + 5.0,
-                    y: cy + 2.6,
-                },
-                size: D2D_SIZE_F {
-                    width: 3.2,
-                    height: 2.8,
-                },
-                rotationAngle: 0.0,
-                sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE,
-                arcSize: D2D1_ARC_SIZE_SMALL,
-            });
-            hsink.EndFigure(D2D1_FIGURE_END_OPEN);
-            hsink.Close()?;
-
-            self.d2d_ctx.FillGeometry(&cup, &fill, None);
-            self.d2d_ctx
-                .DrawGeometry(&cup, &brush, 1.6, &self.round_stroke);
-            self.d2d_ctx
-                .DrawGeometry(&handle, &brush, 1.6, &self.round_stroke);
             self.d2d_ctx.DrawLine(
                 D2D_POINT_2F {
                     x: cx - 2.5,
@@ -3331,7 +3346,7 @@ impl GraphicsEngine {
                     x: cx - 2.5,
                     y: cy - 9.8,
                 },
-                &brush,
+                brush,
                 1.4,
                 &self.round_stroke,
             );
@@ -3344,7 +3359,7 @@ impl GraphicsEngine {
                     x: cx + 1.5,
                     y: cy - 9.8,
                 },
-                &brush,
+                brush,
                 1.4,
                 &self.round_stroke,
             );
@@ -3353,7 +3368,7 @@ impl GraphicsEngine {
     }
 
     fn stroke_rounded(&self, rect: RectF, radius: f32, color: Rgba) -> windows::core::Result<()> {
-        let brush = self.solid_brush(color)?;
+        let brush = self.solid_brush(color);
         let inset = RectF {
             x: rect.x + 0.5,
             y: rect.y + 0.5,
@@ -3362,7 +3377,7 @@ impl GraphicsEngine {
         };
         let rr = to_rounded_rect(inset, (radius - 0.5).max(0.5));
         unsafe {
-            self.d2d_ctx.DrawRoundedRectangle(&rr, &brush, 1.0, None);
+            self.d2d_ctx.DrawRoundedRectangle(&rr, brush, 1.0, None);
         }
         Ok(())
     }
@@ -3371,23 +3386,25 @@ impl GraphicsEngine {
         let cx = rect.x + rect.width * 0.5;
         let cy = rect.y + rect.height * 0.5;
         let outer_r = (rect.width.min(rect.height) * 0.28).max(8.0);
-        let brush = self.solid_brush(color)?;
-        let fill = self.solid_brush(color.with_alpha(0.16))?;
+        let outer = D2D1_ELLIPSE {
+            point: D2D_POINT_2F { x: cx, y: cy },
+            radiusX: outer_r,
+            radiusY: outer_r,
+        };
+        let fill = self.solid_brush(color.with_alpha(0.16));
         unsafe {
-            let outer = D2D1_ELLIPSE {
-                point: D2D_POINT_2F { x: cx, y: cy },
-                radiusX: outer_r,
-                radiusY: outer_r,
-            };
-            self.d2d_ctx.FillEllipse(&outer, &fill);
-            self.d2d_ctx.DrawEllipse(&outer, &brush, 1.6, None);
+            self.d2d_ctx.FillEllipse(&outer, fill);
+        }
+        let brush = self.solid_brush(color);
+        unsafe {
+            self.d2d_ctx.DrawEllipse(&outer, brush, 1.6, None);
             self.d2d_ctx.FillEllipse(
                 &D2D1_ELLIPSE {
                     point: D2D_POINT_2F { x: cx, y: cy },
                     radiusX: 2.8,
                     radiusY: 2.8,
                 },
-                &brush,
+                brush,
             );
         }
         Ok(())
@@ -3408,10 +3425,10 @@ impl GraphicsEngine {
             width: 11.5,
             height: 8.0,
         };
-        let brush = self.solid_brush(color)?;
+        let brush = self.solid_brush(color);
         let rr = to_rounded_rect(body, 2.0);
         unsafe {
-            self.d2d_ctx.DrawRoundedRectangle(&rr, &brush, 1.2, None);
+            self.d2d_ctx.DrawRoundedRectangle(&rr, brush, 1.2, None);
         }
         let tip = RectF {
             x: body.right() + 0.8,
@@ -3434,30 +3451,20 @@ impl GraphicsEngine {
         )?;
 
         if is_charging {
-            let bolt = self.create_triangle(
-                D2D_POINT_2F {
-                    x: cx + 1.0,
-                    y: cy - 3.0,
-                },
-                D2D_POINT_2F {
-                    x: cx - 2.0,
-                    y: cy + 0.5,
-                },
-                D2D_POINT_2F {
-                    x: cx + 1.5,
-                    y: cy + 3.0,
-                },
-            )?;
-            let bolt_brush = self.solid_brush(Rgba::from_hex(0xFFFFFF, 0.92))?;
-            unsafe {
-                self.d2d_ctx.FillGeometry(&bolt, &bolt_brush, None);
-            }
+            let bolt_brush = self.solid_brush(Rgba::from_hex(0xFFFFFF, 0.92));
+            self.with_translation(cx, cy, || {
+                unsafe {
+                    self.d2d_ctx
+                        .FillGeometry(&self.glyphs.charging_bolt, bolt_brush, None);
+                }
+                Ok(())
+            })?;
         }
         Ok(())
     }
 
     fn draw_vertical_hairline(&self, rect: RectF, color: Rgba) -> windows::core::Result<()> {
-        let brush = self.solid_brush(color)?;
+        let brush = self.solid_brush(color);
         let sx = rect.x + 0.5;
         unsafe {
             self.d2d_ctx.DrawLine(
@@ -3466,7 +3473,7 @@ impl GraphicsEngine {
                     x: sx,
                     y: rect.bottom(),
                 },
-                &brush,
+                brush,
                 1.0,
                 None,
             );
@@ -3475,7 +3482,7 @@ impl GraphicsEngine {
     }
 
     fn draw_horizontal_hairline(&self, rect: RectF, color: Rgba) -> windows::core::Result<()> {
-        let brush = self.solid_brush(color)?;
+        let brush = self.solid_brush(color);
         let dy = rect.y + 0.5;
         unsafe {
             self.d2d_ctx.DrawLine(
@@ -3484,7 +3491,7 @@ impl GraphicsEngine {
                     x: rect.right(),
                     y: dy,
                 },
-                &brush,
+                brush,
                 1.0,
                 None,
             );
@@ -3493,7 +3500,7 @@ impl GraphicsEngine {
     }
 
     fn fill_dot(&self, rect: RectF, color: Rgba) -> windows::core::Result<()> {
-        let brush = self.solid_brush(color)?;
+        let brush = self.solid_brush(color);
         let r = rect.width.min(rect.height) * 0.5;
         unsafe {
             self.d2d_ctx.FillEllipse(
@@ -3505,7 +3512,7 @@ impl GraphicsEngine {
                     radiusX: r,
                     radiusY: r,
                 },
-                &brush,
+                brush,
             );
         }
         Ok(())
@@ -3514,7 +3521,6 @@ impl GraphicsEngine {
     fn draw_prev_glyph(&self, rect: RectF, color: Rgba) -> windows::core::Result<()> {
         let cx = rect.x + rect.width * 0.5;
         let cy = rect.y + rect.height * 0.5;
-        let brush = self.solid_brush(color)?;
         self.fill_rounded(
             RectF {
                 x: cx - 5.5,
@@ -3525,41 +3531,27 @@ impl GraphicsEngine {
             0.9,
             color,
         )?;
-        let tri = self.create_triangle(
-            D2D_POINT_2F { x: cx - 2.6, y: cy },
-            D2D_POINT_2F {
-                x: cx + 5.0,
-                y: cy - 4.6,
-            },
-            D2D_POINT_2F {
-                x: cx + 5.0,
-                y: cy + 4.6,
-            },
-        )?;
-        unsafe {
-            self.d2d_ctx.FillGeometry(&tri, &brush, None);
-        }
-        Ok(())
+        let brush = self.solid_brush(color);
+        self.with_translation(cx, cy, || {
+            unsafe {
+                self.d2d_ctx
+                    .FillGeometry(&self.glyphs.prev_tri, brush, None);
+            }
+            Ok(())
+        })
     }
 
     fn draw_next_glyph(&self, rect: RectF, color: Rgba) -> windows::core::Result<()> {
         let cx = rect.x + rect.width * 0.5;
         let cy = rect.y + rect.height * 0.5;
-        let brush = self.solid_brush(color)?;
-        let tri = self.create_triangle(
-            D2D_POINT_2F { x: cx + 2.6, y: cy },
-            D2D_POINT_2F {
-                x: cx - 5.0,
-                y: cy - 4.6,
-            },
-            D2D_POINT_2F {
-                x: cx - 5.0,
-                y: cy + 4.6,
-            },
-        )?;
-        unsafe {
-            self.d2d_ctx.FillGeometry(&tri, &brush, None);
-        }
+        let brush = self.solid_brush(color);
+        self.with_translation(cx, cy, || {
+            unsafe {
+                self.d2d_ctx
+                    .FillGeometry(&self.glyphs.next_tri, brush, None);
+            }
+            Ok(())
+        })?;
         self.fill_rounded(
             RectF {
                 x: cx + 3.7,
@@ -3575,22 +3567,14 @@ impl GraphicsEngine {
     fn draw_play_glyph(&self, rect: RectF, color: Rgba) -> windows::core::Result<()> {
         let cx = rect.x + rect.width * 0.5 + 0.8;
         let cy = rect.y + rect.height * 0.5;
-        let brush = self.solid_brush(color)?;
-        let tri = self.create_triangle(
-            D2D_POINT_2F {
-                x: cx - 4.5,
-                y: cy - 5.6,
-            },
-            D2D_POINT_2F { x: cx + 5.4, y: cy },
-            D2D_POINT_2F {
-                x: cx - 4.5,
-                y: cy + 5.6,
-            },
-        )?;
-        unsafe {
-            self.d2d_ctx.FillGeometry(&tri, &brush, None);
-        }
-        Ok(())
+        let brush = self.solid_brush(color);
+        self.with_translation(cx, cy, || {
+            unsafe {
+                self.d2d_ctx
+                    .FillGeometry(&self.glyphs.play_tri, brush, None);
+            }
+            Ok(())
+        })
     }
 
     fn draw_pause_glyph(&self, rect: RectF, color: Rgba) -> windows::core::Result<()> {
@@ -3621,36 +3605,20 @@ impl GraphicsEngine {
     fn draw_chevron_up(&self, rect: RectF, color: Rgba) -> windows::core::Result<()> {
         let cx = rect.x + rect.width * 0.5;
         let cy = rect.y + rect.height * 0.5;
-        let geom: ID2D1PathGeometry1 = unsafe { self.d2d_factory.CreatePathGeometry()? };
-        let sink = unsafe { geom.Open()? };
-        unsafe {
-            sink.BeginFigure(
-                D2D_POINT_2F {
-                    x: cx - 4.0,
-                    y: cy + 1.8,
-                },
-                D2D1_FIGURE_BEGIN_HOLLOW,
-            );
-            sink.AddLine(D2D_POINT_2F { x: cx, y: cy - 2.2 });
-            sink.AddLine(D2D_POINT_2F {
-                x: cx + 4.0,
-                y: cy + 1.8,
-            });
-            sink.EndFigure(D2D1_FIGURE_END_OPEN);
-            sink.Close()?;
-        }
-        let brush = self.solid_brush(color)?;
-        unsafe {
-            self.d2d_ctx
-                .DrawGeometry(&geom, &brush, 1.6, &self.round_stroke);
-        }
-        Ok(())
+        let brush = self.solid_brush(color);
+        self.with_translation(cx, cy, || {
+            unsafe {
+                self.d2d_ctx
+                    .DrawGeometry(&self.glyphs.chevron_up, brush, 1.6, &self.round_stroke);
+            }
+            Ok(())
+        })
     }
 
     fn draw_close_x(&self, rect: RectF, color: Rgba) -> windows::core::Result<()> {
         let cx = rect.x + rect.width * 0.5;
         let cy = rect.y + rect.height * 0.5;
-        let brush = self.solid_brush(color)?;
+        let brush = self.solid_brush(color);
         unsafe {
             self.d2d_ctx.DrawLine(
                 D2D_POINT_2F {
@@ -3661,7 +3629,7 @@ impl GraphicsEngine {
                     x: cx + 3.5,
                     y: cy + 3.5,
                 },
-                &brush,
+                brush,
                 1.5,
                 &self.round_stroke,
             );
@@ -3674,7 +3642,7 @@ impl GraphicsEngine {
                     x: cx - 3.5,
                     y: cy + 3.5,
                 },
-                &brush,
+                brush,
                 1.5,
                 &self.round_stroke,
             );
@@ -3682,22 +3650,31 @@ impl GraphicsEngine {
         Ok(())
     }
 
-    fn create_triangle(
-        &self,
-        p0: D2D_POINT_2F,
-        p1: D2D_POINT_2F,
-        p2: D2D_POINT_2F,
-    ) -> windows::core::Result<ID2D1PathGeometry1> {
-        let geom: ID2D1PathGeometry1 = unsafe { self.d2d_factory.CreatePathGeometry()? };
-        let sink = unsafe { geom.Open()? };
-        unsafe {
-            sink.BeginFigure(p0, D2D1_FIGURE_BEGIN_FILLED);
-            sink.AddLine(p1);
-            sink.AddLine(p2);
-            sink.EndFigure(D2D1_FIGURE_END_CLOSED);
-            sink.Close()?;
+    fn with_translation<F>(&self, dx: f32, dy: f32, f: F) -> windows::core::Result<()>
+    where
+        F: FnOnce() -> windows::core::Result<()>,
+    {
+        if dx.abs() < 0.001 && dy.abs() < 0.001 {
+            return f();
         }
-        Ok(geom)
+        self.with_transform(Matrix3x2::translation(dx, dy), f)
+    }
+
+    fn with_transform<F>(&self, local: Matrix3x2, f: F) -> windows::core::Result<()>
+    where
+        F: FnOnce() -> windows::core::Result<()>,
+    {
+        let mut prev = Matrix3x2::identity();
+        unsafe {
+            self.d2d_ctx.GetTransform(&mut prev);
+            let combined = local * prev;
+            self.d2d_ctx.SetTransform(&combined);
+        }
+        let res = f();
+        unsafe {
+            self.d2d_ctx.SetTransform(&prev);
+        }
+        res
     }
 
     fn draw_text(
@@ -3728,7 +3705,7 @@ impl GraphicsEngine {
                 );
             }
         }
-        let brush = self.solid_brush(color)?;
+        let brush = self.solid_brush(color);
         unsafe {
             self.d2d_ctx.DrawTextLayout(
                 D2D_POINT_2F {
@@ -3736,7 +3713,7 @@ impl GraphicsEngine {
                     y: rect.y,
                 },
                 &layout,
-                &brush,
+                brush,
                 D2D1_DRAW_TEXT_OPTIONS_CLIP,
             );
         }
@@ -3744,60 +3721,355 @@ impl GraphicsEngine {
     }
 
     fn fill_rounded(&self, rect: RectF, radius: f32, color: Rgba) -> windows::core::Result<()> {
-        let brush = self.solid_brush(color)?;
+        let brush = self.solid_brush(color);
         let rr = to_rounded_rect(rect, radius);
         unsafe {
-            self.d2d_ctx.FillRoundedRectangle(&rr, &brush);
+            self.d2d_ctx.FillRoundedRectangle(&rr, brush);
         }
         Ok(())
     }
 
-    fn solid_brush(&self, color: Rgba) -> windows::core::Result<ID2D1SolidColorBrush> {
-        unsafe { self.d2d_ctx.CreateSolidColorBrush(&color.to_d2d(), None) }
+    #[inline]
+    fn solid_brush(&self, color: Rgba) -> &ID2D1SolidColorBrush {
+        unsafe {
+            self.solid_brush.SetColor(&color.to_d2d());
+        }
+        &self.solid_brush
     }
 
-    fn create_surface_gradient(
-        &self,
+    fn cached_surface_gradient(
+        &mut self,
         rect: RectF,
         palette: ThemePalette,
     ) -> windows::core::Result<ID2D1LinearGradientBrush> {
-        let stops = [
-            D2D1_GRADIENT_STOP {
-                position: 0.0,
-                color: palette.surface_top.to_d2d(),
-            },
-            D2D1_GRADIENT_STOP {
-                position: 0.55,
-                color: palette.surface_mid.to_d2d(),
-            },
-            D2D1_GRADIENT_STOP {
-                position: 1.0,
-                color: palette.surface_bottom.to_d2d(),
-            },
-        ];
-        let collection = unsafe {
-            ID2D1RenderTarget::CreateGradientStopCollection(
-                &self.d2d_ctx,
-                &stops,
-                D2D1_GAMMA_2_2,
-                D2D1_EXTEND_MODE_CLAMP,
-            )?
-        };
-        let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
-            startPoint: D2D_POINT_2F {
-                x: rect.x,
-                y: rect.y,
-            },
-            endPoint: D2D_POINT_2F {
-                x: rect.x,
-                y: rect.bottom(),
-            },
+        let reuse = self.surface_gradient.as_ref().is_some_and(|c| {
+            c.top == palette.surface_top
+                && c.mid == palette.surface_mid
+                && c.bottom == palette.surface_bottom
+        });
+        if !reuse {
+            let stops = [
+                D2D1_GRADIENT_STOP {
+                    position: 0.0,
+                    color: palette.surface_top.to_d2d(),
+                },
+                D2D1_GRADIENT_STOP {
+                    position: 0.55,
+                    color: palette.surface_mid.to_d2d(),
+                },
+                D2D1_GRADIENT_STOP {
+                    position: 1.0,
+                    color: palette.surface_bottom.to_d2d(),
+                },
+            ];
+            let collection = unsafe {
+                ID2D1RenderTarget::CreateGradientStopCollection(
+                    &self.d2d_ctx,
+                    &stops,
+                    D2D1_GAMMA_2_2,
+                    D2D1_EXTEND_MODE_CLAMP,
+                )?
+            };
+            let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                startPoint: D2D_POINT_2F {
+                    x: rect.x,
+                    y: rect.y,
+                },
+                endPoint: D2D_POINT_2F {
+                    x: rect.x,
+                    y: rect.bottom(),
+                },
+            };
+            let brush = unsafe {
+                self.d2d_ctx
+                    .CreateLinearGradientBrush(&props, None, &collection)?
+            };
+            self.surface_gradient = Some(CachedSurfaceGradient {
+                top: palette.surface_top,
+                mid: palette.surface_mid,
+                bottom: palette.surface_bottom,
+                brush,
+            });
+        }
+        let Some(ref cached) = self.surface_gradient else {
+            return Err(windows::core::Error::empty());
         };
         unsafe {
-            self.d2d_ctx
-                .CreateLinearGradientBrush(&props, None, &collection)
+            cached.brush.SetStartPoint(D2D_POINT_2F {
+                x: rect.x,
+                y: rect.y,
+            });
+            cached.brush.SetEndPoint(D2D_POINT_2F {
+                x: rect.x,
+                y: rect.bottom(),
+            });
+        }
+        Ok(cached.brush.clone())
+    }
+
+    fn cached_sheen_gradient(
+        &mut self,
+        pill: RectF,
+        is_light: bool,
+    ) -> windows::core::Result<ID2D1LinearGradientBrush> {
+        let reuse = self
+            .sheen_gradient
+            .as_ref()
+            .is_some_and(|(light, _)| *light == is_light);
+        if !reuse {
+            let sheen_top = if is_light {
+                Rgba::from_hex(0xFFFFFF, 0.55)
+            } else {
+                Rgba::from_hex(0xFFFFFF, 0.16)
+            };
+            let sheen_mid = if is_light {
+                Rgba::from_hex(0xFFFFFF, 0.12)
+            } else {
+                Rgba::from_hex(0xFFFFFF, 0.04)
+            };
+            let stops = [
+                D2D1_GRADIENT_STOP {
+                    position: 0.0,
+                    color: sheen_top.to_d2d(),
+                },
+                D2D1_GRADIENT_STOP {
+                    position: 0.34,
+                    color: sheen_mid.to_d2d(),
+                },
+                D2D1_GRADIENT_STOP {
+                    position: 0.65,
+                    color: Rgba::from_hex(0xFFFFFF, 0.0).to_d2d(),
+                },
+            ];
+            let col = unsafe {
+                ID2D1RenderTarget::CreateGradientStopCollection(
+                    &self.d2d_ctx,
+                    &stops,
+                    D2D1_GAMMA_2_2,
+                    D2D1_EXTEND_MODE_CLAMP,
+                )?
+            };
+            let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                startPoint: D2D_POINT_2F {
+                    x: pill.x,
+                    y: pill.y,
+                },
+                endPoint: D2D_POINT_2F {
+                    x: pill.x + pill.width * 0.45,
+                    y: pill.bottom(),
+                },
+            };
+            let brush = unsafe { self.d2d_ctx.CreateLinearGradientBrush(&props, None, &col)? };
+            self.sheen_gradient = Some((is_light, brush));
+        }
+        let Some((_, ref brush)) = self.sheen_gradient else {
+            return Err(windows::core::Error::empty());
+        };
+        unsafe {
+            brush.SetStartPoint(D2D_POINT_2F {
+                x: pill.x,
+                y: pill.y,
+            });
+            brush.SetEndPoint(D2D_POINT_2F {
+                x: pill.x + pill.width * 0.45,
+                y: pill.bottom(),
+            });
+        }
+        Ok(brush.clone())
+    }
+}
+
+fn build_cached_glyphs(factory: &ID2D1Factory1) -> windows::core::Result<CachedGlyphs> {
+    let make_tri = |p0: D2D_POINT_2F,
+                    p1: D2D_POINT_2F,
+                    p2: D2D_POINT_2F|
+     -> windows::core::Result<ID2D1PathGeometry1> {
+        let g: ID2D1PathGeometry1 = unsafe { factory.CreatePathGeometry()? };
+        let sink = unsafe { g.Open()? };
+        unsafe {
+            sink.BeginFigure(p0, D2D1_FIGURE_BEGIN_FILLED);
+            sink.AddLine(p1);
+            sink.AddLine(p2);
+            sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+            sink.Close()?;
+        }
+        Ok(g)
+    };
+
+    // Bell in 14x14 reference space.
+    let bell: ID2D1PathGeometry1 = unsafe { factory.CreatePathGeometry()? };
+    {
+        let sink = unsafe { bell.Open()? };
+        let cx = 7.0_f32;
+        let top = 14.0 * 0.14;
+        let bot = 14.0 * 0.74;
+        let hw = 14.0 * 0.34;
+        unsafe {
+            sink.BeginFigure(
+                D2D_POINT_2F { x: cx - hw, y: bot },
+                D2D1_FIGURE_BEGIN_HOLLOW,
+            );
+            sink.AddLine(D2D_POINT_2F {
+                x: cx - hw * 0.78,
+                y: top + 14.0 * 0.24,
+            });
+            sink.AddBezier(&D2D1_BEZIER_SEGMENT {
+                point1: D2D_POINT_2F {
+                    x: cx - hw * 0.78,
+                    y: top,
+                },
+                point2: D2D_POINT_2F {
+                    x: cx + hw * 0.78,
+                    y: top,
+                },
+                point3: D2D_POINT_2F {
+                    x: cx + hw * 0.78,
+                    y: top + 14.0 * 0.24,
+                },
+            });
+            sink.AddLine(D2D_POINT_2F { x: cx + hw, y: bot });
+            sink.AddLine(D2D_POINT_2F { x: cx - hw, y: bot });
+            sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+            sink.Close()?;
         }
     }
+
+    // Moon in 10x10 reference space.
+    let moon: ID2D1PathGeometry1 = unsafe { factory.CreatePathGeometry()? };
+    {
+        let sink = unsafe { moon.Open()? };
+        let cx = 5.0_f32;
+        let cy = 5.0_f32;
+        let rad = 4.2_f32;
+        unsafe {
+            sink.BeginFigure(
+                D2D_POINT_2F {
+                    x: cx + rad * 0.15,
+                    y: cy - rad,
+                },
+                D2D1_FIGURE_BEGIN_HOLLOW,
+            );
+            sink.AddArc(&D2D1_ARC_SEGMENT {
+                point: D2D_POINT_2F {
+                    x: cx + rad * 0.85,
+                    y: cy + rad * 0.45,
+                },
+                size: D2D_SIZE_F {
+                    width: rad,
+                    height: rad,
+                },
+                rotationAngle: 0.0,
+                sweepDirection:
+                    windows::Win32::Graphics::Direct2D::D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE,
+                arcSize: D2D1_ARC_SIZE_LARGE,
+            });
+            sink.EndFigure(D2D1_FIGURE_END_OPEN);
+            sink.Close()?;
+        }
+    }
+
+    // Speaker cone with origin at (r.x, cy).
+    let speaker: ID2D1PathGeometry1 = unsafe { factory.CreatePathGeometry()? };
+    {
+        let sink = unsafe { speaker.Open()? };
+        unsafe {
+            sink.BeginFigure(D2D_POINT_2F { x: 1.5, y: -3.0 }, D2D1_FIGURE_BEGIN_FILLED);
+            sink.AddLine(D2D_POINT_2F { x: 5.0, y: -3.0 });
+            sink.AddLine(D2D_POINT_2F { x: 9.2, y: -6.5 });
+            sink.AddLine(D2D_POINT_2F { x: 9.2, y: 6.5 });
+            sink.AddLine(D2D_POINT_2F { x: 5.0, y: 3.0 });
+            sink.AddLine(D2D_POINT_2F { x: 1.5, y: 3.0 });
+            sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+            sink.Close()?;
+        }
+    }
+
+    let timer_hands: ID2D1PathGeometry1 = unsafe { factory.CreatePathGeometry()? };
+    {
+        let sink = unsafe { timer_hands.Open()? };
+        unsafe {
+            sink.BeginFigure(D2D_POINT_2F { x: 0.0, y: -4.2 }, D2D1_FIGURE_BEGIN_HOLLOW);
+            sink.AddLine(D2D_POINT_2F { x: 0.0, y: 0.0 });
+            sink.AddLine(D2D_POINT_2F { x: 3.2, y: 1.8 });
+            sink.EndFigure(D2D1_FIGURE_END_OPEN);
+            sink.Close()?;
+        }
+    }
+
+    let coffee_cup: ID2D1PathGeometry1 = unsafe { factory.CreatePathGeometry()? };
+    {
+        let sink = unsafe { coffee_cup.Open()? };
+        unsafe {
+            sink.BeginFigure(D2D_POINT_2F { x: -6.5, y: -4.5 }, D2D1_FIGURE_BEGIN_FILLED);
+            sink.AddLine(D2D_POINT_2F { x: 5.5, y: -4.5 });
+            sink.AddLine(D2D_POINT_2F { x: 4.5, y: 4.5 });
+            sink.AddLine(D2D_POINT_2F { x: -5.5, y: 4.5 });
+            sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+            sink.Close()?;
+        }
+    }
+
+    let coffee_handle: ID2D1PathGeometry1 = unsafe { factory.CreatePathGeometry()? };
+    {
+        let sink = unsafe { coffee_handle.Open()? };
+        unsafe {
+            sink.BeginFigure(D2D_POINT_2F { x: 5.5, y: -3.0 }, D2D1_FIGURE_BEGIN_HOLLOW);
+            sink.AddArc(&D2D1_ARC_SEGMENT {
+                point: D2D_POINT_2F { x: 5.0, y: 2.6 },
+                size: D2D_SIZE_F {
+                    width: 3.2,
+                    height: 2.8,
+                },
+                rotationAngle: 0.0,
+                sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE,
+                arcSize: D2D1_ARC_SIZE_SMALL,
+            });
+            sink.EndFigure(D2D1_FIGURE_END_OPEN);
+            sink.Close()?;
+        }
+    }
+
+    let chevron_up: ID2D1PathGeometry1 = unsafe { factory.CreatePathGeometry()? };
+    {
+        let sink = unsafe { chevron_up.Open()? };
+        unsafe {
+            sink.BeginFigure(D2D_POINT_2F { x: -4.0, y: 1.8 }, D2D1_FIGURE_BEGIN_HOLLOW);
+            sink.AddLine(D2D_POINT_2F { x: 0.0, y: -2.2 });
+            sink.AddLine(D2D_POINT_2F { x: 4.0, y: 1.8 });
+            sink.EndFigure(D2D1_FIGURE_END_OPEN);
+            sink.Close()?;
+        }
+    }
+
+    Ok(CachedGlyphs {
+        bell,
+        moon,
+        speaker,
+        timer_hands,
+        coffee_cup,
+        coffee_handle,
+        prev_tri: make_tri(
+            D2D_POINT_2F { x: -2.6, y: 0.0 },
+            D2D_POINT_2F { x: 5.0, y: -4.6 },
+            D2D_POINT_2F { x: 5.0, y: 4.6 },
+        )?,
+        next_tri: make_tri(
+            D2D_POINT_2F { x: 2.6, y: 0.0 },
+            D2D_POINT_2F { x: -5.0, y: -4.6 },
+            D2D_POINT_2F { x: -5.0, y: 4.6 },
+        )?,
+        play_tri: make_tri(
+            D2D_POINT_2F { x: -4.5, y: -5.6 },
+            D2D_POINT_2F { x: 5.4, y: 0.0 },
+            D2D_POINT_2F { x: -4.5, y: 5.6 },
+        )?,
+        chevron_up,
+        charging_bolt: make_tri(
+            D2D_POINT_2F { x: 1.0, y: -3.0 },
+            D2D_POINT_2F { x: -2.0, y: 0.5 },
+            D2D_POINT_2F { x: 1.5, y: 3.0 },
+        )?,
+    })
 }
 
 fn pomodoro_phase_tone(engine: PomodoroEngine, palette: ThemePalette) -> (Rgba, Rgba) {

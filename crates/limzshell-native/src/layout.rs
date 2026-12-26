@@ -193,6 +193,8 @@ pub struct NotificationsTabLayout {
     pub divider: RectF,
     pub list_rect: RectF,
     pub scrollbar_track: RectF,
+    pub row_height: f32,
+    pub row_gap: f32,
     pub rows: Vec<NotificationRowLayout>,
     pub empty_box: RectF,
 }
@@ -222,8 +224,24 @@ pub struct StashTabLayout {
     pub divider: RectF,
     pub list_rect: RectF,
     pub scrollbar_track: RectF,
+    pub row_height: f32,
+    pub row_gap: f32,
     pub rows: Vec<StashRowLayout>,
     pub empty_box: RectF,
+}
+
+pub fn max_list_scroll_y(
+    item_count: usize,
+    row_height: f32,
+    row_gap: f32,
+    list_height: f32,
+) -> f32 {
+    if item_count == 0 || row_height <= 0.0 {
+        return 0.0;
+    }
+    let total_h =
+        (item_count as f32) * row_height + (item_count.saturating_sub(1) as f32) * row_gap;
+    (total_h - list_height).max(0.0)
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -243,6 +261,18 @@ pub struct ExpandedLayout {
     pub stash: StashTabLayout,
     pub battery: BatteryTabLayout,
     pub notifications: NotificationsTabLayout,
+}
+
+impl ExpandedLayout {
+    pub fn tab_rect(&self, tab: ActiveTab) -> RectF {
+        match tab {
+            ActiveTab::Media => self.tab_media,
+            ActiveTab::Pomodoro => self.tab_pomodoro,
+            ActiveTab::Stash => self.tab_stash,
+            ActiveTab::Battery => self.tab_battery,
+            ActiveTab::Notifications => self.tab_notifications,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -1105,7 +1135,7 @@ fn layout_notifications_body(body: RectF, visible_count: usize) -> Notifications
         height: list_h,
     };
 
-    let count = visible_count.min(VISIBLE_LIST_ROWS);
+    let count = visible_count;
     let gap = 4.0;
     let row_h = ((list_h - gap * (VISIBLE_LIST_ROWS.saturating_sub(1) as f32))
         / VISIBLE_LIST_ROWS as f32)
@@ -1168,6 +1198,8 @@ fn layout_notifications_body(body: RectF, visible_count: usize) -> Notifications
         divider,
         list_rect,
         scrollbar_track,
+        row_height: row_h,
+        row_gap: gap,
         rows,
         empty_box,
     }
@@ -1239,14 +1271,14 @@ fn layout_stash_body(body: RectF, row_flags: &[(bool, bool)]) -> StashTabLayout 
         height: list_h,
     };
 
-    let count = row_flags.len().min(VISIBLE_LIST_ROWS);
+    let count = row_flags.len();
     let gap = 4.0;
     let row_h = ((list_h - gap * (VISIBLE_LIST_ROWS.saturating_sub(1) as f32))
         / VISIBLE_LIST_ROWS as f32)
         .clamp(40.0, 50.0);
 
     let mut rows = Vec::with_capacity(count);
-    for (idx, &(is_file, is_image_file)) in row_flags.iter().take(count).enumerate() {
+    for (idx, &(is_file, is_image_file)) in row_flags.iter().enumerate() {
         let ry = list_top + (idx as f32) * (row_h + gap);
         let row = RectF {
             x: list_rect.x,
@@ -1349,6 +1381,8 @@ fn layout_stash_body(body: RectF, row_flags: &[(bool, bool)]) -> StashTabLayout 
         divider,
         list_rect,
         scrollbar_track,
+        row_height: row_h,
+        row_gap: gap,
         rows,
         empty_box,
     }
@@ -1597,6 +1631,8 @@ pub fn hit_test_point(
     alert: Option<&AlertLayout>,
     incoming: Option<&IncomingNotifLayout>,
     toast: Option<&ToastLayout>,
+    notif_scroll_y: f32,
+    stash_scroll_y: f32,
 ) -> HitTarget {
     if !pill_rect.contains(x, y) {
         return HitTarget::Outside;
@@ -1673,25 +1709,28 @@ pub fn hit_test_point(
                         if layout.stash.clear_btn.contains(x, y) {
                             return HitTarget::StashClearUnpinned;
                         }
-                        for (idx, row) in layout.stash.rows.iter().enumerate() {
-                            if row.delete_btn.contains(x, y) {
-                                return HitTarget::StashRowDelete(idx);
-                            }
-                            if row.is_file {
-                                if row.reveal_btn.contains(x, y) {
-                                    return HitTarget::StashRowReveal(idx);
+                        if layout.stash.list_rect.contains(x, y) {
+                            let sy = y + stash_scroll_y;
+                            for (idx, row) in layout.stash.rows.iter().enumerate() {
+                                if row.delete_btn.contains(x, sy) {
+                                    return HitTarget::StashRowDelete(idx);
                                 }
-                                if row.zip_btn.contains(x, y) {
-                                    return HitTarget::StashRowZip(idx);
+                                if row.is_file {
+                                    if row.reveal_btn.contains(x, sy) {
+                                        return HitTarget::StashRowReveal(idx);
+                                    }
+                                    if row.zip_btn.contains(x, sy) {
+                                        return HitTarget::StashRowZip(idx);
+                                    }
+                                    if row.is_image_file && row.convert_btn.contains(x, sy) {
+                                        return HitTarget::StashRowConvertPng(idx);
+                                    }
+                                } else if row.pin_btn.contains(x, sy) {
+                                    return HitTarget::StashRowPin(idx);
                                 }
-                                if row.is_image_file && row.convert_btn.contains(x, y) {
-                                    return HitTarget::StashRowConvertPng(idx);
+                                if row.row.contains(x, sy) {
+                                    return HitTarget::StashRowCopy(idx);
                                 }
-                            } else if row.pin_btn.contains(x, y) {
-                                return HitTarget::StashRowPin(idx);
-                            }
-                            if row.row.contains(x, y) {
-                                return HitTarget::StashRowCopy(idx);
                             }
                         }
                     }
@@ -1707,9 +1746,12 @@ pub fn hit_test_point(
                         if layout.notifications.clear_btn.contains(x, y) {
                             return HitTarget::NotifClearAll;
                         }
-                        for (idx, row) in layout.notifications.rows.iter().enumerate() {
-                            if row.dismiss_btn.contains(x, y) {
-                                return HitTarget::NotifDismissRow(idx);
+                        if layout.notifications.list_rect.contains(x, y) {
+                            let ny = y + notif_scroll_y;
+                            for (idx, row) in layout.notifications.rows.iter().enumerate() {
+                                if row.dismiss_btn.contains(x, ny) {
+                                    return HitTarget::NotifDismissRow(idx);
+                                }
                             }
                         }
                     }
@@ -1826,6 +1868,8 @@ mod tests {
                 None,
                 None,
                 None,
+                0.0,
+                0.0,
             ),
             HitTarget::StashRowZip(0)
         );
@@ -1844,6 +1888,8 @@ mod tests {
                 None,
                 None,
                 None,
+                0.0,
+                0.0,
             ),
             HitTarget::StashRowPin(1)
         );
@@ -1866,6 +1912,8 @@ mod tests {
                 None,
                 Some(&inc),
                 None,
+                0.0,
+                0.0,
             ),
             HitTarget::IncomingNotifDismiss
         );
@@ -1881,8 +1929,66 @@ mod tests {
                 None,
                 Some(&inc),
                 None,
+                0.0,
+                0.0,
             ),
             HitTarget::IncomingNotifOpen
+        );
+    }
+
+    #[test]
+    fn continuous_scroll_hit_tests_scrolled_rows_and_clamps_bounds() {
+        let flags = [
+            (true, true),
+            (true, false),
+            (false, false),
+            (false, false),
+            (true, false),
+        ];
+        let expanded = compute_expanded_layout(
+            TOP_PILL_CANVAS_WIDTH,
+            454.0,
+            244.0,
+            TopPillLayoutMode::Floating,
+            ActiveTab::Stash,
+            0,
+            5,
+            &flags,
+        )
+        .unwrap();
+
+        assert_eq!(expanded.notifications.rows.len(), 5);
+        assert_eq!(expanded.stash.rows.len(), 5);
+
+        let stride = expanded.stash.row_height + expanded.stash.row_gap;
+        let max_scroll = max_list_scroll_y(
+            5,
+            expanded.stash.row_height,
+            expanded.stash.row_gap,
+            expanded.stash.list_rect.height,
+        );
+        assert!(max_scroll > stride);
+
+        // With scroll_y == stride, item 1 sits visually where item 0 originally sat.
+        let visual_row0_center_x = expanded.stash.rows[0].title.x + 10.0;
+        let visual_row0_center_y = expanded.stash.rows[0].row.y + expanded.stash.row_height * 0.5;
+        assert_eq!(
+            hit_test_point(
+                visual_row0_center_x,
+                visual_row0_center_y,
+                expanded.pill,
+                TopPillMode::ManualExpanded {
+                    pinned_manual: true
+                },
+                ActiveTab::Stash,
+                Some(&expanded),
+                None,
+                None,
+                None,
+                0.0,
+                stride,
+            ),
+            HitTarget::StashRowCopy(1)
         );
     }
 }

@@ -2,6 +2,7 @@
 #![cfg_attr(not(test), deny(clippy::unwrap_used))]
 
 mod bridge;
+mod drop_target;
 mod graphics;
 mod layout;
 mod pomodoro;
@@ -52,9 +53,14 @@ fn run() -> Result<(), String> {
     let _com = ComStaGuard::init();
     let host = TopPillHost::create()?;
     let mut msg = MSG::default();
+    let mut was_animating = false;
 
     'event_loop: loop {
         if host.is_animating() {
+            if !was_animating {
+                host.on_animation_wakeup();
+                was_animating = true;
+            }
             while unsafe { PeekMessageW(&mut msg, HWND(null_mut()), 0, 0, PM_REMOVE) }.as_bool() {
                 if msg.message == WM_QUIT {
                     break 'event_loop;
@@ -65,12 +71,14 @@ fn run() -> Result<(), String> {
                 }
             }
             host.step_and_render();
+            // Single VBlank sync paired with Present(0, 0) + DComp::Commit().
             unsafe {
                 let _ = DwmFlush();
             }
         } else {
+            was_animating = false;
             host.render_if_dirty();
-            host.trim_gpu_if_idle();
+            host.schedule_gpu_trim_if_idle();
             let ret = unsafe { GetMessageW(&mut msg, HWND(null_mut()), 0, 0) };
             if ret.0 <= 0 {
                 break 'event_loop;

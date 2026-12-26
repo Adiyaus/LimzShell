@@ -61,10 +61,12 @@ pub fn run() {
         .manage(os::taskbar::TaskbarSharedState::default())
         .manage(Arc::new(commands::media::MediaSharedState::default()))
         .manage(os::fullscreen::FullscreenSharedState::default())
-        .manage(commands::stash::StashSharedState::default())
-        .manage(commands::stash::ClipboardSharedState::default())
+        .manage(Arc::new(commands::stash::StashSharedState::default()))
+        .manage(Arc::new(commands::stash::ClipboardSharedState::default()))
         .manage(commands::battery::BatterySharedState::default())
-        .manage(commands::notifications::NotificationsSharedState::default())
+        .manage(Arc::new(
+            commands::notifications::NotificationsSharedState::default(),
+        ))
         .manage(commands::system::SystemSharedState::default())
         .manage(commands::system::AppsSharedState::default())
         .manage(commands::system::ShellCustomizationSharedState::default())

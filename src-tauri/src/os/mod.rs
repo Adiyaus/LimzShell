@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
-use limzshell_core::events::{ShellEvent, ShellEventSink};
+use limzshell_core::events::{HardwareHudKind, ShellEvent, ShellEventSink};
+use limzshell_core::models::{SystemBrightnessEvent, SystemVolumeEvent};
 use tauri::{AppHandle, Emitter, Manager, WindowEvent};
 
 use crate::commands::{battery, controls, media, notifications, search, stash, system};
@@ -24,6 +25,37 @@ impl ShellEventSink for TauriEventSink {
             ShellEvent::PrivacyUpdated(state) => {
                 let _ = self.0.emit(privacy::PRIVACY_STATUS_CHANGED_EVENT, &state);
             }
+            ShellEvent::NotificationsUpdated(snapshot) => {
+                let _ = self
+                    .0
+                    .emit(notifications::NOTIFICATIONS_UPDATED_EVENT, &snapshot);
+            }
+            ShellEvent::IncomingNotification(notif) => {
+                notifications::emit_incoming_notification_banner(&self.0, &notif);
+            }
+            ShellEvent::StashUpdated(items) => {
+                let _ = self.0.emit(stash::STASH_UPDATED_EVENT, &items);
+            }
+            ShellEvent::ClipboardUpdated(items) => {
+                let _ = self.0.emit(stash::CLIPBOARD_UPDATED_EVENT, &items);
+            }
+            ShellEvent::HardwareHudUpdated(ev) => match ev.kind {
+                HardwareHudKind::Volume => {
+                    let _ = self.0.emit(
+                        controls::SYSTEM_VOLUME_CHANGED_EVENT,
+                        &SystemVolumeEvent {
+                            level: ev.level,
+                            muted: ev.muted,
+                        },
+                    );
+                }
+                HardwareHudKind::Brightness => {
+                    let _ = self.0.emit(
+                        controls::SYSTEM_BRIGHTNESS_CHANGED_EVENT,
+                        &SystemBrightnessEvent { level: ev.level },
+                    );
+                }
+            },
         }
     }
 }

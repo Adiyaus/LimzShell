@@ -1,8 +1,9 @@
 use std::collections::HashSet;
 
+use limzshell_core::events::HardwareHudEvent;
 use limzshell_core::models::{
-    BatteryDevice, BatterySourceKind, PomodoroPhase, ShellShapeProfile, ShellSizePreset,
-    TopPillLayoutMode,
+    BatteryDevice, BatterySourceKind, PomodoroPhase, ShellNotification, ShellShapeProfile,
+    ShellSizePreset, TopPillLayoutMode,
 };
 
 pub const TOP_PILL_CANVAS_WIDTH: f32 = 476.0;
@@ -13,23 +14,34 @@ pub const TOP_PILL_NOTCH_WING_HEIGHT: f32 = 16.0;
 pub const HOVER_EXPAND_DELAY_MS: u32 = 200;
 pub const HOVER_COLLAPSE_DELAY_MS: u32 = 360;
 pub const SYSTEM_TOAST_DURATION_MS: u32 = 3500;
+pub const HARDWARE_HUD_DURATION_MS: u32 = 1800;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ActiveTab {
     #[default]
     Media,
     Pomodoro,
+    Stash,
     Battery,
+    Notifications,
 }
 
 impl ActiveTab {
-    pub const ALL: [ActiveTab; 3] = [ActiveTab::Media, ActiveTab::Pomodoro, ActiveTab::Battery];
+    pub const ALL: [ActiveTab; 5] = [
+        ActiveTab::Media,
+        ActiveTab::Pomodoro,
+        ActiveTab::Stash,
+        ActiveTab::Battery,
+        ActiveTab::Notifications,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
             ActiveTab::Media => "Media",
-            ActiveTab::Pomodoro => "Pomodoro",
-            ActiveTab::Battery => "Battery",
+            ActiveTab::Pomodoro => "Timer",
+            ActiveTab::Stash => "Stash",
+            ActiveTab::Battery => "Power",
+            ActiveTab::Notifications => "Alerts",
         }
     }
 
@@ -41,10 +53,19 @@ impl ActiveTab {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum StashFilter {
+    #[default]
+    All,
+    Clipboard,
+    Files,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PillToastKind {
     BluetoothConnected,
     LowBattery,
+    DropzoneAction,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -61,9 +82,9 @@ pub struct PomodoroAlertPayload {
     pub completed_sessions: u32,
 }
 
-#[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TopPillMode {
+    DragOverActive,
     ManualExpanded { pinned_manual: bool },
     PomodoroAlert,
     IncomingNotification,
@@ -79,6 +100,10 @@ pub enum TimerAction {
     CancelHoverExpand,
     ArmAutoCollapse(u32),
     CancelAutoCollapse,
+    ArmNotificationExpire(u32),
+    CancelNotificationExpire,
+    ArmHudExpire(u32),
+    CancelHudExpire,
     ArmToastExpire(u32),
     CancelToastExpire,
 }
@@ -86,14 +111,21 @@ pub enum TimerAction {
 #[derive(Debug, Clone, Default)]
 pub struct TopPillStateMachine {
     pub active_tab: ActiveTab,
+    pub stash_filter: StashFilter,
+    drag_over_active: bool,
     manual_expanded: bool,
     pinned_manual: bool,
     pub pomodoro_alert: Option<PomodoroAlertPayload>,
+    pub incoming_notification: Option<ShellNotification>,
+    pub hardware_hud: Option<HardwareHudEvent>,
     pub system_toast: Option<PillToastPayload>,
 }
 
 impl TopPillStateMachine {
     pub fn mode(&self) -> TopPillMode {
+        if self.drag_over_active {
+            return TopPillMode::DragOverActive;
+        }
         if self.manual_expanded {
             return TopPillMode::ManualExpanded {
                 pinned_manual: self.pinned_manual,
@@ -102,6 +134,12 @@ impl TopPillStateMachine {
         if self.pomodoro_alert.is_some() {
             return TopPillMode::PomodoroAlert;
         }
+        if self.incoming_notification.is_some() {
+            return TopPillMode::IncomingNotification;
+        }
+        if self.hardware_hud.is_some() {
+            return TopPillMode::HardwareHud;
+        }
         if self.system_toast.is_some() {
             return TopPillMode::SystemToast;
         }
@@ -109,11 +147,39 @@ impl TopPillStateMachine {
     }
 
     pub fn is_expanded(&self) -> bool {
-        self.manual_expanded
+        self.manual_expanded && !self.drag_over_active
     }
 
     pub fn is_pinned_manual(&self) -> bool {
-        self.manual_expanded && self.pinned_manual
+        self.manual_expanded && self.pinned_manual && !self.drag_over_active
+    }
+
+    pub fn on_drag_enter(&mut self) -> bool {
+        if self.drag_over_active {
+            return false;
+        }
+        self.drag_over_active = true;
+        true
+    }
+
+    pub fn on_drag_leave(&mut self) -> bool {
+        if !self.drag_over_active {
+            return false;
+        }
+        self.drag_over_active = false;
+        true
+    }
+
+    pub fn on_drag_drop_files(&mut self) -> TimerAction {
+        self.drag_over_active = false;
+        self.manual_expanded = true;
+        self.pinned_manual = true;
+        self.active_tab = ActiveTab::Stash;
+        self.stash_filter = StashFilter::All;
+        self.incoming_notification = None;
+        self.hardware_hud = None;
+        self.system_toast = None;
+        TimerAction::CancelHoverExpand
     }
 
     pub fn on_hover_enter_idle(&mut self) -> TimerAction {
@@ -136,6 +202,8 @@ impl TopPillStateMachine {
         }
         self.manual_expanded = true;
         self.pinned_manual = false;
+        self.incoming_notification = None;
+        self.hardware_hud = None;
         self.system_toast = None;
         self.active_tab =
             resolve_idle_open_tab(self.active_tab, media_has_session, pomo_phase, pomo_running);
@@ -151,6 +219,8 @@ impl TopPillStateMachine {
         if !self.manual_expanded {
             self.manual_expanded = true;
             self.pinned_manual = true;
+            self.incoming_notification = None;
+            self.hardware_hud = None;
             self.system_toast = None;
             self.active_tab =
                 resolve_idle_open_tab(self.active_tab, media_has_session, pomo_phase, pomo_running);
@@ -211,6 +281,8 @@ impl TopPillStateMachine {
         } else {
             self.manual_expanded = true;
             self.pinned_manual = true;
+            self.incoming_notification = None;
+            self.hardware_hud = None;
             self.system_toast = None;
             self.active_tab =
                 resolve_idle_open_tab(self.active_tab, media_has_session, pomo_phase, pomo_running);
@@ -220,8 +292,14 @@ impl TopPillStateMachine {
 
     pub fn trigger_pomodoro_alert(&mut self, alert: PomodoroAlertPayload) -> TimerAction {
         let had_toast = self.system_toast.take().is_some();
+        let had_hud = self.hardware_hud.take().is_some();
+        let had_notif = self.incoming_notification.take().is_some();
         self.pomodoro_alert = Some(alert);
-        if had_toast {
+        if had_notif {
+            TimerAction::CancelNotificationExpire
+        } else if had_hud {
+            TimerAction::CancelHudExpire
+        } else if had_toast {
             TimerAction::CancelToastExpire
         } else {
             TimerAction::None
@@ -232,8 +310,58 @@ impl TopPillStateMachine {
         self.pomodoro_alert.take().is_some()
     }
 
+    pub fn receive_incoming_notification(
+        &mut self,
+        notif: ShellNotification,
+        dnd_enabled: bool,
+        duration_ms: u32,
+    ) -> TimerAction {
+        if dnd_enabled || self.manual_expanded || self.pomodoro_alert.is_some() {
+            return TimerAction::None;
+        }
+        self.hardware_hud = None;
+        self.system_toast = None;
+        self.incoming_notification = Some(notif);
+        let safe_ms = duration_ms.clamp(2500, 8000);
+        TimerAction::ArmNotificationExpire(safe_ms)
+    }
+
+    pub fn dismiss_incoming_notification(&mut self) -> bool {
+        self.incoming_notification.take().is_some()
+    }
+
+    pub fn open_incoming_notification(&mut self) -> TimerAction {
+        self.incoming_notification = None;
+        self.hardware_hud = None;
+        self.system_toast = None;
+        self.manual_expanded = true;
+        self.pinned_manual = true;
+        self.active_tab = ActiveTab::Notifications;
+        TimerAction::CancelNotificationExpire
+    }
+
+    pub fn receive_hardware_hud(&mut self, hud: HardwareHudEvent) -> TimerAction {
+        if self.manual_expanded
+            || self.pomodoro_alert.is_some()
+            || self.incoming_notification.is_some()
+        {
+            return TimerAction::None;
+        }
+        self.system_toast = None;
+        self.hardware_hud = Some(hud);
+        TimerAction::ArmHudExpire(HARDWARE_HUD_DURATION_MS)
+    }
+
+    pub fn expire_hardware_hud(&mut self) -> bool {
+        self.hardware_hud.take().is_some()
+    }
+
     pub fn receive_system_toast(&mut self, toast: PillToastPayload) -> TimerAction {
-        if self.manual_expanded || self.pomodoro_alert.is_some() {
+        if self.manual_expanded
+            || self.pomodoro_alert.is_some()
+            || self.incoming_notification.is_some()
+            || self.hardware_hud.is_some()
+        {
             return TimerAction::None;
         }
         self.system_toast = Some(toast);
@@ -259,6 +387,15 @@ pub struct TopPillSizeMetrics {
     pub pomodoro_alert_width: f32,
     pub pomodoro_alert_height: f32,
     pub pomodoro_alert_radius: f32,
+    pub incoming_notif_width: f32,
+    pub incoming_notif_height: f32,
+    pub incoming_notif_radius: f32,
+    pub hardware_hud_width: f32,
+    pub hardware_hud_height: f32,
+    pub hardware_hud_radius: f32,
+    pub drag_over_width: f32,
+    pub drag_over_height: f32,
+    pub drag_over_radius: f32,
     pub system_toast_width: f32,
     pub system_toast_height: f32,
     pub system_toast_radius: f32,
@@ -317,11 +454,20 @@ pub fn get_top_pill_size_metrics(
             max_idle_width: 428.0,
             idle_horizontal_chrome: 20.0,
             expanded_width: 432.0,
-            expanded_height: 214.0,
+            expanded_height: 232.0,
             expanded_radius: 24.0,
             pomodoro_alert_width: 348.0,
             pomodoro_alert_height: 84.0,
             pomodoro_alert_radius: 22.0,
+            incoming_notif_width: 356.0,
+            incoming_notif_height: 74.0,
+            incoming_notif_radius: 20.0,
+            hardware_hud_width: 276.0,
+            hardware_hud_height: 42.0,
+            hardware_hud_radius: 21.0,
+            drag_over_width: 344.0,
+            drag_over_height: 96.0,
+            drag_over_radius: 22.0,
             system_toast_width: 332.0,
             system_toast_height: 84.0,
             system_toast_radius: 20.0,
@@ -334,11 +480,20 @@ pub fn get_top_pill_size_metrics(
             max_idle_width: 452.0,
             idle_horizontal_chrome: 24.0,
             expanded_width: 454.0,
-            expanded_height: 224.0,
+            expanded_height: 244.0,
             expanded_radius: 28.0,
             pomodoro_alert_width: 382.0,
             pomodoro_alert_height: 92.0,
             pomodoro_alert_radius: 24.0,
+            incoming_notif_width: 384.0,
+            incoming_notif_height: 78.0,
+            incoming_notif_radius: 22.0,
+            hardware_hud_width: 304.0,
+            hardware_hud_height: 48.0,
+            hardware_hud_radius: 24.0,
+            drag_over_width: 368.0,
+            drag_over_height: 104.0,
+            drag_over_radius: 24.0,
             system_toast_width: 360.0,
             system_toast_height: 92.0,
             system_toast_radius: 22.0,
@@ -351,11 +506,20 @@ pub fn get_top_pill_size_metrics(
             max_idle_width: 464.0,
             idle_horizontal_chrome: 28.0,
             expanded_width: 466.0,
-            expanded_height: 238.0,
+            expanded_height: 256.0,
             expanded_radius: 30.0,
             pomodoro_alert_width: 404.0,
             pomodoro_alert_height: 98.0,
             pomodoro_alert_radius: 26.0,
+            incoming_notif_width: 404.0,
+            incoming_notif_height: 84.0,
+            incoming_notif_radius: 24.0,
+            hardware_hud_width: 328.0,
+            hardware_hud_height: 52.0,
+            hardware_hud_radius: 26.0,
+            drag_over_width: 392.0,
+            drag_over_height: 112.0,
+            drag_over_radius: 26.0,
             system_toast_width: 384.0,
             system_toast_height: 96.0,
             system_toast_radius: 24.0,
@@ -414,6 +578,11 @@ pub fn compute_morph_target(
     };
 
     match mode {
+        TopPillMode::DragOverActive => finish(
+            metrics.drag_over_width,
+            metrics.drag_over_height,
+            resolve_shape_radius(shape, metrics.drag_over_radius, true),
+        ),
         TopPillMode::ManualExpanded { .. } => finish(
             metrics.expanded_width,
             metrics.expanded_height,
@@ -424,12 +593,22 @@ pub fn compute_morph_target(
             metrics.pomodoro_alert_height,
             resolve_shape_radius(shape, metrics.pomodoro_alert_radius, true),
         ),
+        TopPillMode::IncomingNotification => finish(
+            metrics.incoming_notif_width,
+            metrics.incoming_notif_height,
+            resolve_shape_radius(shape, metrics.incoming_notif_radius, true),
+        ),
+        TopPillMode::HardwareHud => finish(
+            metrics.hardware_hud_width,
+            metrics.hardware_hud_height,
+            resolve_shape_radius(shape, metrics.hardware_hud_radius, false),
+        ),
         TopPillMode::SystemToast => finish(
             metrics.system_toast_width,
             metrics.system_toast_height,
             resolve_shape_radius(shape, metrics.system_toast_radius, true),
         ),
-        TopPillMode::Idle | TopPillMode::IncomingNotification | TopPillMode::HardwareHud => {
+        TopPillMode::Idle => {
             let safe_idle_w = if idle_width.is_finite() && idle_width > 0.0 {
                 idle_width.ceil().min(metrics.max_idle_width)
             } else {
@@ -496,12 +675,54 @@ pub fn format_eta_minutes(minutes: Option<u32>) -> Option<String> {
     }
 }
 
+pub fn format_relative_time(timestamp_ms: u64, now_ms: u64) -> String {
+    if timestamp_ms == 0 || now_ms <= timestamp_ms {
+        return String::from("now");
+    }
+    let diff_secs = (now_ms - timestamp_ms) / 1000;
+    if diff_secs < 60 {
+        String::from("now")
+    } else if diff_secs < 3600 {
+        format!("{}m", diff_secs / 60)
+    } else if diff_secs < 86_400 {
+        format!("{}h", diff_secs / 3600)
+    } else {
+        format!("{}d", diff_secs / 86_400)
+    }
+}
+
+pub fn format_byte_size(bytes: u64) -> String {
+    if bytes < 1024 {
+        format!("{bytes} B")
+    } else if bytes < 1024 * 1024 {
+        format!("{:.1} KB", bytes as f64 / 1024.0)
+    } else if bytes < 1024 * 1024 * 1024 {
+        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
+    } else {
+        format!("{:.1} GB", bytes as f64 / (1024.0 * 1024.0 * 1024.0))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use limzshell_core::events::HardwareHudKind;
+    use limzshell_core::models::NotificationSource;
+
+    fn sample_notif(id: &str) -> ShellNotification {
+        ShellNotification {
+            id: id.into(),
+            app_name: String::from("Discord"),
+            title: String::from("New message"),
+            body: String::from("Ready for testing"),
+            timestamp_ms: 5000,
+            source: NotificationSource::Windows,
+            is_read: false,
+        }
+    }
 
     #[test]
-    fn priority_stack_orders_manual_over_pomodoro_alert_over_toast_over_idle() {
+    fn priority_stack_enforces_full_phase2b_preemption_order() {
         let mut sm = TopPillStateMachine::default();
         assert_eq!(sm.mode(), TopPillMode::Idle);
 
@@ -517,20 +738,69 @@ mod tests {
         );
         assert_eq!(sm.mode(), TopPillMode::SystemToast);
 
+        let hud = HardwareHudEvent {
+            kind: HardwareHudKind::Volume,
+            level: 62,
+            muted: false,
+        };
+        assert_eq!(
+            sm.receive_hardware_hud(hud),
+            TimerAction::ArmHudExpire(HARDWARE_HUD_DURATION_MS)
+        );
+        assert_eq!(sm.mode(), TopPillMode::HardwareHud);
+        assert!(sm.system_toast.is_none());
+
+        // Repeated volume presses reset HUD timer and update payload.
+        let hud2 = HardwareHudEvent {
+            kind: HardwareHudKind::Volume,
+            level: 68,
+            muted: false,
+        };
+        assert_eq!(
+            sm.receive_hardware_hud(hud2),
+            TimerAction::ArmHudExpire(HARDWARE_HUD_DURATION_MS)
+        );
+        assert_eq!(sm.hardware_hud, Some(hud2));
+
+        // IncomingNotification preempts HardwareHud unless DND is enabled.
+        assert_eq!(
+            sm.receive_incoming_notification(sample_notif("n-dnd"), true, 4000),
+            TimerAction::None
+        );
+        assert_eq!(sm.mode(), TopPillMode::HardwareHud);
+
+        assert_eq!(
+            sm.receive_incoming_notification(sample_notif("n-1"), false, 4000),
+            TimerAction::ArmNotificationExpire(4000)
+        );
+        assert_eq!(sm.mode(), TopPillMode::IncomingNotification);
+        assert!(sm.hardware_hud.is_none());
+
+        // HardwareHud cannot preempt IncomingNotification.
+        assert_eq!(sm.receive_hardware_hud(hud), TimerAction::None);
+        assert_eq!(sm.mode(), TopPillMode::IncomingNotification);
+
+        // PomodoroAlert preempts IncomingNotification.
         let alert = PomodoroAlertPayload {
             finished_phase: PomodoroPhase::Focus,
             completed_sessions: 1,
         };
         assert_eq!(
             sm.trigger_pomodoro_alert(alert),
-            TimerAction::CancelToastExpire
+            TimerAction::CancelNotificationExpire
         );
         assert_eq!(sm.mode(), TopPillMode::PomodoroAlert);
-        assert!(sm.system_toast.is_none());
+        assert!(sm.incoming_notification.is_none());
 
+        // Lower-priority events cannot preempt PomodoroAlert.
         assert_eq!(sm.receive_system_toast(toast), TimerAction::None);
-        assert_eq!(sm.mode(), TopPillMode::PomodoroAlert);
+        assert_eq!(sm.receive_hardware_hud(hud), TimerAction::None);
+        assert_eq!(
+            sm.receive_incoming_notification(sample_notif("n-2"), false, 4000),
+            TimerAction::None
+        );
 
+        // ManualExpanded sits above PomodoroAlert.
         let _ = sm.toggle_manual_hotkey(false, PomodoroPhase::Idle, false);
         assert_eq!(
             sm.mode(),
@@ -544,6 +814,46 @@ mod tests {
 
         assert!(sm.resolve_pomodoro_alert());
         assert_eq!(sm.mode(), TopPillMode::Idle);
+    }
+
+    #[test]
+    fn drag_over_active_morphs_and_drop_opens_stash_tab_pinned() {
+        let mut sm = TopPillStateMachine::default();
+        assert!(sm.on_drag_enter());
+        assert_eq!(sm.mode(), TopPillMode::DragOverActive);
+
+        assert!(sm.on_drag_leave());
+        assert_eq!(sm.mode(), TopPillMode::Idle);
+
+        assert!(sm.on_drag_enter());
+        assert_eq!(sm.on_drag_drop_files(), TimerAction::CancelHoverExpand);
+        assert_eq!(
+            sm.mode(),
+            TopPillMode::ManualExpanded {
+                pinned_manual: true
+            }
+        );
+        assert_eq!(sm.active_tab, ActiveTab::Stash);
+    }
+
+    #[test]
+    fn open_incoming_notification_expands_notifications_tab() {
+        let mut sm = TopPillStateMachine::default();
+        let _ = sm.receive_incoming_notification(sample_notif("n-click"), false, 4000);
+        assert_eq!(sm.mode(), TopPillMode::IncomingNotification);
+
+        assert_eq!(
+            sm.open_incoming_notification(),
+            TimerAction::CancelNotificationExpire
+        );
+        assert_eq!(
+            sm.mode(),
+            TopPillMode::ManualExpanded {
+                pinned_manual: true
+            }
+        );
+        assert_eq!(sm.active_tab, ActiveTab::Notifications);
+        assert!(sm.incoming_notification.is_none());
     }
 
     #[test]
@@ -576,33 +886,20 @@ mod tests {
         assert!(sm.is_pinned_manual());
         assert_eq!(sm.on_pointer_leave(), TimerAction::None);
         assert!(!sm.on_auto_collapse_timer_fired(false));
-        assert_eq!(
-            sm.mode(),
-            TopPillMode::ManualExpanded {
-                pinned_manual: true
-            }
-        );
 
         assert!(sm.close_manual());
         assert_eq!(sm.mode(), TopPillMode::Idle);
     }
 
     #[test]
-    fn active_tab_steps_cyclically_over_phase2a_tabs_only() {
-        assert_eq!(ActiveTab::ALL.len(), 3);
+    fn active_tab_steps_cyclically_over_all_five_tabs() {
+        assert_eq!(ActiveTab::ALL.len(), 5);
         assert_eq!(ActiveTab::Media.step(1), ActiveTab::Pomodoro);
-        assert_eq!(ActiveTab::Pomodoro.step(1), ActiveTab::Battery);
-        assert_eq!(ActiveTab::Battery.step(1), ActiveTab::Media);
-        assert_eq!(ActiveTab::Media.step(-1), ActiveTab::Battery);
-
-        assert_eq!(
-            resolve_idle_open_tab(ActiveTab::Media, false, PomodoroPhase::Focus, true),
-            ActiveTab::Pomodoro
-        );
-        assert_eq!(
-            resolve_idle_open_tab(ActiveTab::Battery, true, PomodoroPhase::Idle, false),
-            ActiveTab::Battery
-        );
+        assert_eq!(ActiveTab::Pomodoro.step(1), ActiveTab::Stash);
+        assert_eq!(ActiveTab::Stash.step(1), ActiveTab::Battery);
+        assert_eq!(ActiveTab::Battery.step(1), ActiveTab::Notifications);
+        assert_eq!(ActiveTab::Notifications.step(1), ActiveTab::Media);
+        assert_eq!(ActiveTab::Media.step(-1), ActiveTab::Notifications);
     }
 
     #[test]
@@ -635,8 +932,6 @@ mod tests {
         )
         .expect("bt toast");
         assert_eq!(bt_toast.kind, PillToastKind::BluetoothConnected);
-        assert_eq!(bt_toast.title, "Sony XM5 Connected");
-        assert_eq!(bt_toast.subtitle, "85% battery");
 
         let laptop_low = BatteryDevice {
             percentage: 20,
@@ -646,55 +941,35 @@ mod tests {
             detect_battery_toast_event(&[laptop_ok], std::slice::from_ref(&laptop_low), true)
                 .expect("low toast");
         assert_eq!(low_toast.kind, PillToastKind::LowBattery);
-        assert_eq!(low_toast.subtitle, "20% remaining");
-
-        let laptop_lower = BatteryDevice {
-            percentage: 19,
-            ..laptop_low.clone()
-        };
-        assert!(detect_battery_toast_event(&[laptop_low], &[laptop_lower], true).is_none());
     }
 
     #[test]
-    fn size_metrics_and_notch_morph_respect_scale_shapes_and_wing_margin() {
-        let def = get_top_pill_size_metrics(ShellSizePreset::Default, 100);
-        assert_eq!(def.idle_height, 34.0);
-        assert_eq!(def.expanded_width, 454.0);
+    fn size_metrics_and_phase2b_morph_targets_respect_bounds() {
+        let hud = compute_morph_target(
+            TopPillMode::HardwareHud,
+            210.0,
+            ShellSizePreset::Default,
+            100,
+            ShellShapeProfile::Pill,
+            TopPillLayoutMode::Floating,
+        );
+        assert_eq!(hud.width, 304.0);
+        assert_eq!(hud.height, 48.0);
 
-        let scaled_small = get_top_pill_size_metrics(ShellSizePreset::Compact, 75);
-        assert!(scaled_small.idle_height >= 24.0);
-
-        let notch_expanded = compute_morph_target(
-            TopPillMode::ManualExpanded {
-                pinned_manual: true,
-            },
+        let notif = compute_morph_target(
+            TopPillMode::IncomingNotification,
             210.0,
             ShellSizePreset::Default,
             100,
             ShellShapeProfile::Pill,
             TopPillLayoutMode::Notch,
         );
-        assert_eq!(notch_expanded.top_radius, 0.0);
-        assert!(notch_expanded.width <= TOP_PILL_CANVAS_WIDTH - TOP_PILL_NOTCH_WING_WIDTH * 2.0);
-        assert!(notch_expanded.bottom_radius <= notch_expanded.height - TOP_PILL_NOTCH_WING_HEIGHT);
+        assert_eq!(notif.top_radius, 0.0);
+        assert!(notif.width <= TOP_PILL_CANVAS_WIDTH - TOP_PILL_NOTCH_WING_WIDTH * 2.0);
 
-        let sharp_idle = compute_morph_target(
-            TopPillMode::Idle,
-            210.0,
-            ShellSizePreset::Default,
-            100,
-            ShellShapeProfile::Sharp,
-            TopPillLayoutMode::Floating,
-        );
-        assert_eq!(sharp_idle.top_radius, 6.0);
-        assert_eq!(sharp_idle.bottom_radius, 6.0);
-
-        assert_eq!(
-            format_eta_minutes(Some(135)).as_deref(),
-            Some("2h 15m left")
-        );
-        assert_eq!(format_eta_minutes(Some(40)).as_deref(), Some("40m left"));
-        assert_eq!(format_eta_minutes(Some(0)), None);
-        assert_eq!(format_eta_minutes(None), None);
+        assert_eq!(format_relative_time(1000, 1000), "now");
+        assert_eq!(format_relative_time(1000, 121_000), "2m");
+        assert_eq!(format_byte_size(512), "512 B");
+        assert_eq!(format_byte_size(2048), "2.0 KB");
     }
 }

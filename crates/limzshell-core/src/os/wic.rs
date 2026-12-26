@@ -349,6 +349,91 @@ pub fn encode_bgra_slice_to_jpeg_data_uri(
     }
 }
 
+/// Crops and downscales a top-down 32bpp BGR/BGRA pixel buffer into 32bpp PBGRA bytes for Direct2D.
+#[allow(clippy::too_many_arguments)]
+pub fn downscale_bgra_slice_to_pbgra(
+    bgra: &[u8],
+    src_w: u32,
+    src_h: u32,
+    src_stride: u32,
+    crop: (u32, u32, u32, u32),
+    max_w: u32,
+    max_h: u32,
+) -> Option<(u32, u32, Vec<u8>)> {
+    let (crop_x, crop_y, crop_w, crop_h) = crop;
+    if src_w == 0 || src_h == 0 || crop_w == 0 || crop_h == 0 {
+        return None;
+    }
+    if crop_x.saturating_add(crop_w) > src_w || crop_y.saturating_add(crop_h) > src_h {
+        return None;
+    }
+    let min_bytes = (src_stride as usize).checked_mul(src_h as usize)?;
+    if bgra.len() < min_bytes {
+        return None;
+    }
+    let (target_w, target_h) = compute_preview_dimensions(crop_w, crop_h, max_w, max_h)?;
+    let factory = create_wic_factory()?;
+
+    unsafe {
+        let bitmap = factory
+            .CreateBitmapFromMemory(src_w, src_h, &GUID_WICPixelFormat32bppBGR, src_stride, bgra)
+            .ok()?;
+
+        let cropped_source: IWICBitmapSource =
+            if crop_x != 0 || crop_y != 0 || crop_w != src_w || crop_h != src_h {
+                let clipper = factory.CreateBitmapClipper().ok()?;
+                let wic_rect = WICRect {
+                    X: crop_x as i32,
+                    Y: crop_y as i32,
+                    Width: crop_w as i32,
+                    Height: crop_h as i32,
+                };
+                clipper.Initialize(&bitmap, &wic_rect).ok()?;
+                clipper.cast().ok()?
+            } else {
+                bitmap.cast().ok()?
+            };
+
+        let scaled_source: IWICBitmapSource = if target_w != crop_w || target_h != crop_h {
+            let scaler = factory.CreateBitmapScaler().ok()?;
+            scaler
+                .Initialize(
+                    &cropped_source,
+                    target_w,
+                    target_h,
+                    WICBitmapInterpolationModeFant,
+                )
+                .ok()?;
+            scaler.cast().ok()?
+        } else {
+            cropped_source
+        };
+
+        let converter = factory.CreateFormatConverter().ok()?;
+        converter
+            .Initialize(
+                &scaled_source,
+                &GUID_WICPixelFormat32bppPBGRA,
+                WICBitmapDitherTypeNone,
+                None,
+                0.0,
+                WICBitmapPaletteTypeMedianCut,
+            )
+            .ok()?;
+
+        let dst_stride = target_w.checked_mul(4)?;
+        let dst_len = (dst_stride as usize).checked_mul(target_h as usize)?;
+        if dst_len == 0 || dst_len > 8 * 1024 * 1024 {
+            return None;
+        }
+        let mut pbgra = vec![0u8; dst_len];
+        converter
+            .CopyPixels(std::ptr::null(), dst_stride, &mut pbgra)
+            .ok()?;
+        Some((target_w, target_h, pbgra))
+    }
+}
+
 /// Decodes a local image file and produces a compact PNG thumbnail data URI (`<= max_dim`).
 pub fn image_file_thumbnail_base64(path: &str, max_dim: u32) -> Option<String> {
     let factory = create_wic_factory()?;

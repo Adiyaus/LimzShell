@@ -3,10 +3,7 @@ use std::sync::{Arc, Mutex};
 
 use tokio::sync::Notify;
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::{CloseHandle, HANDLE};
-use windows::Win32::Graphics::Gdi::{DeleteObject, HBITMAP, HGDIOBJ};
 use windows::Win32::System::Environment::ExpandEnvironmentStringsW;
-use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, HICON};
 
 use crate::models::RunningApp;
 use crate::os::wic::to_wide_null;
@@ -36,9 +33,7 @@ pub(crate) use autostart::{auto_heal_autostart_on_launch, log_autostart_error};
 pub use customization::*;
 
 pub use stats::*;
-pub(crate) use stats::{
-    activate_window_hwnd, collect_running_apps_ordered, read_window_title, resolve_process_exe_path,
-};
+pub(crate) use stats::{activate_window_hwnd, collect_running_apps_ordered};
 
 #[derive(Default)]
 pub struct AppsSharedState {
@@ -47,42 +42,6 @@ pub struct AppsSharedState {
     pub(super) refresh_notify: Arc<Notify>,
     pub(crate) launch_allowlist: Mutex<LaunchAllowlist>,
     pub(super) validated_pins_path: Mutex<Option<PathBuf>>,
-}
-
-pub(super) struct HandleGuard(pub(super) HANDLE);
-
-impl Drop for HandleGuard {
-    fn drop(&mut self) {
-        if !self.0.is_invalid() {
-            unsafe {
-                let _ = CloseHandle(self.0);
-            }
-        }
-    }
-}
-
-pub(super) struct OwnedIconGuard(pub(super) HICON);
-
-impl Drop for OwnedIconGuard {
-    fn drop(&mut self) {
-        if !self.0.is_invalid() {
-            unsafe {
-                let _ = DestroyIcon(self.0);
-            }
-        }
-    }
-}
-
-pub(super) struct OwnedBitmapGuard(pub(super) HBITMAP);
-
-impl Drop for OwnedBitmapGuard {
-    fn drop(&mut self) {
-        if !self.0.is_invalid() {
-            unsafe {
-                let _ = DeleteObject(HGDIOBJ(self.0 .0));
-            }
-        }
-    }
 }
 
 pub(crate) fn wide_buf_to_string(buf: &[u16]) -> String {

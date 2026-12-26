@@ -5,9 +5,7 @@ use std::time::{Duration, Instant};
 
 use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
 
-#[cfg(test)]
-use crate::models::ProcessUsage;
-use crate::models::{AppResourceUsage, RunningApp};
+use crate::models::{AppResourceUsage, ProcessUsage, RunningApp};
 
 pub const PROCESS_TABLE_IDLE_COOLDOWN: Duration = Duration::from_secs(10);
 
@@ -162,7 +160,6 @@ impl SystemSharedState {
     }
 }
 
-#[cfg(test)]
 pub fn rank_top_processes(mut rows: Vec<ProcessUsage>, limit: usize) -> Vec<ProcessUsage> {
     rows.retain(|p| p.pid != 0 && !p.name.trim().is_empty());
     rows.sort_by(|a, b| {

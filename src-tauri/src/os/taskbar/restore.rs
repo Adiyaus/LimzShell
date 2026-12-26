@@ -2,40 +2,35 @@ use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Mutex, Once, OnceLock};
+use std::sync::{Mutex, OnceLock};
 
 use tauri::{AppHandle, Emitter, Manager};
-use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::System::Threading::{
     CREATE_BREAKAWAY_FROM_JOB, CREATE_NO_WINDOW, DETACHED_PROCESS,
 };
-use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowExW, GetClassNameW, IsWindowVisible, PostThreadMessageW, ShowWindow, SW_HIDE,
-    SW_SHOW, WM_QUIT,
-};
+use windows::Win32::UI::WindowsAndMessaging::{PostThreadMessageW, WM_QUIT};
 
 use crate::models::{EmergencyRestoreEvent, TaskbarSettings};
 use crate::os::{flyout_cloak, hooks, window_pos};
 
+pub(super) use limzshell_core::os::taskbar::{
+    hide_visible_taskbar_windows, is_hide_taskbar_active, is_shell_tray_ready,
+    read_window_class_name, set_hide_taskbar_active,
+};
+use limzshell_core::os::taskbar::{install_core_panic_restore_hook, restore_windows_taskbar_core};
+
 use super::autohide::set_dock_auto_hidden;
 use super::settings::{TaskbarSharedState, TASKBAR_SETTINGS_CHANGED_EVENT};
 use super::workarea::{
-    capture_original_work_area_once, get_current_work_area, read_primary_original_work_area,
-    restore_all_registered_work_areas, work_area_state_path,
+    capture_original_work_area_once, read_primary_original_work_area, work_area_state_path,
 };
 
 pub const EMERGENCY_RESTORE_TRIGGERED_EVENT: &str = "emergency-restore-triggered";
 
-static HIDE_TASKBAR_ACTIVE: AtomicBool = AtomicBool::new(false);
 static WIN32_THREAD_ID: AtomicU32 = AtomicU32::new(0);
 static SHUTDOWN_STARTED: AtomicBool = AtomicBool::new(false);
-static PANIC_HOOK_ONCE: Once = Once::new();
 static WATCHDOG_CHILD: OnceLock<Mutex<Option<Child>>> = OnceLock::new();
-
-pub(super) fn is_hide_taskbar_active() -> bool {
-    HIDE_TASKBAR_ACTIVE.load(Ordering::Acquire)
-}
 
 pub(super) fn set_win32_thread_id(tid: u32) {
     WIN32_THREAD_ID.store(tid, Ordering::Release);
@@ -43,67 +38,6 @@ pub(super) fn set_win32_thread_id(tid: u32) {
 
 fn watchdog_cell() -> &'static Mutex<Option<Child>> {
     WATCHDOG_CHILD.get_or_init(|| Mutex::new(None))
-}
-
-fn collect_taskbar_hwnds() -> Vec<HWND> {
-    let mut hwnds = Vec::new();
-    for class_name in [w!("Shell_TrayWnd"), w!("Shell_SecondaryTrayWnd")] {
-        let mut after = HWND::default();
-        for _ in 0..32 {
-            let found =
-                unsafe { FindWindowExW(HWND::default(), after, class_name, PCWSTR::null()) };
-            match found {
-                Ok(hwnd) if !hwnd.0.is_null() => {
-                    if !hwnds.contains(&hwnd) {
-                        hwnds.push(hwnd);
-                    }
-                    after = hwnd;
-                }
-                _ => break,
-            }
-        }
-    }
-    hwnds
-}
-
-pub(super) fn hide_visible_taskbar_windows() {
-    for hwnd in collect_taskbar_hwnds() {
-        unsafe {
-            if IsWindowVisible(hwnd).as_bool() {
-                let _ = ShowWindow(hwnd, SW_HIDE);
-            }
-        }
-    }
-}
-
-fn show_all_taskbar_windows() {
-    for hwnd in collect_taskbar_hwnds() {
-        unsafe {
-            let _ = ShowWindow(hwnd, SW_SHOW);
-        }
-    }
-}
-
-pub(super) fn read_window_class_name(hwnd: HWND) -> String {
-    let mut buf = [0u16; 128];
-    let len = unsafe { GetClassNameW(hwnd, &mut buf) };
-    if len <= 0 {
-        return String::new();
-    }
-    String::from_utf16_lossy(&buf[..len as usize])
-}
-
-pub(super) fn is_shell_tray_ready() -> bool {
-    let tray_found = unsafe {
-        FindWindowExW(
-            HWND::default(),
-            HWND::default(),
-            w!("Shell_TrayWnd"),
-            PCWSTR::null(),
-        )
-    }
-    .is_ok_and(|h| !h.0.is_null());
-    tray_found && get_current_work_area().is_some()
 }
 
 /// Resolves `limzshell-watchdog.exe` adjacent to the main binary (`tauri dev` and NSIS install dir).
@@ -179,29 +113,20 @@ pub fn hide_windows_taskbar() -> Result<(), String> {
         tracing::warn!(target: "limzshell::taskbar", "Watchdog warning: {err}");
         crate::commands::system::log_autostart_error("ensure_watchdog_running", &err);
     }
-    HIDE_TASKBAR_ACTIVE.store(true, Ordering::Release);
+    set_hide_taskbar_active(true);
     hide_visible_taskbar_windows();
     Ok(())
 }
 
 /// Restores all native Windows taskbar windows and every modified monitor's original work area.
 pub fn restore_windows_taskbar() -> Result<(), String> {
-    HIDE_TASKBAR_ACTIVE.store(false, Ordering::Release);
-    show_all_taskbar_windows();
-    restore_all_registered_work_areas();
+    restore_windows_taskbar_core();
     Ok(())
 }
 
 /// Installs a panic hook that preserves the existing hook and restores the Windows taskbar and cloaked flyouts first.
 pub fn install_panic_restore_hook() {
-    PANIC_HOOK_ONCE.call_once(|| {
-        let prev_hook = std::panic::take_hook();
-        std::panic::set_hook(Box::new(move |info| {
-            flyout_cloak::restore_all_cloaked_windows();
-            let _ = restore_windows_taskbar();
-            prev_hook(info);
-        }));
-    });
+    install_core_panic_restore_hook();
 }
 
 pub fn trigger_emergency_restore(app: &AppHandle) -> TaskbarSettings {

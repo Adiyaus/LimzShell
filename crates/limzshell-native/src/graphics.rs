@@ -1,5 +1,7 @@
+use std::cell::RefCell;
 use std::f32::consts::FRAC_PI_2;
 use std::mem::ManuallyDrop;
+use std::rc::Rc;
 
 use limzshell_core::events::{HardwareHudEvent, HardwareHudKind};
 use limzshell_core::models::{
@@ -9,57 +11,39 @@ use limzshell_core::models::{
 use limzshell_core::services::hud::format_hud_label;
 use limzshell_core::services::media::MediaThumbnailRgba;
 use limzshell_core::services::notifications::NotificationAccessStatus;
-use windows::core::{Interface, HSTRING, PCWSTR};
+use windows::core::{HSTRING, PCWSTR};
 use windows::Foundation::Numerics::Matrix3x2;
-use windows::Win32::Foundation::{D2DERR_RECREATE_TARGET, FALSE, HMODULE, HWND};
+use windows::Win32::Foundation::{FALSE, HWND};
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_BEZIER_SEGMENT, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED,
     D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_CLOSED, D2D1_FIGURE_END_OPEN, D2D1_GRADIENT_STOP,
     D2D1_PIXEL_FORMAT, D2D_POINT_2F, D2D_RECT_F, D2D_SIZE_F, D2D_SIZE_U,
 };
 use windows::Win32::Graphics::Direct2D::{
-    D2D1CreateFactory, ID2D1Bitmap1, ID2D1Device, ID2D1DeviceContext, ID2D1Factory1,
-    ID2D1LinearGradientBrush, ID2D1PathGeometry1, ID2D1RenderTarget, ID2D1SolidColorBrush,
-    ID2D1StrokeStyle1, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_ARC_SEGMENT, D2D1_ARC_SIZE_LARGE,
-    D2D1_ARC_SIZE_SMALL, D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1_BITMAP_OPTIONS_NONE,
-    D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES1, D2D1_CAP_STYLE_ROUND,
-    D2D1_DASH_STYLE_CUSTOM, D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_DRAW_TEXT_OPTIONS_CLIP,
-    D2D1_ELLIPSE, D2D1_EXTEND_MODE_CLAMP, D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_GAMMA_2_2,
+    ID2D1Bitmap1, ID2D1DeviceContext, ID2D1Factory1, ID2D1LinearGradientBrush, ID2D1PathGeometry1,
+    ID2D1RenderTarget, ID2D1SolidColorBrush, ID2D1StrokeStyle1, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+    D2D1_ARC_SEGMENT, D2D1_ARC_SIZE_LARGE, D2D1_ARC_SIZE_SMALL, D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+    D2D1_BITMAP_OPTIONS_NONE, D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES1,
+    D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE, D2D1_EXTEND_MODE_CLAMP, D2D1_GAMMA_2_2,
     D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, D2D1_LAYER_OPTIONS1_NONE, D2D1_LAYER_PARAMETERS1,
-    D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_LINE_JOIN_ROUND, D2D1_ROUNDED_RECT,
-    D2D1_STROKE_STYLE_PROPERTIES1, D2D1_SWEEP_DIRECTION_CLOCKWISE,
+    D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_ROUNDED_RECT, D2D1_SWEEP_DIRECTION_CLOCKWISE,
     D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, D2D1_UNIT_MODE_DIPS,
 };
-use windows::Win32::Graphics::Direct3D::{
-    D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP, D3D_FEATURE_LEVEL_10_0, D3D_FEATURE_LEVEL_10_1,
-    D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1,
-};
-use windows::Win32::Graphics::Direct3D11::{
-    D3D11CreateDevice, ID3D11Device, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION,
-};
-use windows::Win32::Graphics::DirectComposition::{
-    DCompositionCreateDevice, IDCompositionDevice, IDCompositionTarget, IDCompositionVisual,
-};
+use windows::Win32::Graphics::DirectComposition::{IDCompositionTarget, IDCompositionVisual};
 use windows::Win32::Graphics::DirectWrite::{
-    DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat, IDWriteTypography,
-    DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_FEATURE, DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES,
-    DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_MEDIUM,
-    DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-    DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING,
-    DWRITE_TEXT_RANGE, DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER,
-    DWRITE_WORD_WRAPPING_NO_WRAP,
+    IDWriteFactory, IDWriteTextFormat, IDWriteTypography, DWRITE_FONT_FEATURE,
+    DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
+    DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD,
+    DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING,
+    DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_TEXT_RANGE, DWRITE_TRIMMING,
+    DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP,
 };
-use windows::Win32::Graphics::Dxgi::Common::{
-    DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_UNKNOWN,
-    DXGI_SAMPLE_DESC,
-};
+use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_UNKNOWN};
 use windows::Win32::Graphics::Dxgi::{
-    IDXGIAdapter, IDXGIDevice, IDXGIDevice1, IDXGIDevice3, IDXGIFactory2, IDXGISurface,
-    IDXGISwapChain1, DXGI_ERROR_DEVICE_REMOVED, DXGI_ERROR_DEVICE_RESET, DXGI_PRESENT,
-    DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_CHAIN_FLAG,
-    DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL, DXGI_USAGE_RENDER_TARGET_OUTPUT,
+    IDXGISurface, IDXGISwapChain1, DXGI_PRESENT, DXGI_SWAP_CHAIN_FLAG,
 };
 
+use crate::gpu::{is_device_lost, SharedGraphicsDevice};
 use crate::layout::{
     max_list_scroll_y, AlertLayout, DragOverLayout, ExpandedLayout, HardwareHudLayout, HitTarget,
     IdleLayout, IncomingNotifLayout, RectF, ToastLayout,
@@ -178,20 +162,18 @@ struct TextFormats {
 }
 
 pub struct GraphicsEngine {
+    gpu: Rc<RefCell<SharedGraphicsDevice>>,
+    generation: u64,
     hwnd: HWND,
     width_px: u32,
     height_px: u32,
     scale: f32,
-    _d3d_device: ID3D11Device,
-    dxgi_device3: Option<IDXGIDevice3>,
     swap_chain: IDXGISwapChain1,
     d2d_factory: ID2D1Factory1,
-    _d2d_device: ID2D1Device,
     d2d_ctx: ID2D1DeviceContext,
     _target_bitmap: ID2D1Bitmap1,
     dwrite: IDWriteFactory,
     formats: TextFormats,
-    dcomp_device: IDCompositionDevice,
     _dcomp_target: IDCompositionTarget,
     _dcomp_visual: IDCompositionVisual,
     round_stroke: ID2D1StrokeStyle1,
@@ -204,142 +186,58 @@ pub struct GraphicsEngine {
 }
 
 impl GraphicsEngine {
-    pub fn new(hwnd: HWND, width_px: u32, height_px: u32, scale: f32) -> Result<Self, String> {
-        let w = width_px.max(1);
-        let h = height_px.max(1);
-        let safe_scale = if scale.is_finite() && scale > 0.25 {
-            scale
-        } else {
-            1.0
-        };
-
-        let d3d_device = create_d3d_device()?;
-        let dxgi_device: IDXGIDevice = d3d_device
-            .cast()
-            .map_err(|e| format!("IDXGIDevice cast failed: {e}"))?;
-        if let Ok(dxgi_device1) = d3d_device.cast::<IDXGIDevice1>() {
-            unsafe {
-                let _ = dxgi_device1.SetMaximumFrameLatency(1);
-            }
-        }
-        let dxgi_device3: Option<IDXGIDevice3> = d3d_device.cast().ok();
-        let dxgi_adapter: IDXGIAdapter =
-            unsafe { dxgi_device.GetAdapter() }.map_err(|e| format!("GetAdapter failed: {e}"))?;
-        let dxgi_factory: IDXGIFactory2 = unsafe { dxgi_adapter.GetParent() }
-            .map_err(|e| format!("IDXGIFactory2 GetParent failed: {e}"))?;
-
-        let swap_desc = DXGI_SWAP_CHAIN_DESC1 {
-            Width: w,
-            Height: h,
-            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
-            Stereo: FALSE,
-            SampleDesc: DXGI_SAMPLE_DESC {
-                Count: 1,
-                Quality: 0,
-            },
-            BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
-            BufferCount: 2,
-            Scaling: DXGI_SCALING_STRETCH,
-            SwapEffect: DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
-            AlphaMode: DXGI_ALPHA_MODE_PREMULTIPLIED,
-            Flags: 0,
-        };
-
-        let swap_chain =
-            unsafe { dxgi_factory.CreateSwapChainForComposition(&dxgi_device, &swap_desc, None) }
-                .map_err(|e| format!("CreateSwapChainForComposition failed: {e}"))?;
-
-        let d2d_factory: ID2D1Factory1 =
-            unsafe { D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None) }
-                .map_err(|e| format!("D2D1CreateFactory failed: {e}"))?;
-        let d2d_device = unsafe { d2d_factory.CreateDevice(&dxgi_device) }
-            .map_err(|e| format!("D2D1 CreateDevice failed: {e}"))?;
-        let d2d_ctx = unsafe { d2d_device.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE) }
-            .map_err(|e| format!("D2D1 CreateDeviceContext failed: {e}"))?;
-
-        let target_bitmap = bind_swapchain_target(&d2d_ctx, &swap_chain, safe_scale)?;
-
-        let dwrite: IDWriteFactory = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED) }
-            .map_err(|e| format!("DWriteCreateFactory failed: {e}"))?;
-        let formats = create_text_formats(&dwrite)?;
-
-        let dcomp_device: IDCompositionDevice =
-            unsafe { DCompositionCreateDevice(&dxgi_device) }
-                .map_err(|e| format!("DCompositionCreateDevice failed: {e}"))?;
-        let dcomp_target = unsafe { dcomp_device.CreateTargetForHwnd(hwnd, true) }
-            .map_err(|e| format!("CreateTargetForHwnd failed: {e}"))?;
-        let dcomp_visual = unsafe { dcomp_device.CreateVisual() }
-            .map_err(|e| format!("CreateVisual failed: {e}"))?;
-        unsafe {
-            dcomp_visual
-                .SetContent(&swap_chain)
-                .map_err(|e| format!("Visual SetContent failed: {e}"))?;
-            dcomp_target
-                .SetRoot(&dcomp_visual)
-                .map_err(|e| format!("Target SetRoot failed: {e}"))?;
-            dcomp_device
-                .Commit()
-                .map_err(|e| format!("DComp Commit failed: {e}"))?;
-        }
-
-        let stroke_props = D2D1_STROKE_STYLE_PROPERTIES1 {
-            startCap: D2D1_CAP_STYLE_ROUND,
-            endCap: D2D1_CAP_STYLE_ROUND,
-            lineJoin: D2D1_LINE_JOIN_ROUND,
-            ..Default::default()
-        };
-        let round_stroke = unsafe { d2d_factory.CreateStrokeStyle(&stroke_props, None) }
-            .map_err(|e| format!("CreateStrokeStyle failed: {e}"))?;
-        let dashed_props = D2D1_STROKE_STYLE_PROPERTIES1 {
-            startCap: D2D1_CAP_STYLE_ROUND,
-            endCap: D2D1_CAP_STYLE_ROUND,
-            lineJoin: D2D1_LINE_JOIN_ROUND,
-            dashStyle: D2D1_DASH_STYLE_CUSTOM,
-            ..Default::default()
-        };
-        let dashes = [4.0_f32, 4.0_f32];
-        let dashed_stroke = unsafe { d2d_factory.CreateStrokeStyle(&dashed_props, Some(&dashes)) }
-            .map_err(|e| format!("CreateStrokeStyle(dashed) failed: {e}"))?;
-        let solid_brush = unsafe {
-            d2d_ctx.CreateSolidColorBrush(
-                &D2D1_COLOR_F {
-                    r: 1.0,
-                    g: 1.0,
-                    b: 1.0,
-                    a: 1.0,
-                },
-                None,
+    pub fn new(
+        gpu: Rc<RefCell<SharedGraphicsDevice>>,
+        hwnd: HWND,
+        width_px: u32,
+        height_px: u32,
+        scale: f32,
+    ) -> Result<Self, String> {
+        let (surface, d2d_factory, dwrite, round_stroke, dashed_stroke, generation) = {
+            let dev = gpu.borrow();
+            let surface = dev.create_window_surface(hwnd, width_px, height_px, scale)?;
+            (
+                surface,
+                dev.d2d_factory.clone(),
+                dev.dwrite.clone(),
+                dev.round_stroke.clone(),
+                dev.dashed_stroke.clone(),
+                dev.generation(),
             )
-        }
-        .map_err(|e| format!("CreateSolidColorBrush failed: {e}"))?;
+        };
+        let formats = create_text_formats(&dwrite)?;
         let glyphs = build_cached_glyphs(&d2d_factory)
             .map_err(|e| format!("build_cached_glyphs failed: {e}"))?;
 
         Ok(Self {
+            gpu,
+            generation,
             hwnd,
-            width_px: w,
-            height_px: h,
-            scale: safe_scale,
-            _d3d_device: d3d_device,
-            dxgi_device3,
-            swap_chain,
+            width_px: surface.width_px,
+            height_px: surface.height_px,
+            scale: surface.scale,
+            swap_chain: surface.swap_chain,
             d2d_factory,
-            _d2d_device: d2d_device,
-            d2d_ctx,
-            _target_bitmap: target_bitmap,
+            d2d_ctx: surface.d2d_ctx,
+            _target_bitmap: surface.target_bitmap,
             dwrite,
             formats,
-            dcomp_device,
-            _dcomp_target: dcomp_target,
-            _dcomp_visual: dcomp_visual,
+            _dcomp_target: surface._dcomp_target,
+            _dcomp_visual: surface._dcomp_visual,
             round_stroke,
             dashed_stroke,
-            solid_brush,
+            solid_brush: surface.solid_brush,
             surface_gradient: None,
             sheen_gradient: None,
             glyphs,
             album_art: None,
         })
+    }
+
+    fn rebuild_for_current_device(&mut self) -> Result<(), String> {
+        let gpu = Rc::clone(&self.gpu);
+        *self = Self::new(gpu, self.hwnd, self.width_px, self.height_px, self.scale)?;
+        Ok(())
     }
 
     /// Syncs cached `ID2D1Bitmap1` album art by track key and drops it when no media session exists.
@@ -432,27 +330,16 @@ impl GraphicsEngine {
         };
         if let Err(err) = res {
             if is_device_lost(err.code()) {
-                *self = Self::new(self.hwnd, w, h, safe_scale)?;
+                self.gpu.borrow_mut().recreate()?;
+                self.rebuild_for_current_device()?;
                 return Ok(());
             }
             return Err(format!("ResizeBuffers failed: {err}"));
         }
 
         self._target_bitmap = bind_swapchain_target(&self.d2d_ctx, &self.swap_chain, safe_scale)?;
-        unsafe {
-            self.dcomp_device
-                .Commit()
-                .map_err(|e| format!("DComp Commit after resize failed: {e}"))?;
-        }
+        let _ = self.gpu.borrow().commit();
         Ok(())
-    }
-
-    pub fn trim_gpu_memory(&self) {
-        if let Some(ref dev3) = self.dxgi_device3 {
-            unsafe {
-                dev3.Trim();
-            }
-        }
     }
 
     pub fn render(
@@ -460,11 +347,15 @@ impl GraphicsEngine {
         state: &RenderState<'_>,
         thumb: Option<&MediaThumbnailRgba>,
     ) -> Result<(), String> {
+        if self.generation != self.gpu.borrow().generation() {
+            self.rebuild_for_current_device()?;
+        }
         self.sync_album_art(thumb);
         match self.draw_frame(state) {
             Ok(()) => Ok(()),
             Err(err) if is_device_lost(err.code()) => {
-                *self = Self::new(self.hwnd, self.width_px, self.height_px, self.scale)?;
+                self.gpu.borrow_mut().recreate()?;
+                self.rebuild_for_current_device()?;
                 self.sync_album_art(thumb);
                 self.draw_frame(state)
                     .map_err(|e| format!("render retry after device recovery failed: {e:?}"))
@@ -494,7 +385,6 @@ impl GraphicsEngine {
             if present_hr.is_err() {
                 return Err(windows::core::Error::from(present_hr));
             }
-            self.dcomp_device.Commit()?;
         }
         Ok(())
     }
@@ -4095,39 +3985,6 @@ fn battery_tone_color(percentage: u8, is_charging: bool, palette: ThemePalette) 
     }
 }
 
-fn create_d3d_device() -> Result<ID3D11Device, String> {
-    let feature_levels = [
-        D3D_FEATURE_LEVEL_11_1,
-        D3D_FEATURE_LEVEL_11_0,
-        D3D_FEATURE_LEVEL_10_1,
-        D3D_FEATURE_LEVEL_10_0,
-    ];
-    for driver in [D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP] {
-        let mut device: Option<ID3D11Device> = None;
-        let res = unsafe {
-            D3D11CreateDevice(
-                None,
-                driver,
-                HMODULE::default(),
-                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-                Some(&feature_levels),
-                D3D11_SDK_VERSION,
-                Some(&mut device),
-                None,
-                None,
-            )
-        };
-        if res.is_ok() {
-            if let Some(dev) = device {
-                return Ok(dev);
-            }
-        }
-    }
-    Err(String::from(
-        "D3D11CreateDevice failed on both Hardware and WARP",
-    ))
-}
-
 fn bind_swapchain_target(
     d2d_ctx: &ID2D1DeviceContext,
     swap_chain: &IDXGISwapChain1,
@@ -4342,12 +4199,6 @@ fn build_format(
         }
     }
     Ok(format)
-}
-
-fn is_device_lost(code: windows::core::HRESULT) -> bool {
-    code == DXGI_ERROR_DEVICE_REMOVED
-        || code == DXGI_ERROR_DEVICE_RESET
-        || code == D2DERR_RECREATE_TARGET
 }
 
 fn to_d2d_rect(r: RectF) -> D2D_RECT_F {

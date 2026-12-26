@@ -1,14 +1,16 @@
+use std::cell::RefCell;
 use std::ffi::c_void;
 use std::mem::size_of;
 use std::path::Path;
 use std::ptr::null_mut;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicI32, AtomicIsize, Ordering};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use limzshell_core::events::HardwareHudKind;
 use limzshell_core::models::{
     BatteryDevice, BatterySourceKind, ClipboardItem, MediaState, NotificationsState, PomodoroPhase,
-    ShellCustomizationConfig, StashItem, TopPillLayoutMode,
+    ShellCustomizationConfig, StashItem, SurfaceThemePreset, TopPillLayoutMode,
 };
 use limzshell_core::services::dropzone::is_supported_dropzone_image_ext;
 use limzshell_core::services::media::{format_mm_ss, progress_ratio, MediaAction};
@@ -16,8 +18,9 @@ use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{BOOL, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DwmGetCompositionTimingInfo, DWM_TIMING_INFO};
 use windows::Win32::Graphics::Gdi::{
-    ClientToScreen, GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, ScreenToClient,
-    MONITORINFO, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY,
+    ClientToScreen, CombineRgn, CreateRectRgn, CreateRoundRectRgn, DeleteObject, GetMonitorInfoW,
+    MonitorFromPoint, MonitorFromWindow, ScreenToClient, SetWindowRgn, HRGN, MONITORINFO,
+    MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY, RGN_OR,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::SystemInformation::GetLocalTime;
@@ -35,22 +38,24 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SetWindowLongPtrW, SetWindowPos, SetWindowsHookExW, ShowWindow, SystemParametersInfoW,
     UnhookWindowsHookEx, GWLP_USERDATA, HHOOK, HTCLIENT, HTTRANSPARENT, HWND_TOPMOST, IDC_ARROW,
     IDC_HAND, MA_NOACTIVATE, MSLLHOOKSTRUCT, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND,
-    SPI_GETCLIENTAREAANIMATION, SWP_NOACTIVATE, SW_SHOWNOACTIVATE,
-    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WH_MOUSE_LL, WM_APP, WM_CAPTURECHANGED, WM_DESTROY,
-    WM_DPICHANGED, WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN,
-    WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_POWERBROADCAST, WM_RBUTTONDOWN,
-    WM_RBUTTONUP, WM_SETCURSOR, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSEXW, WS_EX_NOACTIVATE,
-    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    SPI_GETCLIENTAREAANIMATION, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE,
+    SW_SHOWNOACTIVATE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WH_MOUSE_LL, WM_APP, WM_CAPTURECHANGED,
+    WM_DESTROY, WM_DPICHANGED, WM_ENDSESSION, WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MBUTTONDOWN, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_POWERBROADCAST,
+    WM_QUERYENDSESSION, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SETTINGCHANGE, WM_TIMER,
+    WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_POPUP,
 };
 
 use crate::bridge::{
     CoreBridge, CORE_EVENT_BATTERY, CORE_EVENT_CLIPBOARD, CORE_EVENT_DROPZONE_FEEDBACK,
-    CORE_EVENT_HARDWARE_HUD, CORE_EVENT_INCOMING_NOTIFICATION, CORE_EVENT_MEDIA,
-    CORE_EVENT_NOTIFICATIONS, CORE_EVENT_STASH, WM_APP_CORE_EVENT,
+    CORE_EVENT_FULLSCREEN, CORE_EVENT_HARDWARE_HUD, CORE_EVENT_INCOMING_NOTIFICATION,
+    CORE_EVENT_MEDIA, CORE_EVENT_NOTIFICATIONS, CORE_EVENT_STASH, WM_APP_CORE_EVENT,
 };
 use crate::drop_target::{
     DropTargetGuard, DROP_EVENT_DROPPED, DROP_EVENT_ENTER, DROP_EVENT_LEAVE, WM_APP_DROP_EVENT,
 };
+use crate::gpu::SharedGraphicsDevice;
 use crate::graphics::{GraphicsEngine, RenderState, StashListEntry};
 use crate::layout::{
     compute_alert_layout, compute_drag_over_layout, compute_expanded_layout,
@@ -65,11 +70,15 @@ use crate::pomodoro::{
 };
 use crate::spring::{PillAnimator, MAX_DT_SECS};
 use crate::state_machine::{
-    compute_morph_target, detect_battery_toast_event, ActiveTab, PillToastKind, PillToastPayload,
-    PomodoroAlertPayload, StashFilter, TimerAction, TopPillMode, TopPillStateMachine,
-    TOP_PILL_CANVAS_HEIGHT, TOP_PILL_CANVAS_WIDTH,
+    compute_morph_target, detect_battery_toast_event, resolve_shape_radius, ActiveTab,
+    PillToastKind, PillToastPayload, PomodoroAlertPayload, StashFilter, TimerAction, TopPillMode,
+    TopPillStateMachine, TOP_PILL_CANVAS_HEIGHT, TOP_PILL_CANVAS_WIDTH, TOP_PILL_NOTCH_WING_HEIGHT,
+    TOP_PILL_NOTCH_WING_WIDTH,
 };
-use crate::theme::{cycle_surface_theme, toggle_layout_mode, ThemePalette, TOP_MARGIN_FLOATING};
+use crate::theme::{
+    cycle_surface_theme, toggle_layout_mode, ThemePalette, PILL_TOP_INSET_FLOATING,
+    TOP_MARGIN_FLOATING,
+};
 
 const CLASS_NAME: PCWSTR = w!("LimzShellNativeTopPill");
 const WINDOW_TITLE: PCWSTR = w!("LimzShell Native Top Pill");
@@ -90,6 +99,7 @@ const HOTKEY_QUIT_ID: i32 = 1;
 const HOTKEY_TOGGLE_ID: i32 = 2;
 const HOTKEY_THEME_ID: i32 = 3;
 const HOTKEY_NOTCH_ID: i32 = 4;
+const HOTKEY_DOCK_LAYOUT_ID: i32 = 5;
 
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const WM_APP_CLICK_OUTSIDE: u32 = WM_APP + 2;
@@ -130,6 +140,156 @@ unsafe extern "system" fn click_outside_mouse_proc(
         }
     }
     CallNextHookEx(HHOOK::default(), code, wparam, lparam)
+}
+
+pub const WINDOW_REGION_MARGIN_PX: i32 = 2;
+
+/// Physical-pixel region primitive relative to window origin for `SetWindowRgn`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RegionRect {
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+    pub corner_diameter: i32,
+}
+
+impl RegionRect {
+    pub fn from_logical(
+        rect: RectF,
+        margin_px: i32,
+        corner_radius_dip: f32,
+        scale: f32,
+    ) -> Option<Self> {
+        if rect.width <= 0.5 || rect.height <= 0.5 {
+            return None;
+        }
+        let s = if scale.is_finite() && scale > 0.25 {
+            scale
+        } else {
+            1.0
+        };
+        let left = ((rect.x * s).floor() as i32 - margin_px).max(0);
+        let top = ((rect.y * s).floor() as i32 - margin_px).max(0);
+        let right = (rect.right() * s).ceil() as i32 + margin_px;
+        let bottom = (rect.bottom() * s).ceil() as i32 + margin_px;
+        if right <= left || bottom <= top {
+            return None;
+        }
+        let max_diam = (right - left).min(bottom - top);
+        let corner_diameter =
+            ((corner_radius_dip.max(0.0) * 2.0 * s).round() as i32).clamp(0, max_diam);
+        Some(Self {
+            left,
+            top,
+            right,
+            bottom,
+            corner_diameter,
+        })
+    }
+
+    #[cfg(test)]
+    pub fn contains_px(self, x: i32, y: i32) -> bool {
+        x >= self.left && x < self.right && y >= self.top && y < self.bottom
+    }
+}
+
+/// Applies a cached multi-rect HRGN via `SetWindowRgn` for true cross-process click-through.
+/// OS owns `combined` on success; intermediate and failed HRGNs are freed immediately.
+pub fn apply_window_region(hwnd: HWND, rects: &[RegionRect], last_sig: &mut Vec<RegionRect>) {
+    if last_sig.as_slice() == rects {
+        return;
+    }
+    unsafe {
+        let combined: HRGN = if rects.is_empty() {
+            CreateRectRgn(0, 0, 0, 0)
+        } else {
+            let mut acc = HRGN::default();
+            for r in rects {
+                let part = if r.corner_diameter > 2 {
+                    CreateRoundRectRgn(
+                        r.left,
+                        r.top,
+                        r.right + 1,
+                        r.bottom + 1,
+                        r.corner_diameter,
+                        r.corner_diameter,
+                    )
+                } else {
+                    CreateRectRgn(r.left, r.top, r.right, r.bottom)
+                };
+                if part.is_invalid() {
+                    continue;
+                }
+                if acc.is_invalid() {
+                    acc = part;
+                } else {
+                    let _ = CombineRgn(acc, acc, part, RGN_OR);
+                    let _ = DeleteObject(part);
+                }
+            }
+            if acc.is_invalid() {
+                CreateRectRgn(0, 0, 0, 0)
+            } else {
+                acc
+            }
+        };
+
+        if combined.is_invalid() {
+            return;
+        }
+        if SetWindowRgn(hwnd, combined, false) == 0 {
+            let _ = DeleteObject(combined);
+        } else {
+            last_sig.clear();
+            last_sig.extend_from_slice(rects);
+        }
+    }
+}
+
+pub fn compute_top_pill_region_rects(
+    pill_rect: RectF,
+    bottom_radius_dip: f32,
+    is_notch: bool,
+    scale: f32,
+) -> Vec<RegionRect> {
+    let mut out = Vec::with_capacity(if is_notch { 2 } else { 1 });
+    let radius = if is_notch { 0.0 } else { bottom_radius_dip };
+    if let Some(main) = RegionRect::from_logical(pill_rect, WINDOW_REGION_MARGIN_PX, radius, scale)
+    {
+        out.push(main);
+    }
+    if is_notch {
+        let wing_rect = RectF {
+            x: (pill_rect.x - TOP_PILL_NOTCH_WING_WIDTH).max(0.0),
+            y: 0.0,
+            width: pill_rect.width + TOP_PILL_NOTCH_WING_WIDTH * 2.0,
+            height: TOP_PILL_NOTCH_WING_HEIGHT,
+        };
+        if let Some(wings) =
+            RegionRect::from_logical(wing_rect, WINDOW_REGION_MARGIN_PX, 0.0, scale)
+        {
+            out.push(wings);
+        }
+    }
+    out
+}
+
+pub fn compute_top_split_window_pos(
+    mon_left: i32,
+    mon_top: i32,
+    center_x_dip: f32,
+    dock_top_margin_dip: f32,
+    scale: f32,
+) -> (i32, i32) {
+    let s = if scale.is_finite() && scale > 0.25 {
+        scale
+    } else {
+        1.0
+    };
+    let x = mon_left + ((center_x_dip - TOP_PILL_CANVAS_WIDTH * 0.5) * s).round() as i32;
+    let y = mon_top + ((dock_top_margin_dip - PILL_TOP_INSET_FLOATING).max(0.0) * s).round() as i32;
+    (x, y)
 }
 
 pub fn decode_lparam_coords(lparam: LPARAM) -> (i32, i32) {
@@ -279,9 +439,17 @@ struct TopPillState {
     toast_layout: ToastLayout,
     animator: PillAnimator,
     graphics: GraphicsEngine,
-    core: CoreBridge,
+    gpu: Rc<RefCell<SharedGraphicsDevice>>,
+    core: Rc<RefCell<CoreBridge>>,
     drop_target: DropTargetGuard,
     outside_hook: Option<HHOOK>,
+    last_region_sig: Vec<RegionRect>,
+    top_split_idle_height: Option<f32>,
+    top_split_anchor_x_dip: Option<f32>,
+    last_window_pos: Option<(i32, i32)>,
+    fullscreen_hidden: bool,
+    pending_theme_sync: Option<SurfaceThemePreset>,
+    pending_dock_layout_cycle: bool,
 }
 
 fn collect_filtered_stash_entries<'a>(
@@ -314,13 +482,61 @@ fn collect_filtered_stash_entries<'a>(
 }
 
 impl TopPillState {
+    fn effective_pill_layout_mode(&self) -> TopPillLayoutMode {
+        if self.top_split_idle_height.is_some() {
+            TopPillLayoutMode::Floating
+        } else {
+            self.config.top_pill_layout_mode
+        }
+    }
+
+    fn compute_effective_morph_target(
+        &self,
+        mode: TopPillMode,
+    ) -> crate::state_machine::TopPillMorphTarget {
+        let layout_mode = self.effective_pill_layout_mode();
+        let mut target = compute_morph_target(
+            mode,
+            self.idle_width,
+            self.config.top_pill_size,
+            self.config.top_pill_scale_percent,
+            self.config.shape_profile,
+            layout_mode,
+        );
+        if mode == TopPillMode::Idle {
+            if let Some(forced_h) = self.top_split_idle_height {
+                target.height = forced_h;
+                let r = resolve_shape_radius(self.config.shape_profile, forced_h * 0.5, false)
+                    .min(forced_h * 0.5);
+                target.top_radius = r;
+                target.bottom_radius = r;
+            }
+        }
+        target
+    }
+
     fn current_pill_rect(&self) -> RectF {
         compute_morph_pill_rect(
             TOP_PILL_CANVAS_WIDTH,
             self.animator.width.position,
             self.animator.height.position,
-            self.config.top_pill_layout_mode,
+            self.effective_pill_layout_mode(),
         )
+    }
+
+    fn sync_window_region(&mut self) {
+        if self.fullscreen_hidden {
+            apply_window_region(self.hwnd, &[], &mut self.last_region_sig);
+            return;
+        }
+        let is_notch = self.effective_pill_layout_mode() == TopPillLayoutMode::Notch;
+        let rects = compute_top_pill_region_rects(
+            self.current_pill_rect(),
+            self.animator.bottom_radius.position,
+            is_notch,
+            self.scale,
+        );
+        apply_window_region(self.hwnd, &rects, &mut self.last_region_sig);
     }
 
     fn laptop_battery(&self) -> Option<&BatteryDevice> {
@@ -354,7 +570,7 @@ impl TopPillState {
                 let _ = KillTimer(self.hwnd, TIMER_GPU_TRIM_ID);
             },
             GpuTrimCommand::ExecuteTrim => {
-                self.graphics.trim_gpu_memory();
+                self.gpu.borrow().trim();
             }
         }
     }
@@ -375,7 +591,7 @@ impl TopPillState {
 
         self.machine.active_tab = next;
         if next == ActiveTab::Notifications && self.notifications.unread_count > 0 {
-            self.notifications = self.core.mark_notifications_read();
+            self.notifications = self.core.borrow().mark_notifications_read();
         }
         self.recompute_layouts_and_targets(false);
         self.animator
@@ -384,6 +600,7 @@ impl TopPillState {
 
     fn recompute_layouts_and_targets(&mut self, snap: bool) {
         let mode = self.machine.mode();
+        let eff_layout = self.effective_pill_layout_mode();
         let has_media = self.media.has_session;
         let show_pomo = self.pomodoro.is_active_in_idle();
         let show_bat = self.idle_battery_info().is_some();
@@ -396,17 +613,10 @@ impl TopPillState {
             show_notif,
             self.config.top_pill_size,
             self.config.top_pill_scale_percent,
-            self.config.top_pill_layout_mode,
+            eff_layout,
         );
 
-        let idle_target = compute_morph_target(
-            TopPillMode::Idle,
-            self.idle_width,
-            self.config.top_pill_size,
-            self.config.top_pill_scale_percent,
-            self.config.shape_profile,
-            self.config.top_pill_layout_mode,
-        );
+        let idle_target = self.compute_effective_morph_target(TopPillMode::Idle);
         let idle_key = IdleLayoutKey {
             width_bits: idle_target.width.to_bits(),
             height_bits: idle_target.height.to_bits(),
@@ -414,7 +624,7 @@ impl TopPillState {
             show_pomo,
             show_bat,
             show_notif,
-            layout_mode: self.config.top_pill_layout_mode,
+            layout_mode: eff_layout,
         };
         if self.last_idle_layout_key != Some(idle_key) {
             if let Ok(layout) = compute_idle_layout(
@@ -425,7 +635,7 @@ impl TopPillState {
                 show_pomo,
                 show_bat,
                 show_notif,
-                self.config.top_pill_layout_mode,
+                eff_layout,
             ) {
                 self.idle_layout = layout;
                 self.last_idle_layout_key = Some(idle_key);
@@ -445,20 +655,13 @@ impl TopPillState {
             })
             .collect();
 
-        let exp_target = compute_morph_target(
-            TopPillMode::ManualExpanded {
-                pinned_manual: true,
-            },
-            self.idle_width,
-            self.config.top_pill_size,
-            self.config.top_pill_scale_percent,
-            self.config.shape_profile,
-            self.config.top_pill_layout_mode,
-        );
+        let exp_target = self.compute_effective_morph_target(TopPillMode::ManualExpanded {
+            pinned_manual: true,
+        });
         let exp_key = ExpandedLayoutKey {
             width_bits: exp_target.width.to_bits(),
             height_bits: exp_target.height.to_bits(),
-            layout_mode: self.config.top_pill_layout_mode,
+            layout_mode: eff_layout,
             active_tab: self.machine.active_tab,
             battery_count: self.batteries.len(),
             notif_count: notif_total,
@@ -469,7 +672,7 @@ impl TopPillState {
                 TOP_PILL_CANVAS_WIDTH,
                 exp_target.width,
                 exp_target.height,
-                self.config.top_pill_layout_mode,
+                eff_layout,
                 self.machine.active_tab,
                 self.batteries.len(),
                 notif_total,
@@ -511,7 +714,7 @@ impl TopPillState {
         self.animator
             .set_pomodoro_progress(pomo_rem, snap || self.reduced_motion);
 
-        let (pos_secs, dur_secs) = self.core.live_timeline_secs();
+        let (pos_secs, dur_secs) = self.core.borrow().live_timeline_secs();
         let media_ratio = if self.seeking {
             self.seek_preview_ratio
         } else {
@@ -520,89 +723,47 @@ impl TopPillState {
         self.animator
             .set_media_progress(media_ratio, snap || self.seeking || self.reduced_motion);
 
-        let alert_target = compute_morph_target(
-            TopPillMode::PomodoroAlert,
-            self.idle_width,
-            self.config.top_pill_size,
-            self.config.top_pill_scale_percent,
-            self.config.shape_profile,
-            self.config.top_pill_layout_mode,
-        );
+        let alert_target = self.compute_effective_morph_target(TopPillMode::PomodoroAlert);
         self.alert_layout = compute_alert_layout(
             TOP_PILL_CANVAS_WIDTH,
             alert_target.width,
             alert_target.height,
-            self.config.top_pill_layout_mode,
+            eff_layout,
         );
 
-        let inc_target = compute_morph_target(
-            TopPillMode::IncomingNotification,
-            self.idle_width,
-            self.config.top_pill_size,
-            self.config.top_pill_scale_percent,
-            self.config.shape_profile,
-            self.config.top_pill_layout_mode,
-        );
+        let inc_target = self.compute_effective_morph_target(TopPillMode::IncomingNotification);
         self.incoming_layout = compute_incoming_notif_layout(
             TOP_PILL_CANVAS_WIDTH,
             inc_target.width,
             inc_target.height,
-            self.config.top_pill_layout_mode,
+            eff_layout,
         );
 
-        let hud_target = compute_morph_target(
-            TopPillMode::HardwareHud,
-            self.idle_width,
-            self.config.top_pill_size,
-            self.config.top_pill_scale_percent,
-            self.config.shape_profile,
-            self.config.top_pill_layout_mode,
-        );
+        let hud_target = self.compute_effective_morph_target(TopPillMode::HardwareHud);
         self.hud_layout = compute_hardware_hud_layout(
             TOP_PILL_CANVAS_WIDTH,
             hud_target.width,
             hud_target.height,
-            self.config.top_pill_layout_mode,
+            eff_layout,
         );
 
-        let drag_target = compute_morph_target(
-            TopPillMode::DragOverActive,
-            self.idle_width,
-            self.config.top_pill_size,
-            self.config.top_pill_scale_percent,
-            self.config.shape_profile,
-            self.config.top_pill_layout_mode,
-        );
+        let drag_target = self.compute_effective_morph_target(TopPillMode::DragOverActive);
         self.drag_over_layout = compute_drag_over_layout(
             TOP_PILL_CANVAS_WIDTH,
             drag_target.width,
             drag_target.height,
-            self.config.top_pill_layout_mode,
+            eff_layout,
         );
 
-        let toast_target = compute_morph_target(
-            TopPillMode::SystemToast,
-            self.idle_width,
-            self.config.top_pill_size,
-            self.config.top_pill_scale_percent,
-            self.config.shape_profile,
-            self.config.top_pill_layout_mode,
-        );
+        let toast_target = self.compute_effective_morph_target(TopPillMode::SystemToast);
         self.toast_layout = compute_toast_layout(
             TOP_PILL_CANVAS_WIDTH,
             toast_target.width,
             toast_target.height,
-            self.config.top_pill_layout_mode,
+            eff_layout,
         );
 
-        let active_target = compute_morph_target(
-            mode,
-            self.idle_width,
-            self.config.top_pill_size,
-            self.config.top_pill_scale_percent,
-            self.config.shape_profile,
-            self.config.top_pill_layout_mode,
-        );
+        let active_target = self.compute_effective_morph_target(mode);
         let content_progress = if mode == TopPillMode::Idle { 0.0 } else { 1.0 };
         if snap {
             self.animator.snap_target(active_target, content_progress);
@@ -611,6 +772,7 @@ impl TopPillState {
         }
         self.last_frame = Instant::now();
         self.dirty = true;
+        self.sync_window_region();
         self.sync_click_outside_hook();
         self.schedule_clock_timer();
     }
@@ -760,9 +922,9 @@ impl TopPillState {
     }
 
     fn sync_media_from_bridge(&mut self) {
-        self.media = self.core.media_snapshot();
+        self.media = self.core.borrow().media_snapshot();
         let thumb = if self.media.has_session {
-            self.core.media_thumbnail_rgba()
+            self.core.borrow().media_thumbnail_rgba()
         } else {
             None
         };
@@ -771,7 +933,7 @@ impl TopPillState {
     }
 
     fn sync_batteries_from_bridge(&mut self) {
-        let next = self.core.battery_snapshot();
+        let next = self.core.borrow().battery_snapshot();
         if let Some(toast) =
             detect_battery_toast_event(&self.batteries, &next, self.had_initial_battery)
         {
@@ -784,12 +946,12 @@ impl TopPillState {
     }
 
     fn sync_notifications_from_bridge(&mut self) {
-        self.notifications = self.core.notifications_snapshot();
+        self.notifications = self.core.borrow().notifications_snapshot();
         self.recompute_layouts_and_targets(false);
     }
 
     fn handle_incoming_notification_from_bridge(&mut self) {
-        let Some(notif) = self.core.take_incoming_notification() else {
+        let Some(notif) = self.core.borrow().take_incoming_notification() else {
             return;
         };
         if !self.config.notification_expand_enabled {
@@ -808,17 +970,17 @@ impl TopPillState {
     }
 
     fn sync_stash_from_bridge(&mut self) {
-        self.stash_items = self.core.stash_snapshot();
+        self.stash_items = self.core.borrow().stash_snapshot();
         self.recompute_layouts_and_targets(false);
     }
 
     fn sync_clipboard_from_bridge(&mut self) {
-        self.clipboard_items = self.core.clipboard_snapshot();
+        self.clipboard_items = self.core.borrow().clipboard_snapshot();
         self.recompute_layouts_and_targets(false);
     }
 
     fn handle_hardware_hud_from_bridge(&mut self) {
-        let Some(hud) = self.core.take_hardware_hud() else {
+        let Some(hud) = self.core.borrow().take_hardware_hud() else {
             return;
         };
         if !self.config.hardware_hud_enabled {
@@ -844,7 +1006,7 @@ impl TopPillState {
     }
 
     fn handle_dropzone_feedback_from_bridge(&mut self) {
-        let Some((title, subtitle)) = self.core.take_dropzone_feedback() else {
+        let Some((title, subtitle)) = self.core.borrow().take_dropzone_feedback() else {
             return;
         };
         let action = self.machine.receive_system_toast(PillToastPayload {
@@ -884,7 +1046,28 @@ impl TopPillState {
             self.config.accent_color,
             self.config.border_style,
         );
+        self.pending_theme_sync = Some(self.config.surface_theme);
         self.dirty = true;
+    }
+
+    fn sync_window_visibility(&mut self) {
+        let hide = self.fullscreen_hidden;
+        unsafe {
+            let _ = ShowWindow(self.hwnd, if hide { SW_HIDE } else { SW_SHOWNOACTIVATE });
+        }
+        self.sync_window_region();
+    }
+
+    fn handle_fullscreen_from_bridge(&mut self) {
+        let fs = self.core.borrow().fullscreen_snapshot();
+        let next_hidden = self.config.auto_hide_pill_in_fullscreen && fs.is_fullscreen;
+        if self.fullscreen_hidden != next_hidden {
+            self.fullscreen_hidden = next_hidden;
+            if next_hidden {
+                let _ = self.machine.close_manual();
+            }
+            self.sync_window_visibility();
+        }
     }
 
     fn toggle_notch_live(&mut self) {
@@ -917,7 +1100,7 @@ impl TopPillState {
         self.note_user_interaction();
     }
 
-    fn step_and_render(&mut self) {
+    fn step_and_render(&mut self) -> bool {
         let now = Instant::now();
         let dt = if self.animation_just_woke {
             self.animation_just_woke = false;
@@ -929,17 +1112,18 @@ impl TopPillState {
 
         if self.animator.is_active() {
             self.animator.step(dt, self.reduced_motion);
+            self.sync_window_region();
             self.dirty = true;
         }
-        self.render_if_dirty();
+        self.render_if_dirty()
     }
 
-    fn render_if_dirty(&mut self) {
+    fn render_if_dirty(&mut self) -> bool {
         if !self.dirty {
-            return;
+            return false;
         }
         self.dirty = false;
-        let (pos_secs, dur_secs) = self.core.live_timeline_secs();
+        let (pos_secs, dur_secs) = self.core.borrow().live_timeline_secs();
         let ratio = if self.seeking {
             self.seek_preview_ratio
         } else {
@@ -957,7 +1141,7 @@ impl TopPillState {
         };
         let source_app = self.media.source_app.as_deref().unwrap_or("");
         let thumb = if self.media.has_session {
-            self.core.media_thumbnail_rgba()
+            self.core.borrow().media_thumbnail_rgba()
         } else {
             None
         };
@@ -975,7 +1159,7 @@ impl TopPillState {
         let state = RenderState {
             palette: self.palette,
             shape: self.config.shape_profile,
-            is_notch: self.config.top_pill_layout_mode == TopPillLayoutMode::Notch,
+            is_notch: self.effective_pill_layout_mode() == TopPillLayoutMode::Notch,
             mode: self.machine.mode(),
             active_tab: self.machine.active_tab,
             stash_filter: self.machine.stash_filter,
@@ -1006,7 +1190,7 @@ impl TopPillState {
             pomodoro: self.pomodoro,
             batteries: &self.batteries,
             notifications: &self.notifications,
-            notification_access: self.core.notification_access_status(),
+            notification_access: self.core.borrow().notification_access_status(),
             notif_scroll_y: self.animator.notif_scroll_y.position,
             stash_entries: &stash_entries,
             stash_scroll_y: self.animator.stash_scroll_y.position,
@@ -1027,6 +1211,9 @@ impl TopPillState {
         if self.graphics.render(&state, thumb.as_deref()).is_ok() {
             let cmd = self.gpu_trim.on_frame_rendered();
             self.apply_gpu_trim_command(cmd);
+            true
+        } else {
+            false
         }
     }
 
@@ -1079,6 +1266,8 @@ impl TopPillState {
             );
         }
         let _ = self.graphics.resize(w, h, next_scale);
+        self.last_window_pos = Some((x, y));
+        self.sync_window_region();
         self.sync_click_outside_hook();
         self.dirty = true;
         self.render_if_dirty();
@@ -1091,12 +1280,15 @@ pub struct TopPillHost {
 }
 
 impl TopPillHost {
-    pub fn create() -> Result<Self, String> {
+    pub fn create(
+        gpu: Rc<RefCell<SharedGraphicsDevice>>,
+        core: Rc<RefCell<CoreBridge>>,
+        config: ShellCustomizationConfig,
+    ) -> Result<Self, String> {
         unsafe {
             let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         }
 
-        let config = CoreBridge::load_startup_customization();
         let palette = ThemePalette::resolve(
             config.surface_theme,
             config.accent_color,
@@ -1244,8 +1436,8 @@ impl TopPillHost {
             config.top_pill_layout_mode,
         );
 
-        let graphics = GraphicsEngine::new(hwnd, w, h, scale)?;
-        let core = CoreBridge::start(hwnd, &config);
+        let graphics = GraphicsEngine::new(Rc::clone(&gpu), hwnd, w, h, scale)?;
+        core.borrow().register_top_pill_hwnd(hwnd);
         let drop_target = DropTargetGuard::register(hwnd);
         let anim_style = config.animation_style;
 
@@ -1290,13 +1482,22 @@ impl TopPillHost {
             toast_layout,
             animator: PillAnimator::new(initial_target, anim_style),
             graphics,
+            gpu,
             core,
             drop_target,
             outside_hook: None,
+            last_region_sig: Vec::new(),
+            top_split_idle_height: None,
+            top_split_anchor_x_dip: None,
+            last_window_pos: None,
+            fullscreen_hidden: false,
+            pending_theme_sync: None,
+            pending_dock_layout_cycle: false,
         });
 
         boxed.refresh_clock_strings();
         boxed.recompute_layouts_and_targets(true);
+        boxed.sync_window_region();
 
         let state_ptr = Box::into_raw(boxed);
         unsafe {
@@ -1305,6 +1506,12 @@ impl TopPillHost {
             let _ = RegisterHotKey(hwnd, HOTKEY_TOGGLE_ID, MOD_CONTROL | MOD_ALT, b'P' as u32);
             let _ = RegisterHotKey(hwnd, HOTKEY_THEME_ID, MOD_CONTROL | MOD_ALT, b'T' as u32);
             let _ = RegisterHotKey(hwnd, HOTKEY_NOTCH_ID, MOD_CONTROL | MOD_ALT, b'N' as u32);
+            let _ = RegisterHotKey(
+                hwnd,
+                HOTKEY_DOCK_LAYOUT_ID,
+                MOD_CONTROL | MOD_ALT,
+                b'D' as u32,
+            );
             let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         }
 
@@ -1312,8 +1519,7 @@ impl TopPillHost {
             hwnd,
             state: state_ptr,
         };
-        host.render_if_dirty();
-        host.schedule_gpu_trim_if_idle();
+        let _ = host.render_if_dirty();
         Ok(host)
     }
 
@@ -1325,16 +1531,113 @@ impl TopPillHost {
         unsafe { (*self.state).on_animation_wakeup() };
     }
 
-    pub fn step_and_render(&self) {
-        unsafe { (*self.state).step_and_render() };
+    pub fn step_and_render(&self) -> bool {
+        unsafe { (*self.state).step_and_render() }
     }
 
-    pub fn render_if_dirty(&self) {
-        unsafe { (*self.state).render_if_dirty() };
+    pub fn render_if_dirty(&self) -> bool {
+        unsafe { (*self.state).render_if_dirty() }
     }
 
     pub fn schedule_gpu_trim_if_idle(&self) {
         unsafe { (*self.state).schedule_gpu_trim_if_idle() };
+    }
+
+    pub fn cancel_gpu_trim(&self) {
+        unsafe { (*self.state).note_user_interaction() };
+    }
+
+    pub fn take_pending_theme_sync(&self) -> Option<SurfaceThemePreset> {
+        unsafe { (*self.state).pending_theme_sync.take() }
+    }
+
+    pub fn take_pending_dock_layout_cycle(&self) -> bool {
+        unsafe {
+            let st = &mut *self.state;
+            let val = st.pending_dock_layout_cycle;
+            st.pending_dock_layout_cycle = false;
+            val
+        }
+    }
+
+    pub fn set_top_split_mode(&self, idle_height_dip: Option<f32>) {
+        unsafe {
+            let st = &mut *self.state;
+            st.top_split_idle_height = idle_height_dip;
+            if idle_height_dip.is_none() {
+                st.top_split_anchor_x_dip = None;
+                let mon_rect = monitor_rect_for_window(st.hwnd);
+                let (x, y, w, h) = compute_top_center_bounds(
+                    mon_rect.left,
+                    mon_rect.top,
+                    mon_rect.right - mon_rect.left,
+                    st.scale,
+                    st.config.top_pill_layout_mode,
+                );
+                st.last_window_pos = Some((x, y));
+                let _ = SetWindowPos(
+                    st.hwnd,
+                    HWND_TOPMOST,
+                    x,
+                    y,
+                    w as i32,
+                    h as i32,
+                    SWP_NOACTIVATE,
+                );
+            }
+            st.recompute_layouts_and_targets(true);
+            st.sync_window_visibility();
+        }
+    }
+
+    pub fn current_live_width_dip(&self) -> f32 {
+        unsafe { (*self.state).animator.width.position }
+    }
+
+    pub fn is_expanded_or_banner(&self) -> bool {
+        unsafe { (*self.state).machine.mode() != TopPillMode::Idle }
+    }
+
+    pub fn collapse_if_expanded(&self) {
+        unsafe {
+            let st = &mut *self.state;
+            if st.machine.close_manual() {
+                st.recompute_layouts_and_targets(false);
+            }
+        }
+    }
+
+    pub fn sync_top_split_anchor_x(
+        &self,
+        center_x_dip: f32,
+        dock_top_margin_dip: f32,
+        raise_above_dock: bool,
+    ) {
+        unsafe {
+            let st = &mut *self.state;
+            st.top_split_anchor_x_dip = Some(center_x_dip);
+            let mon_rect = monitor_rect_for_window(st.hwnd);
+            let (x, y) = compute_top_split_window_pos(
+                mon_rect.left,
+                mon_rect.top,
+                center_x_dip,
+                dock_top_margin_dip,
+                st.scale,
+            );
+            let moved = st.last_window_pos != Some((x, y));
+            if moved || raise_above_dock {
+                st.last_window_pos = Some((x, y));
+                let flags = if raise_above_dock {
+                    SWP_NOACTIVATE | SWP_NOSIZE
+                } else {
+                    SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOZORDER
+                };
+                let _ = SetWindowPos(st.hwnd, HWND_TOPMOST, x, y, 0, 0, flags);
+                if st.machine.is_pinned_manual() {
+                    st.update_hook_screen_rect();
+                }
+            }
+        }
     }
 }
 
@@ -1359,6 +1662,7 @@ impl Drop for TopPillHost {
                 HOTKEY_TOGGLE_ID,
                 HOTKEY_THEME_ID,
                 HOTKEY_NOTCH_ID,
+                HOTKEY_DOCK_LAYOUT_ID,
             ] {
                 let _ = UnregisterHotKey(self.hwnd, hotkey_id);
             }
@@ -1367,7 +1671,7 @@ impl Drop for TopPillHost {
                 let mut boxed = Box::from_raw(self.state);
                 boxed.uninstall_click_outside_hook();
                 boxed.drop_target.unregister();
-                boxed.core.shutdown();
+                boxed.core.borrow_mut().shutdown();
                 self.state = null_mut();
             }
             if !self.hwnd.0.is_null() {
@@ -1415,7 +1719,7 @@ unsafe extern "system" fn wnd_proc(
                     HitTarget::MediaSeekTrack => {
                         state.media.has_session
                             && state.media.can_seek
-                            && state.core.live_timeline_secs().1 > 0.0
+                            && state.core.borrow().live_timeline_secs().1 > 0.0
                     }
                     _ => true,
                 };
@@ -1509,7 +1813,7 @@ unsafe extern "system" fn wnd_proc(
             let target = state.hit_test_client_logical(lx, ly);
 
             if target == HitTarget::MediaSeekTrack {
-                let (_, dur_secs) = state.core.live_timeline_secs();
+                let (_, dur_secs) = state.core.borrow().live_timeline_secs();
                 if state.media.has_session && state.media.can_seek && dur_secs > 0.0 {
                     state.seeking = true;
                     state.seek_preview_ratio =
@@ -1536,10 +1840,10 @@ unsafe extern "system" fn wnd_proc(
                 let _ = ReleaseCapture();
                 let ratio = seek_ratio_from_x(lx, state.expanded_layout.media.seek_track);
                 state.animator.set_media_progress(ratio, true);
-                let (_, dur_secs) = state.core.live_timeline_secs();
+                let (_, dur_secs) = state.core.borrow().live_timeline_secs();
                 if dur_secs > 0.0 {
                     let target_ms = (ratio as f64 * dur_secs * 1000.0).round().max(0.0) as u64;
-                    state.core.send_media_seek(target_ms);
+                    state.core.borrow().send_media_seek(target_ms);
                 }
                 state.dirty = true;
                 return LRESULT(0);
@@ -1667,7 +1971,10 @@ unsafe extern "system" fn wnd_proc(
         }
         WM_HOTKEY => {
             match wparam.0 as i32 {
-                HOTKEY_QUIT_ID => PostQuitMessage(0),
+                HOTKEY_QUIT_ID => {
+                    state.core.borrow_mut().shutdown();
+                    PostQuitMessage(0);
+                }
                 HOTKEY_TOGGLE_ID => {
                     let action = state.machine.toggle_manual_hotkey(
                         state.media.has_session,
@@ -1676,16 +1983,31 @@ unsafe extern "system" fn wnd_proc(
                     );
                     state.apply_timer_action(action);
                     state.recompute_layouts_and_targets(false);
+                    state.sync_window_visibility();
                 }
                 HOTKEY_THEME_ID => state.cycle_theme_live(),
                 HOTKEY_NOTCH_ID => state.toggle_notch_live(),
+                HOTKEY_DOCK_LAYOUT_ID => {
+                    state.pending_dock_layout_cycle = true;
+                }
                 _ => {}
+            }
+            LRESULT(0)
+        }
+        WM_QUERYENDSESSION => {
+            state.core.borrow_mut().shutdown();
+            LRESULT(1)
+        }
+        WM_ENDSESSION => {
+            if wparam.0 != 0 {
+                state.core.borrow_mut().shutdown();
             }
             LRESULT(0)
         }
         WM_APP_CLICK_OUTSIDE => {
             if state.machine.close_manual() {
                 state.recompute_layouts_and_targets(false);
+                state.sync_window_visibility();
             }
             LRESULT(0)
         }
@@ -1701,7 +2023,7 @@ unsafe extern "system" fn wnd_proc(
         }
         WM_POWERBROADCAST => {
             let event = wparam.0 as u32;
-            state.core.notify_power_changed();
+            state.core.borrow().notify_power_changed();
             if event == PBT_APMRESUMEAUTOMATIC || event == PBT_APMRESUMESUSPEND {
                 state.nominal_frame_dt = query_nominal_frame_dt_secs();
                 state.refresh_clock_strings();
@@ -1724,7 +2046,7 @@ unsafe extern "system" fn wnd_proc(
                         && state.media.has_session
                         && !state.seeking
                     {
-                        let (pos, dur) = state.core.live_timeline_secs();
+                        let (pos, dur) = state.core.borrow().live_timeline_secs();
                         state
                             .animator
                             .set_media_progress(progress_ratio(pos, dur), state.reduced_motion);
@@ -1793,6 +2115,7 @@ unsafe extern "system" fn wnd_proc(
                 CORE_EVENT_CLIPBOARD => state.sync_clipboard_from_bridge(),
                 CORE_EVENT_HARDWARE_HUD => state.handle_hardware_hud_from_bridge(),
                 CORE_EVENT_DROPZONE_FEEDBACK => state.handle_dropzone_feedback_from_bridge(),
+                CORE_EVENT_FULLSCREEN => state.handle_fullscreen_from_bridge(),
                 _ => {}
             }
             LRESULT(0)
@@ -1812,7 +2135,7 @@ unsafe extern "system" fn wnd_proc(
                 DROP_EVENT_DROPPED => {
                     let paths = state.drop_target.take_dropped_paths();
                     if !paths.is_empty() {
-                        state.core.add_dropped_files_async(paths);
+                        state.core.borrow().add_dropped_files_async(paths);
                     }
                     let action = state.machine.on_drag_drop_files();
                     state.apply_timer_action(action);
@@ -1894,17 +2217,20 @@ fn handle_click_target(state: &mut TopPillState, target: HitTarget) {
         }
         HitTarget::MediaPrev => {
             if state.media.has_session {
-                state.core.send_media_action(MediaAction::Previous);
+                state.core.borrow().send_media_action(MediaAction::Previous);
             }
         }
         HitTarget::MediaPlayPause => {
             if state.media.has_session {
-                state.core.send_media_action(MediaAction::PlayPause);
+                state
+                    .core
+                    .borrow()
+                    .send_media_action(MediaAction::PlayPause);
             }
         }
         HitTarget::MediaNext => {
             if state.media.has_session {
-                state.core.send_media_action(MediaAction::Next);
+                state.core.borrow().send_media_action(MediaAction::Next);
             }
         }
         HitTarget::PomoPresetFocus => {
@@ -1944,20 +2270,20 @@ fn handle_click_target(state: &mut TopPillState, target: HitTarget) {
             state.recompute_layouts_and_targets(false);
         }
         HitTarget::BatteryScan => {
-            state.core.refresh_batteries_async();
+            state.core.borrow().refresh_batteries_async();
         }
         HitTarget::NotifToggleDnd => {
-            state.notifications = state.core.toggle_dnd();
+            state.notifications = state.core.borrow().toggle_dnd();
             state.recompute_layouts_and_targets(true);
         }
         HitTarget::NotifClearAll => {
-            state.notifications = state.core.clear_all_notifications();
+            state.notifications = state.core.borrow().clear_all_notifications();
             state.notif_scroll_target = 0.0;
             state.recompute_layouts_and_targets(true);
         }
         HitTarget::NotifDismissRow(idx) => {
             if let Some(id) = state.notifications.items.get(idx).map(|n| n.id.clone()) {
-                state.notifications = state.core.dismiss_notification(&id);
+                state.notifications = state.core.borrow().dismiss_notification(&id);
                 state.recompute_layouts_and_targets(true);
             }
         }
@@ -1977,7 +2303,8 @@ fn handle_click_target(state: &mut TopPillState, target: HitTarget) {
             state.recompute_layouts_and_targets(true);
         }
         HitTarget::StashClearUnpinned => {
-            let (stash_items, clip_items) = state.core.clear_unpinned_stash_and_clipboard();
+            let (stash_items, clip_items) =
+                state.core.borrow().clear_unpinned_stash_and_clipboard();
             state.stash_items = stash_items;
             state.clipboard_items = clip_items;
             state.stash_scroll_target = 0.0;
@@ -1993,9 +2320,9 @@ fn handle_click_target(state: &mut TopPillState, target: HitTarget) {
                 });
             if let Some((is_file, key)) = action {
                 if is_file {
-                    state.core.copy_stash_file_async(key);
+                    state.core.borrow().copy_stash_file_async(key);
                 } else {
-                    state.core.copy_clipboard_item_async(key);
+                    state.core.borrow().copy_clipboard_item_async(key);
                 }
             }
         }
@@ -2008,7 +2335,7 @@ fn handle_click_target(state: &mut TopPillState, target: HitTarget) {
                     StashListEntry::File(_) => None,
                 });
             if let Some(id) = clip_id {
-                state.clipboard_items = state.core.toggle_pin_clipboard_item(&id);
+                state.clipboard_items = state.core.borrow().toggle_pin_clipboard_item(&id);
                 state.recompute_layouts_and_targets(true);
             }
         }
@@ -2022,7 +2349,7 @@ fn handle_click_target(state: &mut TopPillState, target: HitTarget) {
                         StashListEntry::Clipboard(_) => None,
                     });
             if let Some(path) = file_path {
-                state.core.dropzone_zip_async(path);
+                state.core.borrow().dropzone_zip_async(path);
             }
         }
         HitTarget::StashRowConvertPng(idx) => {
@@ -2035,7 +2362,7 @@ fn handle_click_target(state: &mut TopPillState, target: HitTarget) {
                         StashListEntry::Clipboard(_) => None,
                     });
             if let Some(path) = file_path {
-                state.core.dropzone_convert_png_async(path);
+                state.core.borrow().dropzone_convert_png_async(path);
             }
         }
         HitTarget::StashRowReveal(idx) => {
@@ -2048,7 +2375,7 @@ fn handle_click_target(state: &mut TopPillState, target: HitTarget) {
                         StashListEntry::Clipboard(_) => None,
                     });
             if let Some(path) = file_path {
-                state.core.dropzone_reveal_async(path);
+                state.core.borrow().dropzone_reveal_async(path);
             }
         }
         HitTarget::StashRowDelete(idx) => {
@@ -2061,9 +2388,9 @@ fn handle_click_target(state: &mut TopPillState, target: HitTarget) {
                 });
             if let Some((is_file, id)) = target {
                 if is_file {
-                    state.stash_items = state.core.remove_stash_item(&id);
+                    state.stash_items = state.core.borrow().remove_stash_item(&id);
                 } else {
-                    state.clipboard_items = state.core.delete_clipboard_item(&id);
+                    state.clipboard_items = state.core.borrow().delete_clipboard_item(&id);
                 }
                 state.recompute_layouts_and_targets(true);
             }
@@ -2072,7 +2399,7 @@ fn handle_click_target(state: &mut TopPillState, target: HitTarget) {
             let action = state.machine.open_incoming_notification();
             state.apply_timer_action(action);
             if state.notifications.unread_count > 0 {
-                state.notifications = state.core.mark_notifications_read();
+                state.notifications = state.core.borrow().mark_notifications_read();
             }
             state.recompute_layouts_and_targets(false);
         }
@@ -2252,5 +2579,45 @@ mod tests {
         assert_eq!(sched.on_timer_fired(false), GpuTrimCommand::ExecuteTrim);
         assert_eq!(sched.on_settled_idle(), GpuTrimCommand::None);
         assert_eq!(sched.on_timer_fired(false), GpuTrimCommand::None);
+    }
+
+    #[test]
+    fn compute_top_pill_region_rects_excludes_outer_canvas_and_includes_notch_wings() {
+        let pill = compute_morph_pill_rect(
+            TOP_PILL_CANVAS_WIDTH,
+            188.0,
+            38.0,
+            TopPillLayoutMode::Floating,
+        );
+        let rects = compute_top_pill_region_rects(pill, 19.0, false, 1.25);
+        assert_eq!(rects.len(), 1);
+        // Transparent left edge (x=4) and bottom canvas (y=300) must be outside HRGN.
+        assert!(!rects[0].contains_px(4, 20));
+        assert!(!rects[0].contains_px(290, 300));
+        // Capsule center must be inside HRGN.
+        assert!(rects[0].contains_px(297, 24));
+
+        let notch_pill =
+            compute_morph_pill_rect(TOP_PILL_CANVAS_WIDTH, 188.0, 34.0, TopPillLayoutMode::Notch);
+        let notch_rects = compute_top_pill_region_rects(notch_pill, 16.0, true, 1.0);
+        assert_eq!(notch_rects.len(), 2);
+        // Left shoulder wing must be covered while far left canvas edge stays click-through.
+        assert!(notch_rects
+            .iter()
+            .any(|r| r.contains_px((notch_pill.x - 10.0) as i32, 6)));
+        assert!(!notch_rects.iter().any(|r| r.contains_px(4, 6)));
+    }
+
+    #[test]
+    fn compute_top_split_window_pos_aligns_pill_center_without_dpi_drift() {
+        for scale in [1.0_f32, 1.25, 1.5] {
+            let mon_w = 1920_i32;
+            let center_dip = (mon_w as f32 / scale) * 0.5;
+            let (wx, wy) = compute_top_split_window_pos(0, 0, center_dip, 8.0, scale);
+            let pill_center_px = wx as f32 + TOP_PILL_CANVAS_WIDTH * 0.5 * scale;
+            assert!((pill_center_px - mon_w as f32 * 0.5).abs() <= 1.0);
+            let pill_top_px = wy as f32 + PILL_TOP_INSET_FLOATING * scale;
+            assert!((pill_top_px - 8.0 * scale).abs() <= 1.0);
+        }
     }
 }

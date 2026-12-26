@@ -9,9 +9,12 @@ use std::time::{Duration, Instant};
 
 use limzshell_core::events::WeatherSnapshot;
 use limzshell_core::models::{
-    BatteryDevice, BatterySourceKind, BottomDockLayoutMode, CaffeineStatus, PrivacyIndicatorState,
-    RunningApp, ShellCustomizationConfig, SurfaceThemePreset, SystemStats, WindowsPinnedApp,
+    AudioSessionVolume, BatteryDevice, BatterySourceKind, BluetoothDeviceInfo,
+    BottomDockLayoutMode, CaffeineStatus, MicrophoneStatus, PrivacyIndicatorState,
+    QuickControlsState, RunningApp, ShellCustomizationConfig, SurfaceThemePreset, SystemStats,
+    WifiNetwork, WindowsPinnedApp,
 };
+use limzshell_core::services::controls::PowerAction;
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{BOOL, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DwmGetCompositionTimingInfo, DWM_TIMING_INFO};
@@ -39,23 +42,25 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::bridge::{
-    CoreBridge, CORE_EVENT_BATTERY, CORE_EVENT_CAFFEINE, CORE_EVENT_DOCK_APPS,
-    CORE_EVENT_FULLSCREEN, CORE_EVENT_HARDWARE_HUD, CORE_EVENT_PREVIEW_READY, CORE_EVENT_PRIVACY,
-    CORE_EVENT_STATS, CORE_EVENT_WEATHER, WM_APP_CORE_EVENT,
+    CoreBridge, CORE_EVENT_AUDIO_SESSIONS, CORE_EVENT_BATTERY, CORE_EVENT_BT_LIST,
+    CORE_EVENT_CAFFEINE, CORE_EVENT_DOCK_APPS, CORE_EVENT_FULLSCREEN, CORE_EVENT_HARDWARE_HUD,
+    CORE_EVENT_MIC_STATUS, CORE_EVENT_NETWORK_RADIO, CORE_EVENT_PREVIEW_READY, CORE_EVENT_PRIVACY,
+    CORE_EVENT_STATS, CORE_EVENT_WEATHER, CORE_EVENT_WIFI_LIST, WM_APP_CORE_EVENT,
 };
 use crate::dock_graphics::{DockGraphicsEngine, DockRenderState};
 use crate::dock_layout::{
-    compute_dock_layout, compute_dock_region_rects, hit_test_dock_point, slider_ratio_from_x,
-    DockHitTarget, DockLayout,
+    compute_dock_layout, compute_dock_region_rects, dock_target_island_metrics,
+    hit_test_dock_point, slider_ratio_from_x, DockHitTarget, DockLayout, IslandMorphState,
 };
 use crate::dock_state::{
-    build_dock_slots, cycle_dock_layout_mode, dock_resting_height, DockAnimator, DockAppSlot,
-    DockFlyoutMode, DockHoverPreviewState, PreviewTimerAction, BOTTOM_DOCK_CANVAS_HEIGHT,
+    build_dock_slots, cycle_dock_layout_mode, dock_island_radius, dock_resting_height,
+    ControlCenterSubView, DockAnimator, DockAppSlot, DockExpandMode, DockHoverPreviewState,
+    PendingPowerConfirm, PreviewTimerAction, BOTTOM_DOCK_CANVAS_HEIGHT,
     BOTTOM_DOCK_FLOATING_CANVAS_WIDTH, BOTTOM_DOCK_FLOATING_MARGIN_Y,
 };
 use crate::gpu::SharedGraphicsDevice;
 use crate::layout::RectF;
-use crate::spring::MAX_DT_SECS;
+use crate::spring::{DockCenterAnchorSnapshot, MAX_DT_SECS};
 use crate::theme::ThemePalette;
 use crate::window::{apply_window_region, decode_lparam_coords, RegionRect};
 
@@ -65,6 +70,8 @@ const DOCK_WINDOW_TITLE: PCWSTR = w!("LimzShell Native Bottom Dock");
 const TIMER_DOCK_CLOCK_ID: usize = 101;
 const TIMER_PREVIEW_OPEN_ID: usize = 102;
 const TIMER_PREVIEW_CLOSE_ID: usize = 103;
+const TIMER_MIXER_POLL_ID: usize = 104;
+const MIXER_POLL_INTERVAL_MS: u32 = 1500;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const WM_DISPLAYCHANGE: u32 = 0x007E;
 const WM_APP_DOCK_CLICK_OUTSIDE: u32 = WM_APP + 3;
@@ -111,11 +118,18 @@ unsafe extern "system" fn dock_click_outside_proc(
     CallNextHookEx(HHOOK::default(), code, wparam, lparam)
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct CenterOverlaySyncResult {
+    pub center_slot_center_x_px: i32,
+    pub top_split_pill_anchor_x_dip: Option<f32>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ActiveSliderDrag {
     None,
     Volume,
     Brightness,
+    AppMixer(usize),
 }
 
 pub fn compute_dock_window_bounds(
@@ -191,9 +205,20 @@ struct BottomDockState {
     volume_muted: bool,
     brightness_supported: bool,
     brightness_percent: u8,
+    network: QuickControlsState,
+    mic: MicrophoneStatus,
+    audio_sessions: Vec<AudioSessionVolume>,
+    mixer_scroll: usize,
+    wifi_networks: Vec<WifiNetwork>,
+    bt_devices: Vec<BluetoothDeviceInfo>,
+    subview_scroll: usize,
+    cc_subview: ControlCenterSubView,
+    power_confirm: PendingPowerConfirm,
     fullscreen_hidden: bool,
+    center_dock_suspended: bool,
+    center_overlay_live_width_dip: Option<f32>,
     live_pill_width_dip: f32,
-    active_flyout: DockFlyoutMode,
+    expand_mode: DockExpandMode,
     preview: DockHoverPreviewState,
     layout: DockLayout,
     animator: DockAnimator,
@@ -202,6 +227,7 @@ struct BottomDockState {
     last_region_sig: Vec<RegionRect>,
     outside_hook: Option<HHOOK>,
     pending_collapse_top_pill: bool,
+    pending_open_settings: bool,
 }
 
 impl BottomDockState {
@@ -248,14 +274,38 @@ impl BottomDockState {
         self.recompute_layout();
     }
 
-    fn set_flyout_mode(&mut self, next: DockFlyoutMode) {
-        if self.active_flyout == next {
+    fn sync_morph_targets(&mut self, snap: bool) {
+        let has_privacy = self.privacy.mic_active || self.privacy.camera_active;
+        let ((lw, lh, lr), (rw, rh, rr)) = dock_target_island_metrics(
+            self.expand_mode,
+            self.cc_subview,
+            self.audio_sessions.len(),
+            self.config.bottom_dock_size,
+            self.config.bottom_dock_scale_percent,
+            self.config.shape_profile,
+            self.config.bottom_dock_layout_mode,
+            has_privacy,
+            self.logical_width,
+            self.logical_height,
+        );
+        self.animator
+            .sync_left_morph(self.expand_mode.is_left(), lw, lh, lr, snap);
+        self.animator
+            .sync_right_morph(self.expand_mode.is_right(), rw, rh, rr, snap);
+    }
+
+    fn set_expand_mode(&mut self, next: DockExpandMode) {
+        if self.expand_mode == next {
             return;
         }
-        self.active_flyout = next;
+        self.expand_mode = next;
+        self.cc_subview = ControlCenterSubView::Main;
+        self.power_confirm = PendingPowerConfirm::None;
+        self.mixer_scroll = 0;
+        self.subview_scroll = 0;
         let is_open = next.is_open();
 
-        // Mutual exclusion: close Hover Preview and request TopPill collapse when opening a flyout.
+        // Mutual exclusion: close Hover Preview and request TopPill collapse when expanding an island.
         if is_open {
             self.pending_collapse_top_pill = true;
             if self.preview.force_close() {
@@ -265,21 +315,34 @@ impl BottomDockState {
             }
         }
 
-        // Enable sysinfo process enumeration ONLY while SystemWeather flyout is open.
+        // Enable sysinfo process enumeration ONLY while LeftSystem is open.
         self.core
             .borrow()
-            .set_stats_process_detail_enabled(next == DockFlyoutMode::SystemWeather);
+            .set_stats_process_detail_enabled(next == DockExpandMode::LeftSystem);
 
-        if next == DockFlyoutMode::QuickControls {
-            let (vol, muted) = self.core.borrow().volume_snapshot();
-            let (b_ok, b_val) = self.core.borrow().brightness_snapshot();
+        // Poll per-app WASAPI audio sessions ONLY while RightControls is open.
+        if next == DockExpandMode::RightControls {
+            let c = self.core.borrow();
+            let (vol, muted) = c.volume_snapshot();
+            let (b_ok, b_val) = c.brightness_snapshot();
             self.volume_percent = vol;
             self.volume_muted = muted;
             self.brightness_supported = b_ok;
             self.brightness_percent = b_val;
+            self.network = c.network_radio_snapshot();
+            self.mic = c.mic_status_snapshot();
+            c.refresh_network_and_mic_async();
+            c.refresh_audio_sessions_async();
+            unsafe {
+                let _ = SetTimer(self.hwnd, TIMER_MIXER_POLL_ID, MIXER_POLL_INTERVAL_MS, None);
+            }
+        } else {
+            unsafe {
+                let _ = KillTimer(self.hwnd, TIMER_MIXER_POLL_ID);
+            }
         }
 
-        self.animator.set_flyout_open(is_open, self.reduced_motion);
+        self.sync_morph_targets(self.reduced_motion);
         self.last_frame = Instant::now();
         self.recompute_layout();
         self.sync_click_outside_hook();
@@ -287,23 +350,21 @@ impl BottomDockState {
 
     fn sync_window_region(&mut self) {
         let hidden = self.fullscreen_hidden && self.animator.hide_progress.position > 0.85;
-        let flyout_open =
-            self.active_flyout.is_open() && self.animator.flyout_progress.position > 0.01;
-        let preview_open = self.active_flyout == DockFlyoutMode::None
+        let preview_open = self.expand_mode == DockExpandMode::None
             && self.animator.preview_opacity.position > 0.01;
         let rects = compute_dock_region_rects(
             &self.layout,
             self.config.shape_profile,
             hidden,
-            flyout_open,
             preview_open,
+            self.center_dock_suspended,
             self.scale,
         );
         apply_window_region(self.hwnd, &rects, &mut self.last_region_sig);
     }
 
     fn sync_click_outside_hook(&mut self) {
-        if self.active_flyout.is_open() {
+        if self.expand_mode.is_open() {
             self.update_click_outside_rects();
             if self.outside_hook.is_none() {
                 DOCK_HOOK_HWND.store(self.hwnd.0 as isize, Ordering::Release);
@@ -335,22 +396,19 @@ impl BottomDockState {
             (tl.x, tl.y, br.x, br.y)
         };
 
-        let fly_rect = self.layout.active_flyout_card().unwrap_or_default();
-        let trig_rect = match self.active_flyout {
-            DockFlyoutMode::SystemWeather => self.layout.left_island,
-            DockFlyoutMode::QuickControls => self.layout.right_island,
-            DockFlyoutMode::None => RectF::default(),
-        };
-        let (fl, ft, fr, fb) = to_screen(fly_rect);
-        let (tl, tt, tr, tb) = to_screen(trig_rect);
+        let active_rect = self
+            .layout
+            .active_expanded_rect(self.expand_mode)
+            .unwrap_or_default();
+        let (fl, ft, fr, fb) = to_screen(active_rect);
         DOCK_FLY_L.store(fl, Ordering::Relaxed);
         DOCK_FLY_T.store(ft, Ordering::Relaxed);
         DOCK_FLY_R.store(fr, Ordering::Relaxed);
         DOCK_FLY_B.store(fb, Ordering::Relaxed);
-        DOCK_TRIG_L.store(tl, Ordering::Relaxed);
-        DOCK_TRIG_T.store(tt, Ordering::Relaxed);
-        DOCK_TRIG_R.store(tr, Ordering::Relaxed);
-        DOCK_TRIG_B.store(tb, Ordering::Relaxed);
+        DOCK_TRIG_L.store(fl, Ordering::Relaxed);
+        DOCK_TRIG_T.store(ft, Ordering::Relaxed);
+        DOCK_TRIG_R.store(fr, Ordering::Relaxed);
+        DOCK_TRIG_B.store(fb, Ordering::Relaxed);
     }
 
     fn uninstall_click_outside_hook(&mut self) {
@@ -377,24 +435,59 @@ impl BottomDockState {
                 None
             };
         let has_privacy = self.privacy.mic_active || self.privacy.camera_active;
+        let morph = IslandMorphState {
+            left_expand: self.animator.left_expand.position,
+            left_width: self.animator.left_width.position,
+            left_height: self.animator.left_height.position,
+            left_radius: self.animator.left_radius.position,
+            right_expand: self.animator.right_expand.position,
+            right_width: self.animator.right_width.position,
+            right_height: self.animator.right_height.position,
+            right_radius: self.animator.right_radius.position,
+        };
+
+        let mixer_vis = self
+            .audio_sessions
+            .len()
+            .saturating_sub(self.mixer_scroll)
+            .min(3);
+        let subview_vis = match self.cc_subview {
+            ControlCenterSubView::WifiList => self
+                .wifi_networks
+                .len()
+                .saturating_sub(self.subview_scroll)
+                .min(6),
+            ControlCenterSubView::BluetoothList => self
+                .bt_devices
+                .len()
+                .saturating_sub(self.subview_scroll)
+                .min(6),
+            ControlCenterSubView::Main => 0,
+        };
 
         self.layout = compute_dock_layout(
             self.logical_width,
             self.logical_height,
             self.config.bottom_dock_size,
             self.config.bottom_dock_scale_percent,
+            self.config.shape_profile,
             self.config.bottom_dock_layout_mode,
             self.slots.len(),
             self.separator_idx,
             has_privacy,
             self.live_pill_width_dip,
             preview_anchor,
-            self.active_flyout,
-            self.animator.flyout_progress.position,
+            self.expand_mode,
+            self.cc_subview,
+            self.power_confirm,
+            mixer_vis,
+            subview_vis,
+            morph,
             hide_offset_y,
+            self.center_overlay_live_width_dip,
         );
         self.sync_window_region();
-        if self.active_flyout.is_open() {
+        if self.expand_mode.is_open() {
             self.update_click_outside_rects();
         }
         self.dirty = true;
@@ -428,7 +521,7 @@ impl BottomDockState {
     }
 
     fn handle_slider_value_at_x(&mut self, lx: f32, force_dispatch: bool) {
-        let Some(ref ctrl) = self.layout.controls_flyout else {
+        let Some(ref ctrl) = self.layout.right_controls_panel else {
             return;
         };
         let now = Instant::now();
@@ -469,6 +562,30 @@ impl BottomDockState {
                     }
                 }
             }
+            ActiveSliderDrag::AppMixer(row_idx) => {
+                let Some(row_lay) = ctrl.mixer_rows.get(row_idx) else {
+                    return;
+                };
+                let sess_idx = self.mixer_scroll + row_idx;
+                let Some(sess) = self.audio_sessions.get_mut(sess_idx) else {
+                    return;
+                };
+                let ratio = slider_ratio_from_x(lx, row_lay.slider_track);
+                let pct = (ratio * 100.0).round().clamp(0.0, 100.0) as u8;
+                let changed = pct != sess.volume_percent || (pct > 0 && sess.is_muted);
+                sess.volume_percent = pct;
+                if pct > 0 {
+                    sess.is_muted = false;
+                }
+                let sid = sess.session_id.clone();
+                if changed || force_dispatch {
+                    self.dirty = true;
+                    if should_dispatch {
+                        self.last_slider_dispatch = now;
+                        self.core.borrow().set_app_session_volume_async(sid, pct);
+                    }
+                }
+            }
             ActiveSliderDrag::None => {}
         }
     }
@@ -489,6 +606,7 @@ impl BottomDockState {
             }
             CORE_EVENT_PRIVACY => {
                 self.privacy = self.core.borrow().privacy_snapshot();
+                self.sync_morph_targets(false);
                 self.recompute_layout();
             }
             CORE_EVENT_CAFFEINE => {
@@ -518,7 +636,7 @@ impl BottomDockState {
                 if self.fullscreen_hidden != next_hidden {
                     self.fullscreen_hidden = next_hidden;
                     if next_hidden {
-                        self.set_flyout_mode(DockFlyoutMode::None);
+                        self.set_expand_mode(DockExpandMode::None);
                         if self.preview.force_close() {
                             self.animator.set_preview_visible(
                                 false,
@@ -532,6 +650,41 @@ impl BottomDockState {
                     self.last_frame = Instant::now();
                     self.recompute_layout();
                 }
+            }
+            CORE_EVENT_AUDIO_SESSIONS => {
+                if !matches!(self.slider_drag, ActiveSliderDrag::AppMixer(_)) {
+                    let prev_len = self.audio_sessions.len();
+                    self.audio_sessions = self.core.borrow().audio_sessions_snapshot();
+                    let max_scroll = self.audio_sessions.len().saturating_sub(3);
+                    self.mixer_scroll = self.mixer_scroll.min(max_scroll);
+                    if self.expand_mode == DockExpandMode::RightControls
+                        && prev_len.clamp(1, 3) != self.audio_sessions.len().clamp(1, 3)
+                    {
+                        self.sync_morph_targets(false);
+                        self.last_frame = Instant::now();
+                    }
+                    self.recompute_layout();
+                }
+            }
+            CORE_EVENT_NETWORK_RADIO => {
+                self.network = self.core.borrow().network_radio_snapshot();
+                self.dirty = true;
+            }
+            CORE_EVENT_MIC_STATUS => {
+                self.mic = self.core.borrow().mic_status_snapshot();
+                self.dirty = true;
+            }
+            CORE_EVENT_WIFI_LIST => {
+                self.wifi_networks = self.core.borrow().wifi_networks_snapshot();
+                let max_scroll = self.wifi_networks.len().saturating_sub(6);
+                self.subview_scroll = self.subview_scroll.min(max_scroll);
+                self.recompute_layout();
+            }
+            CORE_EVENT_BT_LIST => {
+                self.bt_devices = self.core.borrow().bluetooth_devices_snapshot();
+                let max_scroll = self.bt_devices.len().saturating_sub(6);
+                self.subview_scroll = self.subview_scroll.min(max_scroll);
+                self.recompute_layout();
             }
             CORE_EVENT_PREVIEW_READY => {
                 if let Some(frame) = self.core.borrow().take_ready_preview() {
@@ -580,13 +733,15 @@ impl BottomDockState {
         self.core
             .borrow()
             .sync_work_area_for_layout(&self.config, mon_rect.into(), self.scale);
+        self.sync_morph_targets(true);
         self.recompute_layout();
     }
 
     fn cycle_layout_mode_live(&mut self) -> BottomDockLayoutMode {
         self.config.bottom_dock_layout_mode =
             cycle_dock_layout_mode(self.config.bottom_dock_layout_mode);
-        self.set_flyout_mode(DockFlyoutMode::None);
+        self.center_overlay_live_width_dip = None;
+        self.set_expand_mode(DockExpandMode::None);
         if self.preview.force_close() {
             self.animator
                 .set_preview_visible(false, self.preview.anchor_center_x, true);
@@ -636,16 +791,24 @@ impl BottomDockState {
             volume_muted: self.volume_muted,
             brightness_supported: self.brightness_supported,
             brightness_percent: self.brightness_percent,
+            network: &self.network,
+            mic: &self.mic,
+            audio_sessions: &self.audio_sessions,
+            mixer_scroll: self.mixer_scroll,
+            wifi_networks: &self.wifi_networks,
+            bt_devices: &self.bt_devices,
+            subview_scroll: self.subview_scroll,
+            power_confirm: self.power_confirm,
             clock_text: &self.clock_text,
             battery_percent: self.laptop_battery(),
             hovered: self.hovered,
             pressed: self.pressed,
             hover_lift: self.animator.hover_lift.position,
-            flyout_opacity: self.animator.flyout_progress.position,
             preview_opacity: self.animator.preview_opacity.position,
             preview_title: &self.preview.target_title,
             preview_minimized: self.preview.is_minimized,
             preview_hwnd: self.preview.target_hwnd,
+            center_dock_suspended: self.center_dock_suspended,
         };
         self.graphics.render(&state).is_ok()
     }
@@ -788,9 +951,20 @@ impl BottomDockHost {
             volume_muted: muted,
             brightness_supported: bright_ok,
             brightness_percent: bright_val,
+            network: QuickControlsState::default(),
+            mic: MicrophoneStatus::default(),
+            audio_sessions: Vec::new(),
+            mixer_scroll: 0,
+            wifi_networks: Vec::new(),
+            bt_devices: Vec::new(),
+            subview_scroll: 0,
+            cc_subview: ControlCenterSubView::Main,
+            power_confirm: PendingPowerConfirm::None,
             fullscreen_hidden: false,
+            center_dock_suspended: false,
+            center_overlay_live_width_dip: None,
             live_pill_width_dip: 188.0,
-            active_flyout: DockFlyoutMode::None,
+            expand_mode: DockExpandMode::None,
             preview: DockHoverPreviewState::default(),
             layout: DockLayout::default(),
             animator: DockAnimator::new(anim_style),
@@ -799,9 +973,11 @@ impl BottomDockHost {
             last_region_sig: Vec::new(),
             outside_hook: None,
             pending_collapse_top_pill: false,
+            pending_open_settings: false,
         });
 
         boxed.refresh_clock();
+        boxed.sync_morph_targets(true);
         boxed.rebuild_slots_and_icons();
 
         let state_ptr = Box::into_raw(boxed);
@@ -850,8 +1026,119 @@ impl BottomDockHost {
     pub fn close_active_flyout(&self) {
         unsafe {
             let st = &mut *self.state;
-            if st.active_flyout.is_open() {
-                st.set_flyout_mode(DockFlyoutMode::None);
+            if st.expand_mode.is_open() {
+                st.set_expand_mode(DockExpandMode::None);
+            }
+        }
+    }
+
+    /// Captures live screen-space geometry of Center Apps Dock for `WinSearch` & `Alt+Tab` morphs.
+    pub fn center_dock_anchor_snapshot(&self) -> DockCenterAnchorSnapshot {
+        unsafe {
+            let st = &*self.state;
+            let mon_rect = monitor_rect_for_window(st.hwnd);
+            let center = st.layout.center_island;
+            let cx_client = ((center.x + center.width * 0.5) * st.scale).round() as i32;
+            let mut top_pt = POINT {
+                x: cx_client,
+                y: (center.y * st.scale).round() as i32,
+            };
+            let mut bot_pt = POINT {
+                x: cx_client,
+                y: (center.bottom() * st.scale).round() as i32,
+            };
+            let _ = ClientToScreen(st.hwnd, &mut top_pt);
+            let _ = ClientToScreen(st.hwnd, &mut bot_pt);
+            let (top_r, bot_r) = dock_island_radius(
+                st.layout.row_height,
+                st.config.shape_profile,
+                st.config.bottom_dock_layout_mode,
+            );
+            let dock_radius_dip =
+                if st.config.bottom_dock_layout_mode == BottomDockLayoutMode::AttachedIsland {
+                    top_r
+                } else {
+                    top_r.min(bot_r)
+                };
+            DockCenterAnchorSnapshot {
+                monitor_rect: mon_rect,
+                scale: st.scale,
+                dock_center_x_px: top_pt.x,
+                dock_top_y_px: top_pt.y,
+                dock_bottom_y_px: bot_pt.y,
+                dock_w_dip: center.width,
+                dock_h_dip: center.height,
+                dock_radius_dip,
+                unfold_downward: st.config.bottom_dock_layout_mode
+                    == BottomDockLayoutMode::TopFloatingSplit,
+                attached_bottom: st.config.bottom_dock_layout_mode
+                    == BottomDockLayoutMode::AttachedIsland,
+                animation_style: st.config.animation_style,
+            }
+        }
+    }
+
+    /// Suspends only Center Apps Dock (render + HRGN) on the same VBlank when an overlay opens.
+    pub fn suspend_center_dock_for_overlay(&self) {
+        unsafe {
+            let st = &mut *self.state;
+            if st.expand_mode.is_open() {
+                st.set_expand_mode(DockExpandMode::None);
+            }
+            if st.preview.force_close() {
+                st.animator
+                    .set_preview_visible(false, st.preview.anchor_center_x, true);
+                st.graphics.clear_preview_bitmap();
+            }
+            if !st.center_dock_suspended {
+                st.center_dock_suspended = true;
+                st.sync_window_region();
+                st.dirty = true;
+                let _ = st.render_if_dirty();
+            }
+        }
+    }
+
+    /// Updates Center Apps Dock slot width during an active overlay morph so sibling islands
+    /// (`LeftIsland`, `RightIsland`, and `TopPillHost` in `TopFloatingSplit`) displace in lockstep.
+    pub fn sync_center_overlay_live_width(
+        &self,
+        live_width_dip: Option<f32>,
+    ) -> CenterOverlaySyncResult {
+        unsafe {
+            let st = &mut *self.state;
+            let normalized = live_width_dip.filter(|w| w.is_finite() && *w > 1.0);
+            let changed = match (st.center_overlay_live_width_dip, normalized) {
+                (None, None) => false,
+                (Some(a), Some(b)) => (a - b).abs() > 0.1,
+                _ => true,
+            };
+            if changed {
+                st.center_overlay_live_width_dip = normalized;
+                st.recompute_layout();
+            }
+            let center = st.layout.center_island;
+            let mut pt = POINT {
+                x: ((center.x + center.width * 0.5) * st.scale).round() as i32,
+                y: (center.y * st.scale).round() as i32,
+            };
+            let _ = ClientToScreen(st.hwnd, &mut pt);
+            CenterOverlaySyncResult {
+                center_slot_center_x_px: pt.x,
+                top_split_pill_anchor_x_dip: st.layout.top_split_pill_center_x(),
+            }
+        }
+    }
+
+    /// Restores Center Apps Dock (render + HRGN) on the same VBlank once an overlay settles closed.
+    pub fn restore_center_dock_from_overlay(&self) {
+        unsafe {
+            let st = &mut *self.state;
+            let width_cleared = st.center_overlay_live_width_dip.take().is_some();
+            if st.center_dock_suspended || width_cleared {
+                st.center_dock_suspended = false;
+                st.recompute_layout();
+                let _ = st.render_if_dirty();
             }
         }
     }
@@ -862,6 +1149,40 @@ impl BottomDockHost {
             let val = st.pending_collapse_top_pill;
             st.pending_collapse_top_pill = false;
             val
+        }
+    }
+
+    pub fn take_pending_open_settings(&self) -> bool {
+        unsafe {
+            let st = &mut *self.state;
+            let val = st.pending_open_settings;
+            st.pending_open_settings = false;
+            val
+        }
+    }
+
+    pub fn apply_customization_live(&self, config: &ShellCustomizationConfig) {
+        unsafe {
+            let st = &mut *self.state;
+            let layout_changed = st.config.bottom_dock_layout_mode
+                != config.bottom_dock_layout_mode
+                || st.config.bottom_dock_size != config.bottom_dock_size
+                || st.config.bottom_dock_scale_percent != config.bottom_dock_scale_percent;
+            st.config = config.clone();
+            st.palette = ThemePalette::resolve(
+                st.config.surface_theme,
+                st.config.accent_color,
+                st.config.border_style,
+            );
+            st.animator.set_animation_style(st.config.animation_style);
+            if layout_changed {
+                st.center_overlay_live_width_dip = None;
+                st.set_expand_mode(DockExpandMode::None);
+                st.reposition_and_resize();
+            } else {
+                st.sync_morph_targets(false);
+                st.recompute_layout();
+            }
         }
     }
 
@@ -897,6 +1218,7 @@ impl Drop for BottomDockHost {
                 TIMER_DOCK_CLOCK_ID,
                 TIMER_PREVIEW_OPEN_ID,
                 TIMER_PREVIEW_CLOSE_ID,
+                TIMER_MIXER_POLL_ID,
             ] {
                 let _ = KillTimer(self.hwnd, id);
             }
@@ -962,18 +1284,40 @@ unsafe extern "system" fn dock_wnd_proc(
         WM_SETCURSOR => {
             let interactive = matches!(
                 state.hovered,
-                DockHitTarget::LeftIslandBody
-                    | DockHitTarget::CaffeineButton
+                DockHitTarget::LeftCpuRamHit
+                    | DockHitTarget::LeftWeatherHit
+                    | DockHitTarget::LeftCaffeineHit
                     | DockHitTarget::AppSlot(_)
-                    | DockHitTarget::RightIslandBody
-                    | DockHitTarget::VolumeButton
+                    | DockHitTarget::RightVolumeHit
+                    | DockHitTarget::RightBrightnessHit
+                    | DockHitTarget::RightStatusHit
                     | DockHitTarget::PreviewCardBody
                     | DockHitTarget::PreviewCloseButton
-                    | DockHitTarget::FlyoutWeatherRefreshButton
-                    | DockHitTarget::FlyoutCaffeineButton
-                    | DockHitTarget::FlyoutVolumeMuteButton
-                    | DockHitTarget::FlyoutVolumeSlider
-                    | DockHitTarget::FlyoutBrightnessSlider
+                    | DockHitTarget::PanelCollapseButton
+                    | DockHitTarget::LeftTabSystem
+                    | DockHitTarget::LeftTabWeather
+                    | DockHitTarget::LeftSystemCaffeineButton
+                    | DockHitTarget::LeftWeatherRefreshButton
+                    | DockHitTarget::RightControlsMuteButton
+                    | DockHitTarget::RightControlsVolumeSlider
+                    | DockHitTarget::RightControlsBrightnessSlider
+                    | DockHitTarget::CcWifiToggle
+                    | DockHitTarget::CcWifiExpand
+                    | DockHitTarget::CcBtToggle
+                    | DockHitTarget::CcBtExpand
+                    | DockHitTarget::CcMicToggle
+                    | DockHitTarget::CcSettingsButton
+                    | DockHitTarget::CcAppMute(_)
+                    | DockHitTarget::CcAppSlider(_)
+                    | DockHitTarget::CcPowerLock
+                    | DockHitTarget::CcPowerSleep
+                    | DockHitTarget::CcPowerRestart
+                    | DockHitTarget::CcPowerShutdown
+                    | DockHitTarget::CcPowerConfirmYes
+                    | DockHitTarget::CcPowerConfirmCancel
+                    | DockHitTarget::CcSubViewBack
+                    | DockHitTarget::CcSubViewScan
+                    | DockHitTarget::CcSubViewRow(_)
             ) || state.slider_drag != ActiveSliderDrag::None;
             let cursor_id = if interactive { IDC_HAND } else { IDC_ARROW };
             if let Ok(cur) = LoadCursorW(None, cursor_id) {
@@ -1010,7 +1354,7 @@ unsafe extern "system" fn dock_wnd_proc(
                 state.last_frame = Instant::now();
                 state.dirty = true;
 
-                if !state.active_flyout.is_open() {
+                if !state.expand_mode.is_open() {
                     match next_hit {
                         DockHitTarget::AppSlot(idx) => {
                             if let (Some(slot), Some(slot_rect)) =
@@ -1060,15 +1404,23 @@ unsafe extern "system" fn dock_wnd_proc(
             let ly = cy as f32 / state.scale;
             let target = hit_test_dock_point(&state.layout, lx, ly);
 
-            if target == DockHitTarget::FlyoutVolumeSlider {
+            if target == DockHitTarget::RightControlsVolumeSlider {
                 state.slider_drag = ActiveSliderDrag::Volume;
                 state.pressed = target;
                 let _ = SetCapture(hwnd);
                 state.handle_slider_value_at_x(lx, true);
                 return LRESULT(0);
             }
-            if target == DockHitTarget::FlyoutBrightnessSlider && state.brightness_supported {
+            if target == DockHitTarget::RightControlsBrightnessSlider && state.brightness_supported
+            {
                 state.slider_drag = ActiveSliderDrag::Brightness;
+                state.pressed = target;
+                let _ = SetCapture(hwnd);
+                state.handle_slider_value_at_x(lx, true);
+                return LRESULT(0);
+            }
+            if let DockHitTarget::CcAppSlider(row_idx) = target {
+                state.slider_drag = ActiveSliderDrag::AppMixer(row_idx);
                 state.pressed = target;
                 let _ = SetCapture(hwnd);
                 state.handle_slider_value_at_x(lx, true);
@@ -1099,26 +1451,147 @@ unsafe extern "system" fn dock_wnd_proc(
             state.dirty = true;
             if target == pressed {
                 match target {
-                    DockHitTarget::LeftIslandBody => {
-                        let next = state.active_flyout.toggle(DockFlyoutMode::SystemWeather);
-                        state.set_flyout_mode(next);
+                    DockHitTarget::PanelCollapseButton => {
+                        state.set_expand_mode(DockExpandMode::None);
                     }
-                    DockHitTarget::CaffeineButton | DockHitTarget::FlyoutCaffeineButton => {
+                    DockHitTarget::LeftTabSystem => {
+                        state.set_expand_mode(DockExpandMode::LeftSystem);
+                    }
+                    DockHitTarget::LeftTabWeather => {
+                        state.set_expand_mode(DockExpandMode::LeftWeather);
+                    }
+                    DockHitTarget::LeftCpuRamHit => {
+                        let next = state.expand_mode.toggle(DockExpandMode::LeftSystem);
+                        state.set_expand_mode(next);
+                    }
+                    DockHitTarget::LeftWeatherHit => {
+                        let next = state.expand_mode.toggle(DockExpandMode::LeftWeather);
+                        state.set_expand_mode(next);
+                    }
+                    DockHitTarget::LeftCaffeineHit | DockHitTarget::LeftSystemCaffeineButton => {
                         state.caffeine = state.core.borrow().toggle_caffeine();
                         state.dirty = true;
                     }
-                    DockHitTarget::FlyoutWeatherRefreshButton => {
+                    DockHitTarget::LeftWeatherRefreshButton => {
                         state.core.borrow().refresh_weather_async();
                     }
-                    DockHitTarget::VolumeButton | DockHitTarget::RightIslandBody => {
-                        let next = state.active_flyout.toggle(DockFlyoutMode::QuickControls);
-                        state.set_flyout_mode(next);
+                    DockHitTarget::RightVolumeHit
+                    | DockHitTarget::RightBrightnessHit
+                    | DockHitTarget::RightStatusHit => {
+                        let next = state.expand_mode.toggle(DockExpandMode::RightControls);
+                        state.set_expand_mode(next);
                     }
-                    DockHitTarget::FlyoutVolumeMuteButton => {
+                    DockHitTarget::RightControlsMuteButton => {
                         state.core.borrow().toggle_master_mute_async();
                     }
+                    DockHitTarget::CcWifiToggle => {
+                        state.core.borrow().toggle_wifi_radio_async();
+                    }
+                    DockHitTarget::CcWifiExpand => {
+                        state.cc_subview = ControlCenterSubView::WifiList;
+                        state.subview_scroll = 0;
+                        state.core.borrow().refresh_wifi_list_async(false);
+                        state.sync_morph_targets(false);
+                        state.last_frame = Instant::now();
+                        state.recompute_layout();
+                    }
+                    DockHitTarget::CcBtToggle => {
+                        state.core.borrow().toggle_bluetooth_radio_async();
+                    }
+                    DockHitTarget::CcBtExpand => {
+                        state.cc_subview = ControlCenterSubView::BluetoothList;
+                        state.subview_scroll = 0;
+                        state.core.borrow().refresh_bt_list_async();
+                        state.sync_morph_targets(false);
+                        state.last_frame = Instant::now();
+                        state.recompute_layout();
+                    }
+                    DockHitTarget::CcMicToggle => {
+                        state.core.borrow().toggle_microphone_mute_async();
+                    }
+                    DockHitTarget::CcSettingsButton => {
+                        state.set_expand_mode(DockExpandMode::None);
+                        state.pending_open_settings = true;
+                    }
+                    DockHitTarget::CcAppMute(row_idx) => {
+                        if let Some(sess) =
+                            state.audio_sessions.get_mut(state.mixer_scroll + row_idx)
+                        {
+                            let next_muted = !sess.is_muted;
+                            sess.is_muted = next_muted;
+                            let sid = sess.session_id.clone();
+                            state
+                                .core
+                                .borrow()
+                                .set_app_session_mute_async(sid, next_muted);
+                            state.dirty = true;
+                        }
+                    }
+                    DockHitTarget::CcPowerLock => {
+                        state.set_expand_mode(DockExpandMode::None);
+                        state
+                            .core
+                            .borrow()
+                            .execute_power_action_async(PowerAction::Lock);
+                    }
+                    DockHitTarget::CcPowerSleep => {
+                        state.set_expand_mode(DockExpandMode::None);
+                        state
+                            .core
+                            .borrow()
+                            .execute_power_action_async(PowerAction::Sleep);
+                    }
+                    DockHitTarget::CcPowerRestart => {
+                        state.power_confirm = PendingPowerConfirm::Restart;
+                        state.recompute_layout();
+                    }
+                    DockHitTarget::CcPowerShutdown => {
+                        state.power_confirm = PendingPowerConfirm::Shutdown;
+                        state.recompute_layout();
+                    }
+                    DockHitTarget::CcPowerConfirmYes => {
+                        let act = match state.power_confirm {
+                            PendingPowerConfirm::Restart => Some(PowerAction::Restart),
+                            PendingPowerConfirm::Shutdown => Some(PowerAction::Shutdown),
+                            PendingPowerConfirm::None => None,
+                        };
+                        state.power_confirm = PendingPowerConfirm::None;
+                        state.set_expand_mode(DockExpandMode::None);
+                        if let Some(a) = act {
+                            state.core.borrow().execute_power_action_async(a);
+                        }
+                    }
+                    DockHitTarget::CcPowerConfirmCancel => {
+                        state.power_confirm = PendingPowerConfirm::None;
+                        state.recompute_layout();
+                    }
+                    DockHitTarget::CcSubViewBack => {
+                        state.cc_subview = ControlCenterSubView::Main;
+                        state.subview_scroll = 0;
+                        state.sync_morph_targets(false);
+                        state.last_frame = Instant::now();
+                        state.recompute_layout();
+                    }
+                    DockHitTarget::CcSubViewScan => {
+                        if state.cc_subview == ControlCenterSubView::WifiList {
+                            state.core.borrow().refresh_wifi_list_async(true);
+                        } else if state.cc_subview == ControlCenterSubView::BluetoothList {
+                            state.core.borrow().refresh_bt_list_async();
+                        }
+                    }
+                    DockHitTarget::CcSubViewRow(idx) => {
+                        if state.cc_subview == ControlCenterSubView::WifiList {
+                            if let Some(net) = state.wifi_networks.get(state.subview_scroll + idx) {
+                                if net.is_connected {
+                                    state.core.borrow().disconnect_wifi_async();
+                                } else {
+                                    state.core.borrow().connect_wifi_async(net.ssid.clone());
+                                }
+                            }
+                        }
+                    }
                     DockHitTarget::AppSlot(idx) => {
-                        state.set_flyout_mode(DockFlyoutMode::None);
+                        state.set_expand_mode(DockExpandMode::None);
                         if let Some(slot) = state.slots.get(idx) {
                             if let Some(target_hwnd) = slot.primary_hwnd {
                                 state.core.borrow().focus_or_toggle_window(target_hwnd);
@@ -1208,24 +1681,52 @@ unsafe extern "system" fn dock_wnd_proc(
             let delta = ((wparam.0 >> 16) as u16) as i16;
             if matches!(
                 state.hovered,
-                DockHitTarget::VolumeButton
-                    | DockHitTarget::RightIslandBody
-                    | DockHitTarget::FlyoutVolumeSlider
+                DockHitTarget::RightVolumeHit | DockHitTarget::RightControlsVolumeSlider
             ) {
                 let step = if delta > 0 { 2 } else { -2 };
                 state.core.borrow().adjust_master_volume_delta_async(step);
+            } else if matches!(
+                state.hovered,
+                DockHitTarget::RightBrightnessHit | DockHitTarget::RightControlsBrightnessSlider
+            ) {
+                let step = if delta > 0 { 5 } else { -5 };
+                state.core.borrow().adjust_brightness_delta_async(step);
+            } else if state.expand_mode == DockExpandMode::RightControls {
+                if state.cc_subview == ControlCenterSubView::Main && state.audio_sessions.len() > 3
+                {
+                    let max_s = state.audio_sessions.len().saturating_sub(3);
+                    if delta < 0 {
+                        state.mixer_scroll = (state.mixer_scroll + 1).min(max_s);
+                    } else {
+                        state.mixer_scroll = state.mixer_scroll.saturating_sub(1);
+                    }
+                    state.recompute_layout();
+                } else if state.cc_subview != ControlCenterSubView::Main {
+                    let total = if state.cc_subview == ControlCenterSubView::WifiList {
+                        state.wifi_networks.len()
+                    } else {
+                        state.bt_devices.len()
+                    };
+                    let max_s = total.saturating_sub(6);
+                    if delta < 0 {
+                        state.subview_scroll = (state.subview_scroll + 1).min(max_s);
+                    } else {
+                        state.subview_scroll = state.subview_scroll.saturating_sub(1);
+                    }
+                    state.recompute_layout();
+                }
             }
             LRESULT(0)
         }
         WM_KEYDOWN => {
-            if wparam.0 as u16 == VK_ESCAPE.0 && state.active_flyout.is_open() {
-                state.set_flyout_mode(DockFlyoutMode::None);
+            if wparam.0 as u16 == VK_ESCAPE.0 && state.expand_mode.is_open() {
+                state.set_expand_mode(DockExpandMode::None);
             }
             LRESULT(0)
         }
         WM_APP_DOCK_CLICK_OUTSIDE => {
-            if state.active_flyout.is_open() {
-                state.set_flyout_mode(DockFlyoutMode::None);
+            if state.expand_mode.is_open() {
+                state.set_expand_mode(DockExpandMode::None);
             }
             LRESULT(0)
         }
@@ -1235,9 +1736,18 @@ unsafe extern "system" fn dock_wnd_proc(
                     state.refresh_clock();
                     state.dirty = true;
                 }
+                TIMER_MIXER_POLL_ID => {
+                    if state.expand_mode == DockExpandMode::RightControls
+                        && state.cc_subview == ControlCenterSubView::Main
+                    {
+                        state.core.borrow().refresh_audio_sessions_async();
+                    } else {
+                        let _ = KillTimer(hwnd, TIMER_MIXER_POLL_ID);
+                    }
+                }
                 TIMER_PREVIEW_OPEN_ID => {
                     let _ = KillTimer(hwnd, TIMER_PREVIEW_OPEN_ID);
-                    if !state.active_flyout.is_open() {
+                    if !state.expand_mode.is_open() {
                         if let Some(target_hwnd) = state.preview.on_open_timer_fired() {
                             state.animator.set_preview_visible(
                                 true,

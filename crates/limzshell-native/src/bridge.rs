@@ -4,10 +4,11 @@ use std::time::{Duration, Instant};
 
 use limzshell_core::events::{HardwareHudEvent, ShellEvent, ShellEventSink, WeatherSnapshot};
 use limzshell_core::models::{
-    BatteryDevice, CaffeinePreset, CaffeineStatus, ClipboardItem, DropzoneImageFormat,
-    DropzoneResizePreset, FullscreenEvent, MediaState, NotificationsState, PrivacyIndicatorState,
-    ProcessUsage, RunningApp, ShellCustomizationConfig, ShellNotification, StashItem, SystemStats,
-    TaskbarSettings, WindowsPinnedApp,
+    AppLaunchStat, AudioSessionVolume, BatteryDevice, BluetoothDeviceInfo, CaffeinePreset,
+    CaffeineStatus, ClipboardItem, DropzoneImageFormat, DropzoneResizePreset, FullscreenEvent,
+    FullscreenMode, InstalledApp, MediaState, MicrophoneStatus, NotificationsState,
+    PrivacyIndicatorState, ProcessUsage, QuickControlsState, RunningApp, ShellCustomizationConfig,
+    ShellNotification, StashItem, SystemStats, TaskbarSettings, WifiNetwork, WindowsPinnedApp,
 };
 use limzshell_core::os::caffeine::{
     init_caffeine_subsystem, set_caffeine_preset, shutdown_caffeine,
@@ -17,10 +18,15 @@ use limzshell_core::os::flyout_cloak::{
     start_flyout_cloak_watcher, stop_flyout_cloak_watcher, RectBounds,
 };
 use limzshell_core::os::fullscreen::{start_fullscreen_watcher, stop_fullscreen_watcher};
+use limzshell_core::os::keyboard_hook::{
+    install_keyboard_hook_core, set_fullscreen_bypass_core, set_hook_interception_flags,
+    set_switcher_active_core, uninstall_keyboard_hook_core,
+};
 use limzshell_core::os::privacy::{init_privacy_subsystem, shutdown_privacy_monitor};
 use limzshell_core::os::taskbar::{
     apply_native_work_area_reservation, hide_windows_taskbar_core, install_core_panic_restore_hook,
-    load_default_taskbar_settings, restore_windows_taskbar_core, TaskbarHideHookGuard,
+    load_default_taskbar_settings, resolve_default_taskbar_settings_path,
+    restore_windows_taskbar_core, save_taskbar_settings_to_disk, TaskbarHideHookGuard,
 };
 use limzshell_core::services::apps::{
     activate_window_hwnd_core, close_window_hwnd_core, collect_windows_taskbar_pins_core,
@@ -32,7 +38,15 @@ use limzshell_core::services::apps::{
 use limzshell_core::services::battery::{
     collect_all_batteries, notify_power_status_changed, start_battery_watcher, BatterySharedState,
 };
-use limzshell_core::services::customization::load_customization_or_default;
+use limzshell_core::services::controls::{
+    apply_microphone_mute_core, connect_wifi_core, disconnect_wifi_core, execute_power_action_core,
+    list_audio_sessions_core, list_bluetooth_devices_core, list_wifi_networks_core,
+    read_microphone_status_core, read_network_and_radios_core, set_app_session_mute_core,
+    set_app_session_volume_core, toggle_bluetooth_radio_core, toggle_wifi_radio_core, PowerAction,
+};
+use limzshell_core::services::customization::{
+    load_customization_or_default, resolve_default_customization_path, save_customization_to_path,
+};
 use limzshell_core::services::dropzone::{
     process_images_blocking, reveal_path_blocking, zip_files_blocking,
 };
@@ -49,6 +63,11 @@ use limzshell_core::services::notifications::{
     NotificationAccessStatus, NotificationsSharedState,
 };
 use limzshell_core::services::preview::{capture_window_preview_pbgra, RawWindowPreviewBgra};
+use limzshell_core::services::search::{
+    extract_installed_app_icon_png_core, index_installed_apps_core, load_stats_from_file,
+    normalize_stat_app_key, record_launch_stat_in_vec, resolve_default_launch_stats_path,
+    save_stats_to_file_atomic, AppIconHint, MAX_LAUNCH_STATS_ENTRIES,
+};
 use limzshell_core::services::stash::{
     copy_stash_item_to_clipboard_blocking, start_clipboard_watcher, stop_clipboard_watcher,
     ClipboardSharedState, StashSharedState,
@@ -56,6 +75,7 @@ use limzshell_core::services::stash::{
 use limzshell_core::services::stats::{
     format_clean_app_name, normalize_app_key, rank_top_processes, SystemSharedState,
 };
+use limzshell_core::services::switcher::collect_switcher_windows_core;
 use limzshell_core::services::weather::{
     start_weather_watcher, stop_weather_watcher, trigger_weather_refresh,
 };
@@ -78,6 +98,16 @@ pub const CORE_EVENT_WEATHER: usize = 12;
 pub const CORE_EVENT_STATS: usize = 13;
 pub const CORE_EVENT_FULLSCREEN: usize = 14;
 pub const CORE_EVENT_PREVIEW_READY: usize = 15;
+pub const CORE_EVENT_AUDIO_SESSIONS: usize = 16;
+pub const CORE_EVENT_NETWORK_RADIO: usize = 17;
+pub const CORE_EVENT_WIFI_LIST: usize = 18;
+pub const CORE_EVENT_BT_LIST: usize = 19;
+pub const CORE_EVENT_MIC_STATUS: usize = 20;
+pub const CORE_EVENT_WIN_SEARCH_TOGGLE: usize = 21;
+pub const CORE_EVENT_ALT_TAB_STEP: usize = 22;
+pub const CORE_EVENT_ALT_TAB_COMMIT: usize = 23;
+pub const CORE_EVENT_ALT_TAB_CANCEL: usize = 24;
+pub const CORE_EVENT_INSTALLED_APPS: usize = 25;
 
 const NATIVE_ALBUM_ART_MAX_DIM: u32 = 112;
 const STATS_POLL_INTERVAL: Duration = Duration::from_secs(2);
@@ -85,6 +115,8 @@ const STATS_POLL_INTERVAL: Duration = Duration::from_secs(2);
 struct NativeEventSink {
     top_pill_hwnd: Arc<AtomicIsize>,
     bottom_dock_hwnd: Arc<AtomicIsize>,
+    win_search_hwnd: Arc<AtomicIsize>,
+    alt_tab_hwnd: Arc<AtomicIsize>,
     latest_media: Arc<Mutex<MediaState>>,
     latest_batteries: Arc<Mutex<Vec<BatteryDevice>>>,
     latest_caffeine: Arc<Mutex<CaffeineStatus>>,
@@ -100,16 +132,22 @@ struct NativeEventSink {
     latest_weather: Arc<Mutex<WeatherSnapshot>>,
     latest_stats: Arc<Mutex<SystemStats>>,
     latest_fullscreen: Arc<Mutex<FullscreenEvent>>,
+    latest_audio_sessions: Arc<Mutex<Vec<AudioSessionVolume>>>,
+    latest_network: Arc<Mutex<QuickControlsState>>,
     stats_paused: Arc<AtomicBool>,
 }
 
 impl NativeEventSink {
     fn post_to(target: &AtomicIsize, kind: usize) {
+        Self::post_to_with_lparam(target, kind, 0);
+    }
+
+    fn post_to_with_lparam(target: &AtomicIsize, kind: usize, lparam: isize) {
         let raw = target.load(Ordering::Acquire);
         if raw != 0 {
             let hwnd = HWND(raw as *mut core::ffi::c_void);
             unsafe {
-                let _ = PostMessageW(hwnd, WM_APP_CORE_EVENT, WPARAM(kind), LPARAM(0));
+                let _ = PostMessageW(hwnd, WM_APP_CORE_EVENT, WPARAM(kind), LPARAM(lparam));
             }
         }
     }
@@ -209,12 +247,42 @@ impl ShellEventSink for NativeEventSink {
             }
             ShellEvent::FullscreenChanged(fs) => {
                 self.stats_paused.store(fs.is_fullscreen, Ordering::Release);
+                set_fullscreen_bypass_core(fs.mode == FullscreenMode::ExclusiveGame);
                 if let Ok(mut guard) = self.latest_fullscreen.lock() {
                     *guard = fs;
                 }
                 Self::post_to(&self.top_pill_hwnd, CORE_EVENT_FULLSCREEN);
                 Self::post_to(&self.bottom_dock_hwnd, CORE_EVENT_FULLSCREEN);
             }
+            ShellEvent::WinSearchToggle => {
+                Self::post_to(&self.win_search_hwnd, CORE_EVENT_WIN_SEARCH_TOGGLE);
+            }
+            ShellEvent::AltTabStep { reverse } => {
+                Self::post_to_with_lparam(
+                    &self.alt_tab_hwnd,
+                    CORE_EVENT_ALT_TAB_STEP,
+                    if reverse { 1 } else { 0 },
+                );
+            }
+            ShellEvent::AltTabCommit => {
+                Self::post_to(&self.alt_tab_hwnd, CORE_EVENT_ALT_TAB_COMMIT);
+            }
+            ShellEvent::AltTabCancel => {
+                Self::post_to(&self.alt_tab_hwnd, CORE_EVENT_ALT_TAB_CANCEL);
+            }
+            ShellEvent::AudioSessionsUpdated(sessions) => {
+                if let Ok(mut guard) = self.latest_audio_sessions.lock() {
+                    *guard = sessions;
+                }
+                Self::post_to(&self.bottom_dock_hwnd, CORE_EVENT_AUDIO_SESSIONS);
+            }
+            ShellEvent::NetworkRadioUpdated(net) => {
+                if let Ok(mut guard) = self.latest_network.lock() {
+                    *guard = net;
+                }
+                Self::post_to(&self.bottom_dock_hwnd, CORE_EVENT_NETWORK_RADIO);
+            }
+            ShellEvent::SettingsUpdated(_) => {}
         }
     }
 }
@@ -228,6 +296,8 @@ enum StatsWatcherCmd {
 pub struct CoreBridge {
     top_pill_hwnd: Arc<AtomicIsize>,
     bottom_dock_hwnd: Arc<AtomicIsize>,
+    win_search_hwnd: Arc<AtomicIsize>,
+    alt_tab_hwnd: Arc<AtomicIsize>,
     media_shared: Arc<MediaSharedState>,
     battery_shared: BatterySharedState,
     notifications_shared: Arc<NotificationsSharedState>,
@@ -251,6 +321,14 @@ pub struct CoreBridge {
     latest_stats: Arc<Mutex<SystemStats>>,
     latest_fullscreen: Arc<Mutex<FullscreenEvent>>,
     latest_preview: Arc<Mutex<Option<RawWindowPreviewBgra>>>,
+    latest_audio_sessions: Arc<Mutex<Vec<AudioSessionVolume>>>,
+    latest_network: Arc<Mutex<QuickControlsState>>,
+    latest_wifi_list: Arc<Mutex<Vec<WifiNetwork>>>,
+    latest_bt_list: Arc<Mutex<Vec<BluetoothDeviceInfo>>>,
+    latest_mic: Arc<Mutex<MicrophoneStatus>>,
+    installed_apps: Arc<Mutex<Vec<InstalledApp>>>,
+    installed_icon_hints: Arc<Mutex<std::collections::HashMap<String, AppIconHint>>>,
+    launch_stats: Arc<Mutex<Vec<AppLaunchStat>>>,
     dropzone_feedback: Arc<Mutex<Option<(String, String)>>>,
     battery_paused: Arc<AtomicBool>,
     stats_paused: Arc<AtomicBool>,
@@ -258,6 +336,8 @@ pub struct CoreBridge {
     stats_cmd_tx: Option<mpsc::Sender<StatsWatcherCmd>>,
     notification_access: NotificationAccessStatus,
     taskbar_settings: TaskbarSettings,
+    intercept_win_key: bool,
+    intercept_alt_tab: bool,
     _taskbar_hook: Option<TaskbarHideHookGuard>,
     shut_down: bool,
 }
@@ -272,6 +352,8 @@ impl CoreBridge {
 
         let top_pill_hwnd = Arc::new(AtomicIsize::new(0));
         let bottom_dock_hwnd = Arc::new(AtomicIsize::new(0));
+        let win_search_hwnd = Arc::new(AtomicIsize::new(0));
+        let alt_tab_hwnd = Arc::new(AtomicIsize::new(0));
         let media_shared = Arc::new(MediaSharedState::new_native_rgba(NATIVE_ALBUM_ART_MAX_DIM));
         let battery_shared = BatterySharedState::default();
         let notifications_shared = Arc::new(NotificationsSharedState::default());
@@ -297,6 +379,26 @@ impl CoreBridge {
         let latest_stats = Arc::new(Mutex::new(SystemStats::default()));
         let latest_fullscreen = Arc::new(Mutex::new(FullscreenEvent::default()));
         let latest_preview = Arc::new(Mutex::new(None));
+        let latest_audio_sessions = Arc::new(Mutex::new(Vec::new()));
+        let latest_network = Arc::new(Mutex::new(QuickControlsState {
+            volume_percent: initial_vol.0,
+            is_muted: initial_vol.1,
+            brightness_supported: bright_ok,
+            brightness_percent: bright_val,
+            wifi_connected: false,
+            wifi_enabled: false,
+            bluetooth_enabled: false,
+            network_label: String::from("Offline"),
+        }));
+        let latest_wifi_list = Arc::new(Mutex::new(Vec::new()));
+        let latest_bt_list = Arc::new(Mutex::new(Vec::new()));
+        let latest_mic = Arc::new(Mutex::new(read_microphone_status_core()));
+        let installed_apps = Arc::new(Mutex::new(Vec::new()));
+        let installed_icon_hints = Arc::new(Mutex::new(std::collections::HashMap::new()));
+        let initial_launch_stats = resolve_default_launch_stats_path()
+            .map(|p| load_stats_from_file(&p))
+            .unwrap_or_default();
+        let launch_stats = Arc::new(Mutex::new(initial_launch_stats));
         let dropzone_feedback = Arc::new(Mutex::new(None));
         let battery_paused = Arc::new(AtomicBool::new(false));
         let stats_paused = Arc::new(AtomicBool::new(false));
@@ -306,6 +408,8 @@ impl CoreBridge {
         let sink: Arc<dyn ShellEventSink> = Arc::new(NativeEventSink {
             top_pill_hwnd: Arc::clone(&top_pill_hwnd),
             bottom_dock_hwnd: Arc::clone(&bottom_dock_hwnd),
+            win_search_hwnd: Arc::clone(&win_search_hwnd),
+            alt_tab_hwnd: Arc::clone(&alt_tab_hwnd),
             latest_media: Arc::clone(&latest_media),
             latest_batteries: Arc::clone(&latest_batteries),
             latest_caffeine: Arc::clone(&latest_caffeine),
@@ -321,6 +425,8 @@ impl CoreBridge {
             latest_weather: Arc::clone(&latest_weather),
             latest_stats: Arc::clone(&latest_stats),
             latest_fullscreen: Arc::clone(&latest_fullscreen),
+            latest_audio_sessions: Arc::clone(&latest_audio_sessions),
+            latest_network: Arc::clone(&latest_network),
             stats_paused: Arc::clone(&stats_paused),
         });
 
@@ -418,9 +524,15 @@ impl CoreBridge {
                 }
             });
 
-        Self {
+        let intercept_win_key = taskbar_settings.enable_custom_hooks;
+        let intercept_alt_tab = taskbar_settings.enable_custom_hooks;
+        let _ = install_keyboard_hook_core(Arc::clone(&sink), intercept_win_key, intercept_alt_tab);
+
+        let bridge = Self {
             top_pill_hwnd,
             bottom_dock_hwnd,
+            win_search_hwnd,
+            alt_tab_hwnd,
             media_shared,
             battery_shared,
             notifications_shared,
@@ -444,6 +556,14 @@ impl CoreBridge {
             latest_stats,
             latest_fullscreen,
             latest_preview,
+            latest_audio_sessions,
+            latest_network,
+            latest_wifi_list,
+            latest_bt_list,
+            latest_mic,
+            installed_apps,
+            installed_icon_hints,
+            launch_stats,
             dropzone_feedback,
             battery_paused,
             stats_paused,
@@ -451,9 +571,13 @@ impl CoreBridge {
             stats_cmd_tx: Some(stats_cmd_tx),
             notification_access,
             taskbar_settings,
+            intercept_win_key,
+            intercept_alt_tab,
             _taskbar_hook: taskbar_hook,
             shut_down: false,
-        }
+        };
+        bridge.refresh_network_and_mic_async();
+        bridge
     }
 
     pub fn sync_work_area_for_layout(
@@ -523,6 +647,15 @@ impl CoreBridge {
             });
     }
 
+    pub fn adjust_brightness_delta_async(&self, delta: i32) {
+        let (supported, level) = self.brightness_snapshot();
+        if !supported {
+            return;
+        }
+        let next = (level as i32 + delta).clamp(0, 100) as u8;
+        self.set_brightness_async(next);
+    }
+
     pub fn register_top_pill_hwnd(&self, hwnd: HWND) {
         self.top_pill_hwnd.store(hwnd.0 as isize, Ordering::Release);
     }
@@ -530,6 +663,442 @@ impl CoreBridge {
     pub fn register_bottom_dock_hwnd(&self, hwnd: HWND) {
         self.bottom_dock_hwnd
             .store(hwnd.0 as isize, Ordering::Release);
+    }
+
+    pub fn register_win_search_hwnd(&self, hwnd: HWND) {
+        self.win_search_hwnd
+            .store(hwnd.0 as isize, Ordering::Release);
+    }
+
+    pub fn register_alt_tab_hwnd(&self, hwnd: HWND) {
+        self.alt_tab_hwnd.store(hwnd.0 as isize, Ordering::Release);
+    }
+
+    pub fn taskbar_settings(&self) -> TaskbarSettings {
+        self.taskbar_settings.clone()
+    }
+
+    pub fn hook_flags(&self) -> (bool, bool) {
+        (self.intercept_win_key, self.intercept_alt_tab)
+    }
+
+    pub fn set_hook_flags(&mut self, intercept_win: bool, intercept_alt_tab: bool) {
+        self.intercept_win_key = intercept_win;
+        self.intercept_alt_tab = intercept_alt_tab;
+        self.taskbar_settings.enable_custom_hooks = intercept_win || intercept_alt_tab;
+        set_hook_interception_flags(intercept_win, intercept_alt_tab);
+        save_taskbar_settings_to_disk(
+            resolve_default_taskbar_settings_path().as_deref(),
+            &self.taskbar_settings,
+        );
+    }
+
+    pub fn set_switcher_active(&self, active: bool) {
+        set_switcher_active_core(active);
+    }
+
+    pub fn save_and_apply_customization(
+        &mut self,
+        config: &ShellCustomizationConfig,
+        hide_taskbar: bool,
+        monitor: RectBounds,
+        scale: f32,
+    ) {
+        if let Some(path) = resolve_default_customization_path() {
+            let _ = save_customization_to_path(&path, config);
+        }
+        set_toast_suppression_enabled(config.suppress_native_toasts);
+        set_hardware_osd_suppression_enabled(config.hardware_hud_enabled);
+
+        if hide_taskbar != self.taskbar_settings.hide_taskbar {
+            self.taskbar_settings.hide_taskbar = hide_taskbar;
+            if hide_taskbar {
+                hide_windows_taskbar_core();
+                let _ = apply_native_work_area_reservation(
+                    monitor,
+                    scale as f64,
+                    true,
+                    self.taskbar_settings.maximized_behavior,
+                    config,
+                );
+                if self._taskbar_hook.is_none() {
+                    self._taskbar_hook = Some(TaskbarHideHookGuard::install_on_current_ui_thread());
+                }
+            } else {
+                self._taskbar_hook = None;
+                restore_windows_taskbar_core();
+            }
+        } else if hide_taskbar {
+            let _ = apply_native_work_area_reservation(
+                monitor,
+                scale as f64,
+                true,
+                self.taskbar_settings.maximized_behavior,
+                config,
+            );
+        }
+        self.taskbar_settings.suppress_native_toasts = config.suppress_native_toasts;
+        save_taskbar_settings_to_disk(
+            resolve_default_taskbar_settings_path().as_deref(),
+            &self.taskbar_settings,
+        );
+    }
+
+    pub fn audio_sessions_snapshot(&self) -> Vec<AudioSessionVolume> {
+        self.latest_audio_sessions
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn refresh_audio_sessions_async(&self) {
+        let sink = Arc::clone(&self.sink);
+        let _ = std::thread::Builder::new()
+            .name(String::from("limzshell-mixer-scan"))
+            .spawn(move || {
+                if let Ok(sessions) = list_audio_sessions_core(None, false) {
+                    sink.emit(ShellEvent::AudioSessionsUpdated(sessions));
+                }
+            });
+    }
+
+    pub fn set_app_session_volume_async(&self, session_id: String, percent: u8) {
+        if let Ok(mut guard) = self.latest_audio_sessions.lock() {
+            if let Some(s) = guard.iter_mut().find(|s| s.session_id == session_id) {
+                s.volume_percent = percent.min(100);
+                if percent > 0 {
+                    s.is_muted = false;
+                }
+            }
+        }
+        let _ = std::thread::Builder::new()
+            .name(String::from("limzshell-app-vol"))
+            .spawn(move || {
+                let _ = set_app_session_volume_core(&session_id, percent);
+            });
+    }
+
+    pub fn set_app_session_mute_async(&self, session_id: String, muted: bool) {
+        if let Ok(mut guard) = self.latest_audio_sessions.lock() {
+            if let Some(s) = guard.iter_mut().find(|s| s.session_id == session_id) {
+                s.is_muted = muted;
+            }
+        }
+        let _ = std::thread::Builder::new()
+            .name(String::from("limzshell-app-mute"))
+            .spawn(move || {
+                let _ = set_app_session_mute_core(&session_id, muted);
+            });
+    }
+
+    pub fn network_radio_snapshot(&self) -> QuickControlsState {
+        self.latest_network
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn mic_status_snapshot(&self) -> MicrophoneStatus {
+        self.latest_mic
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn wifi_networks_snapshot(&self) -> Vec<WifiNetwork> {
+        self.latest_wifi_list
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn bluetooth_devices_snapshot(&self) -> Vec<BluetoothDeviceInfo> {
+        self.latest_bt_list
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn refresh_network_and_mic_async(&self) {
+        let sink = Arc::clone(&self.sink);
+        let mic_slot = Arc::clone(&self.latest_mic);
+        let dock_hwnd = Arc::clone(&self.bottom_dock_hwnd);
+        let _ = std::thread::Builder::new()
+            .name(String::from("limzshell-radio-scan"))
+            .spawn(move || {
+                let (wifi_conn, wifi_en, bt_en, label) = read_network_and_radios_core();
+                let (vol, muted) = read_volume_and_mute();
+                let (b_ok, b_val) = read_brightness();
+                sink.emit(ShellEvent::NetworkRadioUpdated(QuickControlsState {
+                    volume_percent: vol,
+                    is_muted: muted,
+                    brightness_supported: b_ok,
+                    brightness_percent: b_val,
+                    wifi_connected: wifi_conn,
+                    wifi_enabled: wifi_en,
+                    bluetooth_enabled: bt_en,
+                    network_label: label,
+                }));
+                let mic = read_microphone_status_core();
+                if let Ok(mut g) = mic_slot.lock() {
+                    *g = mic;
+                }
+                NativeEventSink::post_to(&dock_hwnd, CORE_EVENT_MIC_STATUS);
+            });
+    }
+
+    pub fn toggle_wifi_radio_async(&self) {
+        let sink = Arc::clone(&self.sink);
+        let _ = std::thread::Builder::new()
+            .name(String::from("limzshell-wifi-toggle"))
+            .spawn(move || {
+                let _ = toggle_wifi_radio_core();
+                let (wifi_conn, wifi_en, bt_en, label) = read_network_and_radios_core();
+                let (vol, muted) = read_volume_and_mute();
+                let (b_ok, b_val) = read_brightness();
+                sink.emit(ShellEvent::NetworkRadioUpdated(QuickControlsState {
+                    volume_percent: vol,
+                    is_muted: muted,
+                    brightness_supported: b_ok,
+                    brightness_percent: b_val,
+                    wifi_connected: wifi_conn,
+                    wifi_enabled: wifi_en,
+                    bluetooth_enabled: bt_en,
+                    network_label: label,
+                }));
+            });
+    }
+
+    pub fn toggle_bluetooth_radio_async(&self) {
+        let sink = Arc::clone(&self.sink);
+        let _ = std::thread::Builder::new()
+            .name(String::from("limzshell-bt-toggle"))
+            .spawn(move || {
+                let _ = toggle_bluetooth_radio_core();
+                let (wifi_conn, wifi_en, bt_en, label) = read_network_and_radios_core();
+                let (vol, muted) = read_volume_and_mute();
+                let (b_ok, b_val) = read_brightness();
+                sink.emit(ShellEvent::NetworkRadioUpdated(QuickControlsState {
+                    volume_percent: vol,
+                    is_muted: muted,
+                    brightness_supported: b_ok,
+                    brightness_percent: b_val,
+                    wifi_connected: wifi_conn,
+                    wifi_enabled: wifi_en,
+                    bluetooth_enabled: bt_en,
+                    network_label: label,
+                }));
+            });
+    }
+
+    pub fn toggle_microphone_mute_async(&self) {
+        let mic_slot = Arc::clone(&self.latest_mic);
+        let dock_hwnd = Arc::clone(&self.bottom_dock_hwnd);
+        let _ = std::thread::Builder::new()
+            .name(String::from("limzshell-mic-toggle"))
+            .spawn(move || {
+                let cur = read_microphone_status_core();
+                if cur.available {
+                    if let Ok(next) = apply_microphone_mute_core(!cur.muted) {
+                        if let Ok(mut g) = mic_slot.lock() {
+                            *g = next;
+                        }
+                        NativeEventSink::post_to(&dock_hwnd, CORE_EVENT_MIC_STATUS);
+                    }
+                }
+            });
+    }
+
+    pub fn refresh_wifi_list_async(&self, trigger_scan: bool) {
+        let slot = Arc::clone(&self.latest_wifi_list);
+        let dock_hwnd = Arc::clone(&self.bottom_dock_hwnd);
+        let _ = std::thread::Builder::new()
+            .name(String::from("limzshell-wifi-list"))
+            .spawn(move || {
+                let nets = list_wifi_networks_core(trigger_scan).unwrap_or_default();
+                if let Ok(mut g) = slot.lock() {
+                    *g = nets;
+                }
+                NativeEventSink::post_to(&dock_hwnd, CORE_EVENT_WIFI_LIST);
+            });
+    }
+
+    pub fn connect_wifi_async(&self, ssid: String) {
+        let sink = Arc::clone(&self.sink);
+        let slot = Arc::clone(&self.latest_wifi_list);
+        let dock_hwnd = Arc::clone(&self.bottom_dock_hwnd);
+        let _ = std::thread::Builder::new()
+            .name(String::from("limzshell-wifi-conn"))
+            .spawn(move || {
+                let _ = connect_wifi_core(&ssid);
+                let nets = list_wifi_networks_core(false).unwrap_or_default();
+                if let Ok(mut g) = slot.lock() {
+                    *g = nets;
+                }
+                NativeEventSink::post_to(&dock_hwnd, CORE_EVENT_WIFI_LIST);
+                let (wifi_conn, wifi_en, bt_en, label) = read_network_and_radios_core();
+                let (vol, muted) = read_volume_and_mute();
+                let (b_ok, b_val) = read_brightness();
+                sink.emit(ShellEvent::NetworkRadioUpdated(QuickControlsState {
+                    volume_percent: vol,
+                    is_muted: muted,
+                    brightness_supported: b_ok,
+                    brightness_percent: b_val,
+                    wifi_connected: wifi_conn,
+                    wifi_enabled: wifi_en,
+                    bluetooth_enabled: bt_en,
+                    network_label: label,
+                }));
+            });
+    }
+
+    pub fn disconnect_wifi_async(&self) {
+        let sink = Arc::clone(&self.sink);
+        let slot = Arc::clone(&self.latest_wifi_list);
+        let dock_hwnd = Arc::clone(&self.bottom_dock_hwnd);
+        let _ = std::thread::Builder::new()
+            .name(String::from("limzshell-wifi-disc"))
+            .spawn(move || {
+                let _ = disconnect_wifi_core();
+                let nets = list_wifi_networks_core(false).unwrap_or_default();
+                if let Ok(mut g) = slot.lock() {
+                    *g = nets;
+                }
+                NativeEventSink::post_to(&dock_hwnd, CORE_EVENT_WIFI_LIST);
+                let (wifi_conn, wifi_en, bt_en, label) = read_network_and_radios_core();
+                let (vol, muted) = read_volume_and_mute();
+                let (b_ok, b_val) = read_brightness();
+                sink.emit(ShellEvent::NetworkRadioUpdated(QuickControlsState {
+                    volume_percent: vol,
+                    is_muted: muted,
+                    brightness_supported: b_ok,
+                    brightness_percent: b_val,
+                    wifi_connected: wifi_conn,
+                    wifi_enabled: wifi_en,
+                    bluetooth_enabled: bt_en,
+                    network_label: label,
+                }));
+            });
+    }
+
+    pub fn refresh_bt_list_async(&self) {
+        let slot = Arc::clone(&self.latest_bt_list);
+        let dock_hwnd = Arc::clone(&self.bottom_dock_hwnd);
+        let batteries = self.battery_snapshot();
+        let _ = std::thread::Builder::new()
+            .name(String::from("limzshell-bt-list"))
+            .spawn(move || {
+                let mut bat_map = std::collections::HashMap::new();
+                for b in batteries {
+                    bat_map.insert(b.name.to_ascii_lowercase(), b.percentage);
+                }
+                let devs = list_bluetooth_devices_core(&bat_map);
+                if let Ok(mut g) = slot.lock() {
+                    *g = devs;
+                }
+                NativeEventSink::post_to(&dock_hwnd, CORE_EVENT_BT_LIST);
+            });
+    }
+
+    pub fn execute_power_action_async(&self, action: PowerAction) {
+        let _ = std::thread::Builder::new()
+            .name(String::from("limzshell-power-act"))
+            .spawn(move || {
+                let _ = execute_power_action_core(action);
+            });
+    }
+
+    pub fn installed_apps_snapshot(&self) -> Vec<InstalledApp> {
+        self.installed_apps
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn launch_stats_snapshot(&self) -> Vec<AppLaunchStat> {
+        self.launch_stats
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn refresh_installed_apps_async(&self) {
+        let apps_slot = Arc::clone(&self.installed_apps);
+        let hints_slot = Arc::clone(&self.installed_icon_hints);
+        let search_hwnd = Arc::clone(&self.win_search_hwnd);
+        let _ = std::thread::Builder::new()
+            .name(String::from("limzshell-app-index"))
+            .spawn(move || {
+                let (apps, hints) = index_installed_apps_core();
+                if let Ok(mut g) = apps_slot.lock() {
+                    *g = apps;
+                }
+                if let Ok(mut g) = hints_slot.lock() {
+                    *g = hints;
+                }
+                NativeEventSink::post_to(&search_hwnd, CORE_EVENT_INSTALLED_APPS);
+            });
+    }
+
+    pub fn record_app_launch_async(&self, launch_path: &str) {
+        let Some(key) = normalize_stat_app_key(launch_path) else {
+            return;
+        };
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+        let snapshot = if let Ok(mut guard) = self.launch_stats.lock() {
+            record_launch_stat_in_vec(&mut guard, &key, now_ms, MAX_LAUNCH_STATS_ENTRIES);
+            guard.clone()
+        } else {
+            return;
+        };
+        let _ = std::thread::Builder::new()
+            .name(String::from("limzshell-stats-save"))
+            .spawn(move || {
+                if let Some(path) = resolve_default_launch_stats_path() {
+                    let _ = save_stats_to_file_atomic(&path, &snapshot);
+                }
+            });
+    }
+
+    pub fn get_installed_app_icon_png(&self, launch_path: &str) -> Option<Vec<u8>> {
+        let key = launch_path.trim().to_ascii_lowercase();
+        let hint = self
+            .installed_icon_hints
+            .lock()
+            .ok()
+            .and_then(|g| g.get(&key).cloned());
+        extract_installed_app_icon_png_core(launch_path, hint.as_ref(), Some(&self.icon_cache))
+    }
+
+    pub fn collect_switcher_windows(&self) -> Vec<RunningApp> {
+        collect_switcher_windows_core(Some(&self.icon_cache), false)
+    }
+
+    pub fn request_alt_tab_preview_async(&self, hwnd: isize, target_hwnd: HWND) {
+        let preview_slot = Arc::clone(&self.latest_preview);
+        let raw_target = target_hwnd.0 as isize;
+        let _ = std::thread::Builder::new()
+            .name(String::from("limzshell-alttab-prev"))
+            .spawn(move || {
+                if let Some(frame) = capture_window_preview_pbgra(hwnd, 200, 120) {
+                    if let Ok(mut guard) = preview_slot.lock() {
+                        *guard = Some(frame);
+                    }
+                    if raw_target != 0 {
+                        unsafe {
+                            let _ = PostMessageW(
+                                HWND(raw_target as *mut core::ffi::c_void),
+                                WM_APP_CORE_EVENT,
+                                WPARAM(CORE_EVENT_PREVIEW_READY),
+                                LPARAM(0),
+                            );
+                        }
+                    }
+                }
+            });
     }
 
     pub fn load_startup_customization() -> ShellCustomizationConfig {
@@ -999,6 +1568,7 @@ impl CoreBridge {
             return;
         }
         self.shut_down = true;
+        uninstall_keyboard_hook_core();
         self.battery_paused.store(true, Ordering::Release);
         self.stats_paused.store(true, Ordering::Release);
         if let Some(tx) = self.stats_cmd_tx.take() {
@@ -1045,6 +1615,8 @@ mod tests {
         let sink = NativeEventSink {
             top_pill_hwnd: Arc::new(AtomicIsize::new(0)),
             bottom_dock_hwnd: Arc::new(AtomicIsize::new(0)),
+            win_search_hwnd: Arc::new(AtomicIsize::new(0)),
+            alt_tab_hwnd: Arc::new(AtomicIsize::new(0)),
             latest_media: Arc::new(Mutex::new(MediaState::default())),
             latest_batteries: Arc::new(Mutex::new(Vec::new())),
             latest_caffeine: Arc::new(Mutex::new(CaffeineStatus::default())),
@@ -1060,6 +1632,8 @@ mod tests {
             latest_weather: Arc::clone(&latest_weather),
             latest_stats: Arc::clone(&latest_stats),
             latest_fullscreen: Arc::clone(&latest_fullscreen),
+            latest_audio_sessions: Arc::new(Mutex::new(Vec::new())),
+            latest_network: Arc::new(Mutex::new(QuickControlsState::default())),
             stats_paused: Arc::clone(&stats_paused),
         };
 

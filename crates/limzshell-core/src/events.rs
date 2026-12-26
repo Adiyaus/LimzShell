@@ -1,6 +1,7 @@
 use crate::models::{
-    BatteryDevice, CaffeineStatus, ClipboardItem, FullscreenEvent, MediaState, NotificationsState,
-    PrivacyIndicatorState, RunningApp, ShellNotification, StashItem, SystemStats,
+    AudioSessionVolume, BatteryDevice, CaffeineStatus, ClipboardItem, FullscreenEvent, MediaState,
+    NotificationsState, PrivacyIndicatorState, QuickControlsState, RunningApp,
+    ShellCustomizationConfig, ShellNotification, StashItem, SystemStats,
 };
 
 /// Hardware HUD source category for native volume/mute and brightness morphs.
@@ -58,6 +59,13 @@ pub enum ShellEvent {
     WeatherUpdated(WeatherSnapshot),
     StatsUpdated(SystemStats),
     FullscreenChanged(FullscreenEvent),
+    WinSearchToggle,
+    AltTabStep { reverse: bool },
+    AltTabCommit,
+    AltTabCancel,
+    AudioSessionsUpdated(Vec<AudioSessionVolume>),
+    NetworkRadioUpdated(QuickControlsState),
+    SettingsUpdated(ShellCustomizationConfig),
 }
 
 /// Host-provided sink receiving core domain events (Tauri IPC emitter or Win32 `PostMessageW`).
@@ -125,14 +133,31 @@ mod tests {
             foreground_hwnd: Some(1234),
             bypass_hooks: false,
         }));
+        sink.emit(ShellEvent::WinSearchToggle);
+        sink.emit(ShellEvent::AltTabStep { reverse: false });
+        sink.emit(ShellEvent::AltTabCommit);
+        sink.emit(ShellEvent::AltTabCancel);
+        sink.emit(ShellEvent::AudioSessionsUpdated(Vec::new()));
+        sink.emit(ShellEvent::NetworkRadioUpdated(
+            QuickControlsState::default(),
+        ));
+        sink.emit(ShellEvent::SettingsUpdated(
+            ShellCustomizationConfig::default(),
+        ));
 
         let recorded = log.lock().unwrap();
-        assert_eq!(recorded.len(), 13);
+        assert_eq!(recorded.len(), 20);
         assert!(matches!(recorded[0], ShellEvent::MediaUpdated(_)));
         assert!(matches!(recorded[8], ShellEvent::HardwareHudUpdated(_)));
         assert!(matches!(recorded[9], ShellEvent::DockAppsUpdated(_)));
         assert!(matches!(recorded[10], ShellEvent::WeatherUpdated(_)));
         assert!(matches!(recorded[11], ShellEvent::StatsUpdated(_)));
         assert!(matches!(recorded[12], ShellEvent::FullscreenChanged(_)));
+        assert!(matches!(recorded[13], ShellEvent::WinSearchToggle));
+        assert!(matches!(
+            recorded[14],
+            ShellEvent::AltTabStep { reverse: false }
+        ));
+        assert!(matches!(recorded[19], ShellEvent::SettingsUpdated(_)));
     }
 }

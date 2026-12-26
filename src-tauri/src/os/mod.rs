@@ -62,7 +62,15 @@ impl ShellEventSink for TauriEventSink {
             ShellEvent::FullscreenChanged(ev) => {
                 let _ = self.0.emit(fullscreen::FULLSCREEN_CHANGED_EVENT, &ev);
             }
-            ShellEvent::WeatherUpdated(_) | ShellEvent::StatsUpdated(_) => {}
+            ShellEvent::WeatherUpdated(_)
+            | ShellEvent::StatsUpdated(_)
+            | ShellEvent::WinSearchToggle
+            | ShellEvent::AltTabStep { .. }
+            | ShellEvent::AltTabCommit
+            | ShellEvent::AltTabCancel
+            | ShellEvent::AudioSessionsUpdated(_)
+            | ShellEvent::NetworkRadioUpdated(_)
+            | ShellEvent::SettingsUpdated(_) => {}
         }
     }
 }

@@ -13,15 +13,6 @@ pub use limzshell_core::services::hud::{
     clamp_percent, enter_com_mta, should_uninitialize_com, ComMtaGuard,
 };
 
-pub(super) fn ensure_com_mta() {
-    unsafe {
-        let _ = windows::Win32::System::Com::CoInitializeEx(
-            None,
-            windows::Win32::System::Com::COINIT_MULTITHREADED,
-        );
-    }
-}
-
 use crate::models::QuickControlsState;
 use crate::os::tauri_event_sink;
 use crate::os::wic::to_wide_null;

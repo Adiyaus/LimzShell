@@ -1,5 +1,7 @@
 use limzshell_core::models::ShellAnimationStyle;
+use windows::Win32::Foundation::RECT;
 
+use crate::layout::RectF;
 use crate::state_machine::TopPillMorphTarget;
 
 pub const MAX_DT_SECS: f32 = 0.025;
@@ -306,6 +308,297 @@ impl PillAnimator {
     }
 }
 
+/// Live screen-space geometry snapshot of `BottomDockHost`'s Center Apps Dock for overlay morphs.
+#[derive(Debug, Clone, Copy)]
+pub struct DockCenterAnchorSnapshot {
+    pub monitor_rect: RECT,
+    pub scale: f32,
+    pub dock_center_x_px: i32,
+    pub dock_top_y_px: i32,
+    pub dock_bottom_y_px: i32,
+    pub dock_w_dip: f32,
+    pub dock_h_dip: f32,
+    pub dock_radius_dip: f32,
+    pub unfold_downward: bool,
+    pub attached_bottom: bool,
+    pub animation_style: ShellAnimationStyle,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum OverlayMorphPhase {
+    #[default]
+    Hidden,
+    Opening,
+    Open,
+    Closing,
+}
+
+/// Shared 1/240s sub-stepped spring morph controller for Center Apps Dock overlays (`WinSearch` & `Alt+Tab`).
+#[derive(Debug, Clone, Copy)]
+pub struct OverlayMorphState {
+    pub width: SpringValue,
+    pub height: SpringValue,
+    pub radius: SpringValue,
+    pub content_t: SpringValue,
+    pub phase: OverlayMorphPhase,
+    pub idle_w: f32,
+    pub idle_h: f32,
+    pub idle_r: f32,
+    pub target_w: f32,
+    pub target_h: f32,
+    pub target_r: f32,
+    pub unfold_downward: bool,
+    pub attached_bottom: bool,
+    pub style: ShellAnimationStyle,
+    pub ready_to_restore_dock: bool,
+}
+
+impl Default for OverlayMorphState {
+    fn default() -> Self {
+        let (k, d, m) = spring_params(ShellAnimationStyle::Smooth);
+        Self {
+            width: SpringValue::new(280.0, k, d, m),
+            height: SpringValue::new(50.0, k, d, m),
+            radius: SpringValue::new(25.0, k, d, m),
+            content_t: SpringValue::new(0.0, k, d, m),
+            phase: OverlayMorphPhase::Hidden,
+            idle_w: 280.0,
+            idle_h: 50.0,
+            idle_r: 25.0,
+            target_w: 604.0,
+            target_h: 556.0,
+            target_r: 20.0,
+            unfold_downward: false,
+            attached_bottom: false,
+            style: ShellAnimationStyle::Smooth,
+            ready_to_restore_dock: false,
+        }
+    }
+}
+
+impl OverlayMorphState {
+    pub fn begin_open(
+        &mut self,
+        anchor: DockCenterAnchorSnapshot,
+        target_w: f32,
+        target_h: f32,
+        target_r: f32,
+        reduced_motion: bool,
+    ) {
+        self.style = anchor.animation_style;
+        self.unfold_downward = anchor.unfold_downward;
+        self.attached_bottom = anchor.attached_bottom;
+        self.idle_w = anchor.dock_w_dip.max(64.0);
+        self.idle_h = anchor.dock_h_dip.max(24.0);
+        self.idle_r = anchor.dock_radius_dip.max(0.0);
+        self.target_w = target_w.max(220.0);
+        self.target_h = target_h.max(self.idle_h);
+        self.target_r = target_r.max(4.0);
+        self.ready_to_restore_dock = false;
+
+        let (k, d, m) = spring_params(self.style);
+        for s in [
+            &mut self.width,
+            &mut self.height,
+            &mut self.radius,
+            &mut self.content_t,
+        ] {
+            s.stiffness = k;
+            s.damping = d;
+            s.mass = m;
+        }
+
+        if reduced_motion || self.style == ShellAnimationStyle::Reduced {
+            self.width.snap_to(self.target_w);
+            self.height.snap_to(self.target_h);
+            self.radius.snap_to(self.target_r);
+            self.content_t.snap_to(1.0);
+            self.phase = OverlayMorphPhase::Open;
+        } else {
+            self.width.snap_to(self.idle_w);
+            self.height.snap_to(self.idle_h);
+            self.radius.snap_to(self.idle_r);
+            self.content_t.snap_to(0.0);
+            self.width.set_target(self.target_w);
+            self.height.set_target(self.target_h);
+            self.radius.set_target(self.target_r);
+            self.content_t.set_target(1.0);
+            self.phase = OverlayMorphPhase::Opening;
+        }
+    }
+
+    pub fn begin_close(&mut self, reduced_motion: bool) {
+        if self.phase == OverlayMorphPhase::Hidden {
+            return;
+        }
+        if reduced_motion || self.style == ShellAnimationStyle::Reduced {
+            self.width.snap_to(self.idle_w);
+            self.height.snap_to(self.idle_h);
+            self.radius.snap_to(self.idle_r);
+            self.content_t.snap_to(0.0);
+            self.phase = OverlayMorphPhase::Hidden;
+            self.ready_to_restore_dock = true;
+        } else {
+            self.width.set_target(self.idle_w);
+            self.height.set_target(self.idle_h);
+            self.radius.set_target(self.idle_r);
+            self.content_t.set_target(0.0);
+            self.phase = OverlayMorphPhase::Closing;
+        }
+    }
+
+    pub fn is_visible(&self) -> bool {
+        self.phase != OverlayMorphPhase::Hidden
+    }
+
+    pub fn is_open_or_opening(&self) -> bool {
+        matches!(
+            self.phase,
+            OverlayMorphPhase::Opening | OverlayMorphPhase::Open
+        )
+    }
+
+    pub fn is_animating(&self) -> bool {
+        matches!(
+            self.phase,
+            OverlayMorphPhase::Opening | OverlayMorphPhase::Closing
+        )
+    }
+
+    pub fn step(&mut self, dt_secs: f32, reduced_motion: bool) -> bool {
+        if !self.is_animating() {
+            return false;
+        }
+        let reduce = reduced_motion || self.style == ShellAnimationStyle::Reduced;
+        self.width.step(dt_secs, reduce);
+        self.height.step(dt_secs, reduce);
+        self.radius.step(dt_secs, reduce);
+        self.content_t.step(dt_secs, reduce);
+
+        let settled = self.width.is_settled(0.6, 1.5)
+            && self.height.is_settled(0.6, 1.5)
+            && self.radius.is_settled(0.3, 1.0)
+            && self.content_t.is_settled(0.01, 0.05);
+
+        if settled {
+            match self.phase {
+                OverlayMorphPhase::Opening => {
+                    self.width.snap_to(self.target_w);
+                    self.height.snap_to(self.target_h);
+                    self.radius.snap_to(self.target_r);
+                    self.content_t.snap_to(1.0);
+                    self.phase = OverlayMorphPhase::Open;
+                }
+                OverlayMorphPhase::Closing => {
+                    self.width.snap_to(self.idle_w);
+                    self.height.snap_to(self.idle_h);
+                    self.radius.snap_to(self.idle_r);
+                    self.content_t.snap_to(0.0);
+                    self.phase = OverlayMorphPhase::Hidden;
+                    self.ready_to_restore_dock = true;
+                }
+                OverlayMorphPhase::Hidden | OverlayMorphPhase::Open => {}
+            }
+        }
+        true
+    }
+
+    pub fn content_alpha(&self) -> f32 {
+        let t = self.content_t.position.clamp(0.0, 1.0);
+        match self.phase {
+            OverlayMorphPhase::Closing => ((t - 0.70) / 0.30).clamp(0.0, 1.0),
+            OverlayMorphPhase::Hidden => 0.0,
+            OverlayMorphPhase::Opening | OverlayMorphPhase::Open => {
+                ((t - 0.18) / 0.82).clamp(0.0, 1.0)
+            }
+        }
+    }
+
+    pub fn content_settle_y(&self) -> f32 {
+        let dir = if self.unfold_downward { -5.0 } else { 5.0 };
+        (1.0 - self.content_t.position.clamp(0.0, 1.0)) * dir
+    }
+
+    pub fn live_capsule_rect(
+        &self,
+        canvas_w: f32,
+        canvas_h: f32,
+        edge_inset: f32,
+        center_x: f32,
+    ) -> RectF {
+        let w = self.width.position.clamp(40.0, canvas_w);
+        let h = self.height.position.clamp(24.0, canvas_h);
+        let x = (center_x - w * 0.5).clamp(0.0, (canvas_w - w).max(0.0));
+        let y = if self.unfold_downward {
+            edge_inset
+        } else if self.attached_bottom {
+            (canvas_h - h).max(0.0)
+        } else {
+            (canvas_h - edge_inset - h).max(0.0)
+        };
+        RectF {
+            x,
+            y,
+            width: w,
+            height: h,
+        }
+    }
+}
+
+/// Computes physical `win_x_px` and local `capsule_center_x_dip` clamped inside the monitor
+/// with `8 DIP` horizontal margins for same-VBlank horizontal lockstep tracking.
+pub fn compute_dock_overlay_horizontal_pos(
+    monitor_rect: RECT,
+    scale: f32,
+    center_x_px: i32,
+    canvas_w_dip: f32,
+) -> (i32, f32) {
+    let s = if scale.is_finite() && scale > 0.25 {
+        scale
+    } else {
+        1.0
+    };
+    let w_px = (canvas_w_dip * s).round() as i32;
+    let margin_px = (8.0 * s).round() as i32;
+    let min_x = monitor_rect.left + margin_px;
+    let max_x = (monitor_rect.right - margin_px - w_px).max(min_x);
+    let win_x = (center_x_px - w_px / 2).clamp(min_x, max_x);
+    let center_x_dip = ((center_x_px - win_x) as f32 / s).clamp(0.0, canvas_w_dip);
+    (win_x, center_x_dip)
+}
+
+/// Computes physical `(win_x_px, win_y_px)` and local `capsule_center_x_dip` so an overlay canvas
+/// anchors cleanly to Center Apps Dock (upward in bottom modes, downward in `TopFloatingSplit`)
+/// while clamping safely inside the monitor with `8 DIP` horizontal margin.
+pub fn compute_dock_overlay_window_pos(
+    anchor: DockCenterAnchorSnapshot,
+    canvas_w_dip: f32,
+    canvas_h_dip: f32,
+    edge_inset_dip: f32,
+) -> (i32, i32, f32) {
+    let s = if anchor.scale.is_finite() && anchor.scale > 0.25 {
+        anchor.scale
+    } else {
+        1.0
+    };
+    let (win_x, center_x_dip) = compute_dock_overlay_horizontal_pos(
+        anchor.monitor_rect,
+        s,
+        anchor.dock_center_x_px,
+        canvas_w_dip,
+    );
+    let h_px = (canvas_h_dip * s).round() as i32;
+    let inset_px = (edge_inset_dip * s).round() as i32;
+    let win_y = if anchor.unfold_downward {
+        anchor.dock_top_y_px - inset_px
+    } else if anchor.attached_bottom {
+        anchor.dock_bottom_y_px - h_px
+    } else {
+        anchor.dock_bottom_y_px - h_px + inset_px
+    };
+    (win_x, win_y, center_x_dip)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -471,5 +764,139 @@ mod tests {
         assert_eq!(anim.hud_display_level.position, 0.25);
         assert_eq!(anim.notif_scroll_y.position, 12.0);
         assert_eq!(anim.hover_t.position, 0.0);
+    }
+
+    #[test]
+    fn dock_overlay_morph_upward_bottom_and_attached_island_and_reverse_restore() {
+        let floating_anchor = DockCenterAnchorSnapshot {
+            monitor_rect: RECT {
+                left: 0,
+                top: 0,
+                right: 1920,
+                bottom: 1080,
+            },
+            scale: 1.0,
+            dock_center_x_px: 960,
+            dock_top_y_px: 1022,
+            dock_bottom_y_px: 1072,
+            dock_w_dip: 320.0,
+            dock_h_dip: 50.0,
+            dock_radius_dip: 25.0,
+            unfold_downward: false,
+            attached_bottom: false,
+            animation_style: ShellAnimationStyle::Smooth,
+        };
+        let canvas_w = 632.0;
+        let canvas_h = 562.0;
+        let edge_inset = 2.0;
+        let (wx, wy, cx) =
+            compute_dock_overlay_window_pos(floating_anchor, canvas_w, canvas_h, edge_inset);
+
+        let mut morph = OverlayMorphState::default();
+        morph.begin_open(floating_anchor, 604.0, 556.0, 20.0, false);
+        assert_eq!(morph.phase, OverlayMorphPhase::Opening);
+
+        // Frame 0 bottom edge aligns exactly with Center Apps Dock bottom baseline.
+        let r0 = morph.live_capsule_rect(canvas_w, canvas_h, edge_inset, cx);
+        assert_eq!(r0.width, 320.0);
+        assert_eq!(r0.height, 50.0);
+        assert!((wy as f32 + r0.bottom() - floating_anchor.dock_bottom_y_px as f32).abs() <= 1.0);
+        assert!(
+            (wx as f32 + r0.x + r0.width * 0.5 - floating_anchor.dock_center_x_px as f32).abs()
+                <= 1.0
+        );
+
+        for _ in 0..480 {
+            if !morph.step(1.0 / 120.0, false) {
+                break;
+            }
+        }
+        assert_eq!(morph.phase, OverlayMorphPhase::Open);
+        let r_open = morph.live_capsule_rect(canvas_w, canvas_h, edge_inset, cx);
+        assert_eq!(r_open.width, 604.0);
+        assert_eq!(r_open.height, 556.0);
+        assert!(
+            (wy as f32 + r_open.bottom() - floating_anchor.dock_bottom_y_px as f32).abs() <= 1.0
+        );
+        assert!(!morph.ready_to_restore_dock);
+
+        // Reverse morph settles back to exact Center Apps Dock size and signals restore.
+        morph.begin_close(false);
+        assert_eq!(morph.phase, OverlayMorphPhase::Closing);
+        for _ in 0..480 {
+            if !morph.step(1.0 / 120.0, false) {
+                break;
+            }
+        }
+        assert_eq!(morph.phase, OverlayMorphPhase::Hidden);
+        assert_eq!(morph.width.position, 320.0);
+        assert_eq!(morph.height.position, 50.0);
+        assert!(morph.ready_to_restore_dock);
+
+        // AttachedIsland locks bottom flush at monitor bottom with attached_bottom = true.
+        let mut attached = floating_anchor;
+        attached.dock_bottom_y_px = 1080;
+        attached.dock_top_y_px = 1030;
+        attached.attached_bottom = true;
+        let (_, awy, acx) =
+            compute_dock_overlay_window_pos(attached, canvas_w, canvas_h, edge_inset);
+        morph.begin_open(attached, 604.0, 556.0, 20.0, true);
+        assert!(morph.attached_bottom);
+        let r_att = morph.live_capsule_rect(canvas_w, canvas_h, edge_inset, acx);
+        assert_eq!(r_att.bottom(), canvas_h);
+        assert_eq!(awy + r_att.bottom().round() as i32, 1080);
+    }
+
+    #[test]
+    fn dock_overlay_morph_downward_top_floating_split_clamps_monitor_edges() {
+        let split_anchor = DockCenterAnchorSnapshot {
+            monitor_rect: RECT {
+                left: 0,
+                top: 0,
+                right: 1366,
+                bottom: 768,
+            },
+            scale: 1.0,
+            dock_center_x_px: 1050,
+            dock_top_y_px: 8,
+            dock_bottom_y_px: 46,
+            dock_w_dip: 260.0,
+            dock_h_dip: 38.0,
+            dock_radius_dip: 19.0,
+            unfold_downward: true,
+            attached_bottom: false,
+            animation_style: ShellAnimationStyle::Smooth,
+        };
+        let canvas_w = 980.0;
+        let canvas_h = 220.0;
+        let edge_inset = 2.0;
+        let (wx, wy, cx) =
+            compute_dock_overlay_window_pos(split_anchor, canvas_w, canvas_h, edge_inset);
+        assert!(wx >= 8);
+        assert!(wx + canvas_w as i32 <= 1366 - 8);
+
+        let mut morph = OverlayMorphState::default();
+        morph.begin_open(split_anchor, 952.0, 212.0, 20.0, false);
+        let r0 = morph.live_capsule_rect(canvas_w, canvas_h, edge_inset, cx);
+        // Frame 0 starts at Center Apps Dock top edge and horizontal center.
+        assert!((wy as f32 + r0.y - 8.0).abs() <= 1.0);
+        assert!((wx as f32 + r0.x + r0.width * 0.5 - 1050.0).abs() <= 1.0);
+
+        for _ in 0..480 {
+            if !morph.step(1.0 / 120.0, false) {
+                break;
+            }
+        }
+        let r_open = morph.live_capsule_rect(canvas_w, canvas_h, edge_inset, cx);
+        assert!((wy as f32 + r_open.y - 8.0).abs() <= 1.0);
+        assert!(wx as f32 + r_open.right() <= 1366.0 - 8.0 + 0.5);
+        assert!(wx as f32 + r_open.x >= 8.0 - 0.5);
+
+        // Rapid switch simulation: closing overlay immediately superseded by another overlay.
+        morph.begin_close(false);
+        assert_eq!(morph.phase, OverlayMorphPhase::Closing);
+        morph.begin_open(split_anchor, 604.0, 556.0, 20.0, false);
+        assert_eq!(morph.phase, OverlayMorphPhase::Opening);
+        assert!(!morph.ready_to_restore_dock);
     }
 }

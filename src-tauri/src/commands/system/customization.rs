@@ -1,16 +1,18 @@
-use std::env;
-use std::fs;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
 use tauri::{AppHandle, Emitter, Manager};
 
+pub use limzshell_core::services::customization::{
+    build_deterministic_monitor_id, format_monitor_display_name, load_customization_from_path,
+    resolve_default_customization_path, save_customization_to_path, SHELL_CUSTOMIZATION_FILENAME,
+    SHELL_CUSTOMIZATION_UPDATED_EVENT,
+};
+
 use crate::models::{
     BottomDockLayoutMode, MonitorInfo, ShellCustomizationConfig, TopPillLayoutMode,
     WeatherLocationMode, TARGET_MONITOR_PRIMARY,
 };
-
-pub const SHELL_CUSTOMIZATION_UPDATED_EVENT: &str = "shell-customization-updated";
 
 #[derive(Default)]
 pub struct ShellCustomizationSharedState {
@@ -20,32 +22,14 @@ pub struct ShellCustomizationSharedState {
 
 fn resolve_customization_path(app: &AppHandle) -> Option<PathBuf> {
     if let Ok(config_dir) = app.path().app_config_dir() {
-        return Some(config_dir.join("shell-customization.json"));
+        return Some(config_dir.join(SHELL_CUSTOMIZATION_FILENAME));
     }
-    env::var_os("APPDATA").map(|dir| {
-        PathBuf::from(dir)
-            .join("LimzShell")
-            .join("shell-customization.json")
-    })
+    resolve_default_customization_path()
 }
 
-fn load_customization_from_disk(path: Option<&PathBuf>) -> Option<ShellCustomizationConfig> {
-    let file_path = path?;
-    let raw = fs::read_to_string(file_path).ok()?;
-    serde_json::from_str::<ShellCustomizationConfig>(&raw)
-        .ok()
-        .map(ShellCustomizationConfig::sanitized)
-}
-
-fn save_customization_to_disk(path: Option<&PathBuf>, config: &ShellCustomizationConfig) {
-    let Some(file_path) = path else {
-        return;
-    };
-    if let Some(parent) = file_path.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
-    if let Ok(json) = serde_json::to_string_pretty(config) {
-        let _ = fs::write(file_path, json);
+fn save_optional_path(path: Option<&PathBuf>, config: &ShellCustomizationConfig) {
+    if let Some(file_path) = path {
+        let _ = save_customization_to_path(file_path, config);
     }
 }
 
@@ -83,54 +67,6 @@ pub fn current_shell_customization(app: &AppHandle) -> ShellCustomizationConfig 
     app.try_state::<ShellCustomizationSharedState>()
         .and_then(|s| s.config.lock().ok().map(|g| g.clone()))
         .unwrap_or_default()
-}
-
-pub fn build_deterministic_monitor_id(
-    name: Option<&str>,
-    x: i32,
-    y: i32,
-    width: u32,
-    height: u32,
-) -> String {
-    let cleaned_name: String = name
-        .unwrap_or_default()
-        .chars()
-        .filter(|c| !c.is_control())
-        .collect::<String>()
-        .trim()
-        .to_string();
-    let identity = if cleaned_name.is_empty() {
-        "monitor"
-    } else {
-        cleaned_name.as_str()
-    };
-    format!("{identity}@{x},{y}:{width}x{height}")
-        .chars()
-        .take(128)
-        .collect()
-}
-
-pub fn format_monitor_display_name(raw_name: Option<&str>, index_1_based: usize) -> String {
-    let cleaned: String = raw_name
-        .unwrap_or_default()
-        .chars()
-        .filter(|c| !c.is_control())
-        .collect::<String>()
-        .trim()
-        .to_string();
-    if cleaned.is_empty() {
-        return format!("Display {index_1_based}");
-    }
-    let stripped = cleaned.strip_prefix(r"\\.\").unwrap_or(&cleaned);
-    if let Some(num) = stripped
-        .strip_prefix("DISPLAY")
-        .or_else(|| stripped.strip_prefix("display"))
-    {
-        if !num.is_empty() && num.chars().all(|c| c.is_ascii_digit()) {
-            return format!("Display {num}");
-        }
-    }
-    stripped.to_string()
 }
 
 pub(crate) fn monitor_info_from_tauri(
@@ -194,7 +130,7 @@ pub fn sync_customization_suppress_native_toasts(app: &AppHandle, suppress_nativ
             if guard.suppress_native_toasts != suppress_native_toasts {
                 guard.suppress_native_toasts = suppress_native_toasts;
                 let path = state.config_path.lock().ok().and_then(|p| p.clone());
-                save_customization_to_disk(path.as_ref(), &guard);
+                save_optional_path(path.as_ref(), &guard);
                 updated_snapshot = Some(guard.clone());
             }
         }
@@ -220,12 +156,13 @@ fn apply_customization_to_backend(app: &AppHandle, config: &ShellCustomizationCo
 pub fn init_shell_customization(app: &AppHandle) {
     let path = resolve_customization_path(app);
     let loaded =
-        load_customization_from_disk(path.as_ref()).unwrap_or_else(|| ShellCustomizationConfig {
-            suppress_native_toasts: crate::os::taskbar::current_persisted_suppress_native_toasts(
-                app,
-            ),
-            ..ShellCustomizationConfig::default()
-        });
+        path.as_deref()
+            .and_then(load_customization_from_path)
+            .unwrap_or_else(|| ShellCustomizationConfig {
+                suppress_native_toasts:
+                    crate::os::taskbar::current_persisted_suppress_native_toasts(app),
+                ..ShellCustomizationConfig::default()
+            });
 
     if let Some(state) = app.try_state::<ShellCustomizationSharedState>() {
         if let Ok(mut p_guard) = state.config_path.lock() {
@@ -257,7 +194,7 @@ pub fn set_shell_customization(
             *guard = sanitized.clone();
         }
         let path = state.config_path.lock().ok().and_then(|p| p.clone());
-        save_customization_to_disk(path.as_ref(), &sanitized);
+        save_optional_path(path.as_ref(), &sanitized);
     }
 
     apply_customization_to_backend(&app, &sanitized);

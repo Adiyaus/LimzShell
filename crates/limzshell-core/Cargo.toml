@@ -11,6 +11,7 @@ ts-export = ["dep:ts-rs"]
 [dependencies]
 base64 = "0.23"
 serde = { workspace = true }
+serde_json = { workspace = true }
 sysinfo = "0.33"
 tokio = { workspace = true }
 tracing = { workspace = true }
@@ -18,9 +19,6 @@ tracing-appender = "0.2"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 ts-rs = { version = "12", features = ["serde-compat"], optional = true }
 windows-core = { workspace = true }
-
-[dev-dependencies]
-serde_json = { workspace = true }
 
 [dependencies.windows]
 workspace = true

@@ -1,23 +1,28 @@
+use std::f32::consts::FRAC_PI_2;
 use std::mem::ManuallyDrop;
 
+use limzshell_core::models::{BatteryDevice, BatterySourceKind, PomodoroPhase, ShellShapeProfile};
+use limzshell_core::services::media::MediaThumbnailRgba;
 use windows::core::{Interface, HSTRING, PCWSTR};
 use windows::Foundation::Numerics::Matrix3x2;
 use windows::Win32::Foundation::{D2DERR_RECREATE_TARGET, FALSE, HMODULE, HWND};
 use windows::Win32::Graphics::Direct2D::Common::{
-    D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED,
+    D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_BEZIER_SEGMENT, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED,
     D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_CLOSED, D2D1_FIGURE_END_OPEN, D2D1_GRADIENT_STOP,
-    D2D1_PIXEL_FORMAT, D2D_POINT_2F, D2D_RECT_F,
+    D2D1_PIXEL_FORMAT, D2D_POINT_2F, D2D_RECT_F, D2D_SIZE_F, D2D_SIZE_U,
 };
 use windows::Win32::Graphics::Direct2D::{
     D2D1CreateFactory, ID2D1Bitmap1, ID2D1Device, ID2D1DeviceContext, ID2D1Factory1,
     ID2D1LinearGradientBrush, ID2D1PathGeometry1, ID2D1RenderTarget, ID2D1SolidColorBrush,
-    ID2D1StrokeStyle1, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+    ID2D1StrokeStyle1, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_ARC_SEGMENT, D2D1_ARC_SIZE_LARGE,
+    D2D1_ARC_SIZE_SMALL, D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1_BITMAP_OPTIONS_NONE,
     D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES1, D2D1_CAP_STYLE_ROUND,
-    D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_ELLIPSE, D2D1_EXTEND_MODE_CLAMP,
-    D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_GAMMA_2_2, D2D1_LAYER_OPTIONS1_NONE,
-    D2D1_LAYER_PARAMETERS1, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_LINE_JOIN_ROUND,
-    D2D1_ROUNDED_RECT, D2D1_STROKE_STYLE_PROPERTIES1, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
-    D2D1_UNIT_MODE_DIPS,
+    D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE,
+    D2D1_EXTEND_MODE_CLAMP, D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_GAMMA_2_2,
+    D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, D2D1_LAYER_OPTIONS1_NONE, D2D1_LAYER_PARAMETERS1,
+    D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_LINE_JOIN_ROUND, D2D1_ROUNDED_RECT,
+    D2D1_STROKE_STYLE_PROPERTIES1, D2D1_SWEEP_DIRECTION_CLOCKWISE,
+    D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, D2D1_UNIT_MODE_DIPS,
 };
 use windows::Win32::Graphics::Direct3D::{
     D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP, D3D_FEATURE_LEVEL_10_0, D3D_FEATURE_LEVEL_10_1,
@@ -34,8 +39,9 @@ use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_FEATURE, DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES,
     DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_MEDIUM,
     DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-    DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_TEXT_RANGE,
-    DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP,
+    DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING,
+    DWRITE_TEXT_RANGE, DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+    DWRITE_WORD_WRAPPING_NO_WRAP,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_UNKNOWN,
@@ -48,41 +54,70 @@ use windows::Win32::Graphics::Dxgi::{
     DXGI_USAGE_RENDER_TARGET_OUTPUT,
 };
 
-use crate::layout::{ExpandedLayout, HitTarget, IdleLayout, RectF};
-use crate::theme::{
-    Rgba, ACCENT_INDIGO, HAIRLINE_DIVIDER, OBSIDIAN_BOTTOM, OBSIDIAN_MID, OBSIDIAN_TOP,
-    PRIMARY_BTN_BG, PRIMARY_BTN_HOVER, PRIMARY_BTN_PRESSED, RIM_BORDER, SHADOW_INNER, SHADOW_OUTER,
-    SPECULAR_TOP, SURFACE_HOVER, SURFACE_PRESSED, SURFACE_WELL, TEXT_BODY, TEXT_MUTED,
-    TEXT_PRIMARY, TEXT_SECONDARY,
+use crate::layout::{AlertLayout, ExpandedLayout, HitTarget, IdleLayout, RectF, ToastLayout};
+use crate::pomodoro::{format_duration_secs, PomodoroEngine};
+use crate::state_machine::{
+    format_eta_minutes, ActiveTab, PillToastKind, PillToastPayload, PomodoroAlertPayload,
+    TopPillMode, TOP_PILL_NOTCH_WING_HEIGHT, TOP_PILL_NOTCH_WING_WIDTH,
 };
+use crate::theme::{Rgba, ThemePalette};
 
 pub struct RenderState<'a> {
+    pub palette: ThemePalette,
+    pub shape: ShellShapeProfile,
+    pub is_notch: bool,
+    pub mode: TopPillMode,
+    pub active_tab: ActiveTab,
     pub pill_rect: RectF,
-    pub pill_radius: f32,
+    pub bottom_radius: f32,
     pub expand_progress: f32,
     pub clock_text: &'a str,
     pub date_time_text: &'a str,
+    pub idle_battery: Option<(u8, bool)>,
     pub media_title: &'a str,
     pub media_artist: &'a str,
     pub source_app: &'a str,
     pub has_session: bool,
     pub is_playing: bool,
+    pub can_seek: bool,
+    pub is_seeking: bool,
     pub progress_ratio: f32,
-    pub time_text: &'a str,
+    pub time_pos_text: &'a str,
+    pub time_dur_text: &'a str,
+    pub pomodoro: PomodoroEngine,
+    pub batteries: &'a [BatteryDevice],
+    pub pomodoro_alert: Option<PomodoroAlertPayload>,
+    pub system_toast: Option<&'a PillToastPayload>,
     pub hovered: HitTarget,
     pub pressed: HitTarget,
     pub idle_layout: &'a IdleLayout,
     pub expanded_layout: &'a ExpandedLayout,
+    pub alert_layout: &'a AlertLayout,
+    pub toast_layout: &'a ToastLayout,
+}
+
+struct CachedAlbumArt {
+    track_key: String,
+    bitmap: ID2D1Bitmap1,
 }
 
 struct TextFormats {
     clock: IDWriteTextFormat,
     idle_label: IDWriteTextFormat,
+    idle_battery: IDWriteTextFormat,
     header_time: IDWriteTextFormat,
+    tab_label: IDWriteTextFormat,
     source_badge: IDWriteTextFormat,
     title: IDWriteTextFormat,
     artist: IDWriteTextFormat,
-    time_label: IDWriteTextFormat,
+    time_leading: IDWriteTextFormat,
+    time_trailing: IDWriteTextFormat,
+    pomo_countdown: IDWriteTextFormat,
+    btn_center: IDWriteTextFormat,
+    small_center: IDWriteTextFormat,
+    row_title: IDWriteTextFormat,
+    row_sub: IDWriteTextFormat,
+    row_pct: IDWriteTextFormat,
     tabular: IDWriteTypography,
 }
 
@@ -104,6 +139,7 @@ pub struct GraphicsEngine {
     _dcomp_target: IDCompositionTarget,
     _dcomp_visual: IDCompositionVisual,
     round_stroke: ID2D1StrokeStyle1,
+    album_art: Option<CachedAlbumArt>,
 }
 
 impl GraphicsEngine {
@@ -207,7 +243,77 @@ impl GraphicsEngine {
             _dcomp_target: dcomp_target,
             _dcomp_visual: dcomp_visual,
             round_stroke,
+            album_art: None,
         })
+    }
+
+    /// Syncs cached `ID2D1Bitmap1` album art by track key and drops it when no media session exists.
+    pub fn sync_album_art(&mut self, thumb: Option<&MediaThumbnailRgba>) {
+        let Some(t) = thumb else {
+            self.album_art = None;
+            return;
+        };
+        if self
+            .album_art
+            .as_ref()
+            .is_some_and(|cached| cached.track_key == t.track_key)
+        {
+            return;
+        }
+        let expected_len = (t.width as usize)
+            .saturating_mul(t.height as usize)
+            .saturating_mul(4);
+        if t.width == 0 || t.height == 0 || t.bytes.len() < expected_len {
+            self.album_art = None;
+            return;
+        }
+        let mut pbgra = vec![0u8; expected_len];
+        for (src, dst) in t.bytes[..expected_len]
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(pbgra.as_chunks_mut::<4>().0.iter_mut())
+        {
+            let a = src[3] as u16;
+            dst[0] = ((src[2] as u16 * a + 127) / 255) as u8;
+            dst[1] = ((src[1] as u16 * a + 127) / 255) as u8;
+            dst[2] = ((src[0] as u16 * a + 127) / 255) as u8;
+            dst[3] = src[3];
+        }
+
+        let props = D2D1_BITMAP_PROPERTIES1 {
+            pixelFormat: D2D1_PIXEL_FORMAT {
+                format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+            },
+            dpiX: 96.0,
+            dpiY: 96.0,
+            bitmapOptions: D2D1_BITMAP_OPTIONS_NONE,
+            colorContext: ManuallyDrop::new(None),
+        };
+        let created = unsafe {
+            self.d2d_ctx.CreateBitmap(
+                D2D_SIZE_U {
+                    width: t.width,
+                    height: t.height,
+                },
+                Some(pbgra.as_ptr().cast()),
+                t.width * 4,
+                &props,
+            )
+        };
+        let _ = ManuallyDrop::into_inner(props.colorContext);
+        match created {
+            Ok(bitmap) => {
+                self.album_art = Some(CachedAlbumArt {
+                    track_key: t.track_key.clone(),
+                    bitmap,
+                });
+            }
+            Err(_) => {
+                self.album_art = None;
+            }
+        }
     }
 
     pub fn resize(&mut self, width_px: u32, height_px: u32, scale: f32) -> Result<(), String> {
@@ -225,11 +331,11 @@ impl GraphicsEngine {
         unsafe {
             self.d2d_ctx.SetTarget(None);
         }
-        let empty_surface = unsafe {
+        let res = unsafe {
             self.swap_chain
                 .ResizeBuffers(0, w, h, DXGI_FORMAT_UNKNOWN, DXGI_SWAP_CHAIN_FLAG(0))
         };
-        if let Err(err) = empty_surface {
+        if let Err(err) = res {
             if is_device_lost(err.code()) {
                 *self = Self::new(self.hwnd, w, h, safe_scale)?;
                 return Ok(());
@@ -254,11 +360,17 @@ impl GraphicsEngine {
         }
     }
 
-    pub fn render(&mut self, state: &RenderState<'_>) -> Result<(), String> {
+    pub fn render(
+        &mut self,
+        state: &RenderState<'_>,
+        thumb: Option<&MediaThumbnailRgba>,
+    ) -> Result<(), String> {
+        self.sync_album_art(thumb);
         match self.draw_frame(state) {
             Ok(()) => Ok(()),
             Err(err) if is_device_lost(err.code()) => {
                 *self = Self::new(self.hwnd, self.width_px, self.height_px, self.scale)?;
+                self.sync_album_art(thumb);
                 self.draw_frame(state)
                     .map_err(|e| format!("render retry after device recovery failed: {e:?}"))
             }
@@ -292,9 +404,68 @@ impl GraphicsEngine {
 
     fn paint_capsule(&self, state: &RenderState<'_>) -> windows::core::Result<()> {
         let pill = state.pill_rect;
-        let radius = state.pill_radius.min(pill.height * 0.5).max(1.0);
+        let palette = state.palette;
+        let bg_brush = self.create_surface_gradient(pill, palette)?;
 
-        // Ground shadow layers directly beneath the capsule for subtle depth on light wallpapers.
+        if state.is_notch {
+            let br = state
+                .bottom_radius
+                .min((pill.height - TOP_PILL_NOTCH_WING_HEIGHT).max(0.0))
+                .max(1.0);
+            let fill_geom = self.build_notch_fill_geometry(pill, br)?;
+            let stroke_geom = self.build_notch_stroke_geometry(pill, br)?;
+
+            // Ground shadow directly behind notch body (skip top edge).
+            let shadow_pill = RectF {
+                x: pill.x - 1.0,
+                y: 0.0,
+                width: pill.width + 2.0,
+                height: pill.height + 4.0,
+            };
+            let shadow_geom = self.build_notch_fill_geometry(shadow_pill, br + 1.0)?;
+            let shadow_brush = self.solid_brush(palette.shadow_outer)?;
+            unsafe {
+                self.d2d_ctx.FillGeometry(&shadow_geom, &shadow_brush, None);
+                self.d2d_ctx.FillGeometry(&fill_geom, &bg_brush, None);
+            }
+
+            let clip_bounds = RectF {
+                x: pill.x - TOP_PILL_NOTCH_WING_WIDTH,
+                y: 0.0,
+                width: pill.width + TOP_PILL_NOTCH_WING_WIDTH * 2.0,
+                height: pill.height,
+            };
+            let layer_params = D2D1_LAYER_PARAMETERS1 {
+                contentBounds: to_d2d_rect(clip_bounds),
+                geometricMask: ManuallyDrop::new(Some(fill_geom.into())),
+                maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                maskTransform: Matrix3x2::identity(),
+                opacity: 1.0,
+                opacityBrush: ManuallyDrop::new(None),
+                layerOptions: D2D1_LAYER_OPTIONS1_NONE,
+            };
+            unsafe {
+                self.d2d_ctx.PushLayer(&layer_params, None);
+            }
+            let decor_res = self.paint_material_overlays(pill, palette);
+            let content_res = self.paint_interior(state);
+            unsafe {
+                self.d2d_ctx.PopLayer();
+                let _ = ManuallyDrop::into_inner(layer_params.geometricMask);
+                let _ = ManuallyDrop::into_inner(layer_params.opacityBrush);
+            }
+            decor_res?;
+            content_res?;
+
+            let rim_brush = self.solid_brush(palette.border)?;
+            unsafe {
+                self.d2d_ctx
+                    .DrawGeometry(&stroke_geom, &rim_brush, 1.0, None);
+            }
+            return Ok(());
+        }
+
+        let radius = state.bottom_radius.min(pill.height * 0.5).max(1.0);
         self.fill_rounded(
             RectF {
                 x: pill.x - 1.0,
@@ -303,7 +474,7 @@ impl GraphicsEngine {
                 height: pill.height + 2.0,
             },
             radius + 1.0,
-            SHADOW_OUTER,
+            palette.shadow_outer,
         )?;
         self.fill_rounded(
             RectF {
@@ -313,16 +484,14 @@ impl GraphicsEngine {
                 height: pill.height,
             },
             radius,
-            SHADOW_INNER,
+            palette.shadow_inner,
         )?;
 
         let pill_rr = to_rounded_rect(pill, radius);
-        let bg_brush = self.create_obsidian_gradient(pill)?;
         unsafe {
             self.d2d_ctx.FillRoundedRectangle(&pill_rr, &bg_brush);
         }
 
-        // Clip all interior layers to the active morphing rounded capsule.
         let clip_geom = unsafe { self.d2d_factory.CreateRoundedRectangleGeometry(&pill_rr)? };
         let layer_params = D2D1_LAYER_PARAMETERS1 {
             contentBounds: to_d2d_rect(pill),
@@ -337,33 +506,18 @@ impl GraphicsEngine {
             self.d2d_ctx.PushLayer(&layer_params, None);
         }
 
-        // Subtle specular top rim inside the capsule top edge.
-        let spec_brush = self.solid_brush(SPECULAR_TOP)?;
-        unsafe {
-            self.d2d_ctx.DrawLine(
-                D2D_POINT_2F {
-                    x: pill.x + radius * 0.6,
-                    y: pill.y + 1.0,
-                },
-                D2D_POINT_2F {
-                    x: pill.right() - radius * 0.6,
-                    y: pill.y + 1.0,
-                },
-                &spec_brush,
-                1.0,
-                None,
-            );
-        }
-
+        let decor_res = self.paint_material_overlays(pill, palette);
+        let spec_res = self.paint_floating_rim_highlights(pill, radius, palette);
         let content_res = self.paint_interior(state);
         unsafe {
             self.d2d_ctx.PopLayer();
             let _ = ManuallyDrop::into_inner(layer_params.geometricMask);
             let _ = ManuallyDrop::into_inner(layer_params.opacityBrush);
         }
+        decor_res?;
+        spec_res?;
         content_res?;
 
-        // Inset 0.5 DIP so the 1px rim sits cleanly on opaque Obsidian with zero alpha fringe.
         let rim_rect = RectF {
             x: pill.x + 0.5,
             y: pill.y + 0.5,
@@ -371,93 +525,429 @@ impl GraphicsEngine {
             height: (pill.height - 1.0).max(1.0),
         };
         let rim_rr = to_rounded_rect(rim_rect, (radius - 0.5).max(0.5));
-        let rim_brush = self.solid_brush(RIM_BORDER)?;
+        let rim_brush = self.solid_brush(palette.border)?;
         unsafe {
             self.d2d_ctx
                 .DrawRoundedRectangle(&rim_rr, &rim_brush, 1.0, None);
         }
-
         Ok(())
+    }
+
+    fn paint_material_overlays(
+        &self,
+        pill: RectF,
+        palette: ThemePalette,
+    ) -> windows::core::Result<()> {
+        if palette.has_liquid_sheen {
+            let sheen_top = if palette.is_light {
+                Rgba::from_hex(0xFFFFFF, 0.55)
+            } else {
+                Rgba::from_hex(0xFFFFFF, 0.16)
+            };
+            let sheen_mid = if palette.is_light {
+                Rgba::from_hex(0xFFFFFF, 0.12)
+            } else {
+                Rgba::from_hex(0xFFFFFF, 0.04)
+            };
+            let stops = [
+                D2D1_GRADIENT_STOP {
+                    position: 0.0,
+                    color: sheen_top.to_d2d(),
+                },
+                D2D1_GRADIENT_STOP {
+                    position: 0.34,
+                    color: sheen_mid.to_d2d(),
+                },
+                D2D1_GRADIENT_STOP {
+                    position: 0.65,
+                    color: Rgba::from_hex(0xFFFFFF, 0.0).to_d2d(),
+                },
+            ];
+            let col = unsafe {
+                ID2D1RenderTarget::CreateGradientStopCollection(
+                    &self.d2d_ctx,
+                    &stops,
+                    D2D1_GAMMA_2_2,
+                    D2D1_EXTEND_MODE_CLAMP,
+                )?
+            };
+            let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                startPoint: D2D_POINT_2F {
+                    x: pill.x,
+                    y: pill.y,
+                },
+                endPoint: D2D_POINT_2F {
+                    x: pill.x + pill.width * 0.45,
+                    y: pill.bottom(),
+                },
+            };
+            let brush = unsafe { self.d2d_ctx.CreateLinearGradientBrush(&props, None, &col)? };
+            unsafe {
+                self.d2d_ctx.FillRectangle(&to_d2d_rect(pill), &brush);
+            }
+        }
+
+        if palette.has_cyber_grid {
+            let grid_brush = self.solid_brush(Rgba::from_hex(0x94A3B8, 0.055))?;
+            let step = 16.0;
+            let mut gx = (pill.x / step).ceil() * step;
+            while gx < pill.right() {
+                unsafe {
+                    self.d2d_ctx.DrawLine(
+                        D2D_POINT_2F { x: gx, y: pill.y },
+                        D2D_POINT_2F {
+                            x: gx,
+                            y: pill.bottom(),
+                        },
+                        &grid_brush,
+                        1.0,
+                        None,
+                    );
+                }
+                gx += step;
+            }
+            let mut gy = (pill.y / step).ceil() * step;
+            while gy < pill.bottom() {
+                unsafe {
+                    self.d2d_ctx.DrawLine(
+                        D2D_POINT_2F { x: pill.x, y: gy },
+                        D2D_POINT_2F {
+                            x: pill.right(),
+                            y: gy,
+                        },
+                        &grid_brush,
+                        1.0,
+                        None,
+                    );
+                }
+                gy += step;
+            }
+            let accent_wash = self.solid_brush(palette.accent_soft.with_alpha(0.35))?;
+            let strip = RectF {
+                x: pill.x,
+                y: pill.y,
+                width: pill.width,
+                height: (pill.height * 0.22).min(24.0),
+            };
+            unsafe {
+                self.d2d_ctx
+                    .FillRectangle(&to_d2d_rect(strip), &accent_wash);
+            }
+        }
+        Ok(())
+    }
+
+    fn paint_floating_rim_highlights(
+        &self,
+        pill: RectF,
+        radius: f32,
+        palette: ThemePalette,
+    ) -> windows::core::Result<()> {
+        let inset_x = (radius * 0.65).min(pill.width * 0.3);
+        let spec_brush = self.solid_brush(palette.specular_top)?;
+        unsafe {
+            self.d2d_ctx.DrawLine(
+                D2D_POINT_2F {
+                    x: pill.x + inset_x,
+                    y: pill.y + 1.0,
+                },
+                D2D_POINT_2F {
+                    x: pill.right() - inset_x,
+                    y: pill.y + 1.0,
+                },
+                &spec_brush,
+                1.0,
+                None,
+            );
+        }
+        if palette.inner_bottom_rim.a > 0.001 {
+            let bot_brush = self.solid_brush(palette.inner_bottom_rim)?;
+            unsafe {
+                self.d2d_ctx.DrawLine(
+                    D2D_POINT_2F {
+                        x: pill.x + inset_x,
+                        y: pill.bottom() - 1.0,
+                    },
+                    D2D_POINT_2F {
+                        x: pill.right() - inset_x,
+                        y: pill.bottom() - 1.0,
+                    },
+                    &bot_brush,
+                    1.0,
+                    None,
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// Unified closed Notch + left/right concave shoulder wings geometry (zero alpha overlap seam).
+    fn build_notch_fill_geometry(
+        &self,
+        pill: RectF,
+        bottom_radius: f32,
+    ) -> windows::core::Result<ID2D1PathGeometry1> {
+        let w = TOP_PILL_NOTCH_WING_WIDTH;
+        let h = TOP_PILL_NOTCH_WING_HEIGHT;
+        let br = bottom_radius.min((pill.height - h).max(0.0));
+        let cx = w * 0.62;
+        let cx_inv = w * 0.38;
+        let cy = h * 0.32;
+
+        let lx = pill.x;
+        let rx = pill.right();
+        let by = pill.bottom();
+
+        let geom: ID2D1PathGeometry1 = unsafe { self.d2d_factory.CreatePathGeometry()? };
+        let sink = unsafe { geom.Open()? };
+        unsafe {
+            sink.BeginFigure(D2D_POINT_2F { x: lx - w, y: 0.0 }, D2D1_FIGURE_BEGIN_FILLED);
+            sink.AddBezier(&D2D1_BEZIER_SEGMENT {
+                point1: D2D_POINT_2F {
+                    x: lx - w + cx,
+                    y: 0.0,
+                },
+                point2: D2D_POINT_2F { x: lx, y: cy },
+                point3: D2D_POINT_2F { x: lx, y: h },
+            });
+            sink.AddLine(D2D_POINT_2F { x: lx, y: by - br });
+            if br > 0.5 {
+                sink.AddArc(&D2D1_ARC_SEGMENT {
+                    point: D2D_POINT_2F { x: lx + br, y: by },
+                    size: D2D_SIZE_F {
+                        width: br,
+                        height: br,
+                    },
+                    rotationAngle: 0.0,
+                    sweepDirection:
+                        windows::Win32::Graphics::Direct2D::D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE,
+                    arcSize: D2D1_ARC_SIZE_SMALL,
+                });
+            }
+            sink.AddLine(D2D_POINT_2F { x: rx - br, y: by });
+            if br > 0.5 {
+                sink.AddArc(&D2D1_ARC_SEGMENT {
+                    point: D2D_POINT_2F { x: rx, y: by - br },
+                    size: D2D_SIZE_F {
+                        width: br,
+                        height: br,
+                    },
+                    rotationAngle: 0.0,
+                    sweepDirection:
+                        windows::Win32::Graphics::Direct2D::D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE,
+                    arcSize: D2D1_ARC_SIZE_SMALL,
+                });
+            }
+            sink.AddLine(D2D_POINT_2F { x: rx, y: h });
+            sink.AddBezier(&D2D1_BEZIER_SEGMENT {
+                point1: D2D_POINT_2F { x: rx, y: cy },
+                point2: D2D_POINT_2F {
+                    x: rx + cx_inv,
+                    y: 0.0,
+                },
+                point3: D2D_POINT_2F { x: rx + w, y: 0.0 },
+            });
+            sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+            sink.Close()?;
+        }
+        Ok(geom)
+    }
+
+    fn build_notch_stroke_geometry(
+        &self,
+        pill: RectF,
+        bottom_radius: f32,
+    ) -> windows::core::Result<ID2D1PathGeometry1> {
+        let w = TOP_PILL_NOTCH_WING_WIDTH;
+        let h = TOP_PILL_NOTCH_WING_HEIGHT;
+        let br = (bottom_radius - 0.5)
+            .min((pill.height - h - 0.5).max(0.0))
+            .max(0.5);
+        let cx = w * 0.62;
+        let cx_inv = w * 0.38;
+        let cy = h * 0.32;
+
+        let lx = pill.x + 0.5;
+        let rx = pill.right() - 0.5;
+        let by = pill.bottom() - 0.5;
+
+        let geom: ID2D1PathGeometry1 = unsafe { self.d2d_factory.CreatePathGeometry()? };
+        let sink = unsafe { geom.Open()? };
+        unsafe {
+            sink.BeginFigure(
+                D2D_POINT_2F {
+                    x: pill.x - w,
+                    y: 0.5,
+                },
+                D2D1_FIGURE_BEGIN_HOLLOW,
+            );
+            sink.AddBezier(&D2D1_BEZIER_SEGMENT {
+                point1: D2D_POINT_2F {
+                    x: pill.x - w + cx,
+                    y: 0.5,
+                },
+                point2: D2D_POINT_2F { x: lx, y: cy },
+                point3: D2D_POINT_2F { x: lx, y: h },
+            });
+            sink.AddLine(D2D_POINT_2F { x: lx, y: by - br });
+            if br > 0.5 {
+                sink.AddArc(&D2D1_ARC_SEGMENT {
+                    point: D2D_POINT_2F { x: lx + br, y: by },
+                    size: D2D_SIZE_F {
+                        width: br,
+                        height: br,
+                    },
+                    rotationAngle: 0.0,
+                    sweepDirection:
+                        windows::Win32::Graphics::Direct2D::D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE,
+                    arcSize: D2D1_ARC_SIZE_SMALL,
+                });
+            }
+            sink.AddLine(D2D_POINT_2F { x: rx - br, y: by });
+            if br > 0.5 {
+                sink.AddArc(&D2D1_ARC_SEGMENT {
+                    point: D2D_POINT_2F { x: rx, y: by - br },
+                    size: D2D_SIZE_F {
+                        width: br,
+                        height: br,
+                    },
+                    rotationAngle: 0.0,
+                    sweepDirection:
+                        windows::Win32::Graphics::Direct2D::D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE,
+                    arcSize: D2D1_ARC_SIZE_SMALL,
+                });
+            }
+            sink.AddLine(D2D_POINT_2F { x: rx, y: h });
+            sink.AddBezier(&D2D1_BEZIER_SEGMENT {
+                point1: D2D_POINT_2F { x: rx, y: cy },
+                point2: D2D_POINT_2F {
+                    x: pill.right() + cx_inv,
+                    y: 0.5,
+                },
+                point3: D2D_POINT_2F {
+                    x: pill.right() + w,
+                    y: 0.5,
+                },
+            });
+            sink.EndFigure(D2D1_FIGURE_END_OPEN);
+            sink.Close()?;
+        }
+        Ok(geom)
     }
 
     fn paint_interior(&self, state: &RenderState<'_>) -> windows::core::Result<()> {
         let p = state.expand_progress.clamp(0.0, 1.0);
-
         if p < 0.45 {
             let alpha = (1.0 - p / 0.45).clamp(0.0, 1.0);
             self.paint_idle_content(state, alpha)?;
         }
         if p > 0.25 {
             let alpha = ((p - 0.25) / 0.75).clamp(0.0, 1.0);
-            self.paint_expanded_content(state, alpha)?;
+            match state.mode {
+                TopPillMode::ManualExpanded { .. } => self.paint_expanded_content(state, alpha)?,
+                TopPillMode::PomodoroAlert => self.paint_pomodoro_alert(state, alpha)?,
+                TopPillMode::SystemToast => self.paint_system_toast(state, alpha)?,
+                _ => {}
+            }
         }
         Ok(())
     }
 
     fn paint_idle_content(&self, state: &RenderState<'_>, alpha: f32) -> windows::core::Result<()> {
         let layout = state.idle_layout;
+        let p = state.palette;
 
         self.draw_text(
             state.clock_text,
             &self.formats.clock,
             layout.clock,
-            TEXT_PRIMARY.with_alpha(alpha),
+            p.text_primary.with_alpha(alpha),
             true,
         )?;
 
-        let sep_brush = self.solid_brush(HAIRLINE_DIVIDER.with_alpha(alpha))?;
-        let sx = layout.separator.x + 0.5;
-        unsafe {
-            self.d2d_ctx.DrawLine(
-                D2D_POINT_2F {
-                    x: sx,
-                    y: layout.separator.y,
-                },
-                D2D_POINT_2F {
-                    x: sx,
-                    y: layout.separator.bottom(),
-                },
-                &sep_brush,
-                1.0,
-                None,
-            );
+        if state.has_session {
+            if let (Some(sep), Some(art_rect), Some(status_rect)) =
+                (layout.sep_media, layout.media_art, layout.media_status_icon)
+            {
+                self.draw_vertical_hairline(sep, p.divider_zone.with_alpha(alpha))?;
+                let art_alpha = if state.is_playing {
+                    alpha
+                } else {
+                    alpha * 0.65
+                };
+                if let Some(ref art) = self.album_art {
+                    self.draw_bitmap_rounded(&art.bitmap, art_rect, 5.0, art_alpha)?;
+                } else {
+                    self.fill_rounded(art_rect, 5.0, p.well_bg.with_alpha(art_alpha))?;
+                    let disc_col = if state.is_playing {
+                        p.accent
+                    } else {
+                        p.text_secondary
+                    };
+                    self.draw_mini_disc_glyph(art_rect, disc_col.with_alpha(art_alpha))?;
+                }
+                self.stroke_rounded(art_rect, 5.0, p.border.with_alpha(art_alpha * 0.75))?;
+
+                if state.is_playing {
+                    self.draw_mini_equalizer_glyph(status_rect, p.accent.with_alpha(alpha))?;
+                } else {
+                    self.draw_mini_pause_glyph(status_rect, p.text_secondary.with_alpha(alpha))?;
+                }
+            }
         }
 
-        let dot_color = if state.has_session && state.is_playing {
-            ACCENT_INDIGO.with_alpha(alpha)
-        } else {
-            TEXT_MUTED.with_alpha(alpha)
-        };
-        let dot_brush = self.solid_brush(dot_color)?;
-        let dot_ellipse = D2D1_ELLIPSE {
-            point: D2D_POINT_2F {
-                x: layout.media_dot.x + layout.media_dot.width * 0.5,
-                y: layout.media_dot.y + layout.media_dot.height * 0.5,
-            },
-            radiusX: layout.media_dot.width * 0.5,
-            radiusY: layout.media_dot.height * 0.5,
-        };
-        unsafe {
-            self.d2d_ctx.FillEllipse(&dot_ellipse, &dot_brush);
+        if state.pomodoro.is_active_in_idle() {
+            if let (Some(sep), Some(dot_rect), Some(label_rect)) =
+                (layout.sep_pomo, layout.pomo_dot, layout.pomo_label)
+            {
+                if layout.sep_pomo_is_dot {
+                    self.fill_dot(sep, p.divider_zone.with_alpha(alpha))?;
+                } else {
+                    self.draw_vertical_hairline(sep, p.divider_zone.with_alpha(alpha))?;
+                }
+
+                let (tone, _) = pomodoro_phase_tone(state.pomodoro, p);
+                let dot_col = if state.pomodoro.is_paused_mid_session() {
+                    tone.with_alpha(alpha * 0.78)
+                } else {
+                    tone.with_alpha(alpha)
+                };
+                self.fill_dot(dot_rect, dot_col)?;
+
+                let timer_text = format_duration_secs(state.pomodoro.remaining_secs);
+                let text_col = if state.pomodoro.is_running {
+                    p.text_primary
+                } else {
+                    p.text_secondary
+                };
+                self.draw_text(
+                    &timer_text,
+                    &self.formats.idle_label,
+                    label_rect,
+                    text_col.with_alpha(alpha),
+                    true,
+                )?;
+            }
         }
 
-        let idle_text = if state.has_session && !state.media_title.is_empty() {
-            state.media_title
-        } else {
-            "No Media"
-        };
-        let label_color = if state.has_session {
-            TEXT_BODY.with_alpha(alpha)
-        } else {
-            TEXT_SECONDARY.with_alpha(alpha)
-        };
-        self.draw_text(
-            idle_text,
-            &self.formats.idle_label,
-            layout.media_label,
-            label_color,
-            false,
-        )?;
+        if let (Some((pct, is_charging)), Some(sep_b), Some(bat_icon), Some(bat_label)) = (
+            state.idle_battery,
+            layout.sep_battery,
+            layout.battery_icon,
+            layout.battery_label,
+        ) {
+            self.draw_vertical_hairline(sep_b, p.divider_zone.with_alpha(alpha))?;
+            let tone = battery_tone_color(pct, is_charging, p);
+            self.draw_mini_battery_glyph(bat_icon, pct, is_charging, tone.with_alpha(alpha))?;
+            let pct_text = format!("{pct}%");
+            self.draw_text(
+                &pct_text,
+                &self.formats.idle_battery,
+                bat_label,
+                tone.with_alpha(alpha),
+                true,
+            )?;
+        }
 
         Ok(())
     }
@@ -468,55 +958,111 @@ impl GraphicsEngine {
         alpha: f32,
     ) -> windows::core::Result<()> {
         let layout = state.expanded_layout;
+        let p = state.palette;
 
         self.draw_text(
             state.date_time_text,
             &self.formats.header_time,
-            layout.header_time,
-            TEXT_SECONDARY.with_alpha(alpha),
+            layout.header_date_time,
+            p.text_secondary.with_alpha(alpha),
             true,
         )?;
 
-        let source_text = if state.has_session && !state.source_app.is_empty() {
-            state.source_app
-        } else {
-            "Idle"
-        };
-        self.draw_text(
-            source_text,
-            &self.formats.source_badge,
-            layout.source_badge,
-            TEXT_SECONDARY.with_alpha(alpha),
-            false,
-        )?;
+        let tab_specs = [
+            (ActiveTab::Media, HitTarget::TabMedia, layout.tab_media),
+            (
+                ActiveTab::Pomodoro,
+                HitTarget::TabPomodoro,
+                layout.tab_pomodoro,
+            ),
+            (
+                ActiveTab::Battery,
+                HitTarget::TabBattery,
+                layout.tab_battery,
+            ),
+        ];
+        let tab_r = ThemePalette::small_radius(state.shape);
+        for (tab, hit, rect) in tab_specs {
+            let is_active = state.active_tab == tab;
+            let is_hovered = state.hovered == hit;
+            let is_pressed = state.pressed == hit;
+            if is_active {
+                self.fill_rounded(rect, tab_r, p.accent_soft.with_alpha(alpha))?;
+                self.stroke_rounded(rect, tab_r, p.accent_border.with_alpha(alpha))?;
+            } else if is_pressed {
+                self.fill_rounded(rect, tab_r, p.pressed_bg.with_alpha(alpha))?;
+            } else if is_hovered {
+                self.fill_rounded(rect, tab_r, p.hover_bg.with_alpha(alpha))?;
+            }
+            let text_col = if is_active || is_hovered {
+                p.text_primary
+            } else {
+                p.text_secondary
+            };
+            self.draw_text(
+                tab.label(),
+                &self.formats.tab_label,
+                rect,
+                text_col.with_alpha(alpha),
+                false,
+            )?;
+        }
 
-        self.paint_icon_button(
+        self.paint_button_bg(
             layout.close_btn,
             HitTarget::Close,
             state.hovered,
             state.pressed,
-            false,
+            None,
             true,
+            tab_r,
+            p,
             alpha,
         )?;
-        self.draw_chevron_up(layout.close_btn, TEXT_SECONDARY.with_alpha(alpha))?;
+        self.draw_chevron_up(layout.close_btn, p.text_secondary.with_alpha(alpha))?;
 
-        let div_brush = self.solid_brush(HAIRLINE_DIVIDER.with_alpha(alpha))?;
-        let dy = layout.divider.y + 0.5;
+        self.draw_horizontal_hairline(layout.header_divider, p.divider.with_alpha(alpha))?;
+
+        match state.active_tab {
+            ActiveTab::Media => self.paint_media_tab(state, alpha),
+            ActiveTab::Pomodoro => self.paint_pomodoro_tab(state, alpha),
+            ActiveTab::Battery => self.paint_battery_tab(state, alpha),
+        }
+    }
+
+    fn paint_media_tab(&self, state: &RenderState<'_>, alpha: f32) -> windows::core::Result<()> {
+        let m = &state.expanded_layout.media;
+        let p = state.palette;
+        let art_r = ThemePalette::control_radius(state.shape);
+
+        self.fill_rounded(m.art, art_r, p.well_bg.with_alpha(alpha))?;
+        if state.has_session {
+            if let Some(ref art) = self.album_art {
+                self.draw_bitmap_rounded(&art.bitmap, m.art, art_r, alpha)?;
+            } else {
+                let disc_col = if state.is_playing {
+                    p.accent
+                } else {
+                    p.text_secondary
+                };
+                self.draw_disc_glyph(m.art, disc_col.with_alpha(alpha))?;
+            }
+        } else {
+            self.draw_disc_glyph(m.art, p.text_muted.with_alpha(alpha))?;
+        }
+        let art_rim = self.solid_brush(p.border.with_alpha(alpha))?;
+        let art_rr = to_rounded_rect(
+            RectF {
+                x: m.art.x + 0.5,
+                y: m.art.y + 0.5,
+                width: m.art.width - 1.0,
+                height: m.art.height - 1.0,
+            },
+            (art_r - 0.5).max(1.0),
+        );
         unsafe {
-            self.d2d_ctx.DrawLine(
-                D2D_POINT_2F {
-                    x: layout.divider.x,
-                    y: dy,
-                },
-                D2D_POINT_2F {
-                    x: layout.divider.right(),
-                    y: dy,
-                },
-                &div_brush,
-                1.0,
-                None,
-            );
+            self.d2d_ctx
+                .DrawRoundedRectangle(&art_rr, &art_rim, 1.0, None);
         }
 
         let (title_text, artist_text) = if state.has_session {
@@ -526,145 +1072,753 @@ impl GraphicsEngine {
                 state.media_title
             };
             let a = if state.media_artist.is_empty() {
-                "Unknown Artist"
+                "Windows Media Session"
             } else {
                 state.media_artist
             };
             (t, a)
         } else {
             (
-                "No Media Playing",
-                "Start audio in any app to control playback",
+                "No Active Media",
+                "Play audio in Spotify, browser, or media player",
             )
         };
-
         self.draw_text(
             title_text,
             &self.formats.title,
-            layout.title,
-            TEXT_PRIMARY.with_alpha(alpha),
+            m.title,
+            p.text_primary.with_alpha(alpha),
             false,
         )?;
+        if state.has_session && !state.source_app.is_empty() {
+            self.draw_text(
+                state.source_app,
+                &self.formats.source_badge,
+                m.source_badge,
+                p.text_secondary.with_alpha(alpha),
+                false,
+            )?;
+        }
         self.draw_text(
             artist_text,
             &self.formats.artist,
-            layout.artist,
-            TEXT_SECONDARY.with_alpha(alpha),
+            m.artist,
+            p.text_secondary.with_alpha(alpha),
             false,
         )?;
 
-        // Recessed progress track and Indigo active fill.
-        self.fill_rounded(layout.progress_track, 2.0, SURFACE_WELL.with_alpha(alpha))?;
+        let seek_hover =
+            state.can_seek && (state.is_seeking || state.hovered == HitTarget::MediaSeekTrack);
+        let track_rect = if seek_hover {
+            RectF {
+                x: m.seek_track.x,
+                y: m.seek_track.y - 0.5,
+                width: m.seek_track.width,
+                height: m.seek_track.height + 1.0,
+            }
+        } else {
+            m.seek_track
+        };
+        self.fill_rounded(
+            track_rect,
+            track_rect.height * 0.5,
+            p.well_bg.with_alpha(alpha),
+        )?;
         let ratio = state.progress_ratio.clamp(0.0, 1.0);
         if state.has_session && ratio > 0.0 {
-            let fill_w = (layout.progress_track.width * ratio).max(4.0);
+            let fill_w = (track_rect.width * ratio).max(track_rect.height);
+            let fill_col = if state.is_playing || state.is_seeking {
+                p.accent
+            } else {
+                p.text_muted
+            };
             self.fill_rounded(
                 RectF {
-                    width: fill_w.min(layout.progress_track.width),
-                    ..layout.progress_track
+                    width: fill_w.min(track_rect.width),
+                    ..track_rect
                 },
-                2.0,
-                ACCENT_INDIGO.with_alpha(alpha),
+                track_rect.height * 0.5,
+                fill_col.with_alpha(alpha),
             )?;
+        }
+        if seek_hover && state.has_session {
+            let thumb_x = track_rect.x + track_rect.width * ratio;
+            let thumb_y = track_rect.y + track_rect.height * 0.5;
+            let thumb_r = if state.is_seeking { 5.5 } else { 4.8 };
+            let outer_brush = self.solid_brush(p.accent.with_alpha(alpha))?;
+            let inner_brush = self.solid_brush(p.text_primary.with_alpha(alpha))?;
+            unsafe {
+                self.d2d_ctx.FillEllipse(
+                    &D2D1_ELLIPSE {
+                        point: D2D_POINT_2F {
+                            x: thumb_x,
+                            y: thumb_y,
+                        },
+                        radiusX: thumb_r,
+                        radiusY: thumb_r,
+                    },
+                    &outer_brush,
+                );
+                self.d2d_ctx.FillEllipse(
+                    &D2D1_ELLIPSE {
+                        point: D2D_POINT_2F {
+                            x: thumb_x,
+                            y: thumb_y,
+                        },
+                        radiusX: thumb_r - 1.8,
+                        radiusY: thumb_r - 1.8,
+                    },
+                    &inner_brush,
+                );
+            }
         }
 
         self.draw_text(
-            state.time_text,
-            &self.formats.time_label,
-            layout.time_label,
-            TEXT_MUTED.with_alpha(alpha),
+            state.time_pos_text,
+            &self.formats.time_leading,
+            m.time_pos,
+            p.text_secondary.with_alpha(alpha),
+            true,
+        )?;
+        self.draw_text(
+            state.time_dur_text,
+            &self.formats.time_trailing,
+            m.time_dur,
+            p.text_secondary.with_alpha(alpha),
             true,
         )?;
 
-        let glyph_color = if state.has_session {
-            TEXT_PRIMARY.with_alpha(alpha)
+        self.draw_horizontal_hairline(m.controls_divider, p.divider.with_alpha(alpha))?;
+
+        let ctrl_r = ThemePalette::small_radius(state.shape);
+        let primary_r = ThemePalette::control_radius(state.shape);
+        let side_col = if state.has_session {
+            p.text_primary.with_alpha(alpha)
         } else {
-            TEXT_MUTED.with_alpha(alpha)
+            p.text_muted.with_alpha(alpha * 0.65)
         };
 
-        self.paint_icon_button(
-            layout.prev_btn,
-            HitTarget::Prev,
+        self.paint_button_bg(
+            m.prev_btn,
+            HitTarget::MediaPrev,
             state.hovered,
             state.pressed,
-            false,
+            None,
             state.has_session,
+            ctrl_r,
+            p,
             alpha,
         )?;
-        self.draw_prev_glyph(layout.prev_btn, glyph_color)?;
+        self.draw_prev_glyph(m.prev_btn, side_col)?;
 
-        self.paint_icon_button(
-            layout.play_pause_btn,
-            HitTarget::PlayPause,
+        let play_bg = if state.has_session {
+            Some(p.text_primary)
+        } else {
+            Some(p.well_bg)
+        };
+        self.paint_button_bg(
+            m.play_pause_btn,
+            HitTarget::MediaPlayPause,
             state.hovered,
             state.pressed,
-            true,
+            play_bg,
             state.has_session,
+            primary_r,
+            p,
             alpha,
         )?;
-        let play_color = if state.has_session {
-            TEXT_PRIMARY.with_alpha(alpha)
+        let play_glyph_col = if state.has_session {
+            p.text_on_accent.with_alpha(alpha)
         } else {
-            TEXT_SECONDARY.with_alpha(alpha)
+            p.text_muted.with_alpha(alpha * 0.7)
         };
         if state.is_playing {
-            self.draw_pause_glyph(layout.play_pause_btn, play_color)?;
+            self.draw_pause_glyph(m.play_pause_btn, play_glyph_col)?;
         } else {
-            self.draw_play_glyph(layout.play_pause_btn, play_color)?;
+            self.draw_play_glyph(m.play_pause_btn, play_glyph_col)?;
         }
 
-        self.paint_icon_button(
-            layout.next_btn,
-            HitTarget::Next,
+        self.paint_button_bg(
+            m.next_btn,
+            HitTarget::MediaNext,
             state.hovered,
             state.pressed,
-            false,
+            None,
             state.has_session,
+            ctrl_r,
+            p,
             alpha,
         )?;
-        self.draw_next_glyph(layout.next_btn, glyph_color)?;
+        self.draw_next_glyph(m.next_btn, side_col)?;
 
         Ok(())
     }
 
+    fn paint_pomodoro_tab(&self, state: &RenderState<'_>, alpha: f32) -> windows::core::Result<()> {
+        let pm = &state.expanded_layout.pomodoro;
+        let p = state.palette;
+        let engine = state.pomodoro;
+        let (phase_tone, phase_soft) = pomodoro_phase_tone(engine, p);
+
+        // Progress ring with rounded stroke caps and subtle background track.
+        let cx = pm.ring_box.x + pm.ring_box.width * 0.5;
+        let cy = pm.ring_box.y + pm.ring_box.height * 0.5;
+        let radius = (pm.ring_box.width * 0.5) - 5.0;
+        let track_alpha = if p.is_light { 0.10 } else { 0.09 };
+        let track_brush = self.solid_brush(p.text_primary.with_alpha(track_alpha * alpha))?;
+        unsafe {
+            self.d2d_ctx.DrawEllipse(
+                &D2D1_ELLIPSE {
+                    point: D2D_POINT_2F { x: cx, y: cy },
+                    radiusX: radius,
+                    radiusY: radius,
+                },
+                &track_brush,
+                3.75,
+                None,
+            );
+        }
+        let remaining_ratio = (1.0 - engine.progress_ratio()).clamp(0.0, 1.0);
+        if remaining_ratio > 0.005 {
+            self.draw_progress_arc(
+                cx,
+                cy,
+                radius,
+                remaining_ratio,
+                3.75,
+                phase_tone.with_alpha(alpha),
+            )?;
+        }
+
+        // Vector phase icon centered inside the ring.
+        let icon_col = if engine.is_running || engine.is_paused_mid_session() {
+            phase_tone.with_alpha(alpha)
+        } else {
+            p.text_secondary.with_alpha(alpha)
+        };
+        if engine.is_paused_mid_session() {
+            self.draw_pause_glyph(pm.ring_box, icon_col)?;
+        } else if engine.is_break() {
+            self.draw_coffee_glyph(pm.ring_box, icon_col)?;
+        } else {
+            self.draw_timer_glyph(pm.ring_box, icon_col)?;
+        }
+
+        // 4-session cycle dots directly beneath the ring.
+        let filled_dots = engine.cycle_dots_filled();
+        let dot_d = 5.0;
+        let dot_gap = 5.0;
+        let dots_total_w = dot_d * 4.0 + dot_gap * 3.0;
+        let dots_start_x = pm.cycle_dots_box.x + (pm.cycle_dots_box.width - dots_total_w) * 0.5;
+        let dots_y = pm.cycle_dots_box.y + (pm.cycle_dots_box.height - dot_d) * 0.5;
+        for idx in 0..4u32 {
+            let dot_rect = RectF {
+                x: dots_start_x + (idx as f32) * (dot_d + dot_gap),
+                y: dots_y,
+                width: dot_d,
+                height: dot_d,
+            };
+            let dot_col = if idx < filled_dots {
+                phase_tone.with_alpha(alpha)
+            } else {
+                p.divider_zone.with_alpha(alpha)
+            };
+            self.fill_dot(dot_rect, dot_col)?;
+        }
+
+        // Countdown + compact phase pill badge + status label (zero raw pipes).
+        let time_str = format_duration_secs(engine.remaining_secs);
+        self.draw_text(
+            &time_str,
+            &self.formats.pomo_countdown,
+            pm.countdown,
+            p.text_primary.with_alpha(alpha),
+            true,
+        )?;
+
+        let badge_r = pm.phase_badge.height * 0.5;
+        self.fill_rounded(pm.phase_badge, badge_r, phase_soft.with_alpha(alpha))?;
+        self.stroke_rounded(pm.phase_badge, badge_r, phase_tone.with_alpha(0.38 * alpha))?;
+        self.draw_text(
+            engine.phase_label(),
+            &self.formats.small_center,
+            pm.phase_badge,
+            p.text_primary.with_alpha(alpha),
+            false,
+        )?;
+
+        let (status_text, status_col) = if engine.is_running {
+            ("Running", phase_tone)
+        } else if engine.is_paused_mid_session() {
+            ("Paused", p.semantic_amber)
+        } else {
+            ("Ready", p.text_secondary)
+        };
+        self.draw_text(
+            status_text,
+            &self.formats.artist,
+            pm.status_label,
+            status_col.with_alpha(alpha),
+            false,
+        )?;
+
+        // Recessed segmented preset track with concentric active pill.
+        let small_r = ThemePalette::small_radius(state.shape);
+        let track_r = small_r + 2.0;
+        self.fill_rounded(pm.preset_track, track_r, p.well_bg.with_alpha(alpha))?;
+        self.stroke_rounded(pm.preset_track, track_r, p.divider.with_alpha(alpha))?;
+
+        let presets = [
+            (
+                "Focus 25m",
+                HitTarget::PomoPresetFocus,
+                pm.preset_focus,
+                matches!(engine.phase, PomodoroPhase::Idle | PomodoroPhase::Focus),
+            ),
+            (
+                "Short 5m",
+                HitTarget::PomoPresetShort,
+                pm.preset_short,
+                engine.phase == PomodoroPhase::ShortBreak,
+            ),
+            (
+                "Long 15m",
+                HitTarget::PomoPresetLong,
+                pm.preset_long,
+                engine.phase == PomodoroPhase::LongBreak,
+            ),
+        ];
+        for (label, target, rect, active) in presets {
+            let is_hovered = state.hovered == target;
+            let is_pressed = state.pressed == target;
+            if active {
+                self.fill_rounded(rect, small_r, phase_soft.with_alpha(alpha))?;
+                self.stroke_rounded(rect, small_r, phase_tone.with_alpha(0.42 * alpha))?;
+            } else if is_pressed {
+                self.fill_rounded(rect, small_r, p.pressed_bg.with_alpha(alpha))?;
+            } else if is_hovered {
+                self.fill_rounded(rect, small_r, p.hover_bg.with_alpha(alpha))?;
+            }
+            let col = if active || is_hovered {
+                p.text_primary
+            } else {
+                p.text_secondary
+            };
+            self.draw_text(
+                label,
+                &self.formats.small_center,
+                rect,
+                col.with_alpha(alpha),
+                true,
+            )?;
+        }
+
+        // Translucent primary CTA + uniform 32 DIP secondary buttons.
+        let ctrl_r = ThemePalette::control_radius(state.shape);
+        let toggle_hovered = state.hovered == HitTarget::PomoToggleRun;
+        let toggle_pressed = state.pressed == HitTarget::PomoToggleRun;
+        let toggle_rect = if toggle_pressed {
+            RectF {
+                x: pm.toggle_btn.x + 1.0,
+                y: pm.toggle_btn.y + 1.0,
+                width: (pm.toggle_btn.width - 2.0).max(1.0),
+                height: (pm.toggle_btn.height - 2.0).max(1.0),
+            }
+        } else {
+            pm.toggle_btn
+        };
+        self.fill_rounded(
+            toggle_rect,
+            ctrl_r,
+            p.pomo_cta_fill(phase_tone, toggle_hovered, toggle_pressed)
+                .with_alpha(alpha),
+        )?;
+        self.stroke_rounded(
+            toggle_rect,
+            ctrl_r,
+            p.pomo_cta_border(phase_tone).with_alpha(alpha),
+        )?;
+        let toggle_label = if engine.is_running { "Pause" } else { "Start" };
+        self.draw_text(
+            toggle_label,
+            &self.formats.btn_center,
+            toggle_rect,
+            p.text_primary.with_alpha(alpha),
+            false,
+        )?;
+
+        self.paint_button_bg(
+            pm.reset_btn,
+            HitTarget::PomoReset,
+            state.hovered,
+            state.pressed,
+            Some(p.interactive_bg),
+            true,
+            ctrl_r,
+            p,
+            alpha,
+        )?;
+        self.stroke_rounded(pm.reset_btn, ctrl_r, p.divider.with_alpha(alpha))?;
+        self.draw_text(
+            "Reset",
+            &self.formats.small_center,
+            pm.reset_btn,
+            p.text_body.with_alpha(alpha),
+            false,
+        )?;
+
+        self.paint_button_bg(
+            pm.skip_btn,
+            HitTarget::PomoSkip,
+            state.hovered,
+            state.pressed,
+            Some(p.interactive_bg),
+            true,
+            ctrl_r,
+            p,
+            alpha,
+        )?;
+        self.stroke_rounded(pm.skip_btn, ctrl_r, p.divider.with_alpha(alpha))?;
+        self.draw_text(
+            "Skip",
+            &self.formats.small_center,
+            pm.skip_btn,
+            p.text_body.with_alpha(alpha),
+            false,
+        )?;
+
+        Ok(())
+    }
+
+    fn paint_battery_tab(&self, state: &RenderState<'_>, alpha: f32) -> windows::core::Result<()> {
+        let bt = &state.expanded_layout.battery;
+        let p = state.palette;
+        let small_r = ThemePalette::small_radius(state.shape);
+
+        let header = format!("Power & Bluetooth ({})", state.batteries.len());
+        self.draw_text(
+            &header,
+            &self.formats.header_time,
+            bt.header_label,
+            p.text_secondary.with_alpha(alpha),
+            true,
+        )?;
+
+        self.paint_button_bg(
+            bt.scan_btn,
+            HitTarget::BatteryScan,
+            state.hovered,
+            state.pressed,
+            Some(p.interactive_bg),
+            true,
+            small_r,
+            p,
+            alpha,
+        )?;
+        self.draw_text(
+            "Scan",
+            &self.formats.small_center,
+            bt.scan_btn,
+            p.text_primary.with_alpha(alpha),
+            false,
+        )?;
+
+        self.draw_horizontal_hairline(bt.divider, p.divider.with_alpha(alpha))?;
+
+        if state.batteries.is_empty() {
+            let empty_title = RectF {
+                x: bt.empty_box.x,
+                y: bt.empty_box.y + 24.0,
+                width: bt.empty_box.width,
+                height: 20.0,
+            };
+            let empty_sub = RectF {
+                x: bt.empty_box.x,
+                y: empty_title.bottom() + 4.0,
+                width: bt.empty_box.width,
+                height: 18.0,
+            };
+            self.draw_text(
+                "No battery sensors detected",
+                &self.formats.btn_center,
+                empty_title,
+                p.text_primary.with_alpha(alpha),
+                false,
+            )?;
+            self.draw_text(
+                "Connect a Bluetooth device or laptop power telemetry",
+                &self.formats.small_center,
+                empty_sub,
+                p.text_secondary.with_alpha(alpha),
+                false,
+            )?;
+            return Ok(());
+        }
+
+        for (device, row) in state.batteries.iter().zip(bt.rows.iter()) {
+            let tone = battery_tone_color(device.percentage, device.is_charging, p);
+            self.draw_mini_battery_glyph(
+                row.icon,
+                device.percentage,
+                device.is_charging,
+                tone.with_alpha(alpha),
+            )?;
+
+            self.draw_text(
+                &device.name,
+                &self.formats.row_title,
+                row.name,
+                p.text_primary.with_alpha(alpha),
+                false,
+            )?;
+
+            let sub = match device.source {
+                BatterySourceKind::Laptop => {
+                    if device.is_charging {
+                        String::from("AC Charging")
+                    } else {
+                        format_eta_minutes(device.estimated_minutes_remaining)
+                            .unwrap_or_else(|| String::from("On Battery"))
+                    }
+                }
+                BatterySourceKind::BluetoothLe => String::from("Bluetooth LE"),
+                BatterySourceKind::BluetoothClassic => String::from("Bluetooth"),
+            };
+            self.draw_text(
+                &sub,
+                &self.formats.row_sub,
+                row.subtitle,
+                p.text_secondary.with_alpha(alpha),
+                true,
+            )?;
+
+            let pct_str = format!("{}%", device.percentage);
+            self.draw_text(
+                &pct_str,
+                &self.formats.row_pct,
+                row.pct_label,
+                p.text_primary.with_alpha(alpha),
+                true,
+            )?;
+
+            self.fill_rounded(row.bar_track, 1.5, p.well_bg.with_alpha(alpha))?;
+            let frac = (device.percentage.min(100) as f32) / 100.0;
+            if frac > 0.0 {
+                let fill_w = (row.bar_track.width * frac).max(3.0);
+                self.fill_rounded(
+                    RectF {
+                        width: fill_w.min(row.bar_track.width),
+                        ..row.bar_track
+                    },
+                    1.5,
+                    tone.with_alpha(alpha),
+                )?;
+            }
+        }
+
+        Ok(())
+    }
+
+    fn paint_pomodoro_alert(
+        &self,
+        state: &RenderState<'_>,
+        alpha: f32,
+    ) -> windows::core::Result<()> {
+        let Some(alert) = state.pomodoro_alert else {
+            return Ok(());
+        };
+        let layout = state.alert_layout;
+        let p = state.palette;
+        let focus_finished = alert.finished_phase == limzshell_core::models::PomodoroPhase::Focus;
+        let accent = if focus_finished {
+            p.semantic_amber
+        } else {
+            p.semantic_emerald
+        };
+        let soft = if focus_finished {
+            p.semantic_amber_soft
+        } else {
+            p.semantic_emerald_soft
+        };
+
+        self.fill_rounded(
+            layout.icon_badge,
+            layout.icon_badge.height * 0.5,
+            soft.with_alpha(alpha),
+        )?;
+        self.fill_dot(
+            RectF {
+                x: layout.icon_badge.x + 11.0,
+                y: layout.icon_badge.y + 11.0,
+                width: 10.0,
+                height: 10.0,
+            },
+            accent.with_alpha(alpha),
+        )?;
+
+        let title = if focus_finished {
+            "Focus Complete"
+        } else {
+            "Break Complete"
+        };
+        let sub = format!("Session #{} finished", alert.completed_sessions);
+        let action_label = if focus_finished {
+            "Start Break"
+        } else {
+            "Start Focus"
+        };
+
+        self.draw_text(
+            title,
+            &self.formats.title,
+            layout.title,
+            p.text_primary.with_alpha(alpha),
+            false,
+        )?;
+        self.draw_text(
+            &sub,
+            &self.formats.artist,
+            layout.subtitle,
+            p.text_secondary.with_alpha(alpha),
+            true,
+        )?;
+
+        let btn_r = ThemePalette::small_radius(state.shape);
+        self.paint_button_bg(
+            layout.primary_btn,
+            HitTarget::AlertPrimary,
+            state.hovered,
+            state.pressed,
+            Some(accent),
+            true,
+            btn_r,
+            p,
+            alpha,
+        )?;
+        self.draw_text(
+            action_label,
+            &self.formats.btn_center,
+            layout.primary_btn,
+            p.text_on_accent.with_alpha(alpha),
+            false,
+        )?;
+
+        self.paint_button_bg(
+            layout.dismiss_btn,
+            HitTarget::AlertDismiss,
+            state.hovered,
+            state.pressed,
+            Some(p.interactive_bg),
+            true,
+            btn_r,
+            p,
+            alpha,
+        )?;
+        self.draw_text(
+            "Dismiss",
+            &self.formats.small_center,
+            layout.dismiss_btn,
+            p.text_secondary.with_alpha(alpha),
+            false,
+        )?;
+
+        Ok(())
+    }
+
+    fn paint_system_toast(&self, state: &RenderState<'_>, alpha: f32) -> windows::core::Result<()> {
+        let Some(toast) = state.system_toast else {
+            return Ok(());
+        };
+        let layout = state.toast_layout;
+        let p = state.palette;
+        let (tone, soft) = match toast.kind {
+            PillToastKind::BluetoothConnected => (p.semantic_emerald, p.semantic_emerald_soft),
+            PillToastKind::LowBattery => (p.semantic_crimson, p.semantic_crimson_soft),
+        };
+
+        self.fill_rounded(
+            layout.icon_badge,
+            layout.icon_badge.height * 0.5,
+            soft.with_alpha(alpha),
+        )?;
+        self.draw_mini_battery_glyph(
+            RectF {
+                x: layout.icon_badge.x + 10.0,
+                y: layout.icon_badge.y + 11.0,
+                width: 14.0,
+                height: 12.0,
+            },
+            toast.percentage.unwrap_or(50),
+            false,
+            tone.with_alpha(alpha),
+        )?;
+
+        self.draw_text(
+            &toast.title,
+            &self.formats.title,
+            layout.title,
+            p.text_primary.with_alpha(alpha),
+            false,
+        )?;
+        self.draw_text(
+            &toast.subtitle,
+            &self.formats.artist,
+            layout.subtitle,
+            p.text_secondary.with_alpha(alpha),
+            true,
+        )?;
+
+        let btn_r = ThemePalette::small_radius(state.shape);
+        self.paint_button_bg(
+            layout.dismiss_btn,
+            HitTarget::ToastDismiss,
+            state.hovered,
+            state.pressed,
+            None,
+            true,
+            btn_r,
+            p,
+            alpha,
+        )?;
+        self.draw_close_x(layout.dismiss_btn, p.text_secondary.with_alpha(alpha))?;
+        Ok(())
+    }
+
     #[allow(clippy::too_many_arguments)]
-    fn paint_icon_button(
+    fn paint_button_bg(
         &self,
         rect: RectF,
         target: HitTarget,
         hovered: HitTarget,
         pressed: HitTarget,
-        primary: bool,
+        base_bg: Option<Rgba>,
         enabled: bool,
+        radius: f32,
+        palette: ThemePalette,
         alpha: f32,
     ) -> windows::core::Result<()> {
         let is_pressed = enabled && pressed == target;
         let is_hovered = enabled && hovered == target;
 
-        let bg = if !enabled {
-            if primary {
-                Some(SURFACE_WELL)
-            } else {
-                None
-            }
-        } else if primary {
+        let color = if !enabled {
+            base_bg.map(|c| c.with_alpha(0.45))
+        } else if let Some(base) = base_bg {
             if is_pressed {
-                Some(PRIMARY_BTN_PRESSED)
+                Some(base.with_alpha(0.84))
             } else if is_hovered {
-                Some(PRIMARY_BTN_HOVER)
+                Some(base.with_alpha(0.94))
             } else {
-                Some(PRIMARY_BTN_BG)
+                Some(base)
             }
         } else if is_pressed {
-            Some(SURFACE_PRESSED)
+            Some(palette.pressed_bg)
         } else if is_hovered {
-            Some(SURFACE_HOVER)
+            Some(palette.hover_bg)
         } else {
             None
         };
 
-        if let Some(color) = bg {
-            // Subtle 1px inset on press gives tactile scale-down feedback without extra layout work.
+        if let Some(col) = color {
             let draw_rect = if is_pressed {
                 RectF {
                     x: rect.x + 1.0,
@@ -675,7 +1829,479 @@ impl GraphicsEngine {
             } else {
                 rect
             };
-            self.fill_rounded(draw_rect, draw_rect.height * 0.5, color.with_alpha(alpha))?;
+            self.fill_rounded(
+                draw_rect,
+                radius.min(draw_rect.height * 0.5),
+                col.with_alpha(alpha),
+            )?;
+        }
+        Ok(())
+    }
+
+    fn draw_bitmap_rounded(
+        &self,
+        bitmap: &ID2D1Bitmap1,
+        rect: RectF,
+        radius: f32,
+        alpha: f32,
+    ) -> windows::core::Result<()> {
+        let rr = to_rounded_rect(rect, radius);
+        let clip_geom = unsafe { self.d2d_factory.CreateRoundedRectangleGeometry(&rr)? };
+        let layer_params = D2D1_LAYER_PARAMETERS1 {
+            contentBounds: to_d2d_rect(rect),
+            geometricMask: ManuallyDrop::new(Some(clip_geom.into())),
+            maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+            maskTransform: Matrix3x2::identity(),
+            opacity: alpha,
+            opacityBrush: ManuallyDrop::new(None),
+            layerOptions: D2D1_LAYER_OPTIONS1_NONE,
+        };
+        unsafe {
+            self.d2d_ctx.PushLayer(&layer_params, None);
+            let dst = to_d2d_rect(rect);
+            self.d2d_ctx.DrawBitmap(
+                bitmap,
+                Some(&dst),
+                1.0,
+                D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
+                None,
+                None,
+            );
+            self.d2d_ctx.PopLayer();
+            let _ = ManuallyDrop::into_inner(layer_params.geometricMask);
+            let _ = ManuallyDrop::into_inner(layer_params.opacityBrush);
+        }
+        Ok(())
+    }
+
+    fn draw_progress_arc(
+        &self,
+        cx: f32,
+        cy: f32,
+        radius: f32,
+        ratio: f32,
+        stroke_width: f32,
+        color: Rgba,
+    ) -> windows::core::Result<()> {
+        let brush = self.solid_brush(color)?;
+        if ratio >= 0.999 {
+            unsafe {
+                self.d2d_ctx.DrawEllipse(
+                    &D2D1_ELLIPSE {
+                        point: D2D_POINT_2F { x: cx, y: cy },
+                        radiusX: radius,
+                        radiusY: radius,
+                    },
+                    &brush,
+                    stroke_width,
+                    None,
+                );
+            }
+            return Ok(());
+        }
+        let sweep = ratio * std::f32::consts::TAU;
+        let start_angle = -FRAC_PI_2;
+        let end_angle = start_angle + sweep;
+        let start = D2D_POINT_2F {
+            x: cx + radius * start_angle.cos(),
+            y: cy + radius * start_angle.sin(),
+        };
+        let end = D2D_POINT_2F {
+            x: cx + radius * end_angle.cos(),
+            y: cy + radius * end_angle.sin(),
+        };
+
+        let geom: ID2D1PathGeometry1 = unsafe { self.d2d_factory.CreatePathGeometry()? };
+        let sink = unsafe { geom.Open()? };
+        unsafe {
+            sink.BeginFigure(start, D2D1_FIGURE_BEGIN_HOLLOW);
+            sink.AddArc(&D2D1_ARC_SEGMENT {
+                point: end,
+                size: D2D_SIZE_F {
+                    width: radius,
+                    height: radius,
+                },
+                rotationAngle: 0.0,
+                sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE,
+                arcSize: if ratio > 0.5 {
+                    D2D1_ARC_SIZE_LARGE
+                } else {
+                    D2D1_ARC_SIZE_SMALL
+                },
+            });
+            sink.EndFigure(D2D1_FIGURE_END_OPEN);
+            sink.Close()?;
+            self.d2d_ctx
+                .DrawGeometry(&geom, &brush, stroke_width, &self.round_stroke);
+        }
+        Ok(())
+    }
+
+    fn draw_mini_disc_glyph(&self, rect: RectF, color: Rgba) -> windows::core::Result<()> {
+        let cx = rect.x + rect.width * 0.5;
+        let cy = rect.y + rect.height * 0.5;
+        let outer_r = (rect.width.min(rect.height) * 0.34).max(4.5);
+        let brush = self.solid_brush(color)?;
+        let fill = self.solid_brush(color.with_alpha(0.18))?;
+        unsafe {
+            let outer = D2D1_ELLIPSE {
+                point: D2D_POINT_2F { x: cx, y: cy },
+                radiusX: outer_r,
+                radiusY: outer_r,
+            };
+            self.d2d_ctx.FillEllipse(&outer, &fill);
+            self.d2d_ctx.DrawEllipse(&outer, &brush, 1.3, None);
+            self.d2d_ctx.FillEllipse(
+                &D2D1_ELLIPSE {
+                    point: D2D_POINT_2F { x: cx, y: cy },
+                    radiusX: 1.8,
+                    radiusY: 1.8,
+                },
+                &brush,
+            );
+        }
+        Ok(())
+    }
+
+    fn draw_mini_equalizer_glyph(&self, rect: RectF, color: Rgba) -> windows::core::Result<()> {
+        let cx = rect.x + rect.width * 0.5;
+        let bottom = rect.y + rect.height * 0.5 + 4.5;
+        let bars = [(-3.6_f32, 6.0_f32), (-0.9, 9.5), (1.8, 7.2)];
+        for (dx, h) in bars {
+            self.fill_rounded(
+                RectF {
+                    x: cx + dx,
+                    y: bottom - h,
+                    width: 1.8,
+                    height: h,
+                },
+                0.9,
+                color,
+            )?;
+        }
+        Ok(())
+    }
+
+    fn draw_mini_pause_glyph(&self, rect: RectF, color: Rgba) -> windows::core::Result<()> {
+        let cx = rect.x + rect.width * 0.5;
+        let cy = rect.y + rect.height * 0.5;
+        self.fill_rounded(
+            RectF {
+                x: cx - 3.0,
+                y: cy - 4.0,
+                width: 2.1,
+                height: 8.0,
+            },
+            0.9,
+            color,
+        )?;
+        self.fill_rounded(
+            RectF {
+                x: cx + 0.9,
+                y: cy - 4.0,
+                width: 2.1,
+                height: 8.0,
+            },
+            0.9,
+            color,
+        )
+    }
+
+    fn draw_timer_glyph(&self, rect: RectF, color: Rgba) -> windows::core::Result<()> {
+        let cx = rect.x + rect.width * 0.5;
+        let cy = rect.y + rect.height * 0.5 + 1.5;
+        let r = 8.0;
+        let brush = self.solid_brush(color)?;
+        let fill = self.solid_brush(color.with_alpha(0.14))?;
+        let hands: ID2D1PathGeometry1 = unsafe { self.d2d_factory.CreatePathGeometry()? };
+        let sink = unsafe { hands.Open()? };
+        unsafe {
+            sink.BeginFigure(
+                D2D_POINT_2F { x: cx, y: cy - 4.2 },
+                D2D1_FIGURE_BEGIN_HOLLOW,
+            );
+            sink.AddLine(D2D_POINT_2F { x: cx, y: cy });
+            sink.AddLine(D2D_POINT_2F {
+                x: cx + 3.2,
+                y: cy + 1.8,
+            });
+            sink.EndFigure(D2D1_FIGURE_END_OPEN);
+            sink.Close()?;
+
+            let dial = D2D1_ELLIPSE {
+                point: D2D_POINT_2F { x: cx, y: cy },
+                radiusX: r,
+                radiusY: r,
+            };
+            self.d2d_ctx.FillEllipse(&dial, &fill);
+            self.d2d_ctx.DrawEllipse(&dial, &brush, 1.7, None);
+            self.d2d_ctx.DrawLine(
+                D2D_POINT_2F {
+                    x: cx - 3.0,
+                    y: cy - r - 2.6,
+                },
+                D2D_POINT_2F {
+                    x: cx + 3.0,
+                    y: cy - r - 2.6,
+                },
+                &brush,
+                1.7,
+                &self.round_stroke,
+            );
+            self.d2d_ctx
+                .DrawGeometry(&hands, &brush, 1.7, &self.round_stroke);
+        }
+        Ok(())
+    }
+
+    fn draw_coffee_glyph(&self, rect: RectF, color: Rgba) -> windows::core::Result<()> {
+        let cx = rect.x + rect.width * 0.5 - 1.0;
+        let cy = rect.y + rect.height * 0.5 + 1.5;
+        let brush = self.solid_brush(color)?;
+        let fill = self.solid_brush(color.with_alpha(0.14))?;
+
+        let cup: ID2D1PathGeometry1 = unsafe { self.d2d_factory.CreatePathGeometry()? };
+        let sink = unsafe { cup.Open()? };
+        unsafe {
+            sink.BeginFigure(
+                D2D_POINT_2F {
+                    x: cx - 6.5,
+                    y: cy - 4.5,
+                },
+                D2D1_FIGURE_BEGIN_FILLED,
+            );
+            sink.AddLine(D2D_POINT_2F {
+                x: cx + 5.5,
+                y: cy - 4.5,
+            });
+            sink.AddLine(D2D_POINT_2F {
+                x: cx + 4.5,
+                y: cy + 4.5,
+            });
+            sink.AddLine(D2D_POINT_2F {
+                x: cx - 5.5,
+                y: cy + 4.5,
+            });
+            sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+            sink.Close()?;
+        }
+
+        let handle: ID2D1PathGeometry1 = unsafe { self.d2d_factory.CreatePathGeometry()? };
+        let hsink = unsafe { handle.Open()? };
+        unsafe {
+            hsink.BeginFigure(
+                D2D_POINT_2F {
+                    x: cx + 5.5,
+                    y: cy - 3.0,
+                },
+                D2D1_FIGURE_BEGIN_HOLLOW,
+            );
+            hsink.AddArc(&D2D1_ARC_SEGMENT {
+                point: D2D_POINT_2F {
+                    x: cx + 5.0,
+                    y: cy + 2.6,
+                },
+                size: D2D_SIZE_F {
+                    width: 3.2,
+                    height: 2.8,
+                },
+                rotationAngle: 0.0,
+                sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE,
+                arcSize: D2D1_ARC_SIZE_SMALL,
+            });
+            hsink.EndFigure(D2D1_FIGURE_END_OPEN);
+            hsink.Close()?;
+
+            self.d2d_ctx.FillGeometry(&cup, &fill, None);
+            self.d2d_ctx
+                .DrawGeometry(&cup, &brush, 1.6, &self.round_stroke);
+            self.d2d_ctx
+                .DrawGeometry(&handle, &brush, 1.6, &self.round_stroke);
+            self.d2d_ctx.DrawLine(
+                D2D_POINT_2F {
+                    x: cx - 2.5,
+                    y: cy - 7.5,
+                },
+                D2D_POINT_2F {
+                    x: cx - 2.5,
+                    y: cy - 9.8,
+                },
+                &brush,
+                1.4,
+                &self.round_stroke,
+            );
+            self.d2d_ctx.DrawLine(
+                D2D_POINT_2F {
+                    x: cx + 1.5,
+                    y: cy - 7.5,
+                },
+                D2D_POINT_2F {
+                    x: cx + 1.5,
+                    y: cy - 9.8,
+                },
+                &brush,
+                1.4,
+                &self.round_stroke,
+            );
+        }
+        Ok(())
+    }
+
+    fn stroke_rounded(&self, rect: RectF, radius: f32, color: Rgba) -> windows::core::Result<()> {
+        let brush = self.solid_brush(color)?;
+        let inset = RectF {
+            x: rect.x + 0.5,
+            y: rect.y + 0.5,
+            width: (rect.width - 1.0).max(1.0),
+            height: (rect.height - 1.0).max(1.0),
+        };
+        let rr = to_rounded_rect(inset, (radius - 0.5).max(0.5));
+        unsafe {
+            self.d2d_ctx.DrawRoundedRectangle(&rr, &brush, 1.0, None);
+        }
+        Ok(())
+    }
+
+    fn draw_disc_glyph(&self, rect: RectF, color: Rgba) -> windows::core::Result<()> {
+        let cx = rect.x + rect.width * 0.5;
+        let cy = rect.y + rect.height * 0.5;
+        let outer_r = (rect.width.min(rect.height) * 0.28).max(8.0);
+        let brush = self.solid_brush(color)?;
+        let fill = self.solid_brush(color.with_alpha(0.16))?;
+        unsafe {
+            let outer = D2D1_ELLIPSE {
+                point: D2D_POINT_2F { x: cx, y: cy },
+                radiusX: outer_r,
+                radiusY: outer_r,
+            };
+            self.d2d_ctx.FillEllipse(&outer, &fill);
+            self.d2d_ctx.DrawEllipse(&outer, &brush, 1.6, None);
+            self.d2d_ctx.FillEllipse(
+                &D2D1_ELLIPSE {
+                    point: D2D_POINT_2F { x: cx, y: cy },
+                    radiusX: 2.8,
+                    radiusY: 2.8,
+                },
+                &brush,
+            );
+        }
+        Ok(())
+    }
+
+    fn draw_mini_battery_glyph(
+        &self,
+        rect: RectF,
+        percentage: u8,
+        is_charging: bool,
+        color: Rgba,
+    ) -> windows::core::Result<()> {
+        let cx = rect.x + rect.width * 0.5;
+        let cy = rect.y + rect.height * 0.5;
+        let body = RectF {
+            x: cx - 6.5,
+            y: cy - 4.0,
+            width: 11.5,
+            height: 8.0,
+        };
+        let brush = self.solid_brush(color)?;
+        let rr = to_rounded_rect(body, 2.0);
+        unsafe {
+            self.d2d_ctx.DrawRoundedRectangle(&rr, &brush, 1.2, None);
+        }
+        let tip = RectF {
+            x: body.right() + 0.8,
+            y: cy - 1.8,
+            width: 1.4,
+            height: 3.6,
+        };
+        self.fill_rounded(tip, 0.6, color)?;
+
+        let fill_w = ((body.width - 3.6) * (percentage.min(100) as f32 / 100.0)).max(1.5);
+        self.fill_rounded(
+            RectF {
+                x: body.x + 1.8,
+                y: body.y + 1.8,
+                width: fill_w,
+                height: body.height - 3.6,
+            },
+            0.8,
+            color,
+        )?;
+
+        if is_charging {
+            let bolt = self.create_triangle(
+                D2D_POINT_2F {
+                    x: cx + 1.0,
+                    y: cy - 3.0,
+                },
+                D2D_POINT_2F {
+                    x: cx - 2.0,
+                    y: cy + 0.5,
+                },
+                D2D_POINT_2F {
+                    x: cx + 1.5,
+                    y: cy + 3.0,
+                },
+            )?;
+            let bolt_brush = self.solid_brush(Rgba::from_hex(0xFFFFFF, 0.92))?;
+            unsafe {
+                self.d2d_ctx.FillGeometry(&bolt, &bolt_brush, None);
+            }
+        }
+        Ok(())
+    }
+
+    fn draw_vertical_hairline(&self, rect: RectF, color: Rgba) -> windows::core::Result<()> {
+        let brush = self.solid_brush(color)?;
+        let sx = rect.x + 0.5;
+        unsafe {
+            self.d2d_ctx.DrawLine(
+                D2D_POINT_2F { x: sx, y: rect.y },
+                D2D_POINT_2F {
+                    x: sx,
+                    y: rect.bottom(),
+                },
+                &brush,
+                1.0,
+                None,
+            );
+        }
+        Ok(())
+    }
+
+    fn draw_horizontal_hairline(&self, rect: RectF, color: Rgba) -> windows::core::Result<()> {
+        let brush = self.solid_brush(color)?;
+        let dy = rect.y + 0.5;
+        unsafe {
+            self.d2d_ctx.DrawLine(
+                D2D_POINT_2F { x: rect.x, y: dy },
+                D2D_POINT_2F {
+                    x: rect.right(),
+                    y: dy,
+                },
+                &brush,
+                1.0,
+                None,
+            );
+        }
+        Ok(())
+    }
+
+    fn fill_dot(&self, rect: RectF, color: Rgba) -> windows::core::Result<()> {
+        let brush = self.solid_brush(color)?;
+        let r = rect.width.min(rect.height) * 0.5;
+        unsafe {
+            self.d2d_ctx.FillEllipse(
+                &D2D1_ELLIPSE {
+                    point: D2D_POINT_2F {
+                        x: rect.x + rect.width * 0.5,
+                        y: rect.y + rect.height * 0.5,
+                    },
+                    radiusX: r,
+                    radiusY: r,
+                },
+                &brush,
+            );
         }
         Ok(())
     }
@@ -684,15 +2310,16 @@ impl GraphicsEngine {
         let cx = rect.x + rect.width * 0.5;
         let cy = rect.y + rect.height * 0.5;
         let brush = self.solid_brush(color)?;
-
-        let bar = RectF {
-            x: cx - 5.5,
-            y: cy - 4.5,
-            width: 1.8,
-            height: 9.0,
-        };
-        self.fill_rounded(bar, 0.9, color)?;
-
+        self.fill_rounded(
+            RectF {
+                x: cx - 5.5,
+                y: cy - 4.5,
+                width: 1.8,
+                height: 9.0,
+            },
+            0.9,
+            color,
+        )?;
         let tri = self.create_triangle(
             D2D_POINT_2F { x: cx - 2.6, y: cy },
             D2D_POINT_2F {
@@ -714,7 +2341,6 @@ impl GraphicsEngine {
         let cx = rect.x + rect.width * 0.5;
         let cy = rect.y + rect.height * 0.5;
         let brush = self.solid_brush(color)?;
-
         let tri = self.create_triangle(
             D2D_POINT_2F { x: cx + 2.6, y: cy },
             D2D_POINT_2F {
@@ -729,30 +2355,31 @@ impl GraphicsEngine {
         unsafe {
             self.d2d_ctx.FillGeometry(&tri, &brush, None);
         }
-
-        let bar = RectF {
-            x: cx + 3.7,
-            y: cy - 4.5,
-            width: 1.8,
-            height: 9.0,
-        };
-        self.fill_rounded(bar, 0.9, color)
+        self.fill_rounded(
+            RectF {
+                x: cx + 3.7,
+                y: cy - 4.5,
+                width: 1.8,
+                height: 9.0,
+            },
+            0.9,
+            color,
+        )
     }
 
     fn draw_play_glyph(&self, rect: RectF, color: Rgba) -> windows::core::Result<()> {
-        let cx = rect.x + rect.width * 0.5 + 0.9;
+        let cx = rect.x + rect.width * 0.5 + 0.8;
         let cy = rect.y + rect.height * 0.5;
         let brush = self.solid_brush(color)?;
-
         let tri = self.create_triangle(
             D2D_POINT_2F {
                 x: cx - 4.5,
-                y: cy - 5.8,
+                y: cy - 5.6,
             },
-            D2D_POINT_2F { x: cx + 5.5, y: cy },
+            D2D_POINT_2F { x: cx + 5.4, y: cy },
             D2D_POINT_2F {
                 x: cx - 4.5,
-                y: cy + 5.8,
+                y: cy + 5.6,
             },
         )?;
         unsafe {
@@ -764,20 +2391,26 @@ impl GraphicsEngine {
     fn draw_pause_glyph(&self, rect: RectF, color: Rgba) -> windows::core::Result<()> {
         let cx = rect.x + rect.width * 0.5;
         let cy = rect.y + rect.height * 0.5;
-        let left_bar = RectF {
-            x: cx - 4.4,
-            y: cy - 5.4,
-            width: 3.0,
-            height: 10.8,
-        };
-        let right_bar = RectF {
-            x: cx + 1.4,
-            y: cy - 5.4,
-            width: 3.0,
-            height: 10.8,
-        };
-        self.fill_rounded(left_bar, 1.2, color)?;
-        self.fill_rounded(right_bar, 1.2, color)
+        self.fill_rounded(
+            RectF {
+                x: cx - 4.4,
+                y: cy - 5.4,
+                width: 3.0,
+                height: 10.8,
+            },
+            1.2,
+            color,
+        )?;
+        self.fill_rounded(
+            RectF {
+                x: cx + 1.4,
+                y: cy - 5.4,
+                width: 3.0,
+                height: 10.8,
+            },
+            1.2,
+            color,
+        )
     }
 
     fn draw_chevron_up(&self, rect: RectF, color: Rgba) -> windows::core::Result<()> {
@@ -805,6 +2438,41 @@ impl GraphicsEngine {
         unsafe {
             self.d2d_ctx
                 .DrawGeometry(&geom, &brush, 1.6, &self.round_stroke);
+        }
+        Ok(())
+    }
+
+    fn draw_close_x(&self, rect: RectF, color: Rgba) -> windows::core::Result<()> {
+        let cx = rect.x + rect.width * 0.5;
+        let cy = rect.y + rect.height * 0.5;
+        let brush = self.solid_brush(color)?;
+        unsafe {
+            self.d2d_ctx.DrawLine(
+                D2D_POINT_2F {
+                    x: cx - 3.5,
+                    y: cy - 3.5,
+                },
+                D2D_POINT_2F {
+                    x: cx + 3.5,
+                    y: cy + 3.5,
+                },
+                &brush,
+                1.5,
+                &self.round_stroke,
+            );
+            self.d2d_ctx.DrawLine(
+                D2D_POINT_2F {
+                    x: cx + 3.5,
+                    y: cy - 3.5,
+                },
+                D2D_POINT_2F {
+                    x: cx - 3.5,
+                    y: cy + 3.5,
+                },
+                &brush,
+                1.5,
+                &self.round_stroke,
+            );
         }
         Ok(())
     }
@@ -864,7 +2532,7 @@ impl GraphicsEngine {
                 },
                 &layout,
                 &brush,
-                windows::Win32::Graphics::Direct2D::D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                D2D1_DRAW_TEXT_OPTIONS_CLIP,
             );
         }
         Ok(())
@@ -883,22 +2551,23 @@ impl GraphicsEngine {
         unsafe { self.d2d_ctx.CreateSolidColorBrush(&color.to_d2d(), None) }
     }
 
-    fn create_obsidian_gradient(
+    fn create_surface_gradient(
         &self,
         rect: RectF,
+        palette: ThemePalette,
     ) -> windows::core::Result<ID2D1LinearGradientBrush> {
         let stops = [
             D2D1_GRADIENT_STOP {
                 position: 0.0,
-                color: OBSIDIAN_TOP.to_d2d(),
+                color: palette.surface_top.to_d2d(),
             },
             D2D1_GRADIENT_STOP {
                 position: 0.55,
-                color: OBSIDIAN_MID.to_d2d(),
+                color: palette.surface_mid.to_d2d(),
             },
             D2D1_GRADIENT_STOP {
                 position: 1.0,
-                color: OBSIDIAN_BOTTOM.to_d2d(),
+                color: palette.surface_bottom.to_d2d(),
             },
         ];
         let collection = unsafe {
@@ -923,6 +2592,29 @@ impl GraphicsEngine {
             self.d2d_ctx
                 .CreateLinearGradientBrush(&props, None, &collection)
         }
+    }
+}
+
+fn pomodoro_phase_tone(engine: PomodoroEngine, palette: ThemePalette) -> (Rgba, Rgba) {
+    if engine.is_paused_mid_session() {
+        return (palette.semantic_amber, palette.semantic_amber_soft);
+    }
+    match engine.phase {
+        PomodoroPhase::ShortBreak => (palette.semantic_emerald, palette.semantic_emerald_soft),
+        PomodoroPhase::LongBreak => (palette.semantic_ice, palette.semantic_ice_soft),
+        PomodoroPhase::Idle | PomodoroPhase::Focus => (palette.accent, palette.accent_soft),
+    }
+}
+
+fn battery_tone_color(percentage: u8, is_charging: bool, palette: ThemePalette) -> Rgba {
+    if is_charging {
+        palette.semantic_emerald
+    } else if percentage <= 20 {
+        palette.semantic_crimson
+    } else if percentage <= 45 {
+        palette.semantic_amber
+    } else {
+        palette.semantic_emerald
     }
 }
 
@@ -984,7 +2676,6 @@ fn bind_swapchain_target(
         d2d_ctx.SetTarget(&bitmap);
         d2d_ctx.SetUnitMode(D2D1_UNIT_MODE_DIPS);
         d2d_ctx.SetDpi(dpi, dpi);
-        // Grayscale AA prevents colored subpixel fringes on premultiplied transparent surfaces.
         d2d_ctx.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
         d2d_ctx.SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
     }
@@ -993,56 +2684,6 @@ fn bind_swapchain_target(
 
 fn create_text_formats(dwrite: &IDWriteFactory) -> Result<TextFormats, String> {
     let font_family = resolve_ui_font_family(dwrite);
-    let clock = build_format(
-        dwrite,
-        &font_family,
-        DWRITE_FONT_WEIGHT_SEMI_BOLD,
-        13.0,
-        DWRITE_TEXT_ALIGNMENT_LEADING,
-    )?;
-    let idle_label = build_format(
-        dwrite,
-        &font_family,
-        DWRITE_FONT_WEIGHT_NORMAL,
-        12.5,
-        DWRITE_TEXT_ALIGNMENT_LEADING,
-    )?;
-    let header_time = build_format(
-        dwrite,
-        &font_family,
-        DWRITE_FONT_WEIGHT_MEDIUM,
-        11.5,
-        DWRITE_TEXT_ALIGNMENT_LEADING,
-    )?;
-    let source_badge = build_format(
-        dwrite,
-        &font_family,
-        DWRITE_FONT_WEIGHT_MEDIUM,
-        11.0,
-        DWRITE_TEXT_ALIGNMENT_TRAILING,
-    )?;
-    let title = build_format(
-        dwrite,
-        &font_family,
-        DWRITE_FONT_WEIGHT_SEMI_BOLD,
-        14.0,
-        DWRITE_TEXT_ALIGNMENT_LEADING,
-    )?;
-    let artist = build_format(
-        dwrite,
-        &font_family,
-        DWRITE_FONT_WEIGHT_NORMAL,
-        12.0,
-        DWRITE_TEXT_ALIGNMENT_LEADING,
-    )?;
-    let time_label = build_format(
-        dwrite,
-        &font_family,
-        DWRITE_FONT_WEIGHT_NORMAL,
-        11.0,
-        DWRITE_TEXT_ALIGNMENT_LEADING,
-    )?;
-
     let tabular = unsafe { dwrite.CreateTypography() }
         .map_err(|e| format!("CreateTypography failed: {e}"))?;
     unsafe {
@@ -1055,13 +2696,118 @@ fn create_text_formats(dwrite: &IDWriteFactory) -> Result<TextFormats, String> {
     }
 
     Ok(TextFormats {
-        clock,
-        idle_label,
-        header_time,
-        source_badge,
-        title,
-        artist,
-        time_label,
+        clock: build_format(
+            dwrite,
+            &font_family,
+            DWRITE_FONT_WEIGHT_SEMI_BOLD,
+            13.0,
+            DWRITE_TEXT_ALIGNMENT_LEADING,
+        )?,
+        idle_label: build_format(
+            dwrite,
+            &font_family,
+            DWRITE_FONT_WEIGHT_MEDIUM,
+            12.0,
+            DWRITE_TEXT_ALIGNMENT_LEADING,
+        )?,
+        idle_battery: build_format(
+            dwrite,
+            &font_family,
+            DWRITE_FONT_WEIGHT_MEDIUM,
+            11.5,
+            DWRITE_TEXT_ALIGNMENT_TRAILING,
+        )?,
+        header_time: build_format(
+            dwrite,
+            &font_family,
+            DWRITE_FONT_WEIGHT_MEDIUM,
+            11.5,
+            DWRITE_TEXT_ALIGNMENT_LEADING,
+        )?,
+        tab_label: build_format(
+            dwrite,
+            &font_family,
+            DWRITE_FONT_WEIGHT_MEDIUM,
+            11.5,
+            DWRITE_TEXT_ALIGNMENT_CENTER,
+        )?,
+        source_badge: build_format(
+            dwrite,
+            &font_family,
+            DWRITE_FONT_WEIGHT_MEDIUM,
+            11.0,
+            DWRITE_TEXT_ALIGNMENT_TRAILING,
+        )?,
+        title: build_format(
+            dwrite,
+            &font_family,
+            DWRITE_FONT_WEIGHT_SEMI_BOLD,
+            14.0,
+            DWRITE_TEXT_ALIGNMENT_LEADING,
+        )?,
+        artist: build_format(
+            dwrite,
+            &font_family,
+            DWRITE_FONT_WEIGHT_NORMAL,
+            12.0,
+            DWRITE_TEXT_ALIGNMENT_LEADING,
+        )?,
+        time_leading: build_format(
+            dwrite,
+            &font_family,
+            DWRITE_FONT_WEIGHT_NORMAL,
+            11.0,
+            DWRITE_TEXT_ALIGNMENT_LEADING,
+        )?,
+        time_trailing: build_format(
+            dwrite,
+            &font_family,
+            DWRITE_FONT_WEIGHT_NORMAL,
+            11.0,
+            DWRITE_TEXT_ALIGNMENT_TRAILING,
+        )?,
+        pomo_countdown: build_format(
+            dwrite,
+            &font_family,
+            DWRITE_FONT_WEIGHT_SEMI_BOLD,
+            28.0,
+            DWRITE_TEXT_ALIGNMENT_LEADING,
+        )?,
+        btn_center: build_format(
+            dwrite,
+            &font_family,
+            DWRITE_FONT_WEIGHT_SEMI_BOLD,
+            12.0,
+            DWRITE_TEXT_ALIGNMENT_CENTER,
+        )?,
+        small_center: build_format(
+            dwrite,
+            &font_family,
+            DWRITE_FONT_WEIGHT_MEDIUM,
+            11.5,
+            DWRITE_TEXT_ALIGNMENT_CENTER,
+        )?,
+        row_title: build_format(
+            dwrite,
+            &font_family,
+            DWRITE_FONT_WEIGHT_MEDIUM,
+            12.5,
+            DWRITE_TEXT_ALIGNMENT_LEADING,
+        )?,
+        row_sub: build_format(
+            dwrite,
+            &font_family,
+            DWRITE_FONT_WEIGHT_NORMAL,
+            11.0,
+            DWRITE_TEXT_ALIGNMENT_LEADING,
+        )?,
+        row_pct: build_format(
+            dwrite,
+            &font_family,
+            DWRITE_FONT_WEIGHT_SEMI_BOLD,
+            12.5,
+            DWRITE_TEXT_ALIGNMENT_TRAILING,
+        )?,
         tabular,
     })
 }

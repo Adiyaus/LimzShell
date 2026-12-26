@@ -48,6 +48,52 @@ const PKEY_ITEM_NAME_DISPLAY: PROPERTYKEY = PROPERTYKEY {
 static AUMID_DISPLAY_CACHE: OnceLock<Mutex<HashMap<String, Option<String>>>> = OnceLock::new();
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SmtcPlaybackKind {
+    Closed,
+    Opened,
+    Changing,
+    Stopped,
+    Playing,
+    Paused,
+}
+
+fn playback_status_to_kind(
+    status: GlobalSystemMediaTransportControlsSessionPlaybackStatus,
+) -> SmtcPlaybackKind {
+    if status == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing {
+        SmtcPlaybackKind::Playing
+    } else if status == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Paused {
+        SmtcPlaybackKind::Paused
+    } else if status == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Stopped {
+        SmtcPlaybackKind::Stopped
+    } else if status == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Changing {
+        SmtcPlaybackKind::Changing
+    } else if status == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Opened {
+        SmtcPlaybackKind::Opened
+    } else {
+        SmtcPlaybackKind::Closed
+    }
+}
+
+/// Returns true only when an SMTC session is genuinely active (Playing, Changing, or Paused/Opened with metadata).
+pub fn is_live_smtc_session(
+    status: SmtcPlaybackKind,
+    title: &str,
+    artist: &str,
+    album: Option<&str>,
+) -> bool {
+    match status {
+        SmtcPlaybackKind::Closed | SmtcPlaybackKind::Stopped => false,
+        SmtcPlaybackKind::Playing | SmtcPlaybackKind::Changing => true,
+        SmtcPlaybackKind::Paused | SmtcPlaybackKind::Opened => {
+            !title.trim().is_empty()
+                || !artist.trim().is_empty()
+                || album.is_some_and(|a| !a.trim().is_empty())
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MediaAction {
     PlayPause,
     Next,
@@ -65,6 +111,21 @@ impl MediaAction {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MediaThumbnailRgba {
+    pub track_key: String,
+    pub width: u32,
+    pub height: u32,
+    pub bytes: Vec<u8>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ThumbnailMode {
+    Disabled,
+    Base64DataUri,
+    RawRgba(u32),
+}
+
 #[derive(Debug, Clone, Copy)]
 enum SmtcSignal {
     SessionChanged,
@@ -72,6 +133,7 @@ enum SmtcSignal {
     PlaybackOrTimelineChanged,
     ScheduleDelayedResync { generation: u64 },
     Action(MediaAction),
+    Seek(u64),
     Shutdown,
 }
 
@@ -88,10 +150,11 @@ struct TimelineAnchor {
 struct CachedMediaSnapshot {
     state: MediaState,
     timeline: Option<TimelineAnchor>,
+    thumbnail_rgba: Option<Arc<MediaThumbnailRgba>>,
 }
 
 pub struct MediaSharedState {
-    include_thumbnails: bool,
+    thumbnail_mode: ThumbnailMode,
     ready: AtomicBool,
     snapshot: Mutex<CachedMediaSnapshot>,
     signal_tx: Mutex<Option<Sender<SmtcSignal>>>,
@@ -107,14 +170,35 @@ impl Default for MediaSharedState {
 
 impl MediaSharedState {
     pub fn new(include_thumbnails: bool) -> Self {
+        Self::with_thumbnail_mode(if include_thumbnails {
+            ThumbnailMode::Base64DataUri
+        } else {
+            ThumbnailMode::Disabled
+        })
+    }
+
+    /// Creates a media watcher state that decodes album art directly into compact RGBA bytes for native D2D rendering.
+    pub fn new_native_rgba(max_dim: u32) -> Self {
+        Self::with_thumbnail_mode(ThumbnailMode::RawRgba(max_dim.clamp(32, 160)))
+    }
+
+    fn with_thumbnail_mode(thumbnail_mode: ThumbnailMode) -> Self {
         Self {
-            include_thumbnails,
+            thumbnail_mode,
             ready: AtomicBool::new(false),
             snapshot: Mutex::new(CachedMediaSnapshot::default()),
             signal_tx: Mutex::new(None),
             worker: Mutex::new(None),
             resync_generation: AtomicU64::new(0),
         }
+    }
+
+    /// Returns the cached raw RGBA album art buffer when active, or `None` when idle or unavailable.
+    pub fn current_thumbnail_rgba(&self) -> Option<Arc<MediaThumbnailRgba>> {
+        self.snapshot
+            .lock()
+            .ok()
+            .and_then(|guard| guard.thumbnail_rgba.clone())
     }
 
     pub fn is_ready(&self) -> bool {
@@ -180,6 +264,15 @@ impl MediaSharedState {
         if let Ok(guard) = self.signal_tx.lock() {
             if let Some(ref tx) = *guard {
                 let _ = tx.send(SmtcSignal::Action(action));
+            }
+        }
+    }
+
+    /// Dispatches an asynchronous playback position seek to the SMTC worker thread.
+    pub fn send_seek(&self, position_ms: u64) {
+        if let Ok(guard) = self.signal_tx.lock() {
+            if let Some(ref tx) = *guard {
+                let _ = tx.send(SmtcSignal::Seek(position_ms));
             }
         }
     }
@@ -346,6 +439,21 @@ where
     ))
 }
 
+pub fn build_media_track_key(
+    source_app: Option<&str>,
+    title: &str,
+    artist: &str,
+    album: Option<&str>,
+) -> String {
+    format!(
+        "{}|{}|{}|{}",
+        source_app.unwrap_or(""),
+        title,
+        artist,
+        album.unwrap_or("")
+    )
+}
+
 pub fn is_same_media_track(prev: &MediaState, next: &MediaState) -> bool {
     prev.has_session
         && next.has_session
@@ -375,13 +483,7 @@ pub fn should_refresh_thumbnail(
 
 pub fn sanitize_media_state(mut state: MediaState) -> MediaState {
     if !state.has_session {
-        state.thumbnail_base64 = None;
-        state.can_seek = false;
-        state.position_ms = 0;
-        state.duration_ms = 0;
-        state.position_secs = 0.0;
-        state.duration_secs = 0.0;
-        return state;
+        return MediaState::default();
     }
 
     if state.duration_ms > 0 {
@@ -704,11 +806,23 @@ fn ensure_com_mta() {
     }
 }
 
+fn session_playback_kind(session: &GlobalSystemMediaTransportControlsSession) -> SmtcPlaybackKind {
+    session
+        .GetPlaybackInfo()
+        .ok()
+        .and_then(|info| info.PlaybackStatus().ok())
+        .map(playback_status_to_kind)
+        .unwrap_or(SmtcPlaybackKind::Closed)
+}
+
 fn resolve_active_session(
     manager: &GlobalSystemMediaTransportControlsSessionManager,
 ) -> Option<GlobalSystemMediaTransportControlsSession> {
     if let Ok(current) = manager.GetCurrentSession() {
-        return Some(current);
+        let kind = session_playback_kind(&current);
+        if !matches!(kind, SmtcPlaybackKind::Closed | SmtcPlaybackKind::Stopped) {
+            return Some(current);
+        }
     }
     let sessions = manager.GetSessions().ok()?;
     let count = sessions.Size().ok()?;
@@ -717,25 +831,22 @@ fn resolve_active_session(
         let Ok(candidate) = sessions.GetAt(idx) else {
             continue;
         };
-        if let Ok(info) = candidate.GetPlaybackInfo() {
-            if let Ok(status) = info.PlaybackStatus() {
-                if status == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing {
-                    return Some(candidate);
-                }
-                if fallback.is_none()
-                    && status != GlobalSystemMediaTransportControlsSessionPlaybackStatus::Closed
-                {
-                    fallback = Some(candidate);
-                }
-            }
+        let kind = session_playback_kind(&candidate);
+        if kind == SmtcPlaybackKind::Playing {
+            return Some(candidate);
+        }
+        if fallback.is_none()
+            && !matches!(kind, SmtcPlaybackKind::Closed | SmtcPlaybackKind::Stopped)
+        {
+            fallback = Some(candidate);
         }
     }
     fallback
 }
 
-fn read_thumbnail_data_uri(
+fn read_thumbnail_raw_bytes(
     props: &windows::Media::Control::GlobalSystemMediaTransportControlsSessionMediaProperties,
-) -> Option<String> {
+) -> Option<(Vec<u8>, String)> {
     let thumb_ref = props.Thumbnail().ok()?;
     let stream = thumb_ref.OpenReadAsync().ok()?.get().ok()?;
     let size = stream.Size().ok()?;
@@ -776,7 +887,13 @@ fn read_thumbnail_data_uri(
     if bytes.is_empty() {
         return None;
     }
+    Some((bytes, content_type))
+}
 
+fn read_thumbnail_data_uri(
+    props: &windows::Media::Control::GlobalSystemMediaTransportControlsSessionMediaProperties,
+) -> Option<String> {
+    let (bytes, content_type) = read_thumbnail_raw_bytes(props)?;
     encode_thumbnail_bytes_with_downscaler(
         &bytes,
         Some(&content_type),
@@ -784,11 +901,26 @@ fn read_thumbnail_data_uri(
     )
 }
 
+fn read_thumbnail_rgba(
+    props: &windows::Media::Control::GlobalSystemMediaTransportControlsSessionMediaProperties,
+    track_key: String,
+    max_dim: u32,
+) -> Option<Arc<MediaThumbnailRgba>> {
+    let (bytes, _) = read_thumbnail_raw_bytes(props)?;
+    let (width, height, rgba) = wic::image_bytes_to_rgba(&bytes, max_dim)?;
+    Some(Arc::new(MediaThumbnailRgba {
+        track_key,
+        width,
+        height,
+        bytes: rgba,
+    }))
+}
+
 fn read_session_snapshot(
     session: &GlobalSystemMediaTransportControlsSession,
-    previous: Option<&MediaState>,
+    previous: Option<&CachedMediaSnapshot>,
     refresh_thumbnail: bool,
-    include_thumbnails: bool,
+    thumbnail_mode: ThumbnailMode,
 ) -> CachedMediaSnapshot {
     let source_app = session
         .SourceAppUserModelId()
@@ -796,11 +928,18 @@ fn read_session_snapshot(
         .and_then(|s| format_source_app_name(&s.to_string()));
 
     let playback_info = session.GetPlaybackInfo().ok();
-    let is_playing = playback_info
+    let status_kind = playback_info
         .as_ref()
         .and_then(|info| info.PlaybackStatus().ok())
-        .map(|status| status == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing)
-        .unwrap_or(false);
+        .map(playback_status_to_kind)
+        .unwrap_or(SmtcPlaybackKind::Closed);
+    if matches!(
+        status_kind,
+        SmtcPlaybackKind::Closed | SmtcPlaybackKind::Stopped
+    ) {
+        return CachedMediaSnapshot::default();
+    }
+    let is_playing = status_kind == SmtcPlaybackKind::Playing;
     let controls_can_seek = playback_info
         .as_ref()
         .and_then(|info| info.Controls().ok())
@@ -840,23 +979,45 @@ fn read_session_snapshot(
         (String::new(), String::new(), None)
     };
 
-    let same_track = previous.is_some_and(|prev| {
+    if !is_live_smtc_session(status_kind, &title, &artist, album.as_deref()) {
+        return CachedMediaSnapshot::default();
+    }
+
+    let prev_state = previous.map(|p| &p.state);
+    let same_track = prev_state.is_some_and(|prev| {
         prev.has_session
             && prev.title == title
             && prev.artist == artist
             && prev.album == album
             && prev.source_app == source_app
     });
-    let prev_has_thumbnail = previous.is_some_and(|prev| prev.thumbnail_base64.is_some());
 
-    let thumbnail_base64 = if !include_thumbnails {
-        None
-    } else if !should_refresh_thumbnail(refresh_thumbnail, same_track, prev_has_thumbnail) {
-        previous.and_then(|p| p.thumbnail_base64.clone())
-    } else if let Some(ref p) = props {
-        read_thumbnail_data_uri(p)
-    } else {
-        None
+    let (thumbnail_base64, thumbnail_rgba) = match thumbnail_mode {
+        ThumbnailMode::Disabled => (None, None),
+        ThumbnailMode::Base64DataUri => {
+            let prev_has = prev_state.is_some_and(|p| p.thumbnail_base64.is_some());
+            let uri = if !should_refresh_thumbnail(refresh_thumbnail, same_track, prev_has) {
+                prev_state.and_then(|p| p.thumbnail_base64.clone())
+            } else if let Some(ref p) = props {
+                read_thumbnail_data_uri(p)
+            } else {
+                None
+            };
+            (uri, None)
+        }
+        ThumbnailMode::RawRgba(max_dim) => {
+            let prev_has = previous.is_some_and(|p| p.thumbnail_rgba.is_some());
+            let rgba = if !should_refresh_thumbnail(refresh_thumbnail, same_track, prev_has) {
+                previous.and_then(|p| p.thumbnail_rgba.clone())
+            } else if let Some(ref p) = props {
+                let key =
+                    build_media_track_key(source_app.as_deref(), &title, &artist, album.as_deref());
+                read_thumbnail_rgba(p, key, max_dim)
+            } else {
+                None
+            };
+            (None, rgba)
+        }
     };
 
     let timeline = session.GetTimelineProperties().ok().and_then(|tl| {
@@ -910,7 +1071,11 @@ fn read_session_snapshot(
         source_app,
     };
 
-    CachedMediaSnapshot { state, timeline }
+    CachedMediaSnapshot {
+        state,
+        timeline,
+        thumbnail_rgba,
+    }
 }
 
 fn update_shared_and_emit(
@@ -919,9 +1084,19 @@ fn update_shared_and_emit(
     mut next: CachedMediaSnapshot,
 ) {
     next.state = sanitize_media_state(next.state);
+    if !next.state.has_session {
+        next.thumbnail_rgba = None;
+    }
     let mut should_emit = false;
     if let Ok(mut guard) = shared.snapshot.lock() {
-        if guard.state != next.state {
+        let thumb_changed = match (&guard.thumbnail_rgba, &next.thumbnail_rgba) {
+            (None, None) => false,
+            (Some(a), Some(b)) => {
+                a.track_key != b.track_key || a.width != b.width || a.height != b.height
+            }
+            _ => true,
+        };
+        if guard.state != next.state || thumb_changed {
             should_emit = true;
         }
         *guard = next.clone();
@@ -951,6 +1126,7 @@ pub fn invalidate_and_resync_after_skip(shared: &MediaSharedState, sink: &dyn Sh
         if guard.state.has_session {
             guard.state = sanitize_media_state(invalidate_stale_media_on_skip(guard.state.clone()));
             guard.timeline = None;
+            guard.thumbnail_rgba = None;
             Some(guard.state.clone())
         } else {
             None
@@ -1106,7 +1282,7 @@ pub fn start_media_watcher(shared: Arc<MediaSharedState>, sink: Arc<dyn ShellEve
             if let Some(session) = resolve_active_session(&manager) {
                 tracked = Some(TrackedSession::attach(session.clone(), &tx));
                 let snap =
-                    read_session_snapshot(&session, None, true, worker_shared.include_thumbnails);
+                    read_session_snapshot(&session, None, true, worker_shared.thumbnail_mode);
                 update_shared_and_emit(sink.as_ref(), &worker_shared, snap);
             } else {
                 worker_shared.ready.store(true, Ordering::Release);
@@ -1170,6 +1346,18 @@ pub fn start_media_watcher(shared: Arc<MediaSharedState>, sink: Arc<dyn ShellEve
                             invalidate_and_resync_after_skip(&worker_shared, sink.as_ref());
                         }
                         should_refresh = true;
+                    }
+                    Ok(SmtcSignal::Seek(pos_ms)) => {
+                        if let Ok(Some((clamped_ms, target_ticks))) =
+                            perform_seek_on_manager(&manager, pos_ms)
+                        {
+                            worker_shared.apply_seek_update(
+                                sink.as_ref(),
+                                clamped_ms,
+                                target_ticks,
+                            );
+                        }
+                        continue;
                     }
                     Ok(first_signal) => {
                         match first_signal {
@@ -1243,6 +1431,17 @@ pub fn start_media_watcher(shared: Arc<MediaSharedState>, sink: Arc<dyn ShellEve
                                         );
                                     }
                                 }
+                                Ok(SmtcSignal::Seek(pos_ms)) => {
+                                    if let Ok(Some((clamped_ms, target_ticks))) =
+                                        perform_seek_on_manager(&manager, pos_ms)
+                                    {
+                                        worker_shared.apply_seek_update(
+                                            sink.as_ref(),
+                                            clamped_ms,
+                                            target_ticks,
+                                        );
+                                    }
+                                }
                                 Err(RecvTimeoutError::Timeout) => break,
                             }
                         }
@@ -1273,26 +1472,26 @@ pub fn start_media_watcher(shared: Arc<MediaSharedState>, sink: Arc<dyn ShellEve
                     }
                 }
 
-                let prev_state = worker_shared
+                let prev_snap = worker_shared
                     .snapshot
                     .lock()
                     .ok()
-                    .map(|g| g.state.clone())
+                    .map(|g| g.clone())
                     .unwrap_or_default();
 
                 let next_snapshot = match active_session {
                     Some(ref session) => read_session_snapshot(
                         session,
-                        Some(&prev_state),
+                        Some(&prev_snap),
                         refresh_thumb,
-                        worker_shared.include_thumbnails,
+                        worker_shared.thumbnail_mode,
                     ),
                     None => CachedMediaSnapshot::default(),
                 };
 
-                let track_switched = prev_state.has_session
+                let track_switched = prev_snap.state.has_session
                     && next_snapshot.state.has_session
-                    && !is_same_media_track(&prev_state, &next_snapshot.state);
+                    && !is_same_media_track(&prev_snap.state, &next_snapshot.state);
 
                 update_shared_and_emit(sink.as_ref(), &worker_shared, next_snapshot);
 
@@ -1333,7 +1532,7 @@ pub fn read_live_snapshot_from_smtc() -> MediaState {
     let Some(session) = resolve_active_session(&manager) else {
         return MediaState::default();
     };
-    read_session_snapshot(&session, None, true, true).state
+    read_session_snapshot(&session, None, true, ThumbnailMode::Base64DataUri).state
 }
 
 pub fn perform_transport_command(action: &str) -> Result<bool, String> {
@@ -1345,13 +1544,11 @@ pub fn perform_transport_command(action: &str) -> Result<bool, String> {
     Ok(execute_session_action(&manager, parsed))
 }
 
-pub fn perform_seek_position(position_ms: u64) -> Result<Option<(u64, i64)>, String> {
-    ensure_com_mta();
-    let manager = GlobalSystemMediaTransportControlsSessionManager::RequestAsync()
-        .and_then(|op| op.get())
-        .map_err(|e| format!("failed to access SMTC session manager: {e}"))?;
-
-    let Some(session) = resolve_active_session(&manager) else {
+fn perform_seek_on_manager(
+    manager: &GlobalSystemMediaTransportControlsSessionManager,
+    position_ms: u64,
+) -> Result<Option<(u64, i64)>, String> {
+    let Some(session) = resolve_active_session(manager) else {
         return Ok(None);
     };
 
@@ -1388,6 +1585,14 @@ pub fn perform_seek_position(position_ms: u64) -> Result<Option<(u64, i64)>, Str
     } else {
         Ok(None)
     }
+}
+
+pub fn perform_seek_position(position_ms: u64) -> Result<Option<(u64, i64)>, String> {
+    ensure_com_mta();
+    let manager = GlobalSystemMediaTransportControlsSessionManager::RequestAsync()
+        .and_then(|op| op.get())
+        .map_err(|e| format!("failed to access SMTC session manager: {e}"))?;
+    perform_seek_on_manager(&manager, position_ms)
 }
 
 #[cfg(test)]
@@ -1621,6 +1826,11 @@ mod tests {
         };
         let cleaned = sanitize_media_state(stale);
         assert!(!cleaned.has_session);
+        assert!(!cleaned.is_playing);
+        assert!(cleaned.title.is_empty());
+        assert!(cleaned.artist.is_empty());
+        assert_eq!(cleaned.album, None);
+        assert_eq!(cleaned.source_app, None);
         assert_eq!(cleaned.thumbnail_base64, None);
 
         let active = MediaState {
@@ -1703,5 +1913,99 @@ mod tests {
         let clamped = sanitize_media_state(over_pos);
         assert_eq!(clamped.position_ms, 180_000);
         assert!((clamped.position_secs - 180.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn native_rgba_thumbnail_clears_when_session_ends_or_skips() {
+        struct NoopSink;
+        impl ShellEventSink for NoopSink {
+            fn emit(&self, _event: ShellEvent) {}
+        }
+
+        let shared = MediaSharedState::new_native_rgba(112);
+        let track_key = build_media_track_key(Some("Spotify"), "Track", "Artist", None);
+        let thumb = Arc::new(MediaThumbnailRgba {
+            track_key: track_key.clone(),
+            width: 4,
+            height: 4,
+            bytes: vec![255; 64],
+        });
+
+        update_shared_and_emit(
+            &NoopSink,
+            &shared,
+            CachedMediaSnapshot {
+                state: MediaState {
+                    has_session: true,
+                    title: String::from("Track"),
+                    artist: String::from("Artist"),
+                    source_app: Some(String::from("Spotify")),
+                    ..MediaState::default()
+                },
+                timeline: None,
+                thumbnail_rgba: Some(thumb),
+            },
+        );
+        assert_eq!(
+            shared
+                .current_thumbnail_rgba()
+                .as_ref()
+                .map(|t| t.track_key.as_str()),
+            Some(track_key.as_str())
+        );
+
+        invalidate_and_resync_after_skip(&shared, &NoopSink);
+        assert!(shared.current_thumbnail_rgba().is_none());
+
+        update_shared_and_emit(&NoopSink, &shared, CachedMediaSnapshot::default());
+        assert!(shared.current_thumbnail_rgba().is_none());
+        assert!(!shared.current_state().has_session);
+        assert!(shared.current_state().title.is_empty());
+    }
+
+    #[test]
+    fn smtc_stopped_closed_and_empty_paused_sessions_are_treated_as_inactive() {
+        assert!(!is_live_smtc_session(
+            SmtcPlaybackKind::Stopped,
+            "Old Track",
+            "Artist",
+            Some("Album")
+        ));
+        assert!(!is_live_smtc_session(
+            SmtcPlaybackKind::Closed,
+            "Old Track",
+            "Artist",
+            None
+        ));
+        assert!(!is_live_smtc_session(
+            SmtcPlaybackKind::Paused,
+            "   ",
+            "",
+            None
+        ));
+        assert!(!is_live_smtc_session(
+            SmtcPlaybackKind::Opened,
+            "",
+            "",
+            None
+        ));
+        assert!(is_live_smtc_session(
+            SmtcPlaybackKind::Paused,
+            "Paused Song",
+            "",
+            None
+        ));
+        assert!(is_live_smtc_session(
+            SmtcPlaybackKind::Playing,
+            "",
+            "",
+            None
+        ));
+        assert!(is_live_smtc_session(
+            SmtcPlaybackKind::Changing,
+            "",
+            "",
+            None
+        ));
     }
 }

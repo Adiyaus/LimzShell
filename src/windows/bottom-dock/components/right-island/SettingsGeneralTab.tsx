@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { motion, type Transition } from "framer-motion";
+import { m, type Transition } from "framer-motion";
 import { IconCheck, IconCopy, IconPower, IconRefresh } from "@/components/icons/ShellIcons";
 import { formatCombinedDiagnostics, recordDiagnosticError } from "@/lib/diagnostics";
 import { useShellStore } from "@/stores/useShellStore";
@@ -179,9 +179,7 @@ export function SettingsGeneralTab({
       .then((confirmed) => setAutostartEnabled(confirmed))
       .catch((err) => {
         setAutostartEnabled(prev);
-        setAutostartNotice(
-          typeof err === "string" ? err : "Failed to update Windows Startup",
-        );
+        setAutostartNotice(typeof err === "string" ? err : "Failed to update Windows Startup");
       })
       .finally(() => setLoadingAutostart(false));
   };
@@ -247,9 +245,7 @@ export function SettingsGeneralTab({
     } catch (err) {
       recordDiagnosticError("settings.check_for_updates", err);
       setUpdateError(
-        typeof err === "string" && err.trim()
-          ? err
-          : "Unable to check for updates right now.",
+        typeof err === "string" && err.trim() ? err : "Unable to check for updates right now.",
       );
       setUpdatePhase("error");
     }
@@ -270,11 +266,7 @@ export function SettingsGeneralTab({
       await invoke("install_app_update");
     } catch (err) {
       recordDiagnosticError("settings.install_app_update", err);
-      setUpdateError(
-        typeof err === "string" && err.trim()
-          ? err
-          : "Unable to install the update.",
-      );
+      setUpdateError(typeof err === "string" && err.trim() ? err : "Unable to install the update.");
       setUpdatePhase("error");
     }
   };
@@ -300,7 +292,7 @@ export function SettingsGeneralTab({
   };
 
   return (
-    <motion.div
+    <m.div
       key="shell-tab-general"
       initial={{ opacity: 0, scale: 0.97, y: 3 }}
       animate={{ opacity: 1, scale: 1, y: 0 }}
@@ -334,9 +326,7 @@ export function SettingsGeneralTab({
           <p className="text-[13.5px] font-medium text-[var(--shell-text-primary)]">
             Custom Win Search &amp; Alt+Tab
           </p>
-          <p className="text-[12px] text-[var(--shell-text-secondary)]">
-            Keyboard hook overlays
-          </p>
+          <p className="text-[12px] text-[var(--shell-text-secondary)]">Keyboard hook overlays</p>
         </div>
         <PillSwitch
           checked={taskbarSettings.enableCustomHooks}
@@ -355,9 +345,7 @@ export function SettingsGeneralTab({
           <p className="text-[13.5px] font-medium text-[var(--shell-text-primary)]">
             Launch at Windows Startup
           </p>
-          <p className="text-[12px] text-[var(--shell-text-secondary)]">
-            Auto-start on sign-in
-          </p>
+          <p className="text-[12px] text-[var(--shell-text-secondary)]">Auto-start on sign-in</p>
         </div>
         <PillSwitch
           checked={autostartEnabled}
@@ -438,14 +426,14 @@ export function SettingsGeneralTab({
                 placeholder="Enter city (e.g. Bandung)"
                 className="recessed-well h-8 min-w-0 flex-1 rounded-[var(--shell-radius-pill)] px-3 text-[13px] font-medium text-[var(--shell-text-primary)] outline-none placeholder:text-[var(--shell-text-muted)] focus-visible:ring-1 focus-visible:ring-[var(--accent-ring)]"
               />
-              <motion.button
+              <m.button
                 type="submit"
                 whileTap={{ scale: 0.95 }}
                 disabled={savingWeatherCity || manualCityDraft.trim().length === 0}
                 className="oled-interactive h-8 shrink-0 rounded-[var(--shell-radius-pill)] px-3 text-[12.5px] font-medium text-[var(--shell-text-primary)] disabled:opacity-40"
               >
                 {savingWeatherCity ? "..." : "Apply"}
-              </motion.button>
+              </m.button>
             </div>
             {weatherCityNotice ? (
               <p
@@ -566,7 +554,7 @@ export function SettingsGeneralTab({
         <div className="flex items-center gap-1.5 pt-0.5">
           {updatePhase === "available" ? (
             <>
-              <motion.button
+              <m.button
                 type="button"
                 whileTap={{ scale: 0.96 }}
                 disabled={isUpdateBusy}
@@ -576,8 +564,8 @@ export function SettingsGeneralTab({
                 className="ui-transition flex flex-1 cursor-pointer items-center justify-center rounded-[var(--shell-radius-sm)] border border-[var(--accent-border)] bg-[var(--accent-soft)] px-3 py-1.5 text-[12.5px] font-medium text-[var(--shell-text-primary)] hover:brightness-110 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent-ring)] disabled:cursor-not-allowed disabled:opacity-45"
               >
                 Download &amp; Install
-              </motion.button>
-              <motion.button
+              </m.button>
+              <m.button
                 type="button"
                 whileTap={{ scale: 0.95 }}
                 disabled={isUpdateBusy}
@@ -589,10 +577,10 @@ export function SettingsGeneralTab({
                 className="oled-interactive flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-[var(--shell-radius-sm)] text-[var(--shell-text-secondary)] hover:text-[var(--shell-text-primary)] disabled:cursor-not-allowed disabled:opacity-45"
               >
                 <IconRefresh className="h-3.5 w-3.5" />
-              </motion.button>
+              </m.button>
             </>
           ) : (
-            <motion.button
+            <m.button
               type="button"
               whileTap={{ scale: 0.96 }}
               disabled={isUpdateBusy}
@@ -603,9 +591,7 @@ export function SettingsGeneralTab({
             >
               <IconRefresh
                 className={`h-3.5 w-3.5 ${
-                  updatePhase === "checking"
-                    ? "animate-spin motion-reduce:animate-none"
-                    : ""
+                  updatePhase === "checking" ? "animate-spin motion-reduce:animate-none" : ""
                 }`}
               />
               <span>
@@ -619,7 +605,7 @@ export function SettingsGeneralTab({
                       ? "Retry Update Check"
                       : "Check for Updates"}
               </span>
-            </motion.button>
+            </m.button>
           )}
         </div>
       </div>
@@ -632,7 +618,7 @@ export function SettingsGeneralTab({
           </kbd>
         </div>
 
-        <motion.button
+        <m.button
           type="button"
           whileTap={{ scale: 0.96 }}
           disabled={diagStatus === "loading"}
@@ -664,9 +650,9 @@ export function SettingsGeneralTab({
               </span>
             </>
           )}
-        </motion.button>
+        </m.button>
 
-        <motion.button
+        <m.button
           type="button"
           whileTap={{ scale: 0.96 }}
           onClick={onQuitLimzShell}
@@ -674,8 +660,8 @@ export function SettingsGeneralTab({
         >
           <IconPower className="h-4 w-4" />
           <span>Restore Taskbar &amp; Quit LimzShell</span>
-        </motion.button>
+        </m.button>
       </div>
-    </motion.div>
+    </m.div>
   );
 }

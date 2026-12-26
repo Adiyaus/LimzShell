@@ -36,6 +36,8 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 tracing-appender = "0.2"
 
 windows-core = "0.58"
+webview2-com = "0.39"
+windows-core-wv2 = { package = "windows-core", version = "0.62" }
 
 [dependencies.windows]
 version = "0.58"

@@ -7,7 +7,7 @@ import {
   type FormEvent,
 } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { motion } from "framer-motion";
+import { m } from "framer-motion";
 import {
   IconCheck,
   IconDroplets,
@@ -74,9 +74,7 @@ export async function detectIpWeatherLocation(): Promise<WeatherLocation | null>
   return geoJs ? { ...geoJs, source: "ip" } : null;
 }
 
-export async function geocodeManualCityOpenMeteo(
-  city: string,
-): Promise<WeatherLocation | null> {
+export async function geocodeManualCityOpenMeteo(city: string): Promise<WeatherLocation | null> {
   const trimmed = city.trim();
   if (!trimmed) return null;
   const url = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(
@@ -86,9 +84,7 @@ export async function geocodeManualCityOpenMeteo(
   return parseOpenMeteoGeocodingResult(raw);
 }
 
-export async function resolveManualWeatherLocation(
-  city: string,
-): Promise<WeatherLocation | null> {
+export async function resolveManualWeatherLocation(city: string): Promise<WeatherLocation | null> {
   const trimmed = city.trim();
   if (!trimmed) return null;
 
@@ -174,44 +170,41 @@ export function useOpenMeteoWeather(
   const [reading, setReading] = useState<WeatherReading | null>(null);
   const [refreshing, setRefreshing] = useState(false);
 
-  const fetchForecast = useCallback(
-    async (lat: number, lon: number, isActive?: () => boolean) => {
-      try {
-        const url = `https://api.open-meteo.com/v1/forecast?latitude=${encodeURIComponent(
-          lat,
-        )}&longitude=${encodeURIComponent(
-          lon,
-        )}&current=temperature_2m,weather_code,is_day&hourly=temperature_2m,weather_code,precipitation_probability&timezone=auto&forecast_days=2`;
-        const json = (await fetchJsonWithTimeout(url, 6000)) as {
-          current?: {
-            temperature_2m?: number;
-            weather_code?: number;
-            is_day?: number;
-          };
-          hourly?: unknown;
-        } | null;
-        if (!json || (isActive && !isActive())) return;
+  const fetchForecast = useCallback(async (lat: number, lon: number, isActive?: () => boolean) => {
+    try {
+      const url = `https://api.open-meteo.com/v1/forecast?latitude=${encodeURIComponent(
+        lat,
+      )}&longitude=${encodeURIComponent(
+        lon,
+      )}&current=temperature_2m,weather_code,is_day&hourly=temperature_2m,weather_code,precipitation_probability&timezone=auto&forecast_days=2`;
+      const json = (await fetchJsonWithTimeout(url, 6000)) as {
+        current?: {
+          temperature_2m?: number;
+          weather_code?: number;
+          is_day?: number;
+        };
+        hourly?: unknown;
+      } | null;
+      if (!json || (isActive && !isActive())) return;
 
-        const temp = json.current?.temperature_2m;
-        const code = json.current?.weather_code ?? 0;
-        const isDay = (json.current?.is_day ?? 1) === 1;
-        const hourly = extractUpcomingHourlyWeather(json.hourly, Date.now(), 6);
+      const temp = json.current?.temperature_2m;
+      const code = json.current?.weather_code ?? 0;
+      const isDay = (json.current?.is_day ?? 1) === 1;
+      const hourly = extractUpcomingHourlyWeather(json.hourly, Date.now(), 6);
 
-        if (typeof temp === "number") {
-          const mapped = mapWeatherCode(code, isDay);
-          setReading({
-            temperatureC: Math.round(temp),
-            label: mapped.label,
-            iconKind: mapped.iconKind,
-            hourly,
-          });
-        }
-      } catch {
-        // Offline / blocked silently ignored
+      if (typeof temp === "number") {
+        const mapped = mapWeatherCode(code, isDay);
+        setReading({
+          temperatureC: Math.round(temp),
+          label: mapped.label,
+          iconKind: mapped.iconKind,
+          hourly,
+        });
       }
-    },
-    [],
-  );
+    } catch {
+      // Offline / blocked silently ignored
+    }
+  }, []);
 
   // Resolve location according to mode (`auto` WinRT/IP vs `manual` Open-Meteo city geocoding only)
   useEffect(() => {
@@ -263,9 +256,7 @@ export function useOpenMeteoWeather(
   ]);
 
   const manualCityMissing =
-    locationMode === "manual" &&
-    manualCity.trim().length === 0 &&
-    config.source !== "manual";
+    locationMode === "manual" && manualCity.trim().length === 0 && config.source !== "manual";
 
   // Fetch weather immediately from cached/detected coordinates and refresh every 15 min
   useEffect(() => {
@@ -442,9 +433,7 @@ export function WeatherPanel({
 
   const startCityEdit = () => {
     setCityInput(
-      locationMode === "manual" && manualCitySetting.trim()
-        ? manualCitySetting
-        : config.city,
+      locationMode === "manual" && manualCitySetting.trim() ? manualCitySetting : config.city,
     );
     setCityError(null);
     setEditingCity(true);
@@ -532,7 +521,7 @@ export function WeatherPanel({
               aria-label="Manual city name"
               className="recessed-well h-7.5 min-w-0 flex-1 rounded-[var(--shell-radius-pill)] px-3 text-[13px] font-medium text-[var(--shell-text-primary)] outline-none placeholder:text-[var(--shell-text-secondary)] focus-visible:ring-1 focus-visible:ring-[var(--accent-ring)]"
             />
-            <motion.button
+            <m.button
               type="submit"
               whileTap={{ scale: 0.95 }}
               disabled={searchingCity || cityInput.trim().length === 0}
@@ -541,8 +530,8 @@ export function WeatherPanel({
               className="ui-transition flex h-7 w-7 shrink-0 items-center justify-center rounded-[var(--shell-radius-inner)] text-[var(--semantic-emerald)] hover:bg-[var(--shell-hover-bg)] disabled:opacity-40"
             >
               <IconCheck className="h-4 w-4" />
-            </motion.button>
-            <motion.button
+            </m.button>
+            <m.button
               type="button"
               whileTap={{ scale: 0.95 }}
               onClick={handleUseAutoLocation}
@@ -550,8 +539,8 @@ export function WeatherPanel({
               className="ui-transition h-7 shrink-0 rounded-[var(--shell-radius-inner)] px-2 text-[12px] font-medium text-[var(--shell-text-secondary)] hover:bg-[var(--shell-hover-bg)] hover:text-[var(--shell-text-primary)]"
             >
               Auto
-            </motion.button>
-            <motion.button
+            </m.button>
+            <m.button
               type="button"
               whileTap={{ scale: 0.95 }}
               onClick={cancelCityEdit}
@@ -560,7 +549,7 @@ export function WeatherPanel({
               className="ui-transition flex h-7 w-7 shrink-0 items-center justify-center rounded-[var(--shell-radius-inner)] text-[var(--shell-text-secondary)] hover:bg-[var(--shell-hover-bg)] hover:text-[var(--shell-text-primary)]"
             >
               <IconX className="h-4 w-4" />
-            </motion.button>
+            </m.button>
           </form>
         ) : (
           <button
@@ -578,16 +567,14 @@ export function WeatherPanel({
                   : "text-[var(--shell-text-secondary)]"
               }`}
             />
-            <span className="truncate">
-              {manualCityMissing ? "Set city..." : config.city}
-            </span>
+            <span className="truncate">{manualCityMissing ? "Set city..." : config.city}</span>
             <IconPencil className="h-3.5 w-3.5 shrink-0 text-[var(--shell-text-secondary)] opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-visible:opacity-100" />
           </button>
         )}
 
         {!editingCity && (
           <div className="flex shrink-0 items-center gap-2">
-            <motion.button
+            <m.button
               type="button"
               whileTap={{ scale: 0.95 }}
               onClick={onRefresh}
@@ -597,7 +584,7 @@ export function WeatherPanel({
               className="ui-transition flex h-7 w-7 items-center justify-center rounded-[var(--shell-radius-inner)] text-[var(--shell-text-secondary)] hover:bg-[var(--shell-hover-bg)] hover:text-[var(--shell-text-primary)] disabled:opacity-45"
             >
               <IconRefresh className={`h-4 w-4 ${refreshing ? "animate-spin" : ""}`} />
-            </motion.button>
+            </m.button>
             <PillSwitch
               checked={config.enabled}
               onToggle={() => onChangeConfig({ ...config, enabled: !config.enabled })}

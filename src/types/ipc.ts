@@ -113,8 +113,7 @@ export interface PinnedAppConfig {
 }
 
 export type CursorPeekDelayMs = ShellCustomizationConfig["cursorPeekDelayMs"];
-export type NotificationBannerDurationMs =
-  ShellCustomizationConfig["notificationBannerDurationMs"];
+export type NotificationBannerDurationMs = ShellCustomizationConfig["notificationBannerDurationMs"];
 export type PowerActionCommand = "lock" | "sleep" | "restart" | "shutdown";
 export type LocationSource = AccurateLocation["source"];
 export type AppUpdateProgressStage = AppUpdateProgressEvent["stage"];

@@ -11,16 +11,23 @@ use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, HICON};
 use crate::models::RunningApp;
 use crate::os::wic::to_wide_null;
 
+pub mod allowlist;
 pub mod apps;
 pub mod autostart;
 mod autostart_task;
 pub mod customization;
+pub mod icon_cache;
 pub mod stats;
+mod win32_icons;
+
+pub(crate) use allowlist::update_installed_apps_allowlist;
+pub use allowlist::*;
 
 pub use apps::*;
-pub(crate) use apps::{
+pub use icon_cache::*;
+pub(crate) use win32_icons::{
     extract_icon_from_location, extract_shell_icon_base64, extract_shell_item_image_base64,
-    parse_taskbar_lnk_pin_ex, resolve_app_icon_for_exe, update_installed_apps_allowlist,
+    parse_taskbar_lnk_pin_ex, resolve_app_icon_for_exe,
 };
 
 pub use autostart::*;

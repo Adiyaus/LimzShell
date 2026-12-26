@@ -5,7 +5,13 @@ import { duotoneOpacity, IconSvg, type ShellIconProps } from "./IconSvg";
 export function IconSearch({ active, ...props }: ShellIconProps) {
   return (
     <IconSvg active={active} strokeWidth={2.05} {...props}>
-      <circle cx="10.8" cy="10.8" r="6.8" fill="currentColor" fillOpacity={duotoneOpacity(active)} />
+      <circle
+        cx="10.8"
+        cy="10.8"
+        r="6.8"
+        fill="currentColor"
+        fillOpacity={duotoneOpacity(active)}
+      />
       <path d="M8.3 8.3a3.5 3.5 0 0 1 3.6-.8" strokeOpacity={0.65} strokeWidth={1.5} />
       <path d="m16 16 4.5 4.5" strokeWidth={2.2} />
     </IconSvg>
@@ -48,10 +54,42 @@ export function IconLayers({ active, ...props }: ShellIconProps) {
 export function IconLayoutGrid({ active, ...props }: ShellIconProps) {
   return (
     <IconSvg active={active} {...props}>
-      <rect x="3.5" y="3.5" width="7" height="7" rx="1.8" fill="currentColor" fillOpacity={duotoneOpacity(active)} />
-      <rect x="13.5" y="3.5" width="7" height="7" rx="1.8" fill="currentColor" fillOpacity={duotoneOpacity(active)} />
-      <rect x="3.5" y="13.5" width="7" height="7" rx="1.8" fill="currentColor" fillOpacity={duotoneOpacity(active)} />
-      <rect x="13.5" y="13.5" width="7" height="7" rx="1.8" fill="currentColor" fillOpacity={duotoneOpacity(active)} />
+      <rect
+        x="3.5"
+        y="3.5"
+        width="7"
+        height="7"
+        rx="1.8"
+        fill="currentColor"
+        fillOpacity={duotoneOpacity(active)}
+      />
+      <rect
+        x="13.5"
+        y="3.5"
+        width="7"
+        height="7"
+        rx="1.8"
+        fill="currentColor"
+        fillOpacity={duotoneOpacity(active)}
+      />
+      <rect
+        x="3.5"
+        y="13.5"
+        width="7"
+        height="7"
+        rx="1.8"
+        fill="currentColor"
+        fillOpacity={duotoneOpacity(active)}
+      />
+      <rect
+        x="13.5"
+        y="13.5"
+        width="7"
+        height="7"
+        rx="1.8"
+        fill="currentColor"
+        fillOpacity={duotoneOpacity(active)}
+      />
     </IconSvg>
   );
 }
@@ -59,8 +97,25 @@ export function IconLayoutGrid({ active, ...props }: ShellIconProps) {
 export function IconCalculator({ active, ...props }: ShellIconProps) {
   return (
     <IconSvg active={active} {...props}>
-      <rect x="4.5" y="3" width="15" height="18" rx="2.5" fill="currentColor" fillOpacity={duotoneOpacity(active)} />
-      <rect x="7.5" y="6" width="9" height="3.2" rx="0.8" fill="currentColor" fillOpacity={0.42} stroke="none" />
+      <rect
+        x="4.5"
+        y="3"
+        width="15"
+        height="18"
+        rx="2.5"
+        fill="currentColor"
+        fillOpacity={duotoneOpacity(active)}
+      />
+      <rect
+        x="7.5"
+        y="6"
+        width="9"
+        height="3.2"
+        rx="0.8"
+        fill="currentColor"
+        fillOpacity={0.42}
+        stroke="none"
+      />
       <circle cx="8.5" cy="12.8" r="0.9" fill="currentColor" stroke="none" />
       <circle cx="12" cy="12.8" r="0.9" fill="currentColor" stroke="none" />
       <circle cx="15.5" cy="12.8" r="0.9" fill="currentColor" stroke="none" />
@@ -74,7 +129,15 @@ export function IconCalculator({ active, ...props }: ShellIconProps) {
 export function IconAppWindow({ active, ...props }: ShellIconProps) {
   return (
     <IconSvg active={active} {...props}>
-      <rect x="3" y="4" width="18" height="16" rx="2.6" fill="currentColor" fillOpacity={duotoneOpacity(active)} />
+      <rect
+        x="3"
+        y="4"
+        width="18"
+        height="16"
+        rx="2.6"
+        fill="currentColor"
+        fillOpacity={duotoneOpacity(active)}
+      />
       <path d="M3 8.8h18" />
       <circle cx="6.2" cy="6.4" r="0.8" fill="currentColor" stroke="none" />
       <circle cx="8.8" cy="6.4" r="0.8" fill="currentColor" stroke="none" />
@@ -85,7 +148,15 @@ export function IconAppWindow({ active, ...props }: ShellIconProps) {
 export function IconLock({ active, ...props }: ShellIconProps) {
   return (
     <IconSvg active={active} {...props}>
-      <rect x="4.5" y="10.5" width="15" height="10" rx="2.4" fill="currentColor" fillOpacity={duotoneOpacity(active)} />
+      <rect
+        x="4.5"
+        y="10.5"
+        width="15"
+        height="10"
+        rx="2.4"
+        fill="currentColor"
+        fillOpacity={duotoneOpacity(active)}
+      />
       <path d="M8 10.5V7.4a4 4 0 0 1 8 0v3.1" />
       <circle cx="12" cy="15.4" r="1.2" fill="currentColor" stroke="none" />
     </IconSvg>
@@ -129,7 +200,15 @@ export function IconPinOff({ active, ...props }: ShellIconProps) {
 export function IconCopy({ active, ...props }: ShellIconProps) {
   return (
     <IconSvg active={active} {...props}>
-      <rect x="8.5" y="8.5" width="11.5" height="11.5" rx="2" fill="currentColor" fillOpacity={duotoneOpacity(active)} />
+      <rect
+        x="8.5"
+        y="8.5"
+        width="11.5"
+        height="11.5"
+        rx="2"
+        fill="currentColor"
+        fillOpacity={duotoneOpacity(active)}
+      />
       <path d="M15.5 8.5V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v7.5a2 2 0 0 0 2 2h2.5" />
     </IconSvg>
   );
@@ -204,7 +283,15 @@ export function IconGrip({ active, ...props }: ShellIconProps) {
 export function IconPlusSquare({ active, ...props }: ShellIconProps) {
   return (
     <IconSvg active={active} {...props}>
-      <rect x="3.5" y="3.5" width="17" height="17" rx="3" fill="currentColor" fillOpacity={duotoneOpacity(active)} />
+      <rect
+        x="3.5"
+        y="3.5"
+        width="17"
+        height="17"
+        rx="3"
+        fill="currentColor"
+        fillOpacity={duotoneOpacity(active)}
+      />
       <path d="M12 8.2v7.6M8.2 12h7.6" strokeWidth={2.1} />
     </IconSvg>
   );

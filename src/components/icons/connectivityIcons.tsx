@@ -114,8 +114,25 @@ export function IconBluetoothOff({ active, ...props }: ShellIconProps) {
 export function IconBattery({ active, ...props }: ShellIconProps) {
   return (
     <IconSvg active={active} {...props}>
-      <rect x="2.5" y="6.5" width="16.5" height="11" rx="2.8" fill="currentColor" fillOpacity={0.14} />
-      <rect x="4.6" y="8.6" width="9.5" height="6.8" rx="1.4" fill="currentColor" fillOpacity={0.78} stroke="none" />
+      <rect
+        x="2.5"
+        y="6.5"
+        width="16.5"
+        height="11"
+        rx="2.8"
+        fill="currentColor"
+        fillOpacity={0.14}
+      />
+      <rect
+        x="4.6"
+        y="8.6"
+        width="9.5"
+        height="6.8"
+        rx="1.4"
+        fill="currentColor"
+        fillOpacity={0.78}
+        stroke="none"
+      />
       <path d="M21 10v4" strokeWidth={2.2} />
     </IconSvg>
   );
@@ -124,7 +141,15 @@ export function IconBattery({ active, ...props }: ShellIconProps) {
 export function IconBatteryCharging({ active, ...props }: ShellIconProps) {
   return (
     <IconSvg active={active} glowColor="rgba(52, 211, 153, 0.5)" {...props}>
-      <rect x="2.5" y="6.5" width="16.5" height="11" rx="2.8" fill="currentColor" fillOpacity={0.2} />
+      <rect
+        x="2.5"
+        y="6.5"
+        width="16.5"
+        height="11"
+        rx="2.8"
+        fill="currentColor"
+        fillOpacity={0.2}
+      />
       <path d="m11.8 8.3-2.6 3.8h3.4l-2.4 3.6" strokeWidth={2} />
       <path d="M21 10v4" strokeWidth={2.2} />
     </IconSvg>
@@ -134,7 +159,15 @@ export function IconBatteryCharging({ active, ...props }: ShellIconProps) {
 export function IconBatteryWarning({ active, ...props }: ShellIconProps) {
   return (
     <IconSvg active={active} glowColor="rgba(248, 113, 113, 0.5)" {...props}>
-      <rect x="2.5" y="6.5" width="16.5" height="11" rx="2.8" fill="currentColor" fillOpacity={0.22} />
+      <rect
+        x="2.5"
+        y="6.5"
+        width="16.5"
+        height="11"
+        rx="2.8"
+        fill="currentColor"
+        fillOpacity={0.22}
+      />
       <path d="M10.75 9.2v3.3" strokeWidth={2.1} />
       <circle cx="10.75" cy="14.9" r="1" fill="currentColor" stroke="none" />
       <path d="M21 10v4" strokeWidth={2.2} />
@@ -145,11 +178,7 @@ export function IconBatteryWarning({ active, ...props }: ShellIconProps) {
 export function IconZap({ active, ...props }: ShellIconProps) {
   return (
     <IconSvg active={active} strokeWidth={1.8} {...props}>
-      <path
-        d="M13.5 2.5 5.5 13h6l-1 8.5L18.5 11h-6l1-8.5Z"
-        fill="currentColor"
-        fillOpacity={0.9}
-      />
+      <path d="M13.5 2.5 5.5 13h6l-1 8.5L18.5 11h-6l1-8.5Z" fill="currentColor" fillOpacity={0.9} />
     </IconSvg>
   );
 }
@@ -157,7 +186,15 @@ export function IconZap({ active, ...props }: ShellIconProps) {
 export function IconLaptop({ active, ...props }: ShellIconProps) {
   return (
     <IconSvg active={active} {...props}>
-      <rect x="4" y="5" width="16" height="11" rx="2" fill="currentColor" fillOpacity={duotoneOpacity(active)} />
+      <rect
+        x="4"
+        y="5"
+        width="16"
+        height="11"
+        rx="2"
+        fill="currentColor"
+        fillOpacity={duotoneOpacity(active)}
+      />
       <path d="M2.2 18.5h19.6" strokeWidth={2.1} />
     </IconSvg>
   );
@@ -167,8 +204,24 @@ export function IconHeadphones({ active, ...props }: ShellIconProps) {
   return (
     <IconSvg active={active} {...props}>
       <path d="M4 13.5a8 8 0 0 1 16 0" />
-      <rect x="3" y="13" width="4" height="6.5" rx="1.6" fill="currentColor" fillOpacity={duotoneOpacity(active)} />
-      <rect x="17" y="13" width="4" height="6.5" rx="1.6" fill="currentColor" fillOpacity={duotoneOpacity(active)} />
+      <rect
+        x="3"
+        y="13"
+        width="4"
+        height="6.5"
+        rx="1.6"
+        fill="currentColor"
+        fillOpacity={duotoneOpacity(active)}
+      />
+      <rect
+        x="17"
+        y="13"
+        width="4"
+        height="6.5"
+        rx="1.6"
+        fill="currentColor"
+        fillOpacity={duotoneOpacity(active)}
+      />
     </IconSvg>
   );
 }
@@ -176,7 +229,15 @@ export function IconHeadphones({ active, ...props }: ShellIconProps) {
 export function IconMouse({ active, ...props }: ShellIconProps) {
   return (
     <IconSvg active={active} {...props}>
-      <rect x="6" y="3" width="12" height="18" rx="6" fill="currentColor" fillOpacity={duotoneOpacity(active)} />
+      <rect
+        x="6"
+        y="3"
+        width="12"
+        height="18"
+        rx="6"
+        fill="currentColor"
+        fillOpacity={duotoneOpacity(active)}
+      />
       <path d="M12 6.5v3.2" strokeWidth={2.2} />
     </IconSvg>
   );
@@ -185,7 +246,15 @@ export function IconMouse({ active, ...props }: ShellIconProps) {
 export function IconKeyboard({ active, ...props }: ShellIconProps) {
   return (
     <IconSvg active={active} {...props}>
-      <rect x="2.5" y="5.5" width="19" height="13" rx="2.5" fill="currentColor" fillOpacity={duotoneOpacity(active)} />
+      <rect
+        x="2.5"
+        y="5.5"
+        width="19"
+        height="13"
+        rx="2.5"
+        fill="currentColor"
+        fillOpacity={duotoneOpacity(active)}
+      />
       <path d="M6.5 9.5h1M10.5 9.5h1M14.5 9.5h1M17.5 9.5h.5M6.5 13h1M17 13h.5M8.5 15.5h7" />
     </IconSvg>
   );
@@ -209,7 +278,15 @@ export function IconGamepad({ active, ...props }: ShellIconProps) {
 export function IconSmartphone({ active, ...props }: ShellIconProps) {
   return (
     <IconSvg active={active} {...props}>
-      <rect x="6.5" y="2.8" width="11" height="18.4" rx="2.5" fill="currentColor" fillOpacity={duotoneOpacity(active)} />
+      <rect
+        x="6.5"
+        y="2.8"
+        width="11"
+        height="18.4"
+        rx="2.5"
+        fill="currentColor"
+        fillOpacity={duotoneOpacity(active)}
+      />
       <path d="M10.5 18h3" />
     </IconSvg>
   );
@@ -218,7 +295,15 @@ export function IconSmartphone({ active, ...props }: ShellIconProps) {
 export function IconSpeaker({ active, ...props }: ShellIconProps) {
   return (
     <IconSvg active={active} {...props}>
-      <rect x="5" y="2.8" width="14" height="18.4" rx="2.6" fill="currentColor" fillOpacity={duotoneOpacity(active)} />
+      <rect
+        x="5"
+        y="2.8"
+        width="14"
+        height="18.4"
+        rx="2.6"
+        fill="currentColor"
+        fillOpacity={duotoneOpacity(active)}
+      />
       <circle cx="12" cy="14" r="3.4" fill="currentColor" fillOpacity={0.28} />
       <circle cx="12" cy="7.2" r="1.2" fill="currentColor" stroke="none" />
     </IconSvg>

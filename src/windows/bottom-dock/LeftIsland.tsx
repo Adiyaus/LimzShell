@@ -1,11 +1,6 @@
 import type { RefObject } from "react";
-import { motion } from "framer-motion";
-import {
-  IconCloudOff,
-  IconCpu,
-  IconMemory,
-  IconWeatherCloud,
-} from "@/components/icons/ShellIcons";
+import { m } from "framer-motion";
+import { IconCloudOff, IconCpu, IconMemory, IconWeatherCloud } from "@/components/icons/ShellIcons";
 import { resolveShellSpringPresets } from "@/stores/shellCustomization";
 import type {
   BottomDockLayoutMode,
@@ -116,7 +111,7 @@ export function LeftIsland({
           }}
           className="flex items-center gap-1"
         >
-          <motion.button
+          <m.button
             type="button"
             whileTap={{ scale: 0.95 }}
             onClick={() => onToggleMode("system")}
@@ -134,13 +129,13 @@ export function LeftIsland({
             }`}
           >
             {mode === "system" && (
-              <motion.span
+              <m.span
                 layoutId="left-island-active-pill"
                 transition={springs.indicatorTransition}
                 className="surface-selected pointer-events-none absolute inset-0 rounded-[var(--shell-radius-pill)]"
               >
                 <span className="active-indicator-h absolute inset-x-3 bottom-0" />
-              </motion.span>
+              </m.span>
             )}
             <span className="relative z-10 flex items-center gap-1 tabular-nums">
               <IconCpu
@@ -154,7 +149,10 @@ export function LeftIsland({
               />
               <span className="font-medium tracking-[-0.015em]">{cpuPct}%</span>
             </span>
-            <span className="relative z-10 h-3.5 w-px bg-[var(--shell-divider-zone)]" aria-hidden="true" />
+            <span
+              className="relative z-10 h-3.5 w-px bg-[var(--shell-divider-zone)]"
+              aria-hidden="true"
+            />
             <span className="relative z-10 flex items-center gap-1 tabular-nums">
               <IconMemory
                 active={mode === "system"}
@@ -167,11 +165,11 @@ export function LeftIsland({
               />
               <span className="font-medium tracking-[-0.015em]">{ramPct}%</span>
             </span>
-          </motion.button>
+          </m.button>
 
           <span aria-hidden="true" className="h-4 w-px shrink-0 bg-[var(--shell-divider-zone)]" />
 
-          <motion.button
+          <m.button
             type="button"
             whileTap={{ scale: 0.95 }}
             onClick={() => onToggleMode("weather")}
@@ -193,13 +191,13 @@ export function LeftIsland({
             }`}
           >
             {mode === "weather" && (
-              <motion.span
+              <m.span
                 layoutId="left-island-active-pill"
                 transition={springs.indicatorTransition}
                 className="surface-selected pointer-events-none absolute inset-0 rounded-[var(--shell-radius-pill)]"
               >
                 <span className="active-indicator-h absolute inset-x-3 bottom-0" />
-              </motion.span>
+              </m.span>
             )}
             <span className="relative z-10 flex items-center gap-1">
               {!weatherConfig.enabled ? (
@@ -228,7 +226,7 @@ export function LeftIsland({
                 </>
               )}
             </span>
-          </motion.button>
+          </m.button>
         </div>
       }
     />

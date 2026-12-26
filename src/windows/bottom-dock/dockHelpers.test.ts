@@ -381,7 +381,12 @@ test("computeBottomDockVisibility handles desktop, maximized autohide, borderles
       autoHidden: false,
       edgePeeking: false,
     }),
-    { isExclusiveGame: false, isDockVisible: true, isAlertPeekOnly: false, showEdgeIndicator: false },
+    {
+      isExclusiveGame: false,
+      isDockVisible: true,
+      isAlertPeekOnly: false,
+      showEdgeIndicator: false,
+    },
   );
   assert.deepEqual(
     computeBottomDockVisibility({
@@ -390,7 +395,12 @@ test("computeBottomDockVisibility handles desktop, maximized autohide, borderles
       autoHidden: true,
       edgePeeking: false,
     }),
-    { isExclusiveGame: false, isDockVisible: false, isAlertPeekOnly: false, showEdgeIndicator: true },
+    {
+      isExclusiveGame: false,
+      isDockVisible: false,
+      isAlertPeekOnly: false,
+      showEdgeIndicator: true,
+    },
   );
   assert.deepEqual(
     computeBottomDockVisibility({
@@ -399,7 +409,12 @@ test("computeBottomDockVisibility handles desktop, maximized autohide, borderles
       autoHidden: true,
       edgePeeking: true,
     }),
-    { isExclusiveGame: false, isDockVisible: true, isAlertPeekOnly: false, showEdgeIndicator: false },
+    {
+      isExclusiveGame: false,
+      isDockVisible: true,
+      isAlertPeekOnly: false,
+      showEdgeIndicator: false,
+    },
   );
   assert.deepEqual(
     computeBottomDockVisibility({
@@ -408,7 +423,12 @@ test("computeBottomDockVisibility handles desktop, maximized autohide, borderles
       autoHidden: false,
       edgePeeking: false,
     }),
-    { isExclusiveGame: false, isDockVisible: false, isAlertPeekOnly: false, showEdgeIndicator: true },
+    {
+      isExclusiveGame: false,
+      isDockVisible: false,
+      isAlertPeekOnly: false,
+      showEdgeIndicator: true,
+    },
   );
   // Search/Switcher overlay reveals dock during borderless fullscreen or idle auto-hide, never during exclusiveGame.
   assert.deepEqual(
@@ -419,7 +439,12 @@ test("computeBottomDockVisibility handles desktop, maximized autohide, borderles
       edgePeeking: false,
       overlayOpen: true,
     }),
-    { isExclusiveGame: false, isDockVisible: true, isAlertPeekOnly: false, showEdgeIndicator: false },
+    {
+      isExclusiveGame: false,
+      isDockVisible: true,
+      isAlertPeekOnly: false,
+      showEdgeIndicator: false,
+    },
   );
   assert.deepEqual(
     computeBottomDockVisibility({
@@ -429,7 +454,12 @@ test("computeBottomDockVisibility handles desktop, maximized autohide, borderles
       edgePeeking: true,
       overlayOpen: true,
     }),
-    { isExclusiveGame: true, isDockVisible: false, isAlertPeekOnly: false, showEdgeIndicator: false },
+    {
+      isExclusiveGame: true,
+      isDockVisible: false,
+      isAlertPeekOnly: false,
+      showEdgeIndicator: false,
+    },
   );
   assert.deepEqual(
     computeBottomDockVisibility({
@@ -438,7 +468,12 @@ test("computeBottomDockVisibility handles desktop, maximized autohide, borderles
       autoHidden: true,
       edgePeeking: true,
     }),
-    { isExclusiveGame: true, isDockVisible: false, isAlertPeekOnly: false, showEdgeIndicator: false },
+    {
+      isExclusiveGame: true,
+      isDockVisible: false,
+      isAlertPeekOnly: false,
+      showEdgeIndicator: false,
+    },
   );
 });
 
@@ -520,7 +555,12 @@ test("computeDragTargetIndex selects nearest horizontal slot center", () => {
 test("normalizePinnedApps and toggleInstalledAppPin preserve user order and append new UWP pins at the right end", () => {
   const migrated = normalizePinnedApps([
     { id: "pin-zed", appKey: "zed", name: "Zed", launchPath: "C:\\Zed.exe" },
-    { id: "pin-calc", appKey: "windowscalculator", name: "Calculator", launchPath: "shell:AppsFolder\\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App" },
+    {
+      id: "pin-calc",
+      appKey: "windowscalculator",
+      name: "Calculator",
+      launchPath: "shell:AppsFolder\\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App",
+    },
     { id: "pin-alpha", appKey: "alpha", name: "Alpha", launchPath: "C:\\Alpha.exe" },
   ]);
   assert.ok(migrated);
@@ -603,10 +643,7 @@ test("buildDockItems preserves exact custom pin order and matches running UWP Wi
 
 test("normalizeShellCustomizationConfig validates partial/corrupt payloads and reset preserves pinnedApps storage", () => {
   // Null or non-object falls back cleanly to v1.1 defaults
-  assert.deepEqual(
-    normalizeShellCustomizationConfig(null),
-    DEFAULT_SHELL_CUSTOMIZATION_CONFIG,
-  );
+  assert.deepEqual(normalizeShellCustomizationConfig(null), DEFAULT_SHELL_CUSTOMIZATION_CONFIG);
   assert.deepEqual(
     normalizeShellCustomizationConfig("invalid"),
     DEFAULT_SHELL_CUSTOMIZATION_CONFIG,
@@ -664,10 +701,7 @@ test("normalizeShellCustomizationConfig validates partial/corrupt payloads and r
   );
 
   saveShellCustomizationToStorage(normalized, mockStorage);
-  assert.equal(
-    loadShellCustomizationFromStorage(mockStorage).topPillSize,
-    "compact",
-  );
+  assert.equal(loadShellCustomizationFromStorage(mockStorage).topPillSize, "compact");
 
   const reset = resetShellCustomizationToDefaults();
   assert.equal(isDefaultShellCustomization(reset), true);
@@ -705,10 +739,7 @@ test("getBottomDockSizeMetrics and resolveShellSpringPresets keep compact, defau
 
   // Clamping out-of-range scales to 75%-115%
   assert.deepEqual(getBottomDockSizeMetrics("compact", 40), minScaled);
-  assert.deepEqual(
-    getBottomDockSizeMetrics("large", 160),
-    getBottomDockSizeMetrics("large", 115),
-  );
+  assert.deepEqual(getBottomDockSizeMetrics("large", 160), getBottomDockSizeMetrics("large", 115));
 
   // computeIslandTargetMetrics must respect 36px floor for 75% compact dock
   const minIslandTarget = computeIslandTargetMetrics({
@@ -858,10 +889,7 @@ test("normalizeShellCustomizationConfig sanitizes targetMonitorId for valid, emp
   const withControlChars = normalizeShellCustomizationConfig({
     targetMonitorId: " \u0000\\\\.\\DISPLAY3@-2560,0:2560x1440\r\n ",
   });
-  assert.equal(
-    withControlChars.targetMonitorId,
-    "\\\\.\\DISPLAY3@-2560,0:2560x1440",
-  );
+  assert.equal(withControlChars.targetMonitorId, "\\\\.\\DISPLAY3@-2560,0:2560x1440");
 
   const primaryUpper = normalizeShellCustomizationConfig({
     targetMonitorId: "PRIMARY",
@@ -995,8 +1023,7 @@ test("attached-island concave wing visibility and max center width stay bounded 
     rightReserveWidth: 182,
     layoutMode: "attached-island",
   });
-  const totalFootprint =
-    176 + maxCenterAttached + 182 + BOTTOM_DOCK_ATTACHED_WING_WIDTH * 6 + 32;
+  const totalFootprint = 176 + maxCenterAttached + 182 + BOTTOM_DOCK_ATTACHED_WING_WIDTH * 6 + 32;
   assert.ok(
     totalFootprint <= BOTTOM_DOCK_CANVAS_MAX_WIDTH,
     `attached-island total footprint ${totalFootprint} exceeded ${BOTTOM_DOCK_CANVAS_MAX_WIDTH}`,
@@ -1073,10 +1100,42 @@ test("top-floating-split computes unified 34/38/42 metrics, right-side apps max 
 
   // Full-viewport Apps Dock budget keeps all 4 centered capsules inside viewport across 1920px, 1536px (125% DPI), 1366px, and narrow screens
   const budgetCases = [
-    { viewportWidth: 1920, leftIslandWidth: 176, pillWidth: 220, rightIslandWidth: 182, rowGapPx: 8, edgePadPx: 12, expected: 1294 },
-    { viewportWidth: 1536, leftIslandWidth: 176, pillWidth: 220, rightIslandWidth: 182, rowGapPx: 8, edgePadPx: 12, expected: 910 },
-    { viewportWidth: 1366, leftIslandWidth: 176, pillWidth: 220, rightIslandWidth: 182, rowGapPx: 8, edgePadPx: 12, expected: 740 },
-    { viewportWidth: 960, leftIslandWidth: 176, pillWidth: 220, rightIslandWidth: 182, rowGapPx: 8, edgePadPx: 12, expected: 334 },
+    {
+      viewportWidth: 1920,
+      leftIslandWidth: 176,
+      pillWidth: 220,
+      rightIslandWidth: 182,
+      rowGapPx: 8,
+      edgePadPx: 12,
+      expected: 1294,
+    },
+    {
+      viewportWidth: 1536,
+      leftIslandWidth: 176,
+      pillWidth: 220,
+      rightIslandWidth: 182,
+      rowGapPx: 8,
+      edgePadPx: 12,
+      expected: 910,
+    },
+    {
+      viewportWidth: 1366,
+      leftIslandWidth: 176,
+      pillWidth: 220,
+      rightIslandWidth: 182,
+      rowGapPx: 8,
+      edgePadPx: 12,
+      expected: 740,
+    },
+    {
+      viewportWidth: 960,
+      leftIslandWidth: 176,
+      pillWidth: 220,
+      rightIslandWidth: 182,
+      rowGapPx: 8,
+      edgePadPx: 12,
+      expected: 334,
+    },
   ];
   for (const c of budgetCases) {
     const appsMax = computeTopSplitAppsMaxWidth(c);

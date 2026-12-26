@@ -102,7 +102,15 @@ export function IconCpu({ active, ...props }: ShellIconProps) {
   return (
     <IconSvg active={active} {...props}>
       <rect x="6" y="6" width="12" height="12" rx="2.2" fill="currentColor" fillOpacity={0.14} />
-      <rect x="9.2" y="9.2" width="5.6" height="5.6" rx="1" fill="currentColor" fillOpacity={0.36} />
+      <rect
+        x="9.2"
+        y="9.2"
+        width="5.6"
+        height="5.6"
+        rx="1"
+        fill="currentColor"
+        fillOpacity={0.36}
+      />
       <path d="M9.5 3v3M14.5 3v3M9.5 18v3M14.5 18v3M3 9.5h3M3 14.5h3M18 9.5h3M18 14.5h3" />
     </IconSvg>
   );
@@ -111,10 +119,45 @@ export function IconCpu({ active, ...props }: ShellIconProps) {
 export function IconMemory({ active, ...props }: ShellIconProps) {
   return (
     <IconSvg active={active} {...props}>
-      <rect x="2.8" y="6.5" width="18.4" height="9.5" rx="2" fill="currentColor" fillOpacity={duotoneOpacity(active)} />
-      <rect x="6" y="9" width="3" height="4.5" rx="0.6" fill="currentColor" stroke="none" fillOpacity={0.6} />
-      <rect x="10.5" y="9" width="3" height="4.5" rx="0.6" fill="currentColor" stroke="none" fillOpacity={0.6} />
-      <rect x="15" y="9" width="3" height="4.5" rx="0.6" fill="currentColor" stroke="none" fillOpacity={0.6} />
+      <rect
+        x="2.8"
+        y="6.5"
+        width="18.4"
+        height="9.5"
+        rx="2"
+        fill="currentColor"
+        fillOpacity={duotoneOpacity(active)}
+      />
+      <rect
+        x="6"
+        y="9"
+        width="3"
+        height="4.5"
+        rx="0.6"
+        fill="currentColor"
+        stroke="none"
+        fillOpacity={0.6}
+      />
+      <rect
+        x="10.5"
+        y="9"
+        width="3"
+        height="4.5"
+        rx="0.6"
+        fill="currentColor"
+        stroke="none"
+        fillOpacity={0.6}
+      />
+      <rect
+        x="15"
+        y="9"
+        width="3"
+        height="4.5"
+        rx="0.6"
+        fill="currentColor"
+        stroke="none"
+        fillOpacity={0.6}
+      />
       <path d="M6.5 16v2.6M10 16v2.6M14 16v2.6M17.5 16v2.6" />
     </IconSvg>
   );

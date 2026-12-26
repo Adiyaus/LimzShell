@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { AnimatePresence, motion } from "framer-motion";
+import { AnimatePresence, m } from "framer-motion";
 import {
   IconAppWindow,
   IconLayers,
@@ -68,7 +68,7 @@ export function CenterSwitcherPanel({
 
         <AnimatePresence initial={false}>
           {(filterQuery.length > 0 || stickyMode) && (
-            <motion.div
+            <m.div
               initial={{ opacity: 0, scale: 0.96, y: -2 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}
               exit={{ opacity: 0, scale: 0.96, y: -2 }}
@@ -82,7 +82,7 @@ export function CenterSwitcherPanel({
                 )}
               </span>
               {filterQuery.length > 0 && (
-                <motion.button
+                <m.button
                   type="button"
                   whileTap={{ scale: 0.95 }}
                   aria-label="Clear switcher filter"
@@ -90,14 +90,14 @@ export function CenterSwitcherPanel({
                   className="ui-transition ml-0.5 rounded-full p-0.5 text-[var(--shell-text-secondary)] hover:bg-[var(--shell-active-bg)] hover:text-[var(--shell-text-primary)]"
                 >
                   <IconX className="h-3 w-3" />
-                </motion.button>
+                </m.button>
               )}
-            </motion.div>
+            </m.div>
           )}
         </AnimatePresence>
 
         <div className="flex shrink-0 items-center gap-2">
-          <motion.button
+          <m.button
             type="button"
             whileTap={{ scale: 0.95 }}
             onClick={onToggleSticky}
@@ -118,7 +118,7 @@ export function CenterSwitcherPanel({
               <IconPin className="h-3.5 w-3.5" />
             )}
             <span>{stickyMode ? "Sticky" : "Filter"}</span>
-          </motion.button>
+          </m.button>
           <kbd className="recessed-well hidden rounded-[var(--shell-radius-inner)] px-2 py-0.5 font-mono text-[11.5px] text-[var(--shell-text-secondary)] sm:inline">
             Esc
           </kbd>
@@ -141,8 +141,7 @@ export function CenterSwitcherPanel({
             const preview = previewsByHwnd[win.hwnd];
             const thumbnail = preview?.thumbnailBase64 ?? null;
             const isMinimized = preview ? preview.isMinimized : win.isMinimized;
-            const title =
-              preview?.title || win.title || cleanProcessLabel(win.processName);
+            const title = preview?.title || win.title || cleanProcessLabel(win.processName);
 
             return (
               <div
@@ -163,13 +162,13 @@ export function CenterSwitcherPanel({
                 className="group ui-transition relative flex w-[196px] shrink-0 cursor-pointer flex-col overflow-hidden rounded-[var(--shell-radius-control)] p-1.5 hover:bg-[var(--shell-hover-bg)]"
               >
                 {isSelected && (
-                  <motion.div
+                  <m.div
                     layoutId="center-switcher-active-card"
                     transition={CARD_HIGHLIGHT_SPRING}
                     className="surface-selected pointer-events-none absolute inset-0 z-10 rounded-[var(--shell-radius-control)]"
                   >
                     <span className="active-indicator-h absolute inset-x-4 bottom-0" />
-                  </motion.div>
+                  </m.div>
                 )}
 
                 <div className="relative z-20 mb-1.5 flex items-center justify-between gap-1.5 px-1">
@@ -197,7 +196,7 @@ export function CenterSwitcherPanel({
                     </span>
                   </div>
 
-                  <motion.button
+                  <m.button
                     type="button"
                     whileTap={{ scale: 0.95 }}
                     aria-label={`Close ${title}`}
@@ -209,7 +208,7 @@ export function CenterSwitcherPanel({
                     className="ui-transition flex h-5.5 w-5.5 shrink-0 items-center justify-center rounded-[var(--shell-radius-inner)] text-[var(--shell-text-secondary)] opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 hover:bg-[var(--shell-active-bg)] hover:text-[var(--semantic-crimson)] focus-visible:opacity-100"
                   >
                     <IconX className="h-3.5 w-3.5" />
-                  </motion.button>
+                  </m.button>
                 </div>
 
                 <div className="recessed-well relative z-20 flex h-[96px] w-full items-center justify-center overflow-hidden rounded-[var(--shell-radius-inner)]">
@@ -234,7 +233,9 @@ export function CenterSwitcherPanel({
                       ) : (
                         <IconAppWindow className="h-6.5 w-6.5 text-[var(--shell-icon-muted)]" />
                       )}
-                      <span className="text-[11.5px] text-[var(--shell-text-secondary)]">Capturing...</span>
+                      <span className="text-[11.5px] text-[var(--shell-text-secondary)]">
+                        Capturing...
+                      </span>
                     </div>
                   ) : (
                     <div className="flex flex-col items-center gap-1">
@@ -262,7 +263,10 @@ export function CenterSwitcherPanel({
                 <div className="relative z-20 mt-1.5 flex items-center justify-between px-1 pb-0.5 text-[11.5px] text-[var(--shell-text-secondary)]">
                   <span className="truncate">{cleanProcessLabel(win.processName)}</span>
                   {win.isFocused && (
-                    <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--accent-primary)]" aria-label="Focused window" />
+                    <span
+                      className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--accent-primary)]"
+                      aria-label="Focused window"
+                    />
                   )}
                 </div>
               </div>

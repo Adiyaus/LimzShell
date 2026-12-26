@@ -1,4 +1,6 @@
-import { AnimatePresence, motion, type Transition } from "framer-motion";
+import { lazy, Suspense } from "react";
+import { AnimatePresence, m, type Transition } from "framer-motion";
+import { useShallow } from "zustand/react/shallow";
 import { ShellErrorBoundary } from "@/components/ShellErrorBoundary";
 import { IconChevronUp, IconZap } from "@/components/icons/ShellIcons";
 import { useShellStore } from "@/stores/useShellStore";
@@ -25,12 +27,28 @@ import {
   formatHeaderTime,
   type PillTabId,
 } from "../topPillHelpers";
-import { BatteryView } from "./BatteryView";
 import { MediaView } from "./MediaView";
-import { NotificationsView } from "./NotificationsView";
-import { PomodoroView } from "./PomodoroView";
-import { StashView, type StashSubTab } from "./StashView";
+import type { StashSubTab } from "./StashView";
 import { AudioVisualizerBars } from "./TopPillIdleView";
+
+const loadPomodoroView = () =>
+  import("./PomodoroView").then((mod) => ({ default: mod.PomodoroView }));
+const loadStashView = () => import("./StashView").then((mod) => ({ default: mod.StashView }));
+const loadBatteryView = () => import("./BatteryView").then((mod) => ({ default: mod.BatteryView }));
+const loadNotificationsView = () =>
+  import("./NotificationsView").then((mod) => ({ default: mod.NotificationsView }));
+
+const PomodoroView = lazy(loadPomodoroView);
+const StashView = lazy(loadStashView);
+const BatteryView = lazy(loadBatteryView);
+const NotificationsView = lazy(loadNotificationsView);
+
+export function preloadTopPillTab(tab: PillTabId) {
+  if (tab === "pomodoro") void loadPomodoroView();
+  else if (tab === "stash") void loadStashView();
+  else if (tab === "battery") void loadBatteryView();
+  else if (tab === "notifications") void loadNotificationsView();
+}
 
 const CAROUSEL_VARIANTS = {
   enter: (direction: number) => ({
@@ -50,13 +68,7 @@ const CAROUSEL_VARIANTS = {
   }),
 };
 
-function MiniBatteryRing({
-  percentage,
-  isCharging,
-}: {
-  percentage: number;
-  isCharging: boolean;
-}) {
+function MiniBatteryRing({ percentage, isCharging }: { percentage: number; isCharging: boolean }) {
   const clamped = Math.min(100, Math.max(0, percentage));
   const radius = 7.2;
   const circumference = 2 * Math.PI * radius;
@@ -158,15 +170,18 @@ export function TopPillExpandedPanel({
   onDismissNotification,
   onClearAllNotifications,
 }: TopPillExpandedPanelProps) {
-  const {
-    activePillTab,
-    media,
-    pomodoro,
-    stashItems,
-    clipboardItems,
-    batteryDevices,
-    setMedia,
-  } = useShellStore();
+  const { activePillTab, media, pomodoro, stashItems, clipboardItems, batteryDevices } =
+    useShellStore(
+      useShallow((s) => ({
+        activePillTab: s.activePillTab,
+        media: s.media,
+        pomodoro: s.pomodoro,
+        stashItems: s.stashItems,
+        clipboardItems: s.clipboardItems,
+        batteryDevices: s.batteryDevices,
+      })),
+    );
+  const setMedia = useShellStore.getState().setMedia;
 
   const laptopBat = batteryDevices.find((d) => d.source === "laptop");
   const showIdleMedia = media.hasSession && media.isPlaying;
@@ -188,9 +203,11 @@ export function TopPillExpandedPanel({
     <>
       <div className={`flex items-center justify-between gap-2 ${expandedHeaderPadClass}`}>
         <div className="flex items-center gap-2">
-          <motion.button
+          <m.button
             type="button"
             whileTap={{ scale: 0.95 }}
+            onPointerEnter={() => preloadTopPillTab("battery")}
+            onFocus={() => preloadTopPillTab("battery")}
             onClick={() => onSelectTab("battery")}
             className="ui-transition flex items-center"
             aria-label="Open Battery view"
@@ -200,7 +217,7 @@ export function TopPillExpandedPanel({
               percentage={laptopBat?.percentage ?? 100}
               isCharging={laptopBat?.isCharging ?? false}
             />
-          </motion.button>
+          </m.button>
           <div className="flex items-center gap-2">
             <span className="text-[14px] font-semibold tracking-[-0.015em] text-[var(--shell-text-primary)] tabular-nums">
               {formatHeaderTime(now)}
@@ -212,7 +229,7 @@ export function TopPillExpandedPanel({
         </div>
 
         <div className="flex items-center gap-2.5">
-          <motion.button
+          <m.button
             type="button"
             whileTap={{ scale: 0.95 }}
             onClick={() => onSelectTab("media")}
@@ -221,8 +238,8 @@ export function TopPillExpandedPanel({
             title={media.hasSession ? media.title || "Media" : "Media"}
           >
             <AudioVisualizerBars active={showIdleMedia && isPillVisible} />
-          </motion.button>
-          <motion.button
+          </m.button>
+          <m.button
             type="button"
             whileTap={{ scale: 0.95 }}
             onClick={onCollapse}
@@ -231,7 +248,7 @@ export function TopPillExpandedPanel({
             className="ui-transition flex h-6 w-6 items-center justify-center rounded-[var(--shell-radius-inner)] text-[var(--shell-text-secondary)] hover:bg-[var(--shell-hover-bg)] hover:text-[var(--shell-text-primary)]"
           >
             <IconChevronUp className="h-4 w-4" />
-          </motion.button>
+          </m.button>
         </div>
       </div>
 
@@ -256,7 +273,7 @@ export function TopPillExpandedPanel({
             const shortLabel = tab === "notifications" ? "Alerts" : PILL_TAB_TITLES[tab];
 
             return (
-              <motion.button
+              <m.button
                 key={tab}
                 type="button"
                 role="tab"
@@ -264,6 +281,8 @@ export function TopPillExpandedPanel({
                 aria-selected={isActive}
                 aria-label={PILL_TAB_TITLES[tab]}
                 title={PILL_TAB_TITLES[tab]}
+                onPointerEnter={() => preloadTopPillTab(tab)}
+                onFocus={() => preloadTopPillTab(tab)}
                 onClick={() => onSelectTab(tab)}
                 className={`ui-transition relative flex h-8 items-center justify-center gap-1 px-1 text-[13px] font-medium ${
                   isActive
@@ -279,13 +298,13 @@ export function TopPillExpandedPanel({
                   />
                 )}
                 {isActive && (
-                  <motion.span
+                  <m.span
                     layoutId="pill-segmented-active"
                     transition={indicatorTransition}
                     className="active-indicator-h pointer-events-none absolute inset-x-3 bottom-0"
                   />
                 )}
-              </motion.button>
+              </m.button>
             );
           })}
         </div>
@@ -293,7 +312,7 @@ export function TopPillExpandedPanel({
 
       <div className={`relative overflow-hidden ${expandedBodyPadClass}`}>
         <AnimatePresence mode="popLayout" initial={false} custom={slideDirection}>
-          <motion.div
+          <m.div
             key={activePillTab}
             custom={slideDirection}
             variants={CAROUSEL_VARIANTS}
@@ -315,56 +334,58 @@ export function TopPillExpandedPanel({
                 />
               </ShellErrorBoundary>
             )}
-            {activePillTab === "pomodoro" && (
-              <ShellErrorBoundary surfaceName="Pomodoro Tab" variant="panel">
-                <PomodoroView
-                  pomodoro={pomodoro}
-                  onSelectPreset={onSelectPreset}
-                  onToggleRun={onTogglePomodoro}
-                  onReset={onResetPomodoro}
-                />
-              </ShellErrorBoundary>
-            )}
-            {activePillTab === "stash" && (
-              <ShellErrorBoundary surfaceName="Stash Tab" variant="panel">
-                <StashView
-                  activeSubTab={stashSubTab}
-                  onSubTabChange={onStashSubTabChange}
-                  items={stashItems}
-                  clipboardItems={clipboardItems}
-                  nowMs={now.getTime()}
-                  onOpenItem={openStashItemInOs}
-                  onCopyItem={copyStashItemToClipboard}
-                  onRemoveItem={removeStashItemById}
-                  onClearAll={clearAllStashItems}
-                  onStartDragOut={onStartDragOut}
-                  onZipFiles={invokeDropzoneZipFiles}
-                  onProcessImages={invokeDropzoneProcessImages}
-                  onRevealPath={invokeDropzoneRevealPath}
-                  onCopyClipboardItem={copyClipboardHistoryItem}
-                  onTogglePinClipboardItem={togglePinClipboardHistoryItem}
-                  onDeleteClipboardItem={deleteClipboardHistoryItem}
-                  onClearClipboardHistory={clearAllClipboardHistory}
-                />
-              </ShellErrorBoundary>
-            )}
-            {activePillTab === "battery" && (
-              <ShellErrorBoundary surfaceName="Battery Tab" variant="panel">
-                <BatteryView devices={batteryDevices} onRefresh={onRefreshBatteries} />
-              </ShellErrorBoundary>
-            )}
-            {activePillTab === "notifications" && (
-              <ShellErrorBoundary surfaceName="Notifications Tab" variant="panel">
-                <NotificationsView
-                  state={notificationsState}
-                  nowMs={now.getTime()}
-                  onToggleDnd={onToggleDnd}
-                  onDismiss={onDismissNotification}
-                  onClearAll={onClearAllNotifications}
-                />
-              </ShellErrorBoundary>
-            )}
-          </motion.div>
+            <Suspense fallback={null}>
+              {activePillTab === "pomodoro" && (
+                <ShellErrorBoundary surfaceName="Pomodoro Tab" variant="panel">
+                  <PomodoroView
+                    pomodoro={pomodoro}
+                    onSelectPreset={onSelectPreset}
+                    onToggleRun={onTogglePomodoro}
+                    onReset={onResetPomodoro}
+                  />
+                </ShellErrorBoundary>
+              )}
+              {activePillTab === "stash" && (
+                <ShellErrorBoundary surfaceName="Stash Tab" variant="panel">
+                  <StashView
+                    activeSubTab={stashSubTab}
+                    onSubTabChange={onStashSubTabChange}
+                    items={stashItems}
+                    clipboardItems={clipboardItems}
+                    nowMs={now.getTime()}
+                    onOpenItem={openStashItemInOs}
+                    onCopyItem={copyStashItemToClipboard}
+                    onRemoveItem={removeStashItemById}
+                    onClearAll={clearAllStashItems}
+                    onStartDragOut={onStartDragOut}
+                    onZipFiles={invokeDropzoneZipFiles}
+                    onProcessImages={invokeDropzoneProcessImages}
+                    onRevealPath={invokeDropzoneRevealPath}
+                    onCopyClipboardItem={copyClipboardHistoryItem}
+                    onTogglePinClipboardItem={togglePinClipboardHistoryItem}
+                    onDeleteClipboardItem={deleteClipboardHistoryItem}
+                    onClearClipboardHistory={clearAllClipboardHistory}
+                  />
+                </ShellErrorBoundary>
+              )}
+              {activePillTab === "battery" && (
+                <ShellErrorBoundary surfaceName="Battery Tab" variant="panel">
+                  <BatteryView devices={batteryDevices} onRefresh={onRefreshBatteries} />
+                </ShellErrorBoundary>
+              )}
+              {activePillTab === "notifications" && (
+                <ShellErrorBoundary surfaceName="Notifications Tab" variant="panel">
+                  <NotificationsView
+                    state={notificationsState}
+                    nowMs={now.getTime()}
+                    onToggleDnd={onToggleDnd}
+                    onDismiss={onDismissNotification}
+                    onClearAll={onClearAllNotifications}
+                  />
+                </ShellErrorBoundary>
+              )}
+            </Suspense>
+          </m.div>
         </AnimatePresence>
       </div>
     </>

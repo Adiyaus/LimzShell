@@ -15,6 +15,7 @@
     "preview": "vite preview",
     "generate:ipc": "cargo test --manifest-path src-tauri/Cargo.toml --lib export_ipc_bindings -- --ignored --exact --nocapture",
     "check:ipc": "cargo test --manifest-path src-tauri/Cargo.toml --lib ipc_bindings_are_in_sync -- --exact",
+    "lint": "biome check src",
     "test": "node --experimental-strip-types --test src/windows/top-pill/*.test.ts src/windows/bottom-dock/*.test.ts",
     "typecheck": "tsc --noEmit",
     "tauri": "tauri"
@@ -27,6 +28,7 @@
     "zustand": "^5.0.3"
   },
   "devDependencies": {
+    "@biomejs/biome": "2.6.12",
     "@tailwindcss/vite": "^4.0.9",
     "@tauri-apps/cli": "^2.4.0",
     "@types/node": "^22.13.10",

@@ -1,5 +1,5 @@
 import type { RefObject } from "react";
-import { motion, type Transition } from "framer-motion";
+import { m, type Transition } from "framer-motion";
 import {
   IconBatteryWarning,
   IconBell,
@@ -44,10 +44,7 @@ function HardwareHudIcon({
         className="h-5 w-5 shrink-0 text-[var(--semantic-crimson)]"
       />
     ) : (
-      <IconMic
-        active
-        className="h-5 w-5 shrink-0 text-[var(--accent-primary)]"
-      />
+      <IconMic active className="h-5 w-5 shrink-0 text-[var(--accent-primary)]" />
     );
   }
   if (kind === "brightness") {
@@ -77,11 +74,7 @@ function HardwareHudIcon({
   return <IconVolumeHigh active className="h-5 w-5 shrink-0 text-[var(--shell-text-primary)]" />;
 }
 
-export function TopPillDragDropContent({
-  dragHoverCount,
-}: {
-  dragHoverCount: number;
-}) {
+export function TopPillDragDropContent({ dragHoverCount }: { dragHoverCount: number }) {
   return (
     <>
       <IconUploadCloud active className="h-5 w-5 shrink-0 text-[var(--accent-primary)]" />
@@ -108,10 +101,7 @@ export function TopPillPomodoroAlertContent({
   onStartNext: () => void;
   onDismiss: () => void;
 }) {
-  const nextSession = resolveNextPomodoroSession(
-    alert.finishedPhase,
-    alert.completedSessions,
-  );
+  const nextSession = resolveNextPomodoroSession(alert.finishedPhase, alert.completedSessions);
   const isBreakFinished =
     alert.finishedPhase === "shortBreak" || alert.finishedPhase === "longBreak";
 
@@ -144,7 +134,7 @@ export function TopPillPomodoroAlertContent({
       </div>
 
       <div className="flex shrink-0 items-center gap-1.5">
-        <motion.button
+        <m.button
           type="button"
           whileTap={{ scale: 0.95 }}
           onClick={onStartNext}
@@ -154,16 +144,16 @@ export function TopPillPomodoroAlertContent({
         >
           <IconPlay className="h-3.5 w-3.5" />
           <span>{nextSession.actionLabel}</span>
-        </motion.button>
+        </m.button>
 
-        <motion.button
+        <m.button
           type="button"
           whileTap={{ scale: 0.95 }}
           onClick={onDismiss}
           className="ui-transition h-8 rounded-[var(--shell-radius-control)] px-2.5 text-[13px] font-medium text-[var(--shell-text-secondary)] hover:bg-[var(--shell-hover-bg)] hover:text-[var(--shell-text-primary)]"
         >
           Dismiss
-        </motion.button>
+        </m.button>
       </div>
     </>
   );
@@ -207,7 +197,7 @@ export function TopPillIncomingNotificationContent({
         </div>
       </div>
 
-      <motion.button
+      <m.button
         type="button"
         whileTap={{ scale: 0.95 }}
         onClick={(e) => {
@@ -219,7 +209,7 @@ export function TopPillIncomingNotificationContent({
         className="ui-transition mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-[var(--shell-radius-sm)] text-[var(--shell-text-secondary)] hover:bg-[var(--shell-hover-bg)] hover:text-[var(--shell-text-primary)]"
       >
         <IconX className="h-3.5 w-3.5" />
-      </motion.button>
+      </m.button>
     </>
   );
 }
@@ -255,7 +245,7 @@ export function TopPillHardwareHudContent({
     <>
       <HardwareHudIcon kind={hud.kind} level={hud.level} muted={hud.muted} />
       <div className="recessed-well h-[8px] flex-1 overflow-hidden rounded-full">
-        <motion.div
+        <m.div
           animate={{
             scaleX: hud.muted ? 0 : Math.min(1, Math.max(0, hud.level / 100)),
           }}
@@ -287,7 +277,7 @@ export function TopPillSystemToastStrip({
   contentTransition: Transition;
 }) {
   return (
-    <motion.div
+    <m.div
       key={`toast-${systemToast.kind}-${systemToast.title}`}
       ref={toastRef}
       initial={{ opacity: 0, scale: 0.96, y: 4 }}
@@ -314,7 +304,9 @@ export function TopPillSystemToastStrip({
           <p className="truncate text-[14px] font-medium tracking-[-0.015em] text-[var(--shell-text-primary)]">
             {systemToast.title}
           </p>
-          <p className="truncate text-[13px] text-[var(--shell-text-secondary)]">{systemToast.subtitle}</p>
+          <p className="truncate text-[13px] text-[var(--shell-text-secondary)]">
+            {systemToast.subtitle}
+          </p>
         </div>
       </div>
       <span
@@ -326,6 +318,6 @@ export function TopPillSystemToastStrip({
       >
         {systemToast.badgeText ?? `${systemToast.percentage ?? 0}%`}
       </span>
-    </motion.div>
+    </m.div>
   );
 }

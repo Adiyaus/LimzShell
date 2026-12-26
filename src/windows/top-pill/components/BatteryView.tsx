@@ -1,4 +1,4 @@
-import { motion } from "framer-motion";
+import { m } from "framer-motion";
 import {
   IconBatteryCharging,
   IconBluetooth,
@@ -46,13 +46,31 @@ function DeviceIcon({ device }: { device: BatteryDevice }) {
   }
   const lower = device.name.toLowerCase();
   if (lower.includes("mouse")) {
-    return <IconMouse active={isActive} glowColor={glowColor} className={`h-[19px] w-[19px] shrink-0 ${iconTone}`} />;
+    return (
+      <IconMouse
+        active={isActive}
+        glowColor={glowColor}
+        className={`h-[19px] w-[19px] shrink-0 ${iconTone}`}
+      />
+    );
   }
   if (lower.includes("keyboard") || lower.includes("keychron")) {
-    return <IconKeyboard active={isActive} glowColor={glowColor} className={`h-[19px] w-[19px] shrink-0 ${iconTone}`} />;
+    return (
+      <IconKeyboard
+        active={isActive}
+        glowColor={glowColor}
+        className={`h-[19px] w-[19px] shrink-0 ${iconTone}`}
+      />
+    );
   }
   if (lower.includes("controller") || lower.includes("xbox") || lower.includes("dualsense")) {
-    return <IconGamepad active={isActive} glowColor={glowColor} className={`h-[19px] w-[19px] shrink-0 ${iconTone}`} />;
+    return (
+      <IconGamepad
+        active={isActive}
+        glowColor={glowColor}
+        className={`h-[19px] w-[19px] shrink-0 ${iconTone}`}
+      />
+    );
   }
   if (
     lower.includes("buds") ||
@@ -62,19 +80,29 @@ function DeviceIcon({ device }: { device: BatteryDevice }) {
     lower.includes("head") ||
     lower.includes("audio")
   ) {
-    return <IconHeadphones active={isActive} glowColor={glowColor} className={`h-[19px] w-[19px] shrink-0 ${iconTone}`} />;
+    return (
+      <IconHeadphones
+        active={isActive}
+        glowColor={glowColor}
+        className={`h-[19px] w-[19px] shrink-0 ${iconTone}`}
+      />
+    );
   }
-  return <IconBluetooth active={isActive} glowColor={glowColor} className={`h-[19px] w-[19px] shrink-0 ${iconTone}`} />;
+  return (
+    <IconBluetooth
+      active={isActive}
+      glowColor={glowColor}
+      className={`h-[19px] w-[19px] shrink-0 ${iconTone}`}
+    />
+  );
 }
 
 export function BatteryView({ devices, onRefresh }: BatteryViewProps) {
   return (
     <div className="flex flex-col gap-1.5">
       <div className="flex items-center justify-between">
-        <span className="section-label tabular-nums">
-          Power &amp; Bluetooth ({devices.length})
-        </span>
-        <motion.button
+        <span className="section-label tabular-nums">Power &amp; Bluetooth ({devices.length})</span>
+        <m.button
           type="button"
           whileTap={{ scale: 0.95 }}
           onClick={onRefresh}
@@ -84,12 +112,14 @@ export function BatteryView({ devices, onRefresh }: BatteryViewProps) {
         >
           <IconRefresh className="h-3.5 w-3.5" />
           <span>Scan</span>
-        </motion.button>
+        </m.button>
       </div>
 
       {devices.length === 0 ? (
         <div className="border-t border-[var(--shell-divider)] py-4 text-center">
-          <p className="text-[14px] font-medium text-[var(--shell-text-primary)]">No battery sensors detected</p>
+          <p className="text-[14px] font-medium text-[var(--shell-text-primary)]">
+            No battery sensors detected
+          </p>
           <p className="mt-0.5 text-[13px] text-[var(--shell-text-secondary)]">
             Connect a Bluetooth device or laptop power telemetry
           </p>
@@ -124,7 +154,7 @@ export function BatteryView({ devices, onRefresh }: BatteryViewProps) {
                         {device.source === "laptop"
                           ? device.isCharging
                             ? "AC Charging"
-                            : eta ?? "On Battery"
+                            : (eta ?? "On Battery")
                           : device.source === "bluetoothLe"
                             ? "Bluetooth LE"
                             : "Bluetooth"}
@@ -138,7 +168,7 @@ export function BatteryView({ devices, onRefresh }: BatteryViewProps) {
                 </div>
 
                 <div className="recessed-well mt-1.5 h-[3px] w-full overflow-hidden rounded-full">
-                  <motion.div
+                  <m.div
                     animate={{ scaleX: Math.min(1, Math.max(0, device.percentage / 100)) }}
                     transition={{ type: "spring", stiffness: 280, damping: 30, mass: 0.7 }}
                     className={`h-full w-full origin-left rounded-full ${barClass}`}

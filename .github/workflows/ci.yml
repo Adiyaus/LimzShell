@@ -40,6 +40,9 @@ jobs:
       - name: Check IPC TypeScript bindings sync
         run: npm run check:ipc
 
+      - name: Lint and format check (Biome)
+        run: npm run lint
+
       - name: Typecheck TypeScript
         run: npx tsc --noEmit
 

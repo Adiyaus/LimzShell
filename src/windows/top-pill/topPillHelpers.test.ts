@@ -52,7 +52,12 @@ test("formatEtaMinutes formats remaining battery time cleanly", () => {
 });
 
 test("detectBatteryToastEvent announces newly connected Bluetooth device after initial snapshot", () => {
-  const laptop = makeDevice({ id: "laptop-primary", name: "This PC", source: "laptop", percentage: 75 });
+  const laptop = makeDevice({
+    id: "laptop-primary",
+    name: "This PC",
+    source: "laptop",
+    percentage: 75,
+  });
   const buds = makeDevice({ id: "bt-1", name: "Sony XM5", percentage: 85 });
 
   assert.equal(detectBatteryToastEvent([], [laptop, buds], false), null);
@@ -67,9 +72,15 @@ test("detectBatteryToastEvent announces newly connected Bluetooth device after i
 });
 
 test("detectBatteryToastEvent announces laptop crossing to <= 20% while discharging", () => {
-  const prev = [makeDevice({ id: "laptop-primary", source: "laptop", percentage: 21, isCharging: false })];
-  const nextLow = [makeDevice({ id: "laptop-primary", source: "laptop", percentage: 20, isCharging: false })];
-  const nextCharging = [makeDevice({ id: "laptop-primary", source: "laptop", percentage: 18, isCharging: true })];
+  const prev = [
+    makeDevice({ id: "laptop-primary", source: "laptop", percentage: 21, isCharging: false }),
+  ];
+  const nextLow = [
+    makeDevice({ id: "laptop-primary", source: "laptop", percentage: 20, isCharging: false }),
+  ];
+  const nextCharging = [
+    makeDevice({ id: "laptop-primary", source: "laptop", percentage: 18, isCharging: true }),
+  ];
 
   assert.deepEqual(detectBatteryToastEvent(prev, nextLow, true), {
     kind: "low-battery",
@@ -94,10 +105,7 @@ test("createEmergencyRestoreToast builds emergency restore pill toast payload", 
     subtitle: "Ctrl+Alt+Shift+R • Taskbar visible",
     badgeText: "Restored",
   });
-  assert.equal(
-    createEmergencyRestoreToast("Custom Restore").title,
-    "Custom Restore",
-  );
+  assert.equal(createEmergencyRestoreToast("Custom Restore").title, "Custom Restore");
 });
 
 test("carousel helpers wrap tabs cleanly and preserve directional slide polarity", () => {

@@ -1,8 +1,4 @@
-export type EdgeConcaveWingPosition =
-  | "top-left"
-  | "top-right"
-  | "bottom-left"
-  | "bottom-right";
+export type EdgeConcaveWingPosition = "top-left" | "top-right" | "bottom-left" | "bottom-right";
 
 export interface EdgeConcaveWingPaths {
   fillPath: string;

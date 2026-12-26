@@ -142,8 +142,7 @@ export function useTopPillLayout({
   }, []);
 
   const needSubMinuteClock =
-    isManualExpanded &&
-    (activePillTab === "stash" || activePillTab === "notifications");
+    isManualExpanded && (activePillTab === "stash" || activePillTab === "notifications");
   useEffect(() => {
     if (!isPillVisible) return;
     let cancelled = false;
@@ -152,10 +151,7 @@ export function useTopPillLayout({
     const nextDelayMs = (refDate: Date) =>
       needSubMinuteClock
         ? 15_000
-        : Math.max(
-            500,
-            (60 - refDate.getSeconds()) * 1000 - refDate.getMilliseconds() + 30,
-          );
+        : Math.max(500, (60 - refDate.getSeconds()) * 1000 - refDate.getMilliseconds() + 30);
 
     const syncAndSchedule = () => {
       if (cancelled) return;
@@ -276,13 +272,7 @@ export function useTopPillLayout({
         el.offsetWidth,
         Math.ceil(el.getBoundingClientRect().width),
       );
-      const next = computeIdlePillWidth(
-        measured,
-        exclusive,
-        sizePreset,
-        layoutMode,
-        scalePercent,
-      );
+      const next = computeIdlePillWidth(measured, exclusive, sizePreset, layoutMode, scalePercent);
       setIdleWidth((prev) => (prev === next ? prev : next));
     };
 
@@ -295,11 +285,26 @@ export function useTopPillLayout({
       observer.disconnect();
     };
   }, [
-    isPillVisible, resolvedMode, customization.topPillSize, customization.topPillScalePercent,
-    effectiveLayoutMode, forcedIdleHeightPx, customization.showIdleBattery, pomodoro.isRunning,
-    media.hasSession, media.isPlaying, pomodoro.phase, stashCount, batteryDevices.length,
-    laptopBat?.percentage, laptopBat?.isCharging, caffeineActive, privacyStatus.cameraActive,
-    privacyStatus.micActive, privacyStatus.micMuted, notificationsState.unreadCount,
+    isPillVisible,
+    resolvedMode,
+    customization.topPillSize,
+    customization.topPillScalePercent,
+    effectiveLayoutMode,
+    forcedIdleHeightPx,
+    customization.showIdleBattery,
+    pomodoro.isRunning,
+    media.hasSession,
+    media.isPlaying,
+    pomodoro.phase,
+    stashCount,
+    batteryDevices.length,
+    laptopBat?.percentage,
+    laptopBat?.isCharging,
+    caffeineActive,
+    privacyStatus.cameraActive,
+    privacyStatus.micActive,
+    privacyStatus.micMuted,
+    notificationsState.unreadCount,
     notificationsState.dndEnabled,
   ]);
 
@@ -324,9 +329,18 @@ export function useTopPillLayout({
       observer.disconnect();
     };
   }, [
-    isPillVisible, resolvedMode, activePillTab, stashSubTab, stashCount, clipboardCount,
-    batteryDevices.length, notificationsState.items.length, notificationsState.dndEnabled,
-    customization.topPillSize, pillSizeMetrics.expandedMaxHeight, pillSizeMetrics.expandedMinHeight,
+    isPillVisible,
+    resolvedMode,
+    activePillTab,
+    stashSubTab,
+    stashCount,
+    clipboardCount,
+    batteryDevices.length,
+    notificationsState.items.length,
+    notificationsState.dndEnabled,
+    customization.topPillSize,
+    pillSizeMetrics.expandedMaxHeight,
+    pillSizeMetrics.expandedMinHeight,
   ]);
 
   useLayoutEffect(() => {

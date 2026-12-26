@@ -136,7 +136,8 @@ test("bilingual search aliases match Indonesian and English app names bidirectio
     {
       id: "uwp-set",
       name: "Settings",
-      launchPath: "shell:AppsFolder\\windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel",
+      launchPath:
+        "shell:AppsFolder\\windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel",
       iconBase64: null,
       source: "appsFolder",
     },
@@ -223,7 +224,8 @@ test("bilingual search aliases match Indonesian and English app names bidirectio
     {
       id: "id-set",
       name: "Pengaturan",
-      launchPath: "shell:AppsFolder\\windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel",
+      launchPath:
+        "shell:AppsFolder\\windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel",
       iconBase64: null,
       source: "appsFolder",
     },

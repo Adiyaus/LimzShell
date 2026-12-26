@@ -49,8 +49,6 @@ export function formatCombinedDiagnostics(
   if (errors.length === 0) {
     return `${base}\n\n## Frontend Recent Errors (0)\nnone\n`;
   }
-  const lines = errors.map(
-    (entry) => `[${entry.tsIso}] [${entry.scope}] ${entry.message}`,
-  );
+  const lines = errors.map((entry) => `[${entry.tsIso}] [${entry.scope}] ${entry.message}`);
   return `${base}\n\n## Frontend Recent Errors (${errors.length})\n${lines.join("\n")}\n`;
 }

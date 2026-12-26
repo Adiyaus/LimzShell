@@ -11,9 +11,7 @@ const SUPPORTED_IMAGE_EXTENSIONS = new Set([
   "tiff",
 ]);
 
-export function isDropzoneImageItem(
-  item: Pick<StashItem, "isDir" | "extension">,
-): boolean {
+export function isDropzoneImageItem(item: Pick<StashItem, "isDir" | "extension">): boolean {
   if (item.isDir) return false;
   const ext = item.extension.trim().toLowerCase().replace(/^\./, "");
   return SUPPORTED_IMAGE_EXTENSIONS.has(ext);
@@ -32,9 +30,7 @@ export function getDropzoneCopyPathsLabel(itemCount: number): string {
   return itemCount > 1 ? "Copy Paths" : "Copy Path";
 }
 
-export function getDropzoneCopyPathsPayload(
-  items: Array<Pick<StashItem, "path">>,
-): string {
+export function getDropzoneCopyPathsPayload(items: Array<Pick<StashItem, "path">>): string {
   return items
     .map((item) => item.path.trim())
     .filter((path) => path.length > 0)

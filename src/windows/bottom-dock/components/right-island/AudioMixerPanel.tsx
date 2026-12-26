@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { motion, type Transition } from "framer-motion";
+import { m, type Transition } from "framer-motion";
 import {
   IconArrowLeft,
   IconCheck,
@@ -51,41 +51,40 @@ export function AudioMixerPanel({
   const [soundNotice, setSoundNotice] = useState<string | null>(null);
   const optimisticOverridesRef = useRef<Record<string, OptimisticSessionOverride>>({});
 
-  const loadSoundPanel = useCallback((silent = false) => {
-    if (!silent) {
-      setLoadingSound(true);
-      setSoundNotice(null);
-    }
-    void Promise.allSettled([
-      invoke<AudioOutputDevice[]>("list_audio_output_devices"),
-      invoke<AudioSessionVolume[]>("list_audio_sessions"),
-      invoke<MicrophoneStatus>("get_microphone_status"),
-    ])
-      .then(([devRes, sessRes, micRes]) => {
-        if (devRes.status === "fulfilled") {
-          setAudioDevices(devRes.value);
-        } else if (!silent) {
-          setAudioDevices([]);
-        }
-        if (sessRes.status === "fulfilled") {
-          setAudioSessions(
-            mergePolledAudioSessions(
-              sessRes.value,
-              optimisticOverridesRef.current,
-              Date.now(),
-            ),
-          );
-        } else if (!silent) {
-          setAudioSessions([]);
-        }
-        if (micRes.status === "fulfilled") {
-          setMicStatus(micRes.value);
-        }
-      })
-      .finally(() => {
-        if (!silent) setLoadingSound(false);
-      });
-  }, [setMicStatus]);
+  const loadSoundPanel = useCallback(
+    (silent = false) => {
+      if (!silent) {
+        setLoadingSound(true);
+        setSoundNotice(null);
+      }
+      void Promise.allSettled([
+        invoke<AudioOutputDevice[]>("list_audio_output_devices"),
+        invoke<AudioSessionVolume[]>("list_audio_sessions"),
+        invoke<MicrophoneStatus>("get_microphone_status"),
+      ])
+        .then(([devRes, sessRes, micRes]) => {
+          if (devRes.status === "fulfilled") {
+            setAudioDevices(devRes.value);
+          } else if (!silent) {
+            setAudioDevices([]);
+          }
+          if (sessRes.status === "fulfilled") {
+            setAudioSessions(
+              mergePolledAudioSessions(sessRes.value, optimisticOverridesRef.current, Date.now()),
+            );
+          } else if (!silent) {
+            setAudioSessions([]);
+          }
+          if (micRes.status === "fulfilled") {
+            setMicStatus(micRes.value);
+          }
+        })
+        .finally(() => {
+          if (!silent) setLoadingSound(false);
+        });
+    },
+    [setMicStatus],
+  );
 
   useEffect(() => {
     loadSoundPanel(false);
@@ -111,9 +110,7 @@ export function AudioMixerPanel({
     setSoundNotice(null);
     void invoke("set_default_audio_device", { deviceId })
       .then(() => {
-        setAudioDevices((prev) =>
-          prev.map((d) => ({ ...d, isDefault: d.id === deviceId })),
-        );
+        setAudioDevices((prev) => prev.map((d) => ({ ...d, isDefault: d.id === deviceId })));
         window.setTimeout(() => {
           onRefreshControls?.();
           loadSoundPanel();
@@ -121,9 +118,7 @@ export function AudioMixerPanel({
       })
       .catch((err) => {
         setSoundNotice(
-          typeof err === "string"
-            ? err
-            : "Switching output blocked; use Windows Sound Settings.",
+          typeof err === "string" ? err : "Switching output blocked; use Windows Sound Settings.",
         );
       });
   };
@@ -138,18 +133,12 @@ export function AudioMixerPanel({
     };
     setAudioSessions((prev) =>
       prev.map((s) =>
-        s.sessionId === sessionId
-          ? { ...s, volumePercent: nextPct, isMuted: nextMuted }
-          : s,
+        s.sessionId === sessionId ? { ...s, volumePercent: nextPct, isMuted: nextMuted } : s,
       ),
     );
-    void invoke<number>("set_app_session_volume", { sessionId, percent: nextPct }).catch(
-      () => {},
-    );
+    void invoke<number>("set_app_session_volume", { sessionId, percent: nextPct }).catch(() => {});
     if (current?.isMuted && nextPct > 0) {
-      void invoke<boolean>("set_app_session_mute", { sessionId, muted: false }).catch(
-        () => {},
-      );
+      void invoke<boolean>("set_app_session_mute", { sessionId, muted: false }).catch(() => {});
     }
   };
 
@@ -164,16 +153,14 @@ export function AudioMixerPanel({
     setAudioSessions((prev) =>
       prev.map((s) => (s.sessionId === sessionId ? { ...s, isMuted: nextMuted } : s)),
     );
-    void invoke<boolean>("set_app_session_mute", { sessionId, muted: nextMuted }).catch(
-      () => {},
-    );
+    void invoke<boolean>("set_app_session_mute", { sessionId, muted: nextMuted }).catch(() => {});
   };
 
   return (
     <div>
       <div className="mb-2.5 flex items-center justify-between gap-2">
         <div className="flex items-center gap-1.5">
-          <motion.button
+          <m.button
             type="button"
             whileTap={{ scale: 0.95 }}
             onClick={onBack}
@@ -182,14 +169,14 @@ export function AudioMixerPanel({
             className="ui-transition flex h-7 w-7 items-center justify-center rounded-[var(--shell-radius-inner)] text-[var(--shell-text-secondary)] hover:bg-[var(--shell-hover-bg)] hover:text-[var(--shell-text-primary)]"
           >
             <IconArrowLeft className="h-4 w-4" />
-          </motion.button>
+          </m.button>
           <span className="text-[14px] font-semibold tracking-[-0.015em] text-[var(--shell-text-primary)]">
             Sound Mixer
           </span>
         </div>
 
         <div className="flex items-center gap-1.5">
-          <motion.button
+          <m.button
             type="button"
             whileTap={{ scale: 0.95 }}
             onClick={handleToggleMicMute}
@@ -219,11 +206,11 @@ export function AudioMixerPanel({
               <IconMic className="h-3.5 w-3.5 shrink-0" />
             )}
             <span>{formatMicStatusLabel(micStatus)}</span>
-          </motion.button>
+          </m.button>
           <span className="text-[12.5px] font-medium text-[var(--shell-text-secondary)] tabular-nums">
             {controls.isMuted ? "Muted" : `${controls.volumePercent}%`}
           </span>
-          <motion.button
+          <m.button
             type="button"
             whileTap={{ scale: 0.95 }}
             onClick={() => {
@@ -236,7 +223,7 @@ export function AudioMixerPanel({
             className="ui-transition flex h-7 w-7 items-center justify-center rounded-[var(--shell-radius-inner)] text-[var(--shell-text-secondary)] hover:bg-[var(--shell-hover-bg)] hover:text-[var(--shell-text-primary)] disabled:opacity-40"
           >
             <IconRefresh className={`h-4 w-4 ${loadingSound ? "animate-spin" : ""}`} />
-          </motion.button>
+          </m.button>
         </div>
       </div>
 
@@ -249,7 +236,7 @@ export function AudioMixerPanel({
         ) : (
           <div className="pill-scroll max-h-[108px] divide-y divide-[var(--shell-divider)] overflow-y-auto pr-0.5">
             {audioDevices.map((dev) => (
-              <motion.button
+              <m.button
                 key={dev.id}
                 type="button"
                 whileTap={{ scale: 0.97 }}
@@ -261,7 +248,7 @@ export function AudioMixerPanel({
                 }`}
               >
                 {dev.isDefault && (
-                  <motion.span
+                  <m.span
                     layoutId="sound-output-active-bar"
                     transition={indicatorTransition}
                     aria-hidden="true"
@@ -295,7 +282,7 @@ export function AudioMixerPanel({
                 {dev.isDefault && (
                   <IconCheck className="h-4 w-4 shrink-0 text-[var(--accent-primary)]" />
                 )}
-              </motion.button>
+              </m.button>
             ))}
           </div>
         )}
@@ -334,12 +321,10 @@ export function AudioMixerPanel({
                     <span className="text-[12.5px] font-medium text-[var(--shell-text-body)] tabular-nums">
                       {sess.isMuted ? "Muted" : `${sess.volumePercent}%`}
                     </span>
-                    <motion.button
+                    <m.button
                       type="button"
                       whileTap={{ scale: 0.95 }}
-                      onClick={() =>
-                        handleSessionMuteToggle(sess.sessionId, sess.isMuted)
-                      }
+                      onClick={() => handleSessionMuteToggle(sess.sessionId, sess.isMuted)}
                       aria-pressed={sess.isMuted}
                       aria-label={sess.isMuted ? `Unmute ${sess.name}` : `Mute ${sess.name}`}
                       className={`ui-transition flex h-6 w-6 items-center justify-center rounded-[var(--shell-radius-inner)] hover:bg-[var(--shell-active-bg)] ${
@@ -353,7 +338,7 @@ export function AudioMixerPanel({
                       ) : (
                         <IconVolumeHigh className="h-3.5 w-3.5" />
                       )}
-                    </motion.button>
+                    </m.button>
                   </div>
                 </div>
 
@@ -363,9 +348,7 @@ export function AudioMixerPanel({
                   onChange={(next) => handleSessionVolumeChange(sess.sessionId, next)}
                   ariaLabel={`${sess.name} Volume`}
                   accentClass={
-                    sess.isMuted
-                      ? "bg-[var(--shell-icon-muted)]"
-                      : "bg-[var(--accent-primary)]"
+                    sess.isMuted ? "bg-[var(--shell-icon-muted)]" : "bg-[var(--accent-primary)]"
                   }
                 />
               </div>

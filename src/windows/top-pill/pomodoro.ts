@@ -126,9 +126,7 @@ export function warmUpAudioContext(): void {
   }
 }
 
-export function getPomodoroChimeGainMultiplier(
-  volume: PomodoroChimeVolume = "medium",
-): number {
+export function getPomodoroChimeGainMultiplier(volume: PomodoroChimeVolume = "medium"): number {
   switch (volume) {
     case "low":
       return 0.45;
@@ -140,10 +138,7 @@ export function getPomodoroChimeGainMultiplier(
   }
 }
 
-function playSingleChimeCycle(
-  ctx: AudioContext,
-  volume: PomodoroChimeVolume = "medium",
-): void {
+function playSingleChimeCycle(ctx: AudioContext, volume: PomodoroChimeVolume = "medium"): void {
   const now = ctx.currentTime;
   const gainMul = getPomodoroChimeGainMultiplier(volume);
   // Warm 3-note harmonic chord (C5 -> E5 -> G5) with soft attack/decay envelope.
@@ -220,9 +215,7 @@ export function stopCompletionChime(): void {
 /**
  * Plays a gentle 3-note harmonic bell chime purely via Web Audio API.
  */
-export function playCompletionChime(
-  volume: PomodoroChimeVolume = "medium",
-): void {
+export function playCompletionChime(volume: PomodoroChimeVolume = "medium"): void {
   const ctx = getAudioContext();
   if (!ctx) {
     return;
@@ -241,9 +234,7 @@ export function playCompletionChime(
  * Plays up to 3 gentle harmonic chime cycles (~8.5s total) then stops automatically,
  * or stops immediately when `stopCompletionChime()` is called.
  */
-export function startCompletionChimeLoop(
-  volume: PomodoroChimeVolume = "medium",
-): void {
+export function startCompletionChimeLoop(volume: PomodoroChimeVolume = "medium"): void {
   stopCompletionChime();
   const ctx = getAudioContext();
   if (!ctx || typeof window === "undefined") {

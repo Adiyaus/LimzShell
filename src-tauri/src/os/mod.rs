@@ -9,6 +9,7 @@ pub mod fullscreen;
 pub mod hooks;
 pub mod privacy;
 pub mod taskbar;
+pub mod webview_memory;
 pub mod wic;
 pub mod window_pos;
 
@@ -70,11 +71,20 @@ pub fn init_os_subsystems(app: &AppHandle, launched_via_autostart: bool) {
     flyout_cloak::start_flyout_cloak_watcher();
     system::start_running_apps_watcher(app);
     diagnostics::log_boot_step("watchers_started");
-    window_pos::start_top_pill_hit_tester(app);
-    window_pos::start_bottom_dock_hit_tester(app);
+    window_pos::start_unified_overlay_hit_tester(app);
     taskbar::init_taskbar_subsystem(app, launched_via_autostart);
     diagnostics::log_boot_step("taskbar_initialized");
     system::init_shell_customization(app);
+    webview_memory::set_memory_usage_target(
+        app,
+        "top-pill",
+        webview_memory::WebViewMemoryTarget::Low,
+    );
+    webview_memory::set_memory_usage_target(
+        app,
+        "bottom-dock",
+        webview_memory::WebViewMemoryTarget::Low,
+    );
     system::init_launch_allowlist(app);
     search::start_installed_apps_prewarm(app);
     if let Err(err) = hooks::install_keyboard_hook(app) {

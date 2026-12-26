@@ -1,11 +1,6 @@
 import { useEffect, useRef, type KeyboardEvent as ReactKeyboardEvent } from "react";
-import { AnimatePresence, motion } from "framer-motion";
-import {
-  IconLock,
-  IconMoon,
-  IconPower,
-  IconReset,
-} from "@/components/icons/ShellIcons";
+import { AnimatePresence, m } from "framer-motion";
+import { IconLock, IconMoon, IconPower, IconReset } from "@/components/icons/ShellIcons";
 import type { PowerActionCommand } from "@/types/ipc";
 
 interface PowerMenuOption {
@@ -21,10 +16,7 @@ const POWER_OPTIONS: readonly PowerMenuOption[] = [
   { cmd: "shutdown", label: "Shutdown" },
 ];
 
-const POWER_OPTION_TONES: Record<
-  PowerActionCommand,
-  { button: string; icon: string }
-> = {
+const POWER_OPTION_TONES: Record<PowerActionCommand, { button: string; icon: string }> = {
   lock: {
     button:
       "border border-transparent text-[var(--shell-text-body)] hover:border-[var(--semantic-emerald-border)] hover:bg-[var(--semantic-emerald-soft)] hover:text-[var(--semantic-emerald)] focus-visible:border-[var(--semantic-emerald-border)] focus-visible:bg-[var(--semantic-emerald-soft)] focus-visible:text-[var(--semantic-emerald)] focus-visible:ring-[var(--semantic-emerald-border)]",
@@ -68,7 +60,7 @@ export function SearchPowerButton({
   onToggle,
 }: Pick<SearchPowerMenuProps, "open" | "onToggle">) {
   return (
-    <motion.button
+    <m.button
       type="button"
       whileTap={{ scale: 0.95 }}
       onClick={(e) => {
@@ -86,7 +78,7 @@ export function SearchPowerButton({
       }`}
     >
       <IconPower active={open} className="h-4 w-4" />
-    </motion.button>
+    </m.button>
   );
 }
 
@@ -122,8 +114,7 @@ export function SearchPowerDropdown({
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
       e.stopPropagation();
-      const prev =
-        currentIdx <= 0 ? POWER_OPTIONS.length - 1 : currentIdx - 1;
+      const prev = currentIdx <= 0 ? POWER_OPTIONS.length - 1 : currentIdx - 1;
       itemRefs.current[prev]?.focus({ preventScroll: true });
     } else if (e.key === "Home") {
       e.preventDefault();
@@ -139,7 +130,7 @@ export function SearchPowerDropdown({
   return (
     <AnimatePresence>
       {open && (
-        <motion.div
+        <m.div
           key="search-power-dropdown"
           role="menu"
           aria-label="Power menu"
@@ -157,7 +148,7 @@ export function SearchPowerDropdown({
               {option.dividerBefore && (
                 <div className="mx-2 my-1 h-px bg-[var(--shell-divider)]" aria-hidden="true" />
               )}
-              <motion.button
+              <m.button
                 ref={(el) => {
                   itemRefs.current[idx] = el;
                 }}
@@ -172,10 +163,10 @@ export function SearchPowerDropdown({
               >
                 <PowerOptionIcon cmd={option.cmd} />
                 <span>{option.label}</span>
-              </motion.button>
+              </m.button>
             </div>
           ))}
-        </motion.div>
+        </m.div>
       )}
     </AnimatePresence>
   );

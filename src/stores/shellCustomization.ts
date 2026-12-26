@@ -53,7 +53,8 @@ export const SURFACE_THEME_PRESETS: ReadonlyArray<SurfaceThemePresetMeta> = Obje
     id: "liquid-glass",
     label: "Liquid Glass",
     isLight: false,
-    previewSurface: "linear-gradient(180deg, rgba(30, 41, 59, 0.78) 0%, rgba(15, 23, 42, 0.86) 100%)",
+    previewSurface:
+      "linear-gradient(180deg, rgba(30, 41, 59, 0.78) 0%, rgba(15, 23, 42, 0.86) 100%)",
     previewBorder: "rgba(255, 255, 255, 0.34)",
     previewSheen:
       "linear-gradient(135deg, rgba(255, 255, 255, 0.34) 0%, rgba(255, 255, 255, 0.06) 44%, transparent 70%)",
@@ -126,8 +127,8 @@ export const BOTTOM_DOCK_LAYOUT_MODES: ReadonlyArray<{
 
 export const SHELL_CUSTOMIZATION_STORAGE_KEY = "limzshell:shell-customization:v1";
 
-export const DEFAULT_SHELL_CUSTOMIZATION_CONFIG: Readonly<ShellCustomizationConfig> =
-  Object.freeze({
+export const DEFAULT_SHELL_CUSTOMIZATION_CONFIG: Readonly<ShellCustomizationConfig> = Object.freeze(
+  {
     topPillSize: "default",
     bottomDockSize: "default",
     topPillScalePercent: 100,
@@ -155,7 +156,8 @@ export const DEFAULT_SHELL_CUSTOMIZATION_CONFIG: Readonly<ShellCustomizationConf
     borderStyle: "subtle",
     topPillLayoutMode: "floating",
     bottomDockLayoutMode: "floating",
-  });
+  },
+);
 
 export function createDefaultShellCustomizationConfig(): ShellCustomizationConfig {
   return { ...DEFAULT_SHELL_CUSTOMIZATION_CONFIG };
@@ -173,9 +175,7 @@ function isCursorPeekDelayMs(val: unknown): val is CursorPeekDelayMs {
   return val === 150 || val === 280 || val === 450;
 }
 
-function isNotificationBannerDurationMs(
-  val: unknown,
-): val is NotificationBannerDurationMs {
+function isNotificationBannerDurationMs(val: unknown): val is NotificationBannerDurationMs {
   return val === 3000 || val === 4500 || val === 7000;
 }
 
@@ -192,13 +192,7 @@ function isWeatherLocationMode(val: unknown): val is WeatherLocationMode {
 }
 
 export function resolveAccentColorPreset(val: unknown): AccentColorPreset {
-  if (
-    val === "indigo" ||
-    val === "emerald" ||
-    val === "amber" ||
-    val === "rose" ||
-    val === "ice"
-  ) {
+  if (val === "indigo" || val === "emerald" || val === "amber" || val === "rose" || val === "ice") {
     return val;
   }
   return "indigo";
@@ -270,11 +264,7 @@ export function applyAccentColorToDocument(
   root?: Pick<HTMLElement, "setAttribute"> | null,
 ): void {
   const target =
-    root !== undefined
-      ? root
-      : typeof document !== "undefined"
-        ? document.documentElement
-        : null;
+    root !== undefined ? root : typeof document !== "undefined" ? document.documentElement : null;
   target?.setAttribute("data-accent", resolveAccentColorPreset(preset));
 }
 
@@ -283,30 +273,18 @@ export function applyShellAppearanceToDocument(
     ShellCustomizationConfig,
     "surfaceTheme" | "shapeProfile" | "borderStyle" | "accentColor"
   > &
-    Partial<
-      Pick<ShellCustomizationConfig, "topPillLayoutMode" | "bottomDockLayoutMode">
-    >,
+    Partial<Pick<ShellCustomizationConfig, "topPillLayoutMode" | "bottomDockLayoutMode">>,
   root?: Pick<HTMLElement, "setAttribute"> | null,
 ): void {
   const target =
-    root !== undefined
-      ? root
-      : typeof document !== "undefined"
-        ? document.documentElement
-        : null;
+    root !== undefined ? root : typeof document !== "undefined" ? document.documentElement : null;
   if (!target) return;
   target.setAttribute("data-theme", resolveSurfaceThemePreset(config.surfaceTheme));
   target.setAttribute("data-shape", resolveShellShapeProfile(config.shapeProfile));
   target.setAttribute("data-border", resolveShellBorderStyle(config.borderStyle));
   target.setAttribute("data-accent", resolveAccentColorPreset(config.accentColor));
-  target.setAttribute(
-    "data-pill-layout",
-    resolveTopPillLayoutMode(config.topPillLayoutMode),
-  );
-  target.setAttribute(
-    "data-dock-layout",
-    resolveBottomDockLayoutMode(config.bottomDockLayoutMode),
-  );
+  target.setAttribute("data-pill-layout", resolveTopPillLayoutMode(config.topPillLayoutMode));
+  target.setAttribute("data-dock-layout", resolveBottomDockLayoutMode(config.bottomDockLayoutMode));
 }
 
 export const SHELL_SCALE_MIN_PERCENT = 75;
@@ -317,13 +295,8 @@ export function sanitizeShellScalePercent(raw: unknown): number {
   if (typeof raw !== "number" || !Number.isFinite(raw)) {
     return 100;
   }
-  const clamped = Math.max(
-    SHELL_SCALE_MIN_PERCENT,
-    Math.min(SHELL_SCALE_MAX_PERCENT, raw),
-  );
-  return (
-    Math.round(clamped / SHELL_SCALE_STEP_PERCENT) * SHELL_SCALE_STEP_PERCENT
-  );
+  const clamped = Math.max(SHELL_SCALE_MIN_PERCENT, Math.min(SHELL_SCALE_MAX_PERCENT, raw));
+  return Math.round(clamped / SHELL_SCALE_STEP_PERCENT) * SHELL_SCALE_STEP_PERCENT;
 }
 
 export function sanitizeTargetMonitorId(raw: unknown): string {
@@ -357,9 +330,7 @@ export function normalizeShellCustomizationConfig(
   const obj = raw as Partial<Record<keyof ShellCustomizationConfig, unknown>>;
 
   return {
-    topPillSize: isShellSizePreset(obj.topPillSize)
-      ? obj.topPillSize
-      : fallback.topPillSize,
+    topPillSize: isShellSizePreset(obj.topPillSize) ? obj.topPillSize : fallback.topPillSize,
     bottomDockSize: isShellSizePreset(obj.bottomDockSize)
       ? obj.bottomDockSize
       : fallback.bottomDockSize,
@@ -394,16 +365,12 @@ export function normalizeShellCustomizationConfig(
       ? obj.cursorPeekDelayMs
       : fallback.cursorPeekDelayMs,
     showIdleBattery:
-      typeof obj.showIdleBattery === "boolean"
-        ? obj.showIdleBattery
-        : fallback.showIdleBattery,
+      typeof obj.showIdleBattery === "boolean" ? obj.showIdleBattery : fallback.showIdleBattery,
     notificationExpandEnabled:
       typeof obj.notificationExpandEnabled === "boolean"
         ? obj.notificationExpandEnabled
         : fallback.notificationExpandEnabled,
-    notificationBannerDurationMs: isNotificationBannerDurationMs(
-      obj.notificationBannerDurationMs,
-    )
+    notificationBannerDurationMs: isNotificationBannerDurationMs(obj.notificationBannerDurationMs)
       ? obj.notificationBannerDurationMs
       : fallback.notificationBannerDurationMs,
     suppressNativeToasts:
@@ -466,9 +433,7 @@ export function resetShellCustomizationToDefaults(): ShellCustomizationConfig {
   return createDefaultShellCustomizationConfig();
 }
 
-export function isDefaultShellCustomization(
-  config: ShellCustomizationConfig,
-): boolean {
+export function isDefaultShellCustomization(config: ShellCustomizationConfig): boolean {
   const d = DEFAULT_SHELL_CUSTOMIZATION_CONFIG;
   return (
     config.topPillSize === d.topPillSize &&
@@ -506,11 +471,7 @@ export function loadShellCustomizationFromStorage(
 ): ShellCustomizationConfig {
   try {
     const target =
-      storage !== undefined
-        ? storage
-        : typeof window !== "undefined"
-          ? window.localStorage
-          : null;
+      storage !== undefined ? storage : typeof window !== "undefined" ? window.localStorage : null;
     if (!target) {
       return createDefaultShellCustomizationConfig();
     }
@@ -531,11 +492,7 @@ export function saveShellCustomizationToStorage(
   const normalized = normalizeShellCustomizationConfig(config);
   try {
     const target =
-      storage !== undefined
-        ? storage
-        : typeof window !== "undefined"
-          ? window.localStorage
-          : null;
+      storage !== undefined ? storage : typeof window !== "undefined" ? window.localStorage : null;
     target?.setItem(SHELL_CUSTOMIZATION_STORAGE_KEY, JSON.stringify(normalized));
   } catch {
     // Ignore storage quota errors
@@ -556,9 +513,7 @@ export interface TweenTransitionParams {
   readonly ease: readonly [number, number, number, number];
 }
 
-export const COORDINATED_EASE_OUT: readonly [number, number, number, number] = [
-  0.22, 1, 0.36, 1,
-];
+export const COORDINATED_EASE_OUT: readonly [number, number, number, number] = [0.22, 1, 0.36, 1];
 
 export interface ShellSpringPresetBundle {
   readonly isReduced: boolean;
@@ -670,8 +625,6 @@ const SHELL_SPRING_PRESETS: Record<ShellAnimationStyle, ShellSpringPresetBundle>
   },
 };
 
-export function resolveShellSpringPresets(
-  style: ShellAnimationStyle,
-): ShellSpringPresetBundle {
+export function resolveShellSpringPresets(style: ShellAnimationStyle): ShellSpringPresetBundle {
   return SHELL_SPRING_PRESETS[style] ?? SHELL_SPRING_PRESETS.smooth;
 }

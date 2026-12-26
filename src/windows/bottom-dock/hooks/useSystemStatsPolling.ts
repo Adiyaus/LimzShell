@@ -134,9 +134,7 @@ export function useDockTelemetryAndPins() {
           }).catch((err) => recordDiagnosticError("stats.push_bt_notif", err));
         }
 
-        const prevLaptop = prevBatterySnapshotRef.current.find(
-          (d) => d.source === "laptop",
-        );
+        const prevLaptop = prevBatterySnapshotRef.current.find((d) => d.source === "laptop");
         const nextLaptop = devices.find((d) => d.source === "laptop");
         if (
           nextLaptop &&
@@ -210,7 +208,7 @@ export function useDockTelemetryAndPins() {
       })
       .catch((err) => recordDiagnosticError("dock.get_windows_taskbar_pins", err));
 
-    const register = <T,>(eventName: string, handler: (payload: T) => void) => {
+    const register = <T>(eventName: string, handler: (payload: T) => void) => {
       void listen<T>(eventName, (event) => {
         if (active) handler(event.payload);
       })
@@ -269,29 +267,26 @@ export function useDockTelemetryAndPins() {
     [collectPinIcons],
   );
 
-  const handleTogglePin = useCallback(
-    (item: DockDisplayItem) => {
-      const cleanName = item.name.split(" · ")[0] || item.appKey;
-      if (item.iconBase64) {
-        setImportedIcons((prev) => ({
-          ...prev,
-          [item.launchPath]: item.iconBase64 as string,
-        }));
-      }
-      setPinnedApps((prev) => {
-        const next = togglePinnedApp(prev, {
-          id: `pin-${item.appKey}`,
-          appKey: item.appKey,
-          name: cleanName,
-          launchPath: item.launchPath,
-          args: item.args,
-        });
-        savePinnedApps(next);
-        return next;
+  const handleTogglePin = useCallback((item: DockDisplayItem) => {
+    const cleanName = item.name.split(" · ")[0] || item.appKey;
+    if (item.iconBase64) {
+      setImportedIcons((prev) => ({
+        ...prev,
+        [item.launchPath]: item.iconBase64 as string,
+      }));
+    }
+    setPinnedApps((prev) => {
+      const next = togglePinnedApp(prev, {
+        id: `pin-${item.appKey}`,
+        appKey: item.appKey,
+        name: cleanName,
+        launchPath: item.launchPath,
+        args: item.args,
       });
-    },
-    [],
-  );
+      savePinnedApps(next);
+      return next;
+    });
+  }, []);
 
   const handleTogglePinInstalledApp = useCallback((app: InstalledApp) => {
     if (app.iconBase64) {
@@ -315,19 +310,14 @@ export function useDockTelemetryAndPins() {
     });
   }, []);
 
-  const handleMovePinnedApp = useCallback(
-    (appKey: string, direction: "left" | "right") => {
-      setPinnedApps((prev) => {
-        const next =
-          direction === "left"
-            ? movePinnedAppLeft(prev, appKey)
-            : movePinnedAppRight(prev, appKey);
-        savePinnedApps(next);
-        return next;
-      });
-    },
-    [],
-  );
+  const handleMovePinnedApp = useCallback((appKey: string, direction: "left" | "right") => {
+    setPinnedApps((prev) => {
+      const next =
+        direction === "left" ? movePinnedAppLeft(prev, appKey) : movePinnedAppRight(prev, appKey);
+      savePinnedApps(next);
+      return next;
+    });
+  }, []);
 
   return {
     runningApps,

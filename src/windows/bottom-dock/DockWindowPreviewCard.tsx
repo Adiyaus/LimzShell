@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState } from "react";
-import { AnimatePresence, motion } from "framer-motion";
+import { AnimatePresence, m } from "framer-motion";
 import { IconAppWindow, IconX } from "@/components/icons/ShellIcons";
 import type { WindowPreview } from "@/types/ipc";
 import {
@@ -70,11 +70,7 @@ export function DockWindowPreviewShelf({
   const cleanAppName = item.name.split(" · ")[0] || item.appKey;
 
   return (
-    <div
-      onMouseEnter={onMouseEnter}
-      onMouseLeave={onMouseLeave}
-      className="px-3.5 pt-3 pb-3"
-    >
+    <div onMouseEnter={onMouseEnter} onMouseLeave={onMouseLeave} className="px-3.5 pt-3 pb-3">
       <div className="mb-2 flex items-center justify-between gap-2 border-b border-[var(--shell-divider)] pb-2">
         <div className="flex min-w-0 items-center gap-2">
           {fallbackIcon ? (
@@ -99,14 +95,14 @@ export function DockWindowPreviewShelf({
       </div>
 
       <div ref={trackRef} className="relative overflow-hidden">
-        <motion.div
+        <m.div
           animate={{ x: slideX }}
           transition={PREVIEW_SLIDE_SPRING}
           style={{ willChange: "transform" }}
           className="w-max"
         >
           <AnimatePresence mode="popLayout" initial={false}>
-            <motion.div
+            <m.div
               key={item.key}
               initial={{ opacity: 0, scale: 0.96, y: 4 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}
@@ -162,7 +158,7 @@ export function DockWindowPreviewShelf({
                         </span>
                       </div>
 
-                      <motion.button
+                      <m.button
                         type="button"
                         whileTap={{ scale: 0.95 }}
                         aria-label={`Close ${title}`}
@@ -174,7 +170,7 @@ export function DockWindowPreviewShelf({
                         className="ui-transition flex h-5.5 w-5.5 shrink-0 items-center justify-center rounded-[var(--shell-radius-inner)] text-[var(--shell-text-secondary)] opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 hover:bg-[var(--shell-active-bg)] hover:text-[var(--semantic-crimson)] focus-visible:opacity-100"
                       >
                         <IconX className="h-3.5 w-3.5" />
-                      </motion.button>
+                      </m.button>
                     </div>
 
                     <div
@@ -183,7 +179,7 @@ export function DockWindowPreviewShelf({
                       }`}
                     >
                       {thumbnail ? (
-                        <motion.img
+                        <m.img
                           key={win.hwnd}
                           src={thumbnail}
                           alt={title}
@@ -207,7 +203,9 @@ export function DockWindowPreviewShelf({
                           ) : (
                             <IconAppWindow className="h-7.5 w-7.5 text-[var(--shell-icon-muted)]" />
                           )}
-                          <span className="text-[12px] text-[var(--shell-text-secondary)]">Capturing preview...</span>
+                          <span className="text-[12px] text-[var(--shell-text-secondary)]">
+                            Capturing preview...
+                          </span>
                         </div>
                       ) : (
                         <div className="flex flex-col items-center gap-1.5">
@@ -234,9 +232,9 @@ export function DockWindowPreviewShelf({
                   </div>
                 );
               })}
-            </motion.div>
+            </m.div>
           </AnimatePresence>
-        </motion.div>
+        </m.div>
       </div>
     </div>
   );

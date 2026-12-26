@@ -1,5 +1,5 @@
-import { useCallback, useRef, useState, type RefObject } from "react";
-import { AnimatePresence, motion } from "framer-motion";
+import { lazy, Suspense, useCallback, useRef, useState, type RefObject } from "react";
+import { AnimatePresence, m } from "framer-motion";
 import { resolveShellSpringPresets } from "@/stores/shellCustomization";
 import type {
   BottomDockLayoutMode,
@@ -11,8 +11,6 @@ import type {
   WindowPreview,
 } from "@/types/ipc";
 import { CenterDock } from "./CenterDock";
-import { CenterSearchPanel } from "./CenterSearchPanel";
-import { CenterSwitcherPanel } from "./CenterSwitcherPanel";
 import { DockWindowPreviewShelf } from "./DockWindowPreviewCard";
 import { MorphingIslandShell } from "./MorphingIslandShell";
 import {
@@ -23,6 +21,22 @@ import {
   type DockDisplayItem,
 } from "./dockHelpers";
 import { computeSwitcherDeckWidth } from "./switcherHelpers";
+
+const loadCenterSearchPanel = () =>
+  import("./CenterSearchPanel").then((mod) => ({ default: mod.CenterSearchPanel }));
+const loadCenterSwitcherPanel = () =>
+  import("./CenterSwitcherPanel").then((mod) => ({ default: mod.CenterSwitcherPanel }));
+
+const CenterSearchPanel = lazy(loadCenterSearchPanel);
+const CenterSwitcherPanel = lazy(loadCenterSwitcherPanel);
+
+export function preloadCenterSearchPanel() {
+  void loadCenterSearchPanel();
+}
+
+export function preloadCenterSwitcherPanel() {
+  void loadCenterSwitcherPanel();
+}
 
 export interface CenterPreviewData {
   item: DockDisplayItem;
@@ -85,11 +99,7 @@ interface CenterIslandProps {
   onPreviewMouseLeave: () => void;
   onFocusPreviewWindow: (hwnd: number) => void;
   onClosePreviewWindow: (hwnd: number) => void;
-  onContextMenuOpen: (
-    item: DockDisplayItem | null,
-    clientX: number,
-    clientY: number,
-  ) => void;
+  onContextMenuOpen: (item: DockDisplayItem | null, clientX: number, clientY: number) => void;
   onReorderPinnedApps: (fromIndex: number, toIndex: number) => void;
   onBoundsChange: () => void;
   onSettled: () => void;
@@ -125,9 +135,7 @@ export function CenterIsland({
   onSettled,
 }: CenterIslandProps) {
   const wrapperRef = useRef<HTMLDivElement | null>(null);
-  const [tooltip, setTooltip] = useState<{ label: string; localX: number } | null>(
-    null,
-  );
+  const [tooltip, setTooltip] = useState<{ label: string; localX: number } | null>(null);
 
   const handleTooltipChange = useCallback(
     (next: { label: string; clientCenterX: number } | null) => {
@@ -136,11 +144,8 @@ export function CenterIsland({
         return;
       }
       const anchorRect =
-        wrapperRef.current?.getBoundingClientRect() ??
-        islandRef.current?.getBoundingClientRect();
-      const localX = anchorRect
-        ? next.clientCenterX - anchorRect.left
-        : 0;
+        wrapperRef.current?.getBoundingClientRect() ?? islandRef.current?.getBoundingClientRect();
+      const localX = anchorRect ? next.clientCenterX - anchorRect.left : 0;
       setTooltip({ label: next.label, localX });
     },
     [islandRef, mode],
@@ -150,9 +155,7 @@ export function CenterIsland({
     ? Math.max(1, Math.min(PREVIEW_MAX_WINDOWS, previewData.item.windows.length))
     : 1;
   const previewShelfWidth =
-    mode === "preview" && previewData
-      ? computePreviewCardWidth(windowCount) + 28
-      : 0;
+    mode === "preview" && previewData ? computePreviewCardWidth(windowCount) + 28 : 0;
 
   const searchExpandedWidth = Math.min(620, Math.max(480, maxCenterWidth));
   const switcherExpandedWidth = computeSwitcherDeckWidth(
@@ -191,15 +194,14 @@ export function CenterIsland({
         : springs.islandTransition;
 
   const isExpanded =
-    (mode === "preview" && previewData !== null) ||
-    mode === "search" ||
-    mode === "switcher";
+    (mode === "preview" && previewData !== null) || mode === "search" || mode === "switcher";
 
   const isUnfoldDown = unfoldDirection === "down";
 
   return (
     <div
       ref={wrapperRef}
+      onPointerEnter={preloadCenterSwitcherPanel}
       className={`relative flex flex-col ${
         horizontalAlign === "left"
           ? "items-start"
@@ -211,14 +213,12 @@ export function CenterIsland({
       {/* Unclipped hover label rendered only while Center Island is idle */}
       <AnimatePresence>
         {mode === "idle" && tooltip && (
-          <motion.div
+          <m.div
             key={tooltip.label}
             initial={{ opacity: 0, y: isUnfoldDown ? -4 : 4, scale: 0.95 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: isUnfoldDown ? -2 : 2, scale: 0.96 }}
-            transition={
-              springs.isReduced ? springs.contentTransition : springs.microButton
-            }
+            transition={springs.isReduced ? springs.contentTransition : springs.microButton}
             style={{
               ...(isUnfoldDown
                 ? { top: sizeMetrics.islandIdleHeight + 8 }
@@ -230,7 +230,7 @@ export function CenterIsland({
             className="glass-surface glass-border pointer-events-none absolute z-30 max-w-[232px] truncate whitespace-nowrap rounded-[var(--shell-radius-sm)] px-3 py-1.5 text-[13px] font-medium tracking-[-0.01em] text-[var(--shell-text-primary)]"
           >
             {tooltip.label}
-          </motion.div>
+          </m.div>
         )}
       </AnimatePresence>
 
@@ -275,32 +275,36 @@ export function CenterIsland({
               onCloseWindow={onClosePreviewWindow}
             />
           ) : mode === "search" ? (
-            <CenterSearchPanel
-              isOpen
-              openSeq={searchData.openSeq}
-              apps={searchData.apps}
-              pinnedApps={pinnedApps}
-              loadingApps={searchData.loadingApps}
-              refreshingApps={searchData.refreshingApps}
-              onRefreshApps={searchData.onRefreshApps}
-              onCloseSearch={searchData.onCloseSearch}
-              onItemExecuted={searchData.onItemExecuted}
-              onTogglePinApp={searchData.onTogglePinApp}
-            />
+            <Suspense fallback={null}>
+              <CenterSearchPanel
+                isOpen
+                openSeq={searchData.openSeq}
+                apps={searchData.apps}
+                pinnedApps={pinnedApps}
+                loadingApps={searchData.loadingApps}
+                refreshingApps={searchData.refreshingApps}
+                onRefreshApps={searchData.onRefreshApps}
+                onCloseSearch={searchData.onCloseSearch}
+                onItemExecuted={searchData.onItemExecuted}
+                onTogglePinApp={searchData.onTogglePinApp}
+              />
+            </Suspense>
           ) : mode === "switcher" ? (
-            <CenterSwitcherPanel
-              windows={switcherData.windows}
-              selectedIndex={switcherData.selectedIndex}
-              filterQuery={switcherData.filterQuery}
-              stickyMode={switcherData.stickyMode}
-              previewsByHwnd={switcherData.previewsByHwnd}
-              loadingPreviews={switcherData.loadingPreviews}
-              onSelectIndex={switcherData.onSelectIndex}
-              onCommitWindow={switcherData.onCommitWindow}
-              onCloseWindowItem={switcherData.onCloseWindowItem}
-              onClearFilter={switcherData.onClearFilter}
-              onToggleSticky={switcherData.onToggleSticky}
-            />
+            <Suspense fallback={null}>
+              <CenterSwitcherPanel
+                windows={switcherData.windows}
+                selectedIndex={switcherData.selectedIndex}
+                filterQuery={switcherData.filterQuery}
+                stickyMode={switcherData.stickyMode}
+                previewsByHwnd={switcherData.previewsByHwnd}
+                loadingPreviews={switcherData.loadingPreviews}
+                onSelectIndex={switcherData.onSelectIndex}
+                onCommitWindow={switcherData.onCommitWindow}
+                onCloseWindowItem={switcherData.onCloseWindowItem}
+                onClearFilter={switcherData.onClearFilter}
+                onToggleSticky={switcherData.onToggleSticky}
+              />
+            </Suspense>
           ) : null
         }
         bottomBar={
@@ -321,6 +325,7 @@ export function CenterIsland({
             onTooltipChange={handleTooltipChange}
             onContextMenuOpen={onContextMenuOpen}
             onReorderPinnedApps={onReorderPinnedApps}
+            onLauncherHover={preloadCenterSearchPanel}
           />
         }
       />

@@ -98,19 +98,14 @@ export function usePomodoroTimer({
 
         void invoke("push_shell_notification", {
           appName: "Pomodoro",
-          title:
-            finishedPhase === "focus" ? "Focus Session Complete" : "Break Finished",
+          title: finishedPhase === "focus" ? "Focus Session Complete" : "Break Finished",
           body:
-            finishedPhase === "focus"
-              ? "Time for a break."
-              : "Ready for the next focus session.",
+            finishedPhase === "focus" ? "Time for a break." : "Ready for the next focus session.",
           suppressBanner: true,
         }).catch(() => {});
       } else {
         setPomodoro((prev) =>
-          prev.remainingSecs === nextRemaining
-            ? prev
-            : { ...prev, remainingSecs: nextRemaining },
+          prev.remainingSecs === nextRemaining ? prev : { ...prev, remainingSecs: nextRemaining },
         );
       }
     }, 250);
@@ -163,9 +158,7 @@ export function usePomodoroTimer({
       const nextPhase = prev.phase === "idle" ? "focus" : prev.phase;
       const resetWhenFinished = prev.remainingSecs <= 0 ? prev.totalSecs : prev.remainingSecs;
       const nextRunning = !prev.isRunning;
-      endAtMsRef.current = nextRunning
-        ? Date.now() + resetWhenFinished * 1000
-        : null;
+      endAtMsRef.current = nextRunning ? Date.now() + resetWhenFinished * 1000 : null;
       return {
         ...prev,
         phase: nextPhase,

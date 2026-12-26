@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
 import {
   normalizeShellCustomizationConfig,
   resetShellCustomizationToDefaults,
 } from "@/stores/shellCustomization";
+import { useShallow } from "zustand/react/shallow";
 import { useShellStore } from "@/stores/useShellStore";
+import { invokeLogged, registerLoggedListener } from "@/shared/api/ipc";
 import { recordDiagnosticError } from "@/lib/diagnostics";
 import {
   SHELL_EVENTS,
@@ -76,22 +77,16 @@ export function useDockHitTestSync({
   weatherTemp,
   onCloseAllIslands,
 }: UseDockHitTestSyncParams) {
-  const {
-    isFullscreenHidden,
-    isAutoHidden,
-    isEdgePeeking,
-    taskbarSettings,
-    customization,
-    setFullscreenHidden,
-    setFullscreenMode,
-    setAutoHidden,
-    setEdgePeeking,
-    setTaskbarSettings,
-    setCustomization,
-    setCaffeineStatus,
-    setMicStatus,
-    setPrivacyStatus,
-  } = useShellStore();
+  const { isFullscreenHidden, isAutoHidden, isEdgePeeking, taskbarSettings, customization } =
+    useShellStore(
+      useShallow((s) => ({
+        isFullscreenHidden: s.isFullscreenHidden,
+        isAutoHidden: s.isAutoHidden,
+        isEdgePeeking: s.isEdgePeeking,
+        taskbarSettings: s.taskbarSettings,
+        customization: s.customization,
+      })),
+    );
 
   const [viewportWidth, setViewportWidth] = useState<number>(() =>
     typeof window !== "undefined" ? window.innerWidth : 1380,
@@ -120,93 +115,71 @@ export function useDockHitTestSync({
   useEffect(() => {
     let active = true;
     const unlisteners: Array<() => void> = [];
+    const {
+      setFullscreenHidden,
+      setFullscreenMode,
+      setAutoHidden,
+      setEdgePeeking,
+      setTaskbarSettings,
+      setCustomization,
+      setCaffeineStatus,
+      setMicStatus,
+      setPrivacyStatus,
+    } = useShellStore.getState();
 
-    void invoke<FullscreenEvent>("get_fullscreen_state")
-      .then((initial) => {
-        if (!active) return;
+    const register = <T>(eventName: string, handler: (payload: T) => void) =>
+      registerLoggedListener(
+        eventName,
+        `dock.listen.${eventName}`,
+        () => active,
+        unlisteners,
+        handler,
+      );
+
+    void invokeLogged<FullscreenEvent>("get_fullscreen_state", "dock.get_fullscreen_state").then(
+      (initial) => {
+        if (!active || !initial) return;
         const mode: FullscreenMode =
           initial.mode ?? (initial.isFullscreen ? "borderlessOrVideo" : "none");
         setFullscreenHidden(initial.isFullscreen);
         setFullscreenMode(mode);
-      })
-      .catch((err) => recordDiagnosticError("dock.get_fullscreen_state", err));
-
-    void invoke<DockVisibilityEvent>("get_dock_visibility_state")
-      .then((initial) => {
-        if (active) setAutoHidden(initial.autoHidden);
-      })
-      .catch((err) => recordDiagnosticError("dock.get_dock_visibility_state", err));
-
-    void invoke<TaskbarSettings>("get_taskbar_settings")
-      .then((initial) => {
-        if (active) setTaskbarSettings(initial);
-      })
-      .catch((err) => recordDiagnosticError("dock.get_taskbar_settings", err));
-
-    void invoke<ShellCustomizationConfig>("get_shell_customization")
-      .then((initial) => {
-        if (active) setCustomization(initial);
-      })
-      .catch((err) => recordDiagnosticError("dock.get_shell_customization", err));
-
-    void invoke<CaffeineStatus>("get_caffeine_status")
-      .then((initial) => {
-        if (active) setCaffeineStatus(initial);
-      })
-      .catch((err) => recordDiagnosticError("dock.get_caffeine_status", err));
-
-    void invoke<MicrophoneStatus>("get_microphone_status")
-      .then((initial) => {
-        if (active) setMicStatus(initial);
-      })
-      .catch((err) => recordDiagnosticError("dock.get_microphone_status", err));
-
-    void invoke<PrivacyIndicatorState>("get_privacy_status")
-      .then((initial) => {
-        if (active) setPrivacyStatus(initial);
-      })
-      .catch((err) => recordDiagnosticError("dock.get_privacy_status", err));
-
-    const register = <T,>(eventName: string, handler: (payload: T) => void) => {
-      void listen<T>(eventName, (event) => {
-        if (active) handler(event.payload);
-      })
-        .then((unlisten) => {
-          if (active) unlisteners.push(unlisten);
-          else unlisten();
-        })
-        .catch((err) => recordDiagnosticError(`dock.listen.${eventName}`, err));
-    };
-
-    register<EmergencyRestoreEvent>(
-      SHELL_EVENTS.EMERGENCY_RESTORE_TRIGGERED,
-      (payload) => {
-        void invoke("push_shell_notification", {
-          id: `emergency-restore-${Math.floor(Date.now() / 5000)}`,
-          appName: "LimzShell",
-          title: payload.message || "Windows Taskbar Restored",
-          body: "Triggered via Ctrl+Alt+Shift+R failsafe",
-          suppressBanner: true,
-        }).catch((err) => recordDiagnosticError("dock.push_shell_notification", err));
       },
     );
+    void invokeLogged<DockVisibilityEvent>(
+      "get_dock_visibility_state",
+      "dock.get_dock_visibility_state",
+    ).then((initial) => active && initial && setAutoHidden(initial.autoHidden));
+    void invokeLogged<TaskbarSettings>("get_taskbar_settings", "dock.get_taskbar_settings").then(
+      (initial) => active && initial && setTaskbarSettings(initial),
+    );
+    void invokeLogged<ShellCustomizationConfig>(
+      "get_shell_customization",
+      "dock.get_shell_customization",
+    ).then((initial) => active && initial && setCustomization(initial));
+    void invokeLogged<CaffeineStatus>("get_caffeine_status", "dock.get_caffeine_status").then(
+      (initial) => active && initial && setCaffeineStatus(initial),
+    );
+    void invokeLogged<MicrophoneStatus>("get_microphone_status", "dock.get_microphone_status").then(
+      (initial) => active && initial && setMicStatus(initial),
+    );
+    void invokeLogged<PrivacyIndicatorState>("get_privacy_status", "dock.get_privacy_status").then(
+      (initial) => active && initial && setPrivacyStatus(initial),
+    );
+
+    register<EmergencyRestoreEvent>(SHELL_EVENTS.EMERGENCY_RESTORE_TRIGGERED, (payload) => {
+      void invoke("push_shell_notification", {
+        id: `emergency-restore-${Math.floor(Date.now() / 5000)}`,
+        appName: "LimzShell",
+        title: payload.message || "Windows Taskbar Restored",
+        body: "Triggered via Ctrl+Alt+Shift+R failsafe",
+        suppressBanner: true,
+      }).catch((err) => recordDiagnosticError("dock.push_shell_notification", err));
+    });
     register<TaskbarSettings>(SHELL_EVENTS.TASKBAR_SETTINGS_CHANGED, setTaskbarSettings);
-    register<ShellCustomizationConfig>(
-      SHELL_EVENTS.SHELL_CUSTOMIZATION_UPDATED,
-      setCustomization,
-    );
-    register<CaffeineStatus>(
-      SHELL_EVENTS.CAFFEINE_STATUS_CHANGED,
-      setCaffeineStatus,
-    );
-    register<MicrophoneStatus>(
-      SHELL_EVENTS.MIC_STATUS_CHANGED,
-      setMicStatus,
-    );
-    register<PrivacyIndicatorState>(
-      SHELL_EVENTS.PRIVACY_STATUS_CHANGED,
-      setPrivacyStatus,
-    );
+    register<ShellCustomizationConfig>(SHELL_EVENTS.SHELL_CUSTOMIZATION_UPDATED, setCustomization);
+    register<CaffeineStatus>(SHELL_EVENTS.CAFFEINE_STATUS_CHANGED, setCaffeineStatus);
+    register<MicrophoneStatus>(SHELL_EVENTS.MIC_STATUS_CHANGED, setMicStatus);
+    register<PrivacyIndicatorState>(SHELL_EVENTS.PRIVACY_STATUS_CHANGED, setPrivacyStatus);
     register<DockVisibilityEvent>(SHELL_EVENTS.DOCK_VISIBILITY_CHANGED, (payload) => {
       setAutoHidden(payload.autoHidden);
       if (payload.autoHidden && !isEdgePeekingRef.current) {
@@ -219,8 +192,7 @@ export function useDockHitTestSync({
     });
     register<FullscreenEvent>(SHELL_EVENTS.FULLSCREEN_CHANGED, (payload) => {
       const hidden = payload.isFullscreen;
-      const mode: FullscreenMode =
-        payload.mode ?? (hidden ? "borderlessOrVideo" : "none");
+      const mode: FullscreenMode = payload.mode ?? (hidden ? "borderlessOrVideo" : "none");
       setFullscreenHidden(hidden);
       setFullscreenMode(mode);
       if (hidden) {
@@ -249,17 +221,7 @@ export function useDockHitTestSync({
         unlisten();
       }
     };
-  }, [
-    setAutoHidden,
-    setCaffeineStatus,
-    setCustomization,
-    setEdgePeeking,
-    setFullscreenHidden,
-    setFullscreenMode,
-    setMicStatus,
-    setPrivacyStatus,
-    setTaskbarSettings,
-  ]);
+  }, []);
 
   const syncDockInteractiveRects = useCallback(() => {
     if (!isDockVisible) {
@@ -449,23 +411,22 @@ export function useDockHitTestSync({
     customization.bottomDockLayoutMode,
   ]);
 
-  const handleUpdateTaskbarSettings = useCallback(
-    (next: TaskbarSettings) => {
-      setTaskbarSettings(next);
-      void invoke<TaskbarSettings>("set_taskbar_settings", {
-        hideTaskbar: next.hideTaskbar,
-        maximizedBehavior: next.maximizedBehavior,
-        enableCustomHooks: next.enableCustomHooks,
-        suppressNativeToasts: next.suppressNativeToasts,
-      })
-        .then((confirmed) => setTaskbarSettings(confirmed))
-        .catch((err) => recordDiagnosticError("dock.set_taskbar_settings", err));
-    },
-    [setTaskbarSettings],
-  );
+  const handleUpdateTaskbarSettings = useCallback((next: TaskbarSettings) => {
+    const { setTaskbarSettings } = useShellStore.getState();
+    setTaskbarSettings(next);
+    void invoke<TaskbarSettings>("set_taskbar_settings", {
+      hideTaskbar: next.hideTaskbar,
+      maximizedBehavior: next.maximizedBehavior,
+      enableCustomHooks: next.enableCustomHooks,
+      suppressNativeToasts: next.suppressNativeToasts,
+    })
+      .then((confirmed) => setTaskbarSettings(confirmed))
+      .catch((err) => recordDiagnosticError("dock.set_taskbar_settings", err));
+  }, []);
 
   const applyAndBroadcastCustomization = useCallback(
     (next: ShellCustomizationConfig) => {
+      const { setCustomization, setTaskbarSettings } = useShellStore.getState();
       const normalized = normalizeShellCustomizationConfig(next);
       setCustomization(normalized);
       if (taskbarSettings.suppressNativeToasts !== normalized.suppressNativeToasts) {
@@ -480,7 +441,7 @@ export function useDockHitTestSync({
         .then((confirmed) => setCustomization(confirmed))
         .catch((err) => recordDiagnosticError("dock.set_shell_customization", err));
     },
-    [setCustomization, setTaskbarSettings, taskbarSettings],
+    [taskbarSettings],
   );
 
   const handleUpdateCustomization = useCallback(

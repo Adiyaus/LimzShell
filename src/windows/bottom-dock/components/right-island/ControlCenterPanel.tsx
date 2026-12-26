@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { motion, type Transition } from "framer-motion";
+import { m, type Transition } from "framer-motion";
+import { useShallow } from "zustand/react/shallow";
 import {
   IconBluetooth,
   IconBluetoothOff,
@@ -24,16 +25,16 @@ import type {
   MicrophoneStatus,
   QuickControlsState,
 } from "@/types/ipc";
-import {
-  formatActivePrivacySummary,
-  formatMicStatusLabel,
-} from "../../audioPrivacyHelpers";
+import { formatActivePrivacySummary, formatMicStatusLabel } from "../../audioPrivacyHelpers";
 import { OledSlider } from "../../MorphingIslandShell";
-import type { ControlsSubView } from "../../QuickControlsPill";
 import {
-  CAFFEINE_PRESET_OPTIONS,
-  formatCaffeineCountdown,
-} from "../../caffeineHelpers";
+  preloadAudioMixerPanel,
+  preloadBluetoothPanel,
+  preloadWifiPanel,
+  type ControlsSubView,
+} from "../../QuickControlsPill";
+import { preloadSettingsGeneralTab } from "./ShellSettingsPanel";
+import { CAFFEINE_PRESET_OPTIONS, formatCaffeineCountdown } from "../../caffeineHelpers";
 import { SegmentedPills } from "./SegmentedPills";
 
 interface ControlCenterPanelProps {
@@ -65,11 +66,14 @@ export function ControlCenterPanel({
   onVolumeChange,
   onToggleMute,
 }: ControlCenterPanelProps) {
-  const caffeineStatus = useShellStore((s) => s.caffeineStatus);
-  const setCaffeineStatus = useShellStore((s) => s.setCaffeineStatus);
-  const micStatus = useShellStore((s) => s.micStatus);
-  const setMicStatus = useShellStore((s) => s.setMicStatus);
-  const privacyStatus = useShellStore((s) => s.privacyStatus);
+  const { caffeineStatus, micStatus, privacyStatus } = useShellStore(
+    useShallow((s) => ({
+      caffeineStatus: s.caffeineStatus,
+      micStatus: s.micStatus,
+      privacyStatus: s.privacyStatus,
+    })),
+  );
+  const { setCaffeineStatus, setMicStatus } = useShellStore.getState();
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   useEffect(() => {
@@ -112,7 +116,7 @@ export function ControlCenterPanel({
           Control Center
         </span>
         <div className="flex items-center gap-1">
-          <motion.button
+          <m.button
             type="button"
             whileTap={{ scale: 0.95 }}
             onClick={handleToggleMicMute}
@@ -137,22 +141,27 @@ export function ControlCenterPanel({
             }`}
           >
             {micStatus.muted ? (
-              <IconMicOff active className="h-[15px] w-[15px] shrink-0 text-[var(--semantic-crimson)]" />
+              <IconMicOff
+                active
+                className="h-[15px] w-[15px] shrink-0 text-[var(--semantic-crimson)]"
+              />
             ) : (
               <IconMic className="h-[15px] w-[15px] shrink-0" />
             )}
             <span>{micStatus.available ? (micStatus.muted ? "Muted" : "Mic") : "No Mic"}</span>
-          </motion.button>
-          <motion.button
+          </m.button>
+          <m.button
             type="button"
             whileTap={{ scale: 0.95 }}
+            onPointerEnter={preloadSettingsGeneralTab}
+            onFocus={preloadSettingsGeneralTab}
             onClick={() => onOpenSubView("shell")}
             title="Shell & Taskbar Settings"
             aria-label="Shell & Taskbar Settings"
             className="ui-transition flex h-7 w-7 items-center justify-center rounded-[var(--shell-radius-inner)] text-[var(--shell-text-secondary)] hover:bg-[var(--shell-hover-bg)] hover:text-[var(--shell-text-primary)]"
           >
             <IconSettings className="h-[18px] w-[18px]" />
-          </motion.button>
+          </m.button>
         </div>
       </div>
 
@@ -164,12 +173,9 @@ export function ControlCenterPanel({
           }`}
         >
           {controls.wifiEnabled && (
-            <span
-              aria-hidden="true"
-              className="active-indicator-h absolute inset-x-3 bottom-0"
-            />
+            <span aria-hidden="true" className="active-indicator-h absolute inset-x-3 bottom-0" />
           )}
-          <motion.button
+          <m.button
             type="button"
             whileTap={{ scale: 0.95 }}
             onClick={onToggleWifi}
@@ -177,7 +183,10 @@ export function ControlCenterPanel({
             className="flex min-w-0 flex-1 items-center gap-2 py-2 pr-1 pl-2 text-left"
           >
             {controls.wifiEnabled ? (
-              <IconWifi active className="h-[19px] w-[19px] shrink-0 text-[var(--shell-text-primary)]" />
+              <IconWifi
+                active
+                className="h-[19px] w-[19px] shrink-0 text-[var(--shell-text-primary)]"
+              />
             ) : (
               <IconWifiOff className="h-[19px] w-[19px] shrink-0 text-[var(--shell-text-secondary)]" />
             )}
@@ -199,17 +208,19 @@ export function ControlCenterPanel({
                     : "Off"}
               </p>
             </div>
-          </motion.button>
-          <motion.button
+          </m.button>
+          <m.button
             type="button"
             whileTap={{ scale: 0.95 }}
+            onPointerEnter={preloadWifiPanel}
+            onFocus={preloadWifiPanel}
             onClick={() => onOpenSubView("wifi")}
             title="Show Wi-Fi networks"
             aria-label="Show Wi-Fi networks"
             className="ui-transition flex h-7 w-5 shrink-0 items-center justify-center rounded-[var(--shell-radius-inner)] text-[var(--shell-text-secondary)] opacity-75 hover:bg-[var(--shell-hover-bg)] hover:text-[var(--shell-text-primary)] hover:opacity-100"
           >
             <IconChevronRight className="h-3.5 w-3.5" />
-          </motion.button>
+          </m.button>
         </div>
 
         <div
@@ -218,12 +229,9 @@ export function ControlCenterPanel({
           }`}
         >
           {controls.bluetoothEnabled && (
-            <span
-              aria-hidden="true"
-              className="active-indicator-h absolute inset-x-3 bottom-0"
-            />
+            <span aria-hidden="true" className="active-indicator-h absolute inset-x-3 bottom-0" />
           )}
-          <motion.button
+          <m.button
             type="button"
             whileTap={{ scale: 0.95 }}
             onClick={onToggleBluetooth}
@@ -231,7 +239,10 @@ export function ControlCenterPanel({
             className="flex min-w-0 flex-1 items-center gap-2 py-2 pr-1 pl-2 text-left"
           >
             {controls.bluetoothEnabled ? (
-              <IconBluetooth active className="h-[19px] w-[19px] shrink-0 text-[var(--shell-text-primary)]" />
+              <IconBluetooth
+                active
+                className="h-[19px] w-[19px] shrink-0 text-[var(--shell-text-primary)]"
+              />
             ) : (
               <IconBluetoothOff className="h-[19px] w-[19px] shrink-0 text-[var(--shell-text-secondary)]" />
             )}
@@ -249,20 +260,22 @@ export function ControlCenterPanel({
                 {controls.bluetoothEnabled ? "On" : "Off"}
               </p>
             </div>
-          </motion.button>
-          <motion.button
+          </m.button>
+          <m.button
             type="button"
             whileTap={{ scale: 0.95 }}
+            onPointerEnter={preloadBluetoothPanel}
+            onFocus={preloadBluetoothPanel}
             onClick={() => onOpenSubView("bluetooth")}
             title="Show paired Bluetooth devices"
             aria-label="Show paired Bluetooth devices"
             className="ui-transition flex h-7 w-5 shrink-0 items-center justify-center rounded-[var(--shell-radius-inner)] text-[var(--shell-text-secondary)] opacity-75 hover:bg-[var(--shell-hover-bg)] hover:text-[var(--shell-text-primary)] hover:opacity-100"
           >
             <IconChevronRight className="h-3.5 w-3.5" />
-          </motion.button>
+          </m.button>
         </div>
 
-        <motion.button
+        <m.button
           type="button"
           whileTap={{ scale: 0.95 }}
           onClick={onToggleDnd}
@@ -273,17 +286,12 @@ export function ControlCenterPanel({
           }`}
         >
           {dndEnabled && (
-            <span
-              aria-hidden="true"
-              className="active-indicator-h absolute inset-x-3 bottom-0"
-            />
+            <span aria-hidden="true" className="active-indicator-h absolute inset-x-3 bottom-0" />
           )}
           <IconMoon
             active={dndEnabled}
             className={`h-[19px] w-[19px] shrink-0 ${
-              dndEnabled
-                ? "text-[var(--shell-text-primary)]"
-                : "text-[var(--shell-text-secondary)]"
+              dndEnabled ? "text-[var(--shell-text-primary)]" : "text-[var(--shell-text-secondary)]"
             }`}
           />
           <div className="min-w-0">
@@ -300,7 +308,7 @@ export function ControlCenterPanel({
               {dndEnabled ? "Silent" : "Off"}
             </p>
           </div>
-        </motion.button>
+        </m.button>
       </div>
 
       {/* Zone 2: Recessed Pill Sliders (Display Brightness & Sound Volume) */}
@@ -340,7 +348,7 @@ export function ControlCenterPanel({
         </div>
 
         <div className="flex items-center gap-2.5">
-          <motion.button
+          <m.button
             type="button"
             whileTap={{ scale: 0.95 }}
             onClick={onToggleMute}
@@ -348,12 +356,18 @@ export function ControlCenterPanel({
             className="ui-transition flex w-[84px] shrink-0 items-center gap-2 text-left text-[13.5px] font-medium text-[var(--shell-text-body)] hover:text-[var(--shell-text-primary)]"
           >
             {controls.isMuted ? (
-              <IconVolumeMute active className="h-[18px] w-[18px] shrink-0 text-[var(--semantic-crimson)]" />
+              <IconVolumeMute
+                active
+                className="h-[18px] w-[18px] shrink-0 text-[var(--semantic-crimson)]"
+              />
             ) : (
-              <IconVolumeHigh active className="h-[18px] w-[18px] shrink-0 text-[var(--accent-primary)]" />
+              <IconVolumeHigh
+                active
+                className="h-[18px] w-[18px] shrink-0 text-[var(--accent-primary)]"
+              />
             )}
             <span>Sound</span>
-          </motion.button>
+          </m.button>
 
           <div className="min-w-0 flex-1">
             <OledSlider
@@ -361,9 +375,7 @@ export function ControlCenterPanel({
               onChange={onVolumeChange}
               ariaLabel="Master Volume"
               accentClass={
-                controls.isMuted
-                  ? "bg-[var(--shell-icon-muted)]"
-                  : "bg-[var(--accent-primary)]"
+                controls.isMuted ? "bg-[var(--shell-icon-muted)]" : "bg-[var(--accent-primary)]"
               }
             />
           </div>
@@ -372,16 +384,18 @@ export function ControlCenterPanel({
             <span className="text-[13.5px] font-semibold text-[var(--shell-text-primary)] tabular-nums">
               {controls.isMuted ? "Mute" : `${controls.volumePercent}%`}
             </span>
-            <motion.button
+            <m.button
               type="button"
               whileTap={{ scale: 0.95 }}
+              onPointerEnter={preloadAudioMixerPanel}
+              onFocus={preloadAudioMixerPanel}
               onClick={() => onOpenSubView("sound")}
               title="Sound Output & App Volume Mixer"
               aria-label="Open Sound Output and App Mixer"
               className="ui-transition flex h-6 w-4.5 shrink-0 items-center justify-center rounded-[var(--shell-radius-inner)] text-[var(--shell-text-secondary)] hover:bg-[var(--shell-hover-bg)] hover:text-[var(--shell-text-primary)]"
             >
               <IconChevronRight className="h-3.5 w-3.5" />
-            </motion.button>
+            </m.button>
           </div>
         </div>
       </div>

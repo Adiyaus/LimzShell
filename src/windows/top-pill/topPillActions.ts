@@ -17,19 +17,16 @@ export function invokeMediaAction(
 }
 
 export function invokeSeekMediaPosition(positionMs: number): void {
-  void invoke<void>("seek_media_position", { positionMs: Math.max(0, Math.round(positionMs)) }).catch(
-    () => {},
-  );
+  void invoke<void>("seek_media_position", {
+    positionMs: Math.max(0, Math.round(positionMs)),
+  }).catch(() => {});
 }
 
 export function openStashItemInOs(path: string): void {
   void invoke("open_stash_item", { path }).catch(() => {});
 }
 
-export async function copyStashItemToClipboard(
-  path: string,
-  mode: "file" | "path",
-): Promise<void> {
+export async function copyStashItemToClipboard(path: string, mode: "file" | "path"): Promise<void> {
   await invoke("copy_stash_item_to_clipboard", { path, mode });
 }
 
@@ -57,9 +54,7 @@ export function clearAllClipboardHistory(): void {
   void invoke("clear_clipboard_history").catch(() => {});
 }
 
-export async function invokeDropzoneZipFiles(
-  paths: string[],
-): Promise<DropzoneActionResult> {
+export async function invokeDropzoneZipFiles(paths: string[]): Promise<DropzoneActionResult> {
   return invoke<DropzoneActionResult>("dropzone_zip_files", { paths });
 }
 

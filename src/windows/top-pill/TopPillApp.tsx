@@ -33,12 +33,9 @@ export function TopPillApp() {
       })
       .catch((err) => recordDiagnosticError("pill.guard.get_shell_customization", err));
 
-    void listen<ShellCustomizationConfig>(
-      SHELL_EVENTS.SHELL_CUSTOMIZATION_UPDATED,
-      (event) => {
-        if (active) setCustomization(event.payload);
-      },
-    )
+    void listen<ShellCustomizationConfig>(SHELL_EVENTS.SHELL_CUSTOMIZATION_UPDATED, (event) => {
+      if (active) setCustomization(event.payload);
+    })
       .then((fn) => {
         if (active) unlisten = fn;
         else fn();

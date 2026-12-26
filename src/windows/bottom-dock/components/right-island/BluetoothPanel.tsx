@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { motion } from "framer-motion";
+import { m } from "framer-motion";
 import {
   IconArrowLeft,
   IconBluetooth,
@@ -21,15 +21,21 @@ function BtDeviceKindGlyph({ kind, isConnected }: { kind: string; isConnected: b
     : "text-[var(--shell-text-secondary)]";
   switch (kind) {
     case "audio":
-      return <IconHeadphones active={isConnected} className={`h-[18px] w-[18px] shrink-0 ${color}`} />;
+      return (
+        <IconHeadphones active={isConnected} className={`h-[18px] w-[18px] shrink-0 ${color}`} />
+      );
     case "peripheral":
       return <IconMouse active={isConnected} className={`h-[18px] w-[18px] shrink-0 ${color}`} />;
     case "phone":
-      return <IconSmartphone active={isConnected} className={`h-[18px] w-[18px] shrink-0 ${color}`} />;
+      return (
+        <IconSmartphone active={isConnected} className={`h-[18px] w-[18px] shrink-0 ${color}`} />
+      );
     case "computer":
       return <IconLaptop active={isConnected} className={`h-[18px] w-[18px] shrink-0 ${color}`} />;
     default:
-      return <IconBluetooth active={isConnected} className={`h-[18px] w-[18px] shrink-0 ${color}`} />;
+      return (
+        <IconBluetooth active={isConnected} className={`h-[18px] w-[18px] shrink-0 ${color}`} />
+      );
   }
 }
 
@@ -77,9 +83,7 @@ export function BluetoothPanel({
       .then((list) => setBtDevices(list))
       .catch((err) => {
         setBtDevices([]);
-        onSetBtNotice(
-          typeof err === "string" ? err : "Unable to query Bluetooth devices",
-        );
+        onSetBtNotice(typeof err === "string" ? err : "Unable to query Bluetooth devices");
       })
       .finally(() => setLoadingBt(false));
   }, [onSetBtNotice]);
@@ -94,7 +98,7 @@ export function BluetoothPanel({
     <div>
       <div className="mb-2.5 flex items-center justify-between gap-2">
         <div className="flex items-center gap-1.5">
-          <motion.button
+          <m.button
             type="button"
             whileTap={{ scale: 0.95 }}
             onClick={onBack}
@@ -103,14 +107,14 @@ export function BluetoothPanel({
             className="ui-transition flex h-7 w-7 items-center justify-center rounded-[var(--shell-radius-inner)] text-[var(--shell-text-secondary)] hover:bg-[var(--shell-hover-bg)] hover:text-[var(--shell-text-primary)]"
           >
             <IconArrowLeft className="h-4 w-4" />
-          </motion.button>
+          </m.button>
           <span className="text-[14px] font-semibold tracking-[-0.015em] text-[var(--shell-text-primary)]">
             Bluetooth
           </span>
         </div>
 
         <div className="flex items-center gap-2">
-          <motion.button
+          <m.button
             type="button"
             whileTap={{ scale: 0.95 }}
             onClick={loadBluetoothList}
@@ -120,7 +124,7 @@ export function BluetoothPanel({
             className="ui-transition flex h-7 w-7 items-center justify-center rounded-[var(--shell-radius-inner)] text-[var(--shell-text-secondary)] hover:bg-[var(--shell-hover-bg)] hover:text-[var(--shell-text-primary)] disabled:opacity-40"
           >
             <IconRefresh className={`h-4 w-4 ${loadingBt ? "animate-spin" : ""}`} />
-          </motion.button>
+          </m.button>
           <PillSwitch
             checked={controls.bluetoothEnabled}
             onToggle={() => onToggleBluetooth(loadBluetoothList)}
@@ -132,15 +136,17 @@ export function BluetoothPanel({
       {!controls.bluetoothEnabled ? (
         <div className="border-t border-[var(--shell-divider)] py-5 text-center">
           <IconBluetoothOff className="mx-auto mb-2 h-6 w-6 text-[var(--shell-text-secondary)]" />
-          <p className="text-[13.5px] font-medium text-[var(--shell-text-primary)]">Bluetooth is off</p>
-          <motion.button
+          <p className="text-[13.5px] font-medium text-[var(--shell-text-primary)]">
+            Bluetooth is off
+          </p>
+          <m.button
             type="button"
             whileTap={{ scale: 0.95 }}
             onClick={() => onToggleBluetooth(loadBluetoothList)}
             className="oled-interactive mt-3 rounded-[var(--shell-radius-sm)] px-3.5 py-1.5 text-[12.5px] font-medium text-[var(--shell-text-primary)]"
           >
             Turn On Bluetooth
-          </motion.button>
+          </m.button>
         </div>
       ) : (
         <div className="pill-scroll flex max-h-[196px] flex-col divide-y divide-[var(--shell-divider)] overflow-y-auto border-t border-[var(--shell-divider)] pr-0.5">
@@ -167,10 +173,7 @@ export function BluetoothPanel({
                   />
                 )}
                 <div className="flex min-w-0 flex-1 items-center gap-2.5">
-                  <BtDeviceKindGlyph
-                    kind={dev.deviceKind}
-                    isConnected={dev.isConnected}
-                  />
+                  <BtDeviceKindGlyph kind={dev.deviceKind} isConnected={dev.isConnected} />
                   <div className="min-w-0">
                     <p
                       className={`truncate text-[13.5px] font-medium ${

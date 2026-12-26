@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { resolveShellSpringPresets } from "@/stores/shellCustomization";
@@ -11,12 +11,38 @@ import {
   type SystemVolumeEvent,
   type TaskbarSettings,
 } from "@/types/ipc";
-import { AudioMixerPanel } from "./components/right-island/AudioMixerPanel";
-import { BluetoothPanel } from "./components/right-island/BluetoothPanel";
 import { ControlCenterPanel } from "./components/right-island/ControlCenterPanel";
 import { ShellSettingsPanel } from "./components/right-island/ShellSettingsPanel";
-import { WifiPanel } from "./components/right-island/WifiPanel";
 import type { WeatherLocation } from "./dockHelpers";
+
+const loadAudioMixerPanel = () =>
+  import("./components/right-island/AudioMixerPanel").then((mod) => ({
+    default: mod.AudioMixerPanel,
+  }));
+const loadWifiPanel = () =>
+  import("./components/right-island/WifiPanel").then((mod) => ({
+    default: mod.WifiPanel,
+  }));
+const loadBluetoothPanel = () =>
+  import("./components/right-island/BluetoothPanel").then((mod) => ({
+    default: mod.BluetoothPanel,
+  }));
+
+const AudioMixerPanel = lazy(loadAudioMixerPanel);
+const WifiPanel = lazy(loadWifiPanel);
+const BluetoothPanel = lazy(loadBluetoothPanel);
+
+export function preloadAudioMixerPanel() {
+  void loadAudioMixerPanel();
+}
+
+export function preloadWifiPanel() {
+  void loadWifiPanel();
+}
+
+export function preloadBluetoothPanel() {
+  void loadBluetoothPanel();
+}
 
 export type ControlsSubView = "main" | "wifi" | "bluetooth" | "sound" | "shell";
 export type ShellSettingsSubTab = "general" | "customization";
@@ -217,40 +243,42 @@ export function QuickControlsPanel({
         />
       )}
 
-      {subView === "sound" && (
-        <AudioMixerPanel
-          controls={controls}
-          indicatorTransition={springs.indicatorTransition}
-          onBack={() => onChangeSubView("main")}
-          onRefreshControls={onRefreshControls}
-          onOpenSettings={openSettings}
-        />
-      )}
+      <Suspense fallback={null}>
+        {subView === "sound" && (
+          <AudioMixerPanel
+            controls={controls}
+            indicatorTransition={springs.indicatorTransition}
+            onBack={() => onChangeSubView("main")}
+            onRefreshControls={onRefreshControls}
+            onOpenSettings={openSettings}
+          />
+        )}
 
-      {subView === "wifi" && (
-        <WifiPanel
-          controls={controls}
-          wifiNotice={wifiNotice}
-          indicatorTransition={springs.indicatorTransition}
-          onSetWifiNotice={setWifiNotice}
-          onBack={() => onChangeSubView("main")}
-          onToggleWifi={handleToggleWifi}
-          onUpdateControls={onUpdateControls}
-          onRefreshControls={onRefreshControls}
-          onOpenSettings={openSettings}
-        />
-      )}
+        {subView === "wifi" && (
+          <WifiPanel
+            controls={controls}
+            wifiNotice={wifiNotice}
+            indicatorTransition={springs.indicatorTransition}
+            onSetWifiNotice={setWifiNotice}
+            onBack={() => onChangeSubView("main")}
+            onToggleWifi={handleToggleWifi}
+            onUpdateControls={onUpdateControls}
+            onRefreshControls={onRefreshControls}
+            onOpenSettings={openSettings}
+          />
+        )}
 
-      {subView === "bluetooth" && (
-        <BluetoothPanel
-          controls={controls}
-          btNotice={btNotice}
-          onSetBtNotice={setBtNotice}
-          onBack={() => onChangeSubView("main")}
-          onToggleBluetooth={handleToggleBluetooth}
-          onOpenSettings={openSettings}
-        />
-      )}
+        {subView === "bluetooth" && (
+          <BluetoothPanel
+            controls={controls}
+            btNotice={btNotice}
+            onSetBtNotice={setBtNotice}
+            onBack={() => onChangeSubView("main")}
+            onToggleBluetooth={handleToggleBluetooth}
+            onOpenSettings={openSettings}
+          />
+        )}
+      </Suspense>
 
       {subView === "shell" && (
         <ShellSettingsPanel

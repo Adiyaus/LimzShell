@@ -1,5 +1,5 @@
 import { useId } from "react";
-import { motion, type Transition } from "framer-motion";
+import { m, type Transition } from "framer-motion";
 
 interface SegmentedPillsProps<T extends string | number> {
   options: ReadonlyArray<{ value: T; label: string; ariaLabel?: string }>;
@@ -39,7 +39,7 @@ export function SegmentedPills<T extends string | number>({
       {options.map((opt) => {
         const selected = value === opt.value;
         return (
-          <motion.button
+          <m.button
             key={String(opt.value)}
             type="button"
             role="radio"
@@ -55,17 +55,17 @@ export function SegmentedPills<T extends string | number>({
             }`}
           >
             {selected && (
-              <motion.span
+              <m.span
                 layoutId={`segmented-active-${groupId}`}
                 transition={indicatorTransition}
                 aria-hidden="true"
                 className="surface-selected pointer-events-none absolute inset-0 rounded-[var(--shell-radius-sm)]"
               >
                 <span className="active-indicator-h absolute inset-x-3 bottom-0" />
-              </motion.span>
+              </m.span>
             )}
             <span className="relative z-10">{opt.label}</span>
-          </motion.button>
+          </m.button>
         );
       })}
     </div>

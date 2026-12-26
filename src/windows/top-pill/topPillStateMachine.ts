@@ -453,21 +453,14 @@ export function computeTopPillMorphMetrics(params: {
   layoutMode?: TopPillLayoutMode;
   forcedIdleHeightPx?: number;
 }): TopPillMorphMetrics {
-  const preset = getTopPillSizeMetrics(
-    params.sizePreset ?? "default",
-    params.scalePercent ?? 100,
-  );
+  const preset = getTopPillSizeMetrics(params.sizePreset ?? "default", params.scalePercent ?? 100);
   const shape = params.shapeProfile ?? "pill";
   const isNotch = params.layoutMode === "notch";
   const maxWidth = isNotch
     ? TOP_PILL_CANVAS_MAX_WIDTH - TOP_PILL_NOTCH_WING_WIDTH * 2
     : TOP_PILL_CANVAS_MAX_WIDTH;
 
-  const finish = (
-    rawWidth: number,
-    height: number,
-    borderRadius: number,
-  ): TopPillMorphMetrics => {
+  const finish = (rawWidth: number, height: number, borderRadius: number): TopPillMorphMetrics => {
     const width = Math.min(maxWidth, rawWidth);
     const bottomRadius = isNotch
       ? Math.min(borderRadius, Math.max(0, height - TOP_PILL_NOTCH_WING_HEIGHT))

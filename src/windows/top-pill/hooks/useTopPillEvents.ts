@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState, type Dispatch } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
+import { invokeLogged, registerLoggedListener } from "@/shared/api/ipc";
+import { useShallow } from "zustand/react/shallow";
 import { useShellStore } from "@/stores/useShellStore";
 import { recordDiagnosticError } from "@/lib/diagnostics";
 import {
@@ -80,21 +81,12 @@ export function useTopPillEvents({
     DEFAULT_NOTIFICATIONS_STATE,
   );
 
-  const {
-    customization,
-    activePillTab,
-    setFullscreenHidden,
-    setFullscreenMode,
-    setAutoHidden,
-    setEdgePeeking,
-    setMedia,
-    setStashItems,
-    setClipboardItems,
-    setBatteryDevices,
-    setCaffeineStatus,
-    setMicStatus,
-    setPrivacyStatus,
-  } = useShellStore();
+  const { customization, activePillTab } = useShellStore(
+    useShallow((s) => ({
+      customization: s.customization,
+      activePillTab: s.activePillTab,
+    })),
+  );
 
   const incomingNotifTimerRef = useRef<number | null>(null);
   const toastTimerRef = useRef<number | null>(null);
@@ -199,10 +191,10 @@ export function useTopPillEvents({
       );
       prevBatteryRef.current = devices;
       hadBatterySnapshotRef.current = true;
-      setBatteryDevices(devices);
+      useShellStore.getState().setBatteryDevices(devices);
       if (toast) showLiveToast(toast);
     },
-    [setBatteryDevices, showLiveToast],
+    [showLiveToast],
   );
 
   useEffect(() => {
@@ -223,7 +215,12 @@ export function useTopPillEvents({
         recordDiagnosticError("pill.clear_alert_peek", err),
       );
     }
-  }, [clearIncomingNotifTimer, customization.notificationExpandEnabled, dispatch, incomingNotification]);
+  }, [
+    clearIncomingNotifTimer,
+    customization.notificationExpandEnabled,
+    dispatch,
+    incomingNotification,
+  ]);
 
   useEffect(() => {
     if (
@@ -240,58 +237,73 @@ export function useTopPillEvents({
   useEffect(() => {
     let active = true;
     const unlisteners: Array<() => void> = [];
+    const {
+      setFullscreenHidden,
+      setFullscreenMode,
+      setAutoHidden,
+      setEdgePeeking,
+      setMedia,
+      setStashItems,
+      setClipboardItems,
+      setCaffeineStatus,
+      setMicStatus,
+      setPrivacyStatus,
+    } = useShellStore.getState();
 
-    void invoke<MediaState>("get_current_media")
-      .then((v) => active && setMedia(v))
-      .catch((err) => recordDiagnosticError("pill.get_current_media", err));
-    void invoke<StashItem[]>("get_stash_items")
-      .then((v) => active && setStashItems(v))
-      .catch((err) => recordDiagnosticError("pill.get_stash_items", err));
-    void invoke<ClipboardItem[]>("get_clipboard_history")
-      .then((v) => active && setClipboardItems(v))
-      .catch((err) => recordDiagnosticError("pill.get_clipboard_history", err));
-    void invoke<BatteryDevice[]>("get_battery_devices")
-      .then((v) => active && applyBatterySnapshot(v))
-      .catch((err) => recordDiagnosticError("pill.get_battery_devices", err));
-    void invoke<NotificationsState>("get_notifications_state")
-      .then((initial) => {
-        if (!active) return;
-        pillDndEnabledRef.current = initial.dndEnabled;
-        setNotificationsState(initial);
-      })
-      .catch((err) => recordDiagnosticError("pill.get_notifications_state", err));
+    void invokeLogged<MediaState>("get_current_media", "pill.get_current_media").then(
+      (v) => active && v && setMedia(v),
+    );
+    void invokeLogged<StashItem[]>("get_stash_items", "pill.get_stash_items").then(
+      (v) => active && v && setStashItems(v),
+    );
+    void invokeLogged<ClipboardItem[]>("get_clipboard_history", "pill.get_clipboard_history").then(
+      (v) => active && v && setClipboardItems(v),
+    );
+    void invokeLogged<BatteryDevice[]>("get_battery_devices", "pill.get_battery_devices").then(
+      (v) => active && v && applyBatterySnapshot(v),
+    );
+    void invokeLogged<NotificationsState>(
+      "get_notifications_state",
+      "pill.get_notifications_state",
+    ).then((initial) => {
+      if (!active || !initial) return;
+      pillDndEnabledRef.current = initial.dndEnabled;
+      setNotificationsState(initial);
+    });
 
     if (!isEmbedded) {
-      void invoke<FullscreenEvent>("get_fullscreen_state")
-        .then((initial) => {
-          if (!active) return;
+      void invokeLogged<FullscreenEvent>("get_fullscreen_state", "pill.get_fullscreen_state").then(
+        (initial) => {
+          if (!active || !initial) return;
           setFullscreenHidden(initial.isFullscreen);
           setFullscreenMode(initial.mode ?? (initial.isFullscreen ? "borderlessOrVideo" : "none"));
-        })
-        .catch((err) => recordDiagnosticError("pill.get_fullscreen_state", err));
-      void invoke<DockVisibilityEvent>("get_dock_visibility_state")
-        .then((initial) => {
-          if (active) setAutoHidden(initial.autoHidden);
-        })
-        .catch((err) => recordDiagnosticError("pill.get_dock_visibility_state", err));
-      void invoke<CaffeineStatus>("get_caffeine_status")
-        .then((v) => active && setCaffeineStatus(v))
-        .catch((err) => recordDiagnosticError("pill.get_caffeine_status", err));
-      void invoke<MicrophoneStatus>("get_microphone_status")
-        .then((v) => active && setMicStatus(v))
-        .catch((err) => recordDiagnosticError("pill.get_microphone_status", err));
-      void invoke<PrivacyIndicatorState>("get_privacy_status")
-        .then((v) => active && setPrivacyStatus(v))
-        .catch((err) => recordDiagnosticError("pill.get_privacy_status", err));
+        },
+      );
+      void invokeLogged<DockVisibilityEvent>(
+        "get_dock_visibility_state",
+        "pill.get_dock_visibility_state",
+      ).then((initial) => active && initial && setAutoHidden(initial.autoHidden));
+      void invokeLogged<CaffeineStatus>("get_caffeine_status", "pill.get_caffeine_status").then(
+        (v) => active && v && setCaffeineStatus(v),
+      );
+      void invokeLogged<MicrophoneStatus>(
+        "get_microphone_status",
+        "pill.get_microphone_status",
+      ).then((v) => active && v && setMicStatus(v));
+      void invokeLogged<PrivacyIndicatorState>(
+        "get_privacy_status",
+        "pill.get_privacy_status",
+      ).then((v) => active && v && setPrivacyStatus(v));
     }
 
-    const register = <T,>(eventName: string, handler: (payload: T) => void) => {
-      void listen<T>(eventName, (event) => {
-        if (active) handler(event.payload);
-      })
-        .then((unlisten) => (active ? unlisteners.push(unlisten) : unlisten()))
-        .catch((err) => recordDiagnosticError(`pill.listen.${eventName}`, err));
-    };
+    const register = <T>(eventName: string, handler: (payload: T) => void) =>
+      registerLoggedListener(
+        eventName,
+        `pill.listen.${eventName}`,
+        () => active,
+        unlisteners,
+        handler,
+      );
 
     register<MediaState>(SHELL_EVENTS.MEDIA_CHANGED, setMedia);
     register<StashItem[]>(SHELL_EVENTS.STASH_UPDATED, setStashItems);
@@ -325,7 +337,10 @@ export function useTopPillEvents({
         currentMode !== "manualExpanded" &&
         currentMode !== "pomodoroAlert"
       ) {
-        scheduleIncomingNotifExpiry(notif.id, customizationRef.current.notificationBannerDurationMs);
+        scheduleIncomingNotifExpiry(
+          notif.id,
+          customizationRef.current.notificationBannerDurationMs,
+        );
       }
     });
     register<SystemVolumeEvent>(SHELL_EVENTS.SYSTEM_VOLUME_CHANGED, (p) =>
@@ -350,7 +365,10 @@ export function useTopPillEvents({
         const mode: FullscreenMode = payload.mode ?? (hidden ? "borderlessOrVideo" : "none");
         setFullscreenHidden(hidden);
         setFullscreenMode(mode);
-        if (mode === "exclusiveGame" || (hidden && customizationRef.current.autoHidePillInFullscreen)) {
+        if (
+          mode === "exclusiveGame" ||
+          (hidden && customizationRef.current.autoHidePillInFullscreen)
+        ) {
           dispatch({ type: "FULLSCREEN_HIDDEN" });
         }
         if (mode !== "borderlessOrVideo") setEdgePeeking(false);
@@ -375,7 +393,8 @@ export function useTopPillEvents({
               fullscreenHidden: useShellStore.getState().isFullscreenHidden,
               fullscreenMode: useShellStore.getState().fullscreenMode,
               edgePeeking: useShellStore.getState().isEdgePeeking,
-              autoHidePillInFullscreen: useShellStore.getState().customization.autoHidePillInFullscreen,
+              autoHidePillInFullscreen:
+                useShellStore.getState().customization.autoHidePillInFullscreen,
               idleAutoHide: useShellStore.getState().customization.topPillIdleAutoHide,
               edgeIndicatorMode: useShellStore.getState().customization.edgeIndicatorMode,
             }).isPillVisible;
@@ -394,7 +413,9 @@ export function useTopPillEvents({
           dispatch({ type: "SET_DRAG_HOVERING", hovering: false });
           setDragHoverCount(0);
           if (payload.paths.length > 0) {
-            void Promise.allSettled(payload.paths.map((path) => invoke<StashItem>("add_stash_item", { path })))
+            void Promise.allSettled(
+              payload.paths.map((path) => invoke<StashItem>("add_stash_item", { path })),
+            )
               .then(() => invoke<StashItem[]>("get_stash_items"))
               .then((fresh) => {
                 if (!active) return;
@@ -415,15 +436,21 @@ export function useTopPillEvents({
       for (const unlisten of unlisteners) unlisten();
     };
   }, [
-    applyBatterySnapshot, dispatch, isEmbedded, isSuppressedByFullscreenNow, scheduleIncomingNotifExpiry, selectTab,
-    setAutoHidden, setCaffeineStatus, setClipboardItems, setEdgePeeking, setFullscreenHidden,
-    setFullscreenMode, setMedia, setMicStatus, setPrivacyStatus, setStashItems, setStashSubTab,
-    showLiveToast, triggerHardwareHud,
+    applyBatterySnapshot,
+    dispatch,
+    isEmbedded,
+    isSuppressedByFullscreenNow,
+    scheduleIncomingNotifExpiry,
+    selectTab,
+    setStashSubTab,
+    showLiveToast,
+    triggerHardwareHud,
   ]);
 
   useEffect(() => {
     return () => {
-      if (incomingNotifTimerRef.current !== null) window.clearTimeout(incomingNotifTimerRef.current);
+      if (incomingNotifTimerRef.current !== null)
+        window.clearTimeout(incomingNotifTimerRef.current);
       if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
       if (hudTimerRef.current !== null) window.clearTimeout(hudTimerRef.current);
     };
@@ -456,7 +483,10 @@ export function useTopPillEvents({
   }, [notificationsState.dndEnabled]);
 
   const handleDismissNotification = useCallback((id: string) => {
-    setNotificationsState((prev) => ({ ...prev, items: prev.items.filter((item) => item.id !== id) }));
+    setNotificationsState((prev) => ({
+      ...prev,
+      items: prev.items.filter((item) => item.id !== id),
+    }));
     void invoke<NotificationsState>("dismiss_notification", { id })
       .then(setNotificationsState)
       .catch((err) => recordDiagnosticError("pill.dismiss_notification", err));

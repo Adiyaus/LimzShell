@@ -45,14 +45,8 @@ test("preset metadata exposes all 5 surface themes, 3 shape profiles, and 2 bord
     SURFACE_THEME_PRESETS.map((t) => t.id),
     ["obsidian", "liquid-glass", "daylight-glass", "cyber-hud", "warm-studio"],
   );
-  assert.equal(
-    SURFACE_THEME_PRESETS.find((t) => t.id === "daylight-glass")?.isLight,
-    true,
-  );
-  assert.equal(
-    SURFACE_THEME_PRESETS.find((t) => t.id === "obsidian")?.isLight,
-    false,
-  );
+  assert.equal(SURFACE_THEME_PRESETS.find((t) => t.id === "daylight-glass")?.isLight, true);
+  assert.equal(SURFACE_THEME_PRESETS.find((t) => t.id === "obsidian")?.isLight, false);
   assert.deepEqual(
     SHELL_SHAPE_PROFILES.map((s) => s.id),
     ["pill", "squircle", "sharp"],
@@ -75,18 +69,9 @@ test("normalizeShellCustomizationConfig and isDefaultShellCustomization handle v
 
   const defaults = createDefaultShellCustomizationConfig();
   assert.equal(isDefaultShellCustomization(defaults), true);
-  assert.equal(
-    isDefaultShellCustomization({ ...defaults, surfaceTheme: "daylight-glass" }),
-    false,
-  );
-  assert.equal(
-    isDefaultShellCustomization({ ...defaults, shapeProfile: "sharp" }),
-    false,
-  );
-  assert.equal(
-    isDefaultShellCustomization({ ...defaults, borderStyle: "crisp" }),
-    false,
-  );
+  assert.equal(isDefaultShellCustomization({ ...defaults, surfaceTheme: "daylight-glass" }), false);
+  assert.equal(isDefaultShellCustomization({ ...defaults, shapeProfile: "sharp" }), false);
+  assert.equal(isDefaultShellCustomization({ ...defaults, borderStyle: "crisp" }), false);
 });
 
 test("applyShellAppearanceToDocument sets all 4 data attributes atomically with safe fallbacks", () => {
@@ -194,14 +179,9 @@ test("sanitizeShellScalePercent clamps 75-115, snaps to step 5, and integrates w
 
 test("top-floating-split layout mode is registered, normalized, and synced to data-dock-layout", () => {
   assert.ok(
-    BOTTOM_DOCK_LAYOUT_MODES.some(
-      (m) => m.id === "top-floating-split" && m.label === "Top Split",
-    ),
+    BOTTOM_DOCK_LAYOUT_MODES.some((m) => m.id === "top-floating-split" && m.label === "Top Split"),
   );
-  assert.equal(
-    resolveBottomDockLayoutMode("top-floating-split"),
-    "top-floating-split",
-  );
+  assert.equal(resolveBottomDockLayoutMode("top-floating-split"), "top-floating-split");
   const normalized = normalizeShellCustomizationConfig({
     bottomDockLayoutMode: "top-floating-split",
   });

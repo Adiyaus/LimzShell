@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { motion } from "framer-motion";
+import { m } from "framer-motion";
 import {
   IconCheck,
   IconClipboard,
@@ -41,9 +41,7 @@ export type StashSubTab = "files" | "clipboard";
 
 type DropzoneBusyAction = "zip" | "image" | null;
 type DropzoneFeedback =
-  | { kind: "success"; result: DropzoneActionResult }
-  | { kind: "error"; message: string }
-  | null;
+  { kind: "success"; result: DropzoneActionResult } | { kind: "error"; message: string } | null;
 
 const IMAGE_FORMAT_OPTIONS: ReadonlyArray<{ id: DropzoneImageFormat; label: string }> = [
   { id: "png", label: "PNG" },
@@ -314,7 +312,7 @@ export function StashView({
                   </span>
                 )}
                 {active && (
-                  <motion.span
+                  <m.span
                     layoutId="stash-subtab-pill"
                     transition={{ type: "spring", stiffness: 420, damping: 32 }}
                     className="active-indicator-h absolute inset-x-0 -bottom-[7px]"
@@ -326,7 +324,7 @@ export function StashView({
         </div>
 
         {activeSubTab === "files" && items.length > 0 && (
-          <motion.button
+          <m.button
             type="button"
             whileTap={{ scale: 0.95 }}
             onClick={() => {
@@ -340,11 +338,11 @@ export function StashView({
           >
             <IconTrash className="h-3.5 w-3.5" />
             <span>Clear</span>
-          </motion.button>
+          </m.button>
         )}
 
         {activeSubTab === "clipboard" && clipboardItems.length > 0 && (
-          <motion.button
+          <m.button
             type="button"
             whileTap={{ scale: 0.95 }}
             onClick={onClearClipboardHistory}
@@ -354,7 +352,7 @@ export function StashView({
           >
             <IconTrash className="h-3.5 w-3.5" />
             <span>Clear</span>
-          </motion.button>
+          </m.button>
         )}
       </div>
 
@@ -362,7 +360,9 @@ export function StashView({
         items.length === 0 ? (
           <div className="flex flex-col items-center justify-center py-4 text-center">
             <IconUploadCloud className="mb-2 h-5 w-5 text-[var(--shell-text-secondary)]" />
-            <p className="text-[14px] font-medium text-[var(--shell-text-primary)]">Drop files onto Top Pill</p>
+            <p className="text-[14px] font-medium text-[var(--shell-text-primary)]">
+              Drop files onto Top Pill
+            </p>
             <p className="mt-0.5 text-[13px] text-[var(--shell-text-secondary)]">
               Stage, zip, convert images, or drag out
             </p>
@@ -375,7 +375,7 @@ export function StashView({
               aria-label="Dropzone quick actions"
               className="flex items-center gap-1.5 border-b border-[var(--shell-divider)] pb-1.5"
             >
-              <motion.button
+              <m.button
                 type="button"
                 whileTap={{ scale: 0.95 }}
                 onClick={() => void handleCopyAllPaths()}
@@ -394,9 +394,9 @@ export function StashView({
                     <span>{getDropzoneCopyPathsLabel(items.length)}</span>
                   </>
                 )}
-              </motion.button>
+              </m.button>
 
-              <motion.button
+              <m.button
                 type="button"
                 whileTap={{ scale: 0.95 }}
                 onClick={() => void handleZipAll()}
@@ -407,10 +407,10 @@ export function StashView({
               >
                 <IconFileArchive className="h-3.5 w-3.5 text-[var(--shell-text-secondary)]" />
                 <span>{busyAction === "zip" ? "Zipping..." : "Zip"}</span>
-              </motion.button>
+              </m.button>
 
               {imageItems.length > 0 && (
-                <motion.button
+                <m.button
                   type="button"
                   whileTap={{ scale: 0.95 }}
                   onClick={() => setImagePanelOpen((prev) => !prev)}
@@ -428,7 +428,7 @@ export function StashView({
                     className="h-3.5 w-3.5 text-[var(--accent-primary)]"
                   />
                   <span className="tabular-nums">{imageButtonLabel}</span>
-                </motion.button>
+                </m.button>
               )}
             </div>
 
@@ -489,7 +489,7 @@ export function StashView({
                   </div>
                 </div>
 
-                <motion.button
+                <m.button
                   type="button"
                   whileTap={{ scale: 0.95 }}
                   onClick={() => void handleApplyImages()}
@@ -499,7 +499,7 @@ export function StashView({
                   className="ui-transition flex h-7 shrink-0 items-center justify-center rounded-[var(--shell-radius-inner)] border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2.5 text-[12px] font-semibold text-[var(--shell-text-primary)] hover:brightness-110 disabled:opacity-45"
                 >
                   {busyAction === "image" ? "Working..." : "Apply"}
-                </motion.button>
+                </m.button>
               </div>
             )}
 
@@ -523,29 +523,25 @@ export function StashView({
                     </div>
                     <div className="flex shrink-0 items-center gap-1">
                       {feedback.result.outputPaths[0] && (
-                        <motion.button
+                        <m.button
                           type="button"
                           whileTap={{ scale: 0.95 }}
-                          onClick={() =>
-                            void handleRevealOutput(feedback.result.outputPaths[0])
-                          }
+                          onClick={() => void handleRevealOutput(feedback.result.outputPaths[0])}
                           aria-label="Reveal output in Explorer"
                           className="ui-transition h-6 rounded-[var(--shell-radius-inner)] px-2 text-[11.5px] font-medium text-[var(--accent-primary)] hover:bg-[var(--shell-hover-bg)]"
                         >
                           Reveal
-                        </motion.button>
+                        </m.button>
                       )}
-                      <motion.button
+                      <m.button
                         type="button"
                         whileTap={{ scale: 0.95 }}
-                        onClick={() =>
-                          void handleCopyOutputPaths(feedback.result.outputPaths)
-                        }
+                        onClick={() => void handleCopyOutputPaths(feedback.result.outputPaths)}
                         aria-label="Copy output path"
                         className="ui-transition h-6 rounded-[var(--shell-radius-inner)] px-2 text-[11.5px] font-medium text-[var(--shell-text-body)] hover:bg-[var(--shell-hover-bg)] hover:text-[var(--shell-text-primary)]"
                       >
                         {copiedKey === "dropzone:result-path" ? "Copied" : "Copy Path"}
-                      </motion.button>
+                      </m.button>
                       <button
                         type="button"
                         onClick={() => setFeedback(null)}
@@ -626,7 +622,7 @@ export function StashView({
                       }`}
                       onPointerDown={(e) => e.stopPropagation()}
                     >
-                      <motion.button
+                      <m.button
                         type="button"
                         whileTap={{ scale: 0.95 }}
                         onClick={() => onOpenItem(item.path)}
@@ -635,9 +631,9 @@ export function StashView({
                         className="ui-transition flex h-7 w-7 items-center justify-center rounded-[var(--shell-radius-inner)] text-[var(--shell-text-secondary)] hover:bg-[var(--shell-active-bg)] hover:text-[var(--shell-text-primary)]"
                       >
                         <IconExternalLink className="h-3.5 w-3.5" />
-                      </motion.button>
+                      </m.button>
 
-                      <motion.button
+                      <m.button
                         type="button"
                         whileTap={{ scale: 0.95 }}
                         onClick={() => void handleCopyFile(item, "file")}
@@ -650,9 +646,9 @@ export function StashView({
                         ) : (
                           <IconCopy className="h-3.5 w-3.5" />
                         )}
-                      </motion.button>
+                      </m.button>
 
-                      <motion.button
+                      <m.button
                         type="button"
                         whileTap={{ scale: 0.95 }}
                         onClick={() => void handleCopyFile(item, "path")}
@@ -665,9 +661,9 @@ export function StashView({
                         ) : (
                           <IconLink className="h-3.5 w-3.5" />
                         )}
-                      </motion.button>
+                      </m.button>
 
-                      <motion.button
+                      <m.button
                         type="button"
                         whileTap={{ scale: 0.95 }}
                         onClick={() => onRemoveItem(item.id)}
@@ -676,7 +672,7 @@ export function StashView({
                         className="ui-transition flex h-7 w-7 items-center justify-center rounded-[var(--shell-radius-inner)] text-[var(--shell-text-secondary)] hover:bg-[var(--shell-active-bg)] hover:text-[var(--semantic-crimson)]"
                       >
                         <IconX className="h-3.5 w-3.5" />
-                      </motion.button>
+                      </m.button>
                     </div>
                   </div>
                 );

@@ -1,11 +1,7 @@
 export type CenterOverlayMode = "search" | "switcher" | null;
 
 export type CenterOverlayEvent =
-  | "search-open"
-  | "search-close"
-  | "switcher-open"
-  | "switcher-commit"
-  | "switcher-cancel";
+  "search-open" | "search-close" | "switcher-open" | "switcher-commit" | "switcher-cancel";
 
 export interface OverlayTransitionResult {
   nextMode: CenterOverlayMode;
@@ -14,11 +10,7 @@ export interface OverlayTransitionResult {
   shouldResetAutoHidden: boolean;
 }
 
-export type OverlayBlurCommand =
-  | "hide-search"
-  | "hide-switcher"
-  | "close-all"
-  | "ignore";
+export type OverlayBlurCommand = "hide-search" | "hide-switcher" | "close-all" | "ignore";
 
 export interface OverlayBlurParams {
   mode: CenterOverlayMode;
@@ -121,9 +113,7 @@ export function resolveOverlayBlurCommand({
     return nowMs - searchOpenedAtMs >= searchGraceMs ? "hide-search" : "ignore";
   }
   if (mode === "switcher") {
-    return nowMs - switcherOpenedAtMs >= switcherGraceMs
-      ? "hide-switcher"
-      : "ignore";
+    return nowMs - switcherOpenedAtMs >= switcherGraceMs ? "hide-switcher" : "ignore";
   }
   return "close-all";
 }

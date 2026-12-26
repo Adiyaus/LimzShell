@@ -14,10 +14,7 @@ export const CAFFEINE_PRESET_OPTIONS: ReadonlyArray<CaffeinePresetOption> = Obje
   { value: "indefinite", label: "∞", ariaLabel: "Keep Awake Indefinitely" },
 ]);
 
-export function formatCaffeineCountdown(
-  status: CaffeineStatus,
-  nowMs: number,
-): string | null {
+export function formatCaffeineCountdown(status: CaffeineStatus, nowMs: number): string | null {
   if (!status.active || status.preset === "off") {
     return null;
   }

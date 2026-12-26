@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
-import { motion } from "framer-motion";
+import { memo, useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
+import { m } from "framer-motion";
 import {
   IconMediaDisc,
   IconPause,
@@ -27,7 +27,7 @@ interface MediaViewProps {
   onSeek: (positionMs: number) => void;
 }
 
-export function MediaView({
+export const MediaView = memo(function MediaView({
   media,
   onPlayPause,
   onNext,
@@ -79,9 +79,7 @@ export function MediaView({
 
   const hasTimeline = media.hasSession && durationMs > 0;
   const effectivePosMs = scrubPosMs ?? displayPosMs;
-  const progressRatio = hasTimeline
-    ? computeSeekProgressRatio(effectivePosMs, durationMs)
-    : 0;
+  const progressRatio = hasTimeline ? computeSeekProgressRatio(effectivePosMs, durationMs) : 0;
 
   const commitSeek = (targetMs: number) => {
     const clamped = clampSeekMs(targetMs, durationMs);
@@ -170,9 +168,7 @@ export function MediaView({
         <div className="min-w-0 flex-1">
           <div className="flex items-center justify-between gap-2">
             <p className="truncate text-[14px] font-semibold tracking-[-0.015em] text-[var(--shell-text-primary)]">
-              {media.hasSession
-                ? media.title || "Unknown Title"
-                : "No Active Media"}
+              {media.hasSession ? media.title || "Unknown Title" : "No Active Media"}
             </p>
             {media.hasSession && media.sourceApp && (
               <span className="shrink-0 text-[11.5px] font-medium text-[var(--shell-text-secondary)]">
@@ -236,7 +232,9 @@ export function MediaView({
                   <div className="recessed-well h-[4px] w-full overflow-hidden rounded-full">
                     <div
                       className={`h-full w-full origin-left rounded-full ${
-                        media.isPlaying ? "bg-[var(--accent-primary)]" : "bg-[var(--shell-icon-muted)]"
+                        media.isPlaying
+                          ? "bg-[var(--accent-primary)]"
+                          : "bg-[var(--shell-icon-muted)]"
                       }`}
                       style={{
                         transform: `scaleX(${progressRatio})`,
@@ -257,7 +255,7 @@ export function MediaView({
       </div>
 
       <div className="flex items-center justify-center gap-2.5 border-t border-[var(--shell-divider)] pt-2.5">
-        <motion.button
+        <m.button
           type="button"
           whileTap={{ scale: 0.95 }}
           onClick={onPrevious}
@@ -267,9 +265,9 @@ export function MediaView({
           className="ui-transition flex h-9 w-9 items-center justify-center rounded-[var(--shell-radius-sm)] text-[var(--shell-text-secondary)] hover:bg-[var(--shell-hover-bg)] hover:text-[var(--shell-text-primary)] disabled:opacity-35"
         >
           <IconSkipBack className="h-[18px] w-[18px]" />
-        </motion.button>
+        </m.button>
 
-        <motion.button
+        <m.button
           type="button"
           whileTap={{ scale: 0.95 }}
           onClick={onPlayPause}
@@ -283,9 +281,9 @@ export function MediaView({
           ) : (
             <IconPlay className="ml-0.5 h-[18px] w-[18px]" />
           )}
-        </motion.button>
+        </m.button>
 
-        <motion.button
+        <m.button
           type="button"
           whileTap={{ scale: 0.95 }}
           onClick={onNext}
@@ -295,8 +293,8 @@ export function MediaView({
           className="ui-transition flex h-9 w-9 items-center justify-center rounded-[var(--shell-radius-sm)] text-[var(--shell-text-secondary)] hover:bg-[var(--shell-hover-bg)] hover:text-[var(--shell-text-primary)] disabled:opacity-35"
         >
           <IconSkipForward className="h-[18px] w-[18px]" />
-        </motion.button>
+        </m.button>
       </div>
     </div>
   );
-}
+});

@@ -1,4 +1,4 @@
-import { motion } from "framer-motion";
+import { m } from "framer-motion";
 import {
   IconCoffee,
   IconMinus,
@@ -10,11 +10,7 @@ import {
   IconTimer,
 } from "@/components/icons/ShellIcons";
 import type { PomodoroPhase, PomodoroState } from "@/types/ipc";
-import {
-  POMODORO_PRESETS,
-  computeProgressRatio,
-  formatDurationSecs,
-} from "../pomodoro";
+import { POMODORO_PRESETS, computeProgressRatio, formatDurationSecs } from "../pomodoro";
 
 interface PomodoroViewProps {
   pomodoro: PomodoroState;
@@ -40,8 +36,7 @@ export function PomodoroView({
   const ringColor = isBreak ? "var(--semantic-amber)" : "var(--semantic-emerald)";
 
   const elapsedRatio = computeProgressRatio(pomodoro.remainingSecs, pomodoro.totalSecs);
-  const remainingRatio =
-    pomodoro.totalSecs > 0 ? Math.min(1, Math.max(0, 1 - elapsedRatio)) : 1;
+  const remainingRatio = pomodoro.totalSecs > 0 ? Math.min(1, Math.max(0, 1 - elapsedRatio)) : 1;
 
   const radius = 34;
   const circumference = 2 * Math.PI * radius;
@@ -69,13 +64,7 @@ export function PomodoroView({
   return (
     <div className="flex items-center justify-between gap-3 pt-0.5">
       <div className="relative flex h-[82px] w-[82px] shrink-0 items-center justify-center">
-        <svg
-          width={82}
-          height={82}
-          viewBox="0 0 82 82"
-          className="-rotate-90"
-          aria-hidden="true"
-        >
+        <svg width={82} height={82} viewBox="0 0 82 82" className="-rotate-90" aria-hidden="true">
           <circle
             cx="41"
             cy="41"
@@ -120,7 +109,7 @@ export function PomodoroView({
           <span className="text-[32px] leading-none font-semibold tracking-[-0.025em] text-[var(--shell-text-primary)] tabular-nums">
             {formatDurationSecs(pomodoro.remainingSecs)}
           </span>
-          <motion.button
+          <m.button
             type="button"
             whileTap={{ scale: 0.95 }}
             onClick={onReset}
@@ -129,7 +118,7 @@ export function PomodoroView({
             className="ui-transition absolute inset-y-0 left-full my-auto ml-2 flex h-7 w-7 items-center justify-center rounded-[var(--shell-radius-sm)] text-[var(--shell-text-secondary)] hover:bg-[var(--shell-hover-bg)] hover:text-[var(--shell-text-primary)]"
           >
             <IconReset className="h-[16px] w-[16px]" />
-          </motion.button>
+          </m.button>
         </div>
 
         <div className="flex items-center justify-center gap-2">
@@ -145,7 +134,7 @@ export function PomodoroView({
           <span className="h-3.5 w-px bg-[var(--shell-divider-zone)]" aria-hidden="true" />
 
           <div className="flex items-center gap-1">
-            <motion.button
+            <m.button
               type="button"
               whileTap={{ scale: 0.95 }}
               onClick={() => handleAdjustMinutes(-1)}
@@ -154,11 +143,11 @@ export function PomodoroView({
               className="ui-transition flex h-6 w-6 items-center justify-center rounded-[var(--shell-radius-inner)] text-[var(--shell-text-secondary)] hover:bg-[var(--shell-hover-bg)] hover:text-[var(--shell-text-primary)]"
             >
               <IconMinus className="h-3.5 w-3.5" />
-            </motion.button>
+            </m.button>
             <span className="min-w-[30px] text-center text-[12.5px] font-medium text-[var(--shell-text-body)] tabular-nums">
               {activeMinutes}m
             </span>
-            <motion.button
+            <m.button
               type="button"
               whileTap={{ scale: 0.95 }}
               onClick={() => handleAdjustMinutes(1)}
@@ -167,12 +156,12 @@ export function PomodoroView({
               className="ui-transition flex h-6 w-6 items-center justify-center rounded-[var(--shell-radius-inner)] text-[var(--shell-text-secondary)] hover:bg-[var(--shell-hover-bg)] hover:text-[var(--shell-text-primary)]"
             >
               <IconPlus className="h-3.5 w-3.5" />
-            </motion.button>
+            </m.button>
           </div>
         </div>
 
         <div className="mt-0.5 grid w-full max-w-[292px] grid-cols-[1fr_auto_1fr] items-center gap-1.5">
-          <motion.button
+          <m.button
             type="button"
             whileTap={{ scale: 0.95 }}
             onClick={() => onSelectPreset("shortBreak", POMODORO_PRESETS.shortBreak.minutes)}
@@ -183,7 +172,7 @@ export function PomodoroView({
             }`}
           >
             {isBreak && (
-              <motion.span
+              <m.span
                 layoutId="pomodoro-preset-active"
                 transition={{ type: "spring", stiffness: 420, damping: 32 }}
                 className="surface-selected pointer-events-none absolute inset-0 rounded-[var(--shell-radius-sm)]"
@@ -195,9 +184,9 @@ export function PomodoroView({
               className={`relative z-10 h-4 w-4 shrink-0 ${isBreak ? "text-[var(--semantic-amber)]" : ""}`}
             />
             <span className="relative z-10">Short Break</span>
-          </motion.button>
+          </m.button>
 
-          <motion.button
+          <m.button
             type="button"
             whileTap={{ scale: 0.95 }}
             onClick={onToggleRun}
@@ -212,9 +201,9 @@ export function PomodoroView({
             ) : (
               <IconPlay className="ml-0.5 h-[17px] w-[17px]" />
             )}
-          </motion.button>
+          </m.button>
 
-          <motion.button
+          <m.button
             type="button"
             whileTap={{ scale: 0.95 }}
             onClick={() => onSelectPreset("focus", POMODORO_PRESETS.focus.minutes)}
@@ -225,7 +214,7 @@ export function PomodoroView({
             }`}
           >
             {pomodoro.phase === "focus" && (
-              <motion.span
+              <m.span
                 layoutId="pomodoro-preset-active"
                 transition={{ type: "spring", stiffness: 420, damping: 32 }}
                 className="surface-selected pointer-events-none absolute inset-0 rounded-[var(--shell-radius-sm)]"
@@ -239,7 +228,7 @@ export function PomodoroView({
               }`}
             />
             <span className="relative z-10">Focus Time</span>
-          </motion.button>
+          </m.button>
         </div>
       </div>
     </div>

@@ -1,7 +1,4 @@
-import {
-  buildEdgeConcaveWingPaths,
-  type EdgeConcaveWingPosition,
-} from "./edgeConcaveWingGeometry";
+import { buildEdgeConcaveWingPaths, type EdgeConcaveWingPosition } from "./edgeConcaveWingGeometry";
 
 interface EdgeConcaveWingProps {
   position: EdgeConcaveWingPosition;
@@ -10,12 +7,7 @@ interface EdgeConcaveWingProps {
   fillVar?: string;
 }
 
-export function EdgeConcaveWing({
-  position,
-  width,
-  height,
-  fillVar,
-}: EdgeConcaveWingProps) {
+export function EdgeConcaveWing({ position, width, height, fillVar }: EdgeConcaveWingProps) {
   const { fillPath, strokePath } = buildEdgeConcaveWingPaths(position, width, height);
   const resolvedFill =
     fillVar ??

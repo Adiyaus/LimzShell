@@ -1,5 +1,6 @@
+import { memo } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { motion } from "framer-motion";
+import { m } from "framer-motion";
 import {
   IconAppWindow,
   IconCpu,
@@ -20,7 +21,11 @@ function getLoadFillClass(percent: number): string {
   return "bg-[var(--accent-primary)]";
 }
 
-export function SystemMonitorPanel({ stats }: { stats: SystemStats }) {
+export const SystemMonitorPanel = memo(function SystemMonitorPanel({
+  stats,
+}: {
+  stats: SystemStats;
+}) {
   const usedGb = (stats.memoryUsedMb / 1024).toFixed(1);
   const totalGb = (stats.memoryTotalMb / 1024).toFixed(1);
   const maxAppMem = stats.runningApps[0]?.memoryMb ?? 1;
@@ -40,7 +45,7 @@ export function SystemMonitorPanel({ stats }: { stats: SystemStats }) {
             Up {formatUptime(stats.uptimeSecs)}
           </span>
         </div>
-        <motion.button
+        <m.button
           type="button"
           whileTap={{ scale: 0.95 }}
           onClick={handleOpenTaskManager}
@@ -49,7 +54,7 @@ export function SystemMonitorPanel({ stats }: { stats: SystemStats }) {
         >
           <span>Task Manager</span>
           <IconExternalLink className="h-3.5 w-3.5" />
-        </motion.button>
+        </m.button>
       </div>
 
       {/* Single-Layer Telemetry Split */}
@@ -66,7 +71,7 @@ export function SystemMonitorPanel({ stats }: { stats: SystemStats }) {
             {stats.cpuUsagePercent.toFixed(1)}%
           </p>
           <div className="recessed-well mt-2.5 h-[3px] w-full overflow-hidden rounded-full">
-            <motion.div
+            <m.div
               animate={{ scaleX: Math.min(1, Math.max(0, stats.cpuUsagePercent / 100)) }}
               transition={{ type: "spring", stiffness: 280, damping: 30, mass: 0.8 }}
               className={`h-full w-full origin-left rounded-full ${getLoadFillClass(
@@ -91,7 +96,7 @@ export function SystemMonitorPanel({ stats }: { stats: SystemStats }) {
             {Math.round(stats.memoryUsagePercent)}%
           </p>
           <div className="recessed-well mt-2.5 h-[3px] w-full overflow-hidden rounded-full">
-            <motion.div
+            <m.div
               animate={{ scaleX: Math.min(1, Math.max(0, stats.memoryUsagePercent / 100)) }}
               transition={{ type: "spring", stiffness: 280, damping: 30, mass: 0.8 }}
               className={`h-full w-full origin-left rounded-full ${getLoadFillClass(
@@ -118,10 +123,7 @@ export function SystemMonitorPanel({ stats }: { stats: SystemStats }) {
         ) : (
           <div className="pill-scroll max-h-[168px] divide-y divide-[var(--shell-divider)] overflow-y-auto pr-0.5">
             {stats.runningApps.map((app) => {
-              const ramSharePct = computeAppMemoryPercent(
-                app.memoryMb,
-                stats.memoryTotalMb,
-              );
+              const ramSharePct = computeAppMemoryPercent(app.memoryMb, stats.memoryTotalMb);
               const barRatio = computeAppMemoryBarRatio(app.memoryMb, maxAppMem);
               return (
                 <div
@@ -163,7 +165,7 @@ export function SystemMonitorPanel({ stats }: { stats: SystemStats }) {
                   </div>
 
                   <div className="recessed-well mt-1.5 h-[2px] w-full overflow-hidden rounded-full">
-                    <motion.div
+                    <m.div
                       animate={{ scaleX: barRatio }}
                       transition={{ type: "spring", stiffness: 280, damping: 30, mass: 0.8 }}
                       className="h-full w-full origin-left rounded-full bg-[var(--accent-primary)] opacity-80"
@@ -178,4 +180,4 @@ export function SystemMonitorPanel({ stats }: { stats: SystemStats }) {
       </div>
     </div>
   );
-}
+});

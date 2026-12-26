@@ -32,7 +32,15 @@ export function IconFolderArchive({ active, ...props }: ShellIconProps) {
 export function IconClipboard({ active, ...props }: ShellIconProps) {
   return (
     <IconSvg active={active} {...props}>
-      <rect x="5" y="4.5" width="14" height="16.5" rx="2.4" fill="currentColor" fillOpacity={duotoneOpacity(active)} />
+      <rect
+        x="5"
+        y="4.5"
+        width="14"
+        height="16.5"
+        rx="2.4"
+        fill="currentColor"
+        fillOpacity={duotoneOpacity(active)}
+      />
       <rect x="9" y="2.8" width="6" height="3" rx="1" fill="currentColor" fillOpacity={0.45} />
       <path d="M8.5 11h7M8.5 14.8h5" />
     </IconSvg>
@@ -68,7 +76,15 @@ export function IconFileText({ active, ...props }: ShellIconProps) {
 export function IconFileImage({ active, ...props }: ShellIconProps) {
   return (
     <IconSvg active={active} {...props}>
-      <rect x="3.5" y="4" width="17" height="16" rx="2.4" fill="currentColor" fillOpacity={duotoneOpacity(active)} />
+      <rect
+        x="3.5"
+        y="4"
+        width="17"
+        height="16"
+        rx="2.4"
+        fill="currentColor"
+        fillOpacity={duotoneOpacity(active)}
+      />
       <circle cx="8.8" cy="9.2" r="1.4" fill="currentColor" stroke="none" />
       <path d="m5.5 17 4.2-4.2 3.1 3 2.5-2.3L19 17" />
     </IconSvg>
@@ -91,7 +107,15 @@ export function IconFileArchive({ active, ...props }: ShellIconProps) {
 export function IconFilm({ active, ...props }: ShellIconProps) {
   return (
     <IconSvg active={active} {...props}>
-      <rect x="3" y="4.5" width="18" height="15" rx="2.4" fill="currentColor" fillOpacity={duotoneOpacity(active)} />
+      <rect
+        x="3"
+        y="4.5"
+        width="18"
+        height="15"
+        rx="2.4"
+        fill="currentColor"
+        fillOpacity={duotoneOpacity(active)}
+      />
       <path d="M7.5 4.5v15M16.5 4.5v15M3 9.5h4.5M3 14.5h4.5M16.5 9.5H21M16.5 14.5H21" />
     </IconSvg>
   );

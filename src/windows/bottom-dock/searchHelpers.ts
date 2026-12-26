@@ -336,9 +336,7 @@ function matchPartialCommands(rawQuery: string): QuickCommandDescriptor[] {
   ];
 
   return candidates.filter(
-    (c) =>
-      c.commandText.startsWith(lower) ||
-      c.title.toLowerCase().includes(lower),
+    (c) => c.commandText.startsWith(lower) || c.title.toLowerCase().includes(lower),
   );
 }
 
@@ -379,11 +377,7 @@ export function expandSearchAliases(rawQuery: string): string[] {
   return terms;
 }
 
-function scoreSingleTerm(
-  term: string,
-  app: InstalledApp,
-  allowSubsequence: boolean,
-): number {
+function scoreSingleTerm(term: string, app: InstalledApp, allowSubsequence: boolean): number {
   const nameLower = app.name.toLowerCase();
   if (nameLower === term) return 100;
   if (nameLower.startsWith(term)) return 88;
@@ -613,9 +607,7 @@ export function getAlphabetGroupKey(appName: string): string {
   return "#";
 }
 
-export function groupAppsAlphabetically(
-  apps: readonly InstalledApp[],
-): AlphabetAppGroup[] {
+export function groupAppsAlphabetically(apps: readonly InstalledApp[]): AlphabetAppGroup[] {
   const sorted = [...apps].sort((a, b) =>
     a.name.trim().localeCompare(b.name.trim(), undefined, {
       sensitivity: "base",
@@ -656,11 +648,7 @@ export function compactLaunchPath(launchPath: string): string {
   return `...\\${parts.slice(-2).join("\\")}`;
 }
 
-export type SearchNavigationKey =
-  | "ArrowUp"
-  | "ArrowDown"
-  | "ArrowLeft"
-  | "ArrowRight";
+export type SearchNavigationKey = "ArrowUp" | "ArrowDown" | "ArrowLeft" | "ArrowRight";
 
 export function resolveSearchNextIndex(params: {
   currentIndex: number;
@@ -674,9 +662,7 @@ export function resolveSearchNextIndex(params: {
     return null;
   }
 
-  const rawCur = Number.isFinite(params.currentIndex)
-    ? Math.trunc(params.currentIndex)
-    : 0;
+  const rawCur = Number.isFinite(params.currentIndex) ? Math.trunc(params.currentIndex) : 0;
   const current = ((rawCur % total) + total) % total;
   const freq = Math.max(0, Math.min(total, Math.floor(params.frequentCount)));
 

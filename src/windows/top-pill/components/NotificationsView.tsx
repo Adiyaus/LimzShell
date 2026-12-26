@@ -1,11 +1,5 @@
-import { AnimatePresence, motion } from "framer-motion";
-import {
-  IconBell,
-  IconBellOff,
-  IconMoon,
-  IconTrash,
-  IconX,
-} from "@/components/icons/ShellIcons";
+import { AnimatePresence, m } from "framer-motion";
+import { IconBell, IconBellOff, IconMoon, IconTrash, IconX } from "@/components/icons/ShellIcons";
 import type { NotificationsState } from "@/types/ipc";
 import { formatNotificationRelativeTime } from "../../bottom-dock/dockHelpers";
 
@@ -45,7 +39,7 @@ export function NotificationsView({
         </div>
 
         <div className="flex items-center gap-1.5">
-          <motion.button
+          <m.button
             type="button"
             whileTap={{ scale: 0.95 }}
             onClick={onToggleDnd}
@@ -63,9 +57,9 @@ export function NotificationsView({
               className={`h-3.5 w-3.5 ${state.dndEnabled ? "text-[var(--accent-primary)]" : ""}`}
             />
             <span>DND</span>
-          </motion.button>
+          </m.button>
 
-          <motion.button
+          <m.button
             type="button"
             whileTap={{ scale: 0.95 }}
             onClick={onClearAll}
@@ -76,14 +70,18 @@ export function NotificationsView({
           >
             <IconTrash className="h-3.5 w-3.5" />
             <span>Clear</span>
-          </motion.button>
+          </m.button>
         </div>
       </div>
 
       {state.items.length === 0 ? (
         <div className="flex flex-col items-center justify-center border-t border-[var(--shell-divider)] py-4 text-center">
           {state.dndEnabled ? (
-            <IconMoon active glowColor="var(--semantic-amber-border)" className="mb-2 h-5 w-5 text-[var(--semantic-amber)]" />
+            <IconMoon
+              active
+              glowColor="var(--semantic-amber-border)"
+              className="mb-2 h-5 w-5 text-[var(--semantic-amber)]"
+            />
           ) : (
             <IconBell className="mb-2 h-5 w-5 text-[var(--shell-text-secondary)]" />
           )}
@@ -103,7 +101,7 @@ export function NotificationsView({
         >
           <AnimatePresence mode="popLayout" initial={false}>
             {state.items.map((item) => (
-              <motion.div
+              <m.div
                 key={item.id}
                 layout
                 initial={{ opacity: 0, y: 6 }}
@@ -132,7 +130,7 @@ export function NotificationsView({
                     <span className="text-[11.5px] text-[var(--shell-text-secondary)] tabular-nums">
                       {formatNotificationRelativeTime(item.timestampMs, nowMs)}
                     </span>
-                    <motion.button
+                    <m.button
                       type="button"
                       whileTap={{ scale: 0.95 }}
                       onClick={() => onDismiss(item.id)}
@@ -141,7 +139,7 @@ export function NotificationsView({
                       className="ui-transition flex h-6 w-6 items-center justify-center rounded-[var(--shell-radius-inner)] text-[var(--shell-text-secondary)] opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 hover:bg-[var(--shell-active-bg)] hover:text-[var(--shell-text-primary)] focus-visible:opacity-100"
                     >
                       <IconX className="h-3.5 w-3.5" />
-                    </motion.button>
+                    </m.button>
                   </div>
                 </div>
 
@@ -155,7 +153,7 @@ export function NotificationsView({
                     {item.body}
                   </p>
                 )}
-              </motion.div>
+              </m.div>
             ))}
           </AnimatePresence>
         </div>

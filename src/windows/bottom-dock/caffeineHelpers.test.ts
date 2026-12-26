@@ -1,9 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {
-  CAFFEINE_PRESET_OPTIONS,
-  formatCaffeineCountdown,
-} from "./caffeineHelpers.ts";
+import { CAFFEINE_PRESET_OPTIONS, formatCaffeineCountdown } from "./caffeineHelpers.ts";
 
 test("CAFFEINE_PRESET_OPTIONS exposes Off, 30m, 1h, 2h, and Indefinite in order", () => {
   assert.deepEqual(
@@ -27,7 +24,10 @@ test("formatCaffeineCountdown formats timed, indefinite, expired, and off states
     "∞",
   );
   assert.equal(
-    formatCaffeineCountdown({ active: true, preset: "m30", expiresAtMs: now + 29 * 60_000 + 30_000 }, now),
+    formatCaffeineCountdown(
+      { active: true, preset: "m30", expiresAtMs: now + 29 * 60_000 + 30_000 },
+      now,
+    ),
     "30m",
   );
   assert.equal(

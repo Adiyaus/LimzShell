@@ -88,19 +88,17 @@ export function useSwitcherOverlay({
 
     void Promise.allSettled(
       chunks.map((chunk) =>
-        invoke<WindowPreview[]>("get_app_window_previews", { hwnds: chunk }).then(
-          (batch) => {
-            if (switcherPreviewSeqRef.current !== seq) return;
-            if (!Array.isArray(batch) || batch.length === 0) return;
-            setSwitcherPreviewsByHwnd((prev) => {
-              const next = { ...prev };
-              for (const p of batch) {
-                next[p.hwnd] = p;
-              }
-              return next;
-            });
-          },
-        ),
+        invoke<WindowPreview[]>("get_app_window_previews", { hwnds: chunk }).then((batch) => {
+          if (switcherPreviewSeqRef.current !== seq) return;
+          if (!Array.isArray(batch) || batch.length === 0) return;
+          setSwitcherPreviewsByHwnd((prev) => {
+            const next = { ...prev };
+            for (const p of batch) {
+              next[p.hwnd] = p;
+            }
+            return next;
+          });
+        }),
       ),
     ).finally(() => {
       if (switcherPreviewSeqRef.current === seq) {
@@ -132,15 +130,8 @@ export function useSwitcherOverlay({
   const stepSwitcherSession = useCallback(
     (reverse: boolean) => {
       const isFiltered = switcherFilterRef.current.trim().length > 0;
-      const filtered = filterSwitcherWindows(
-        switcherWindowsRef.current,
-        switcherFilterRef.current,
-      );
-      const nextIdx = stepSelectionIndex(
-        switcherSelectedIdxRef.current,
-        filtered.length,
-        reverse,
-      );
+      const filtered = filterSwitcherWindows(switcherWindowsRef.current, switcherFilterRef.current);
+      const nextIdx = stepSelectionIndex(switcherSelectedIdxRef.current, filtered.length, reverse);
       switcherSelectedIdxRef.current = nextIdx;
       setSwitcherSelectedIndex(nextIdx);
       if (isFiltered) {
@@ -228,11 +219,7 @@ export function useSwitcherOverlay({
           switcherWindowsRef.current,
           switcherFilterRef.current,
         );
-        const nextIdx = stepSelectionIndex(
-          switcherSelectedIdxRef.current,
-          filtered.length,
-          true,
-        );
+        const nextIdx = stepSelectionIndex(switcherSelectedIdxRef.current, filtered.length, true);
         switcherSelectedIdxRef.current = nextIdx;
         setSwitcherSelectedIndex(nextIdx);
         syncSwitcherSelectionToBackend(filtered[nextIdx]?.hwnd, isFiltered);
@@ -242,28 +229,19 @@ export function useSwitcherOverlay({
       if (e.key === "Backspace") {
         e.preventDefault();
         const nextQuery = e.ctrlKey ? "" : switcherFilterRef.current.slice(0, -1);
-        const nextFiltered = filterSwitcherWindows(
-          switcherWindowsRef.current,
-          nextQuery,
-        );
+        const nextFiltered = filterSwitcherWindows(switcherWindowsRef.current, nextQuery);
         switcherFilterRef.current = nextQuery;
         switcherSelectedIdxRef.current = 0;
         setSwitcherFilterQuery(nextQuery);
         setSwitcherSelectedIndex(0);
-        syncSwitcherSelectionToBackend(
-          nextFiltered[0]?.hwnd,
-          nextQuery.trim().length > 0,
-        );
+        syncSwitcherSelectionToBackend(nextFiltered[0]?.hwnd, nextQuery.trim().length > 0);
         return;
       }
 
       if (e.key.length === 1 && !e.ctrlKey && !e.metaKey) {
         e.preventDefault();
         const nextQuery = switcherFilterRef.current + e.key;
-        const nextFiltered = filterSwitcherWindows(
-          switcherWindowsRef.current,
-          nextQuery,
-        );
+        const nextFiltered = filterSwitcherWindows(switcherWindowsRef.current, nextQuery);
         switcherFilterRef.current = nextQuery;
         switcherSelectedIdxRef.current = 0;
         setSwitcherFilterQuery(nextQuery);
@@ -275,10 +253,7 @@ export function useSwitcherOverlay({
             recordDiagnosticError("switcher.set_sticky", err),
           );
         }
-        syncSwitcherSelectionToBackend(
-          nextFiltered[0]?.hwnd,
-          nextQuery.trim().length > 0,
-        );
+        syncSwitcherSelectionToBackend(nextFiltered[0]?.hwnd, nextQuery.trim().length > 0);
       }
     },
     [commitSwitcherWindow, syncSwitcherSelectionToBackend],

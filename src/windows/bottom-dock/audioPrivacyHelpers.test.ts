@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { AudioSessionVolume, MicrophoneStatus, PrivacyIndicatorState } from "../../types/ipc.ts";
+import type {
+  AudioSessionVolume,
+  MicrophoneStatus,
+  PrivacyIndicatorState,
+} from "../../types/ipc.ts";
 import {
   formatActivePrivacySummary,
   formatMicStatusLabel,
@@ -26,7 +30,13 @@ function makeSession(overrides: Partial<AudioSessionVolume>): AudioSessionVolume
 test("mergePolledAudioSessions preserves recent optimistic slider edits and expires stale ones", () => {
   const polled = [
     makeSession({ sessionId: "spotify", volumePercent: 60, isMuted: false }),
-    makeSession({ sessionId: "discord", appKey: "discord", name: "Discord", volumePercent: 80, isMuted: false }),
+    makeSession({
+      sessionId: "discord",
+      appKey: "discord",
+      name: "Discord",
+      volumePercent: 80,
+      isMuted: false,
+    }),
   ];
   const now = 10_000;
   const overrides: Record<string, OptimisticSessionOverride> = {

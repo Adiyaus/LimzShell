@@ -3,18 +3,20 @@ use std::fs;
 use std::hash::{Hash, Hasher};
 use std::mem::size_of;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{mpsc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
+use std::sync::{mpsc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use tauri::{AppHandle, Emitter, Manager};
 use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::{BOOL, HANDLE, HGLOBAL, HWND, POINT};
+use windows::Win32::Foundation::{BOOL, HANDLE, HGLOBAL, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::Com::IDataObject;
 use windows::Win32::System::DataExchange::{
-    CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardSequenceNumber,
-    IsClipboardFormatAvailable, OpenClipboard, SetClipboardData,
+    AddClipboardFormatListener, CloseClipboard, EmptyClipboard, GetClipboardData,
+    GetClipboardSequenceNumber, IsClipboardFormatAvailable, OpenClipboard,
+    RegisterClipboardFormatW, RemoveClipboardFormatListener, SetClipboardData,
 };
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Memory::{
     GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE,
 };
@@ -27,7 +29,11 @@ use windows::Win32::UI::Shell::{
     DragQueryFileW, ILCreateFromPathW, ILFree, IShellFolder, SHBindToParent, SHDoDragDrop,
     ShellExecuteW, DROPFILES, HDROP,
 };
-use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, PostMessageW,
+    PostQuitMessage, RegisterClassW, TranslateMessage, HWND_MESSAGE, MSG, SW_SHOWNORMAL,
+    WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLIPBOARDUPDATE, WM_CLOSE, WM_DESTROY, WNDCLASSW,
+};
 
 use crate::models::{ClipboardItem, ClipboardItemKind, StashItem};
 use crate::os::wic::{dib_bytes_to_thumbnail_data_uri, image_file_thumbnail_base64, to_wide_null};
@@ -39,13 +45,66 @@ const MAX_CLIPBOARD_ITEMS: usize = 30;
 const MAX_CLIPBOARD_TEXT_UNITS: usize = 128 * 1024;
 const MAX_CLIPBOARD_DIB_BYTES: usize = 32 * 1024 * 1024;
 const MAX_CLIPBOARD_FILES: u32 = 32;
-const CLIPBOARD_POLL_MS: u64 = 400;
 const CLIPBOARD_THUMBNAIL_MAX_DIM: u32 = 128;
 const MAX_THUMBNAIL_SOURCE_BYTES: u64 = 15 * 1024 * 1024;
 const THUMBNAIL_MAX_DIM: u32 = 96;
 
 static NEXT_STASH_SEQ: AtomicU64 = AtomicU64::new(1);
 static NEXT_CLIP_SEQ: AtomicU64 = AtomicU64::new(1);
+static CLIPBOARD_WATCHER_HWND: AtomicIsize = AtomicIsize::new(0);
+static CLIPBOARD_WATCHER_STOP: AtomicBool = AtomicBool::new(false);
+
+struct ClipboardWatcherContext {
+    app: AppHandle,
+    cache_dir: PathBuf,
+}
+
+static CLIPBOARD_WATCHER_CTX: OnceLock<Mutex<Option<ClipboardWatcherContext>>> = OnceLock::new();
+
+fn clipboard_watcher_ctx() -> &'static Mutex<Option<ClipboardWatcherContext>> {
+    CLIPBOARD_WATCHER_CTX.get_or_init(|| Mutex::new(None))
+}
+
+/// Decodes a little-endian Windows clipboard privacy DWORD payload.
+pub fn decode_clipboard_privacy_dword(bytes: &[u8]) -> Option<u32> {
+    let arr: [u8; 4] = bytes.get(0..4)?.try_into().ok()?;
+    Some(u32::from_le_bytes(arr))
+}
+
+/// Returns `true` when Windows password-manager privacy formats forbid recording clipboard content.
+pub fn should_exclude_clipboard_for_privacy(
+    has_exclude_from_monitor_format: bool,
+    can_include_history_dword: Option<u32>,
+) -> bool {
+    has_exclude_from_monitor_format || can_include_history_dword == Some(0)
+}
+
+unsafe fn is_clipboard_excluded_for_privacy() -> bool {
+    let exclude_fmt = RegisterClipboardFormatW(w!("ExcludeClipboardContentFromMonitorProcessing"));
+    let has_exclude = exclude_fmt != 0 && IsClipboardFormatAvailable(exclude_fmt).is_ok();
+
+    let history_fmt = RegisterClipboardFormatW(w!("CanIncludeInClipboardHistory"));
+    let can_include_dword = if history_fmt != 0 && IsClipboardFormatAvailable(history_fmt).is_ok() {
+        GetClipboardData(history_fmt).ok().and_then(|handle| {
+            let hglobal = HGLOBAL(handle.0);
+            let byte_len = GlobalSize(hglobal);
+            if byte_len < 4 {
+                return None;
+            }
+            let ptr = GlobalLock(hglobal) as *const u8;
+            if ptr.is_null() {
+                return None;
+            }
+            let _lock_guard = GlobalLockGuard(hglobal);
+            let slice = std::slice::from_raw_parts(ptr, 4);
+            decode_clipboard_privacy_dword(slice)
+        })
+    } else {
+        None
+    };
+
+    should_exclude_clipboard_for_privacy(has_exclude, can_include_dword)
+}
 
 #[derive(Default)]
 pub struct StashSharedState {
@@ -400,10 +459,24 @@ enum RawClipboardCapture {
 }
 
 unsafe fn read_clipboard_raw() -> Result<Option<RawClipboardCapture>, ()> {
-    if OpenClipboard(HWND::default()).is_err() {
+    let mut opened = false;
+    for attempt in 0..3 {
+        if OpenClipboard(HWND::default()).is_ok() {
+            opened = true;
+            break;
+        }
+        if attempt < 2 {
+            std::thread::sleep(Duration::from_millis(15));
+        }
+    }
+    if !opened {
         return Err(());
     }
     let _clip_guard = ClipboardGuard;
+
+    if is_clipboard_excluded_for_privacy() {
+        return Ok(None);
+    }
 
     if IsClipboardFormatAvailable(CF_HDROP.0 as u32).is_ok() {
         if let Ok(handle) = GetClipboardData(CF_HDROP.0 as u32) {
@@ -544,8 +617,82 @@ fn build_clipboard_entry(
     }
 }
 
-/// Starts a lightweight 400ms `GetClipboardSequenceNumber` watcher emitting `clipboard-updated`.
+fn process_clipboard_update(app_handle: &AppHandle, cache_dir: &Path) {
+    let Some(state) = app_handle.try_state::<ClipboardSharedState>() else {
+        return;
+    };
+    let Ok(_io_guard) = state.clipboard_io_lock.try_lock() else {
+        return;
+    };
+
+    let current_seq = unsafe { GetClipboardSequenceNumber() };
+    let known_seq = state.store.lock().ok().and_then(|s| s.last_seen_seq);
+    if known_seq == Some(current_seq) {
+        return;
+    }
+
+    let capture = match unsafe { read_clipboard_raw() } {
+        Ok(Some(c)) => c,
+        Ok(None) => {
+            if let Ok(mut store) = state.store.lock() {
+                store.last_seen_seq = Some(current_seq);
+            }
+            return;
+        }
+        Err(()) => return,
+    };
+
+    let entry = build_clipboard_entry(capture, cache_dir);
+    let mut changed = false;
+    let mut to_remove = Vec::new();
+    if let Ok(mut store) = state.store.lock() {
+        store.last_seen_seq = Some(current_seq);
+        if let Some(new_entry) = entry {
+            let (inserted, paths) = upsert_clipboard_entry(&mut store, new_entry);
+            changed = inserted;
+            to_remove = paths;
+        }
+    }
+    remove_cache_paths(to_remove);
+    if changed {
+        emit_clipboard_snapshot(app_handle);
+    }
+}
+
+unsafe extern "system" fn clipboard_watcher_wndproc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_CLIPBOARDUPDATE => {
+            let ctx = clipboard_watcher_ctx()
+                .lock()
+                .ok()
+                .and_then(|g| g.as_ref().map(|c| (c.app.clone(), c.cache_dir.clone())));
+            if let Some((app, cache_dir)) = ctx {
+                process_clipboard_update(&app, &cache_dir);
+            }
+            LRESULT(0)
+        }
+        WM_CLOSE => {
+            let _ = DestroyWindow(hwnd);
+            LRESULT(0)
+        }
+        WM_DESTROY => {
+            let _ = RemoveClipboardFormatListener(hwnd);
+            CLIPBOARD_WATCHER_HWND.store(0, Ordering::Release);
+            PostQuitMessage(0);
+            LRESULT(0)
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+/// Starts an event-driven `HWND_MESSAGE` + `AddClipboardFormatListener` watcher emitting `clipboard-updated`.
 pub fn start_clipboard_watcher(app: &AppHandle) {
+    CLIPBOARD_WATCHER_STOP.store(false, Ordering::Release);
     let cache_dir = clipboard_cache_dir();
     let _ = fs::remove_dir_all(&cache_dir);
     let _ = fs::create_dir_all(&cache_dir);
@@ -560,50 +707,97 @@ pub fn start_clipboard_watcher(app: &AppHandle) {
                     store.last_seen_seq = Some(initial_seq);
                 }
             }
+            if let Ok(mut guard) = clipboard_watcher_ctx().lock() {
+                *guard = Some(ClipboardWatcherContext {
+                    app: app_handle.clone(),
+                    cache_dir: cache_dir.clone(),
+                });
+            }
 
-            loop {
-                std::thread::sleep(Duration::from_millis(CLIPBOARD_POLL_MS));
-                let Some(state) = app_handle.try_state::<ClipboardSharedState>() else {
-                    continue;
+            unsafe {
+                let hinstance = GetModuleHandleW(None).unwrap_or_default();
+                let class_name = w!("LimzShellClipboardWatcher");
+                let wc = WNDCLASSW {
+                    lpfnWndProc: Some(clipboard_watcher_wndproc),
+                    hInstance: hinstance.into(),
+                    lpszClassName: class_name,
+                    ..Default::default()
                 };
-                let Ok(_io_guard) = state.clipboard_io_lock.try_lock() else {
-                    continue;
+                let _ = RegisterClassW(&wc);
+
+                let Ok(hwnd) = CreateWindowExW(
+                    WINDOW_EX_STYLE(0),
+                    class_name,
+                    w!("LimzShell Clipboard"),
+                    WINDOW_STYLE(0),
+                    0,
+                    0,
+                    0,
+                    0,
+                    HWND_MESSAGE,
+                    None,
+                    hinstance,
+                    None,
+                ) else {
+                    tracing::warn!(
+                        target: "limzshell::stash",
+                        "Failed to create HWND_MESSAGE window for clipboard watcher"
+                    );
+                    return;
                 };
 
-                let current_seq = unsafe { GetClipboardSequenceNumber() };
-                let known_seq = state.store.lock().ok().and_then(|s| s.last_seen_seq);
-                if known_seq == Some(current_seq) {
-                    continue;
+                if CLIPBOARD_WATCHER_STOP.load(Ordering::Acquire) {
+                    let _ = DestroyWindow(hwnd);
+                    return;
                 }
 
-                let capture = match unsafe { read_clipboard_raw() } {
-                    Ok(Some(c)) => c,
-                    Ok(None) => {
-                        if let Ok(mut store) = state.store.lock() {
-                            store.last_seen_seq = Some(current_seq);
+                if let Err(err) = AddClipboardFormatListener(hwnd) {
+                    tracing::warn!(
+                        target: "limzshell::stash",
+                        "AddClipboardFormatListener failed: {err}"
+                    );
+                    let _ = DestroyWindow(hwnd);
+                    return;
+                }
+
+                CLIPBOARD_WATCHER_HWND.store(hwnd.0 as isize, Ordering::Release);
+                if CLIPBOARD_WATCHER_STOP.load(Ordering::Acquire) {
+                    let _ = DestroyWindow(hwnd);
+                } else {
+                    let mut msg = MSG::default();
+                    loop {
+                        let ret = GetMessageW(&mut msg, HWND::default(), 0, 0);
+                        if ret.0 <= 0 {
+                            break;
                         }
-                        continue;
+                        let _ = TranslateMessage(&msg);
+                        DispatchMessageW(&msg);
                     }
-                    Err(()) => continue,
-                };
+                }
 
-                let entry = build_clipboard_entry(capture, &cache_dir);
-                let mut changed = false;
-                let mut to_remove = Vec::new();
-                if let Ok(mut store) = state.store.lock() {
-                    store.last_seen_seq = Some(current_seq);
-                    if let Some(new_entry) = entry {
-                        let (inserted, paths) = upsert_clipboard_entry(&mut store, new_entry);
-                        changed = inserted;
-                        to_remove = paths;
-                    }
-                }
-                remove_cache_paths(to_remove);
-                if changed {
-                    emit_clipboard_snapshot(&app_handle);
-                }
+                CLIPBOARD_WATCHER_HWND.store(0, Ordering::Release);
+            }
+
+            if let Ok(mut guard) = clipboard_watcher_ctx().lock() {
+                *guard = None;
             }
         });
+}
+
+/// Detaches the Win32 clipboard format listener and exits the hidden `HWND_MESSAGE` loop cleanly.
+pub fn stop_clipboard_watcher() {
+    CLIPBOARD_WATCHER_STOP.store(true, Ordering::Release);
+    let raw = CLIPBOARD_WATCHER_HWND.swap(0, Ordering::AcqRel);
+    if raw != 0 {
+        unsafe {
+            let _ = PostMessageW(
+                HWND(raw as *mut std::ffi::c_void),
+                WM_CLOSE,
+                WPARAM(0),
+                LPARAM(0),
+            );
+        }
+    }
 }
 
 #[tauri::command]
@@ -1296,5 +1490,24 @@ mod tests {
         assert!(validate_stash_open_target(r"C:\Temp\..\Windows\win.ini", &stash).is_err());
 
         let _ = fs::remove_dir_all(&base_dir);
+    }
+
+    #[test]
+    fn clipboard_privacy_guard_blocks_password_manager_formats() {
+        // ExcludeClipboardContentFromMonitorProcessing always blocks capture.
+        assert!(should_exclude_clipboard_for_privacy(true, None));
+        assert!(should_exclude_clipboard_for_privacy(true, Some(1)));
+
+        // CanIncludeInClipboardHistory == 0 blocks capture even without exclude format.
+        assert!(should_exclude_clipboard_for_privacy(false, Some(0)));
+
+        // Absent or non-zero CanIncludeInClipboardHistory allows normal clipboard capture.
+        assert!(!should_exclude_clipboard_for_privacy(false, None));
+        assert!(!should_exclude_clipboard_for_privacy(false, Some(1)));
+
+        // Little-endian DWORD decoding handles valid 4-byte buffers and rejects short ones.
+        assert_eq!(decode_clipboard_privacy_dword(&[0, 0, 0, 0]), Some(0));
+        assert_eq!(decode_clipboard_privacy_dword(&[1, 0, 0, 0]), Some(1));
+        assert_eq!(decode_clipboard_privacy_dword(&[0, 0]), None);
     }
 }

@@ -1,4 +1,5 @@
 import {
+  memo,
   useCallback,
   useEffect,
   useRef,
@@ -8,13 +9,7 @@ import {
   type ReactNode,
 } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import {
-  motion,
-  useMotionValue,
-  useSpring,
-  useTransform,
-  type MotionValue,
-} from "framer-motion";
+import { m, useMotionValue, useSpring, useTransform, type MotionValue } from "framer-motion";
 import { IconAppWindow } from "@/components/icons/ShellIcons";
 import {
   resolveShellSpringPresets,
@@ -72,15 +67,10 @@ interface CenterDockProps {
   onTooltipChange: (tooltip: { label: string; clientCenterX: number } | null) => void;
   onContextMenuOpen: (item: DockDisplayItem | null, clientX: number, clientY: number) => void;
   onReorderPinnedApps: (fromIndex: number, toIndex: number) => void;
+  onLauncherHover?: () => void;
 }
 
-function WindowsLauncherGlyph({
-  iconSizePx,
-  active,
-}: {
-  iconSizePx: number;
-  active: boolean;
-}) {
+function WindowsLauncherGlyph({ iconSizePx, active }: { iconSizePx: number; active: boolean }) {
   const glyphSize = Math.max(16, iconSizePx - 8);
   return (
     <svg
@@ -169,7 +159,7 @@ function DockMotionButton({
 
   return (
     <div className="relative flex shrink-0 flex-col items-center">
-      <motion.button
+      <m.button
         ref={btnRef}
         type="button"
         onClick={onClick}
@@ -193,7 +183,7 @@ function DockMotionButton({
         className={className}
       >
         {children}
-      </motion.button>
+      </m.button>
 
       {indicator}
     </div>
@@ -227,11 +217,7 @@ function DockAppButton({
   isDragging?: boolean;
   disableHover?: boolean;
   onPointerDown?: (e: ReactPointerEvent<HTMLButtonElement>) => void;
-  onHoverStart: (
-    item: DockDisplayItem,
-    clientCenterX: number,
-    resolvedIcon: string | null,
-  ) => void;
+  onHoverStart: (item: DockDisplayItem, clientCenterX: number, resolvedIcon: string | null) => void;
   onHoverEnd: (item: DockDisplayItem) => void;
   onTooltipChange: (tooltip: { label: string; clientCenterX: number } | null) => void;
   onLeftClick: (item: DockDisplayItem) => void;
@@ -314,7 +300,7 @@ function DockAppButton({
   );
 }
 
-export function CenterDock({
+export const CenterDock = memo(function CenterDock({
   pinnedApps,
   runningApps,
   importedIcons,
@@ -331,6 +317,7 @@ export function CenterDock({
   onTooltipChange,
   onContextMenuOpen,
   onReorderPinnedApps,
+  onLauncherHover,
 }: CenterDockProps) {
   const [pinnedIcons, setPinnedIcons] = useState<Record<string, string | null>>({});
   const [dragState, setDragState] = useState<PinDragState | null>(null);
@@ -401,8 +388,7 @@ export function CenterDock({
       });
       if (slotCenters.some((c) => c <= 0)) return;
 
-      const slotStep =
-        slotCenters.length > 1 ? Math.max(34, slotCenters[1] - slotCenters[0]) : 40;
+      const slotStep = slotCenters.length > 1 ? Math.max(34, slotCenters[1] - slotCenters[0]) : 40;
 
       dragCleanupRef.current?.();
       dragSessionRef.current = {
@@ -445,9 +431,7 @@ export function CenterDock({
         }
 
         const minX = session.slotCenters[0] - session.slotStep * 0.4;
-        const maxX =
-          session.slotCenters[session.slotCenters.length - 1] +
-          session.slotStep * 0.4;
+        const maxX = session.slotCenters[session.slotCenters.length - 1] + session.slotStep * 0.4;
         const dragCenterX = Math.max(
           minX,
           Math.min(maxX, session.slotCenters[session.fromIndex] + dx),
@@ -516,23 +500,18 @@ export function CenterDock({
 
   const isDraggingAny = dragState !== null;
   const scrollStripRef = useRef<HTMLDivElement | null>(null);
-  const innerMaxWidthPx =
-    maxWidthPx !== undefined ? Math.max(48, maxWidthPx - 2) : undefined;
+  const innerMaxWidthPx = maxWidthPx !== undefined ? Math.max(48, maxWidthPx - 2) : undefined;
   const [scrollEdges, setScrollEdges] = useState({ left: false, right: false });
 
   const updateScrollEdges = useCallback(() => {
     const el = scrollStripRef.current;
     if (!el || innerMaxWidthPx === undefined) {
-      setScrollEdges((prev) =>
-        prev.left || prev.right ? { left: false, right: false } : prev,
-      );
+      setScrollEdges((prev) => (prev.left || prev.right ? { left: false, right: false } : prev));
       return;
     }
     const left = el.scrollLeft > 1;
     const right = el.scrollLeft + el.clientWidth < el.scrollWidth - 1;
-    setScrollEdges((prev) =>
-      prev.left === left && prev.right === right ? prev : { left, right },
-    );
+    setScrollEdges((prev) => (prev.left === left && prev.right === right ? prev : { left, right }));
   }, [innerMaxWidthPx]);
 
   useEffect(() => {
@@ -590,9 +569,7 @@ export function CenterDock({
         paddingLeft: sizeMetrics.dockPadXPx,
         paddingRight: sizeMetrics.dockPadXPx,
         ...(innerMaxWidthPx !== undefined ? { maxWidth: innerMaxWidthPx } : {}),
-        ...(edgeFadeMask
-          ? { maskImage: edgeFadeMask, WebkitMaskImage: edgeFadeMask }
-          : {}),
+        ...(edgeFadeMask ? { maskImage: edgeFadeMask, WebkitMaskImage: edgeFadeMask } : {}),
       }}
       className={`flex h-full items-center ${
         layoutMode === "top-floating-split" ? "pt-0.5" : "pt-1"
@@ -608,6 +585,7 @@ export function CenterDock({
         ariaLabel={isSearchOpen ? "Close Search Launcher" : "Open Search Launcher"}
         onClick={handleToggleLauncher}
         onHoverEnter={(centerX) => {
+          onLauncherHover?.();
           if (!isSearchOpen && !isDraggingAny) {
             onTooltipChange({ label: "Search Launcher", clientCenterX: centerX });
           }
@@ -615,9 +593,7 @@ export function CenterDock({
         }}
         onHoverLeave={() => onTooltipChange(null)}
         className={`group ui-transition relative flex cursor-pointer items-center justify-center rounded-[var(--shell-radius-slot)] ${
-          isSearchOpen
-            ? "surface-selected"
-            : "bg-transparent hover:bg-[var(--shell-hover-bg)]"
+          isSearchOpen ? "surface-selected" : "bg-transparent hover:bg-[var(--shell-hover-bg)]"
         }`}
         indicator={
           <span
@@ -681,18 +657,14 @@ export function CenterDock({
                 className="recessed-well pointer-events-none absolute top-0 left-0 rounded-[var(--shell-radius-slot)] border border-dashed border-[var(--accent-border)]"
               />
             )}
-            <motion.div
+            <m.div
               animate={{
                 x: isDragged ? dragState.offsetX : shiftX,
                 y: isDragged ? -5 : 0,
                 scale: isDragged ? 1.12 : 1,
               }}
               transition={
-                isDraggingAny
-                  ? isDragged
-                    ? { duration: 0 }
-                    : PIN_REORDER_SPRING
-                  : { duration: 0 }
+                isDraggingAny ? (isDragged ? { duration: 0 } : PIN_REORDER_SPRING) : { duration: 0 }
               }
               style={{
                 zIndex: isDragged ? 30 : 1,
@@ -706,9 +678,7 @@ export function CenterDock({
                 springs={springs}
                 item={item}
                 resolvedIcon={
-                  importedIcons[item.launchPath] ??
-                  pinnedIcons[item.launchPath] ??
-                  null
+                  importedIcons[item.launchPath] ?? pinnedIcons[item.launchPath] ?? null
                 }
                 isPreviewActive={activePreviewKey === item.key}
                 isDragging={isDragged}
@@ -720,13 +690,16 @@ export function CenterDock({
                 onLeftClick={handleLeftClick}
                 onRightClick={handleRightClick}
               />
-            </motion.div>
+            </m.div>
           </div>
         );
       })}
 
       {pinnedItems.length > 0 && runningUnpinnedItems.length > 0 && (
-        <span className="mb-1 h-4 w-px shrink-0 bg-[var(--shell-divider-zone)]" aria-hidden="true" />
+        <span
+          className="mb-1 h-4 w-px shrink-0 bg-[var(--shell-divider-zone)]"
+          aria-hidden="true"
+        />
       )}
 
       {runningUnpinnedItems.map((item) => (
@@ -753,4 +726,4 @@ export function CenterDock({
       )}
     </div>
   );
-}
+});

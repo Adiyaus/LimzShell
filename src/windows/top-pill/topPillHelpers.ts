@@ -114,14 +114,10 @@ export function computeIdlePillWidth(
   const isNotch = layoutMode === "notch";
   const extraChrome = isNotch ? TOP_PILL_NOTCH_IDLE_EXTRA_CHROME : 0;
   const minWidth =
-    (isExclusivePomodoro
-      ? preset.exclusivePomodoroMinWidth
-      : preset.standardIdleMinWidth) + extraChrome;
+    (isExclusivePomodoro ? preset.exclusivePomodoroMinWidth : preset.standardIdleMinWidth) +
+    extraChrome;
   const maxWidth = isNotch
-    ? Math.min(
-        preset.maxIdleWidth,
-        TOP_PILL_CANVAS_MAX_WIDTH - TOP_PILL_NOTCH_WING_WIDTH * 2,
-      )
+    ? Math.min(preset.maxIdleWidth, TOP_PILL_CANVAS_MAX_WIDTH - TOP_PILL_NOTCH_WING_WIDTH * 2)
     : preset.maxIdleWidth;
   if (!Number.isFinite(contentWidth) || contentWidth <= 0) {
     return minWidth;
@@ -248,8 +244,7 @@ export function getIdleNotificationBadgeState(
   pillDndEnabled: boolean,
   unreadCount: number,
 ): IdleNotificationBadgeState {
-  const safeUnread =
-    Number.isFinite(unreadCount) && unreadCount > 0 ? Math.floor(unreadCount) : 0;
+  const safeUnread = Number.isFinite(unreadCount) && unreadCount > 0 ? Math.floor(unreadCount) : 0;
   return {
     showBadge: pillDndEnabled || safeUnread > 0,
     showUnreadCount: safeUnread > 0,
@@ -289,17 +284,13 @@ export function computeTopPillVisibility(params: {
   const autoHideFs = params.autoHidePillInFullscreen ?? true;
   const indicatorMode = params.edgeIndicatorMode ?? "always";
   const hiddenByFullscreen =
-    autoHideFs &&
-    (params.fullscreenHidden || params.fullscreenMode === "borderlessOrVideo");
+    autoHideFs && (params.fullscreenHidden || params.fullscreenMode === "borderlessOrVideo");
   const hiddenByIdle = Boolean(params.idleAutoHide);
   const hidden = hiddenByFullscreen || hiddenByIdle;
   const isPillVisible = !hidden || params.edgePeeking;
   // Never leave a top edge indicator strip over fullscreen games or videos.
   const showEdgeIndicator =
-    !hiddenByFullscreen &&
-    hiddenByIdle &&
-    !params.edgePeeking &&
-    indicatorMode === "always";
+    !hiddenByFullscreen && hiddenByIdle && !params.edgePeeking && indicatorMode === "always";
   return {
     isExclusiveGame: false,
     isPillVisible,

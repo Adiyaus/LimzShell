@@ -1,19 +1,13 @@
-import {
-  useCallback,
-  useEffect,
-  useReducer,
-  useRef,
-  useState,
-  type MutableRefObject,
-} from "react";
-import { AnimatePresence, motion } from "framer-motion";
+import { useCallback, useEffect, useReducer, useRef, useState, type MutableRefObject } from "react";
+import { AnimatePresence, m } from "framer-motion";
+import { useShallow } from "zustand/react/shallow";
 import { EdgeConcaveWing } from "@/components/EdgeConcaveWing";
 import { ShellErrorBoundary } from "@/components/ShellErrorBoundary";
 import { resolveShellSpringPresets } from "@/stores/shellCustomization";
 import { useShellStore } from "@/stores/useShellStore";
 import type { StartPomodoroEvent } from "@/types/ipc";
 import type { StashSubTab } from "./components/StashView";
-import { TopPillExpandedPanel } from "./components/TopPillExpandedPanel";
+import { preloadTopPillTab, TopPillExpandedPanel } from "./components/TopPillExpandedPanel";
 import {
   TopPillDragDropContent,
   TopPillHardwareHudContent,
@@ -62,10 +56,7 @@ export function TopPillCore({
   onSettled,
 }: TopPillCoreProps) {
   const isEmbedded = hostMode === "embedded-top-split";
-  const [machineState, dispatch] = useReducer(
-    reduceTopPillState,
-    INITIAL_TOP_PILL_MACHINE_STATE,
-  );
+  const [machineState, dispatch] = useReducer(reduceTopPillState, INITIAL_TOP_PILL_MACHINE_STATE);
   const [slideDirection, setSlideDirection] = useState<-1 | 1>(1);
   const [stashSubTab, setStashSubTab] = useState<StashSubTab>("files");
 
@@ -77,14 +68,27 @@ export function TopPillCore({
     activePillTab,
     media,
     pomodoro,
-    stashItems,
-    clipboardItems,
+    stashCount,
+    clipboardCount,
     batteryDevices,
-    caffeineStatus,
+    caffeineActive,
     privacyStatus,
-    setPillExpanded,
-    setActivePillTab,
-  } = useShellStore();
+  } = useShellStore(
+    useShallow((s) => ({
+      isFullscreenHidden: s.isFullscreenHidden,
+      fullscreenMode: s.fullscreenMode,
+      isEdgePeeking: s.isEdgePeeking,
+      customization: s.customization,
+      activePillTab: s.activePillTab,
+      media: s.media,
+      pomodoro: s.pomodoro,
+      stashCount: s.stashItems.length,
+      clipboardCount: s.clipboardItems.length,
+      batteryDevices: s.batteryDevices,
+      caffeineActive: s.caffeineStatus.active,
+      privacyStatus: s.privacyStatus,
+    })),
+  );
 
   const resolvedMode = resolveTopPillMode(machineState);
   const isManualExpanded = resolvedMode === "manualExpanded";
@@ -99,28 +103,22 @@ export function TopPillCore({
     edgeIndicatorMode: customization.edgeIndicatorMode,
   });
 
-  const isPillVisible = isEmbedded
-    ? embeddedVisible
-    : standaloneVisibility.isPillVisible;
-  const showEdgeIndicator = isEmbedded
-    ? false
-    : standaloneVisibility.showEdgeIndicator;
+  const isPillVisible = isEmbedded ? embeddedVisible : standaloneVisibility.isPillVisible;
+  const showEdgeIndicator = isEmbedded ? false : standaloneVisibility.showEdgeIndicator;
 
   const laptopBat = batteryDevices.find((d) => d.source === "laptop");
-  const startPomodoroHandlerRef = useRef<(payload: StartPomodoroEvent) => void>(
-    () => {},
-  );
+  const startPomodoroHandlerRef = useRef<(payload: StartPomodoroEvent) => void>(() => {});
   const clearPendingCloseRef = useRef<() => void>(() => {});
   const onManualExpandChangeRef = useRef(onManualExpandChange);
   onManualExpandChangeRef.current = onManualExpandChange;
 
   useEffect(() => {
-    setPillExpanded(isManualExpanded);
+    useShellStore.getState().setPillExpanded(isManualExpanded);
     onManualExpandChangeRef.current?.(isManualExpanded);
     return () => {
       onManualExpandChangeRef.current?.(false);
     };
-  }, [isManualExpanded, setPillExpanded]);
+  }, [isManualExpanded]);
 
   useEffect(() => {
     if (collapseSignal > 0) {
@@ -135,26 +133,18 @@ export function TopPillCore({
     }
   }, [embeddedVisible, isEmbedded]);
 
-  const selectTab = useCallback(
-    (nextTab: PillTabId, forcedDirection?: -1 | 1) => {
-      const currentTab = useShellStore.getState().activePillTab;
-      if (currentTab === nextTab) return;
-      setSlideDirection(
-        forcedDirection ?? computeCarouselDirection(currentTab, nextTab),
-      );
-      setActivePillTab(nextTab);
-    },
-    [setActivePillTab],
-  );
+  const selectTab = useCallback((nextTab: PillTabId, forcedDirection?: -1 | 1) => {
+    const { activePillTab: currentTab, setActivePillTab } = useShellStore.getState();
+    if (currentTab === nextTab) return;
+    setSlideDirection(forcedDirection ?? computeCarouselDirection(currentTab, nextTab));
+    setActivePillTab(nextTab);
+  }, []);
 
-  const stepCarousel = useCallback(
-    (delta: -1 | 1) => {
-      const currentTab = useShellStore.getState().activePillTab;
-      setSlideDirection(delta);
-      setActivePillTab(stepPillTab(currentTab, delta));
-    },
-    [setActivePillTab],
-  );
+  const stepCarousel = useCallback((delta: -1 | 1) => {
+    const { activePillTab: currentTab, setActivePillTab } = useShellStore.getState();
+    setSlideDirection(delta);
+    setActivePillTab(stepPillTab(currentTab, delta));
+  }, []);
 
   const events = useTopPillEvents({
     hostMode,
@@ -193,11 +183,11 @@ export function TopPillCore({
     customization,
     pomodoro,
     media,
-    stashCount: stashItems.length,
-    clipboardCount: clipboardItems.length,
+    stashCount,
+    clipboardCount,
     batteryDevices,
     laptopBat,
-    caffeineActive: caffeineStatus.active,
+    caffeineActive,
     privacyStatus,
     notificationsState: events.notificationsState,
     incomingNotification: machineState.incomingNotification,
@@ -223,18 +213,16 @@ export function TopPillCore({
       ? Math.max(24, Math.round(forcedIdleHeightPx))
       : idleSizeMetrics.idleHeight;
   const idleOuterPadX =
-    Math.max(7, Math.round((idleSizeMetrics.idleHorizontalChrome - 2) / 2)) +
-    (isNotch ? 4 : 0);
+    Math.max(7, Math.round((idleSizeMetrics.idleHorizontalChrome - 2) / 2)) + (isNotch ? 4 : 0);
   const idleOuterPadY = Math.max(2, Math.round((effectiveIdleHeight - 24) / 4));
   const idleNotifBadge = getIdleNotificationBadgeState(
     events.notificationsState.dndEnabled,
     events.notificationsState.unreadCount,
   );
-  const { pomodoroAlert, incomingNotification, systemToast, hardwareHud } =
-    machineState;
+  const { pomodoroAlert, incomingNotification, systemToast, hardwareHud } = machineState;
 
   const pillSurface = (
-    <motion.div
+    <m.div
       ref={layout.setPillRef}
       initial={false}
       animate={{
@@ -249,7 +237,10 @@ export function TopPillCore({
       onUpdate={() => {
         if (isEmbedded) onBoundsChange?.();
       }}
-      onMouseEnter={layout.handleMouseEnter}
+      onMouseEnter={() => {
+        preloadTopPillTab(activePillTab);
+        layout.handleMouseEnter();
+      }}
       onMouseLeave={layout.handleMouseLeave}
       onWheel={layout.handleExpandedWheel}
       onClick={(e) => {
@@ -265,7 +256,7 @@ export function TopPillCore({
       } ${resolvedMode === "dragDrop" ? "p-2.5" : ""}`}
     >
       {resolvedMode === "dragDrop" ? (
-        <motion.div
+        <m.div
           initial={{ opacity: 0, scale: 0.96, y: 4 }}
           animate={{ opacity: 1, scale: 1, y: 0 }}
           transition={springPresets.contentTransition}
@@ -273,11 +264,11 @@ export function TopPillCore({
           className="recessed-well flex h-full items-center justify-center gap-3 rounded-[var(--shell-radius-control)] border border-dashed border-[var(--accent-border)] px-4 py-2.5"
         >
           <TopPillDragDropContent dragHoverCount={events.dragHoverCount} />
-        </motion.div>
+        </m.div>
       ) : (
         <AnimatePresence mode="popLayout" initial={false}>
           {resolvedMode === "manualExpanded" && (
-            <motion.div
+            <m.div
               key="manual-expanded-shell"
               ref={layout.expandedContentRef}
               initial={{ opacity: 0, scale: 0.96, y: 4 }}
@@ -319,11 +310,11 @@ export function TopPillCore({
                   onClearAllNotifications={events.handleClearAllNotifications}
                 />
               </ShellErrorBoundary>
-            </motion.div>
+            </m.div>
           )}
 
           {resolvedMode === "pomodoroAlert" && pomodoroAlert && (
-            <motion.div
+            <m.div
               key="pomodoro-alert-shell"
               initial={{ opacity: 0, scale: 0.96, y: 4 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}
@@ -336,11 +327,11 @@ export function TopPillCore({
                 onStartNext={pomodoroControls.handlePomodoroAlertStartNext}
                 onDismiss={pomodoroControls.handlePomodoroAlertDismiss}
               />
-            </motion.div>
+            </m.div>
           )}
 
           {resolvedMode === "incomingNotification" && incomingNotification && (
-            <motion.div
+            <m.div
               key={`incoming-notif-${incomingNotification.id}`}
               ref={layout.incomingNotifRef}
               role="button"
@@ -362,11 +353,11 @@ export function TopPillCore({
                 notification={incomingNotification}
                 onDismiss={events.handleDismissIncomingNotification}
               />
-            </motion.div>
+            </m.div>
           )}
 
           {resolvedMode === "hardwareHud" && hardwareHud && (
-            <motion.div
+            <m.div
               key={`hud-${hardwareHud.kind}`}
               initial={{ opacity: 0, scale: 0.96, y: 4 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}
@@ -378,11 +369,11 @@ export function TopPillCore({
                 hud={hardwareHud}
                 progressBarTransition={springPresets.progressBarTransition}
               />
-            </motion.div>
+            </m.div>
           )}
 
           {(resolvedMode === "idle" || resolvedMode === "systemToast") && (
-            <motion.div
+            <m.div
               key="idle-shell"
               initial={{ opacity: 0, scale: 0.96, y: 4 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}
@@ -417,9 +408,9 @@ export function TopPillCore({
                   showIdleBattery={customization.showIdleBattery}
                   media={media}
                   pomodoro={pomodoro}
-                  stashCount={stashItems.length}
+                  stashCount={stashCount}
                   laptopBattery={laptopBat}
-                  caffeineActive={caffeineStatus.active}
+                  caffeineActive={caffeineActive}
                   privacyStatus={privacyStatus}
                   unreadCount={events.notificationsState.unreadCount}
                   pillDndEnabled={events.notificationsState.dndEnabled}
@@ -429,11 +420,11 @@ export function TopPillCore({
                   onOpenNotificationsTab={layout.handleOpenNotificationsTab}
                 />
               </ShellErrorBoundary>
-            </motion.div>
+            </m.div>
           )}
         </AnimatePresence>
       )}
-    </motion.div>
+    </m.div>
   );
 
   if (isEmbedded) {
@@ -448,7 +439,7 @@ export function TopPillCore({
     >
       <AnimatePresence>
         {showEdgeIndicator && (
-          <motion.div
+          <m.div
             key="top-pill-edge-indicator"
             initial={{ opacity: 0, scaleX: 0.72, y: -4 }}
             animate={{ opacity: 1, scaleX: 1, y: 0 }}
@@ -459,7 +450,7 @@ export function TopPillCore({
           />
         )}
         {isPillVisible && (
-          <motion.div
+          <m.div
             key="top-pill-main"
             initial={{ opacity: 0, y: -24, scale: 0.94 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
@@ -483,7 +474,7 @@ export function TopPillCore({
                 height={TOP_PILL_NOTCH_WING_HEIGHT}
               />
             )}
-          </motion.div>
+          </m.div>
         )}
       </AnimatePresence>
     </div>

@@ -24,10 +24,7 @@ export function computeSwitcherDeckWidth(
   return Math.max(floorWidth, Math.min(safeMax, desired));
 }
 
-export function filterSwitcherWindows(
-  windows: RunningApp[],
-  query: string,
-): RunningApp[] {
+export function filterSwitcherWindows(windows: RunningApp[], query: string): RunningApp[] {
   const trimmed = query.trim().toLowerCase();
   if (!trimmed) {
     return windows;
@@ -37,26 +34,16 @@ export function filterSwitcherWindows(
     const title = win.title.toLowerCase();
     const proc = win.processName.toLowerCase();
     const key = win.appKey.toLowerCase();
-    return (
-      title.includes(trimmed) ||
-      proc.includes(trimmed) ||
-      key.includes(trimmed)
-    );
+    return title.includes(trimmed) || proc.includes(trimmed) || key.includes(trimmed);
   });
 }
 
-export function stepSelectionIndex(
-  currentIndex: number,
-  total: number,
-  reverse: boolean,
-): number {
+export function stepSelectionIndex(currentIndex: number, total: number, reverse: boolean): number {
   if (total <= 0) {
     return 0;
   }
   const normalized = ((currentIndex % total) + total) % total;
-  return reverse
-    ? (normalized - 1 + total) % total
-    : (normalized + 1) % total;
+  return reverse ? (normalized - 1 + total) % total : (normalized + 1) % total;
 }
 
 export function cleanProcessLabel(processName: string): string {

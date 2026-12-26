@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { AnimatePresence, motion } from "framer-motion";
+import { AnimatePresence, m } from "framer-motion";
+import { useShallow } from "zustand/react/shallow";
 import { ShellErrorBoundary } from "@/components/ShellErrorBoundary";
 import {
   applyShellAppearanceToDocument,
@@ -25,10 +26,7 @@ import {
 import { useCenterOverlay } from "./hooks/useCenterOverlay";
 import { useDockHitTestSync } from "./hooks/useDockHitTestSync";
 import { useHoverPreview } from "./hooks/useHoverPreview";
-import {
-  useDockTelemetryAndPins,
-  useSystemStatsPolling,
-} from "./hooks/useSystemStatsPolling";
+import { useDockTelemetryAndPins, useSystemStatsPolling } from "./hooks/useSystemStatsPolling";
 
 interface ContextMenuState {
   item: DockDisplayItem | null;
@@ -43,9 +41,18 @@ export function BottomDockApp() {
     isEdgePeeking,
     taskbarSettings,
     customization,
-    batteryDevices,
-    setAvailableUpdate,
-  } = useShellStore();
+    laptopBattery,
+  } = useShellStore(
+    useShallow((s) => ({
+      isFullscreenHidden: s.isFullscreenHidden,
+      fullscreenMode: s.fullscreenMode,
+      isAutoHidden: s.isAutoHidden,
+      isEdgePeeking: s.isEdgePeeking,
+      taskbarSettings: s.taskbarSettings,
+      customization: s.customization,
+      laptopBattery: s.batteryDevices.find((d) => d.source === "laptop") ?? null,
+    })),
+  );
 
   const [leftMode, setLeftMode] = useState<LeftIslandMode>(null);
   const [rightMode, setRightMode] = useState<RightIslandMode>(null);
@@ -95,7 +102,11 @@ export function BottomDockApp() {
     edgeIndicatorMode: customization.edgeIndicatorMode,
   }).isDockVisible;
   const systemStats = useSystemStatsPolling(leftMode === "system", !isDockVisibleForPoll);
-  const { controls, setControls, refresh: refreshControls } = useQuickControlsState(
+  const {
+    controls,
+    setControls,
+    refresh: refreshControls,
+  } = useQuickControlsState(
     rightMode === "controls" ||
       rightMode === "wifi" ||
       rightMode === "bluetooth" ||
@@ -187,7 +198,7 @@ export function BottomDockApp() {
       void invoke<AppUpdateInfo>("check_for_app_update")
         .then((info) => {
           if (active && info.available) {
-            setAvailableUpdate(info);
+            useShellStore.getState().setAvailableUpdate(info);
           }
         })
         .catch(() => {
@@ -199,7 +210,7 @@ export function BottomDockApp() {
       active = false;
       window.clearTimeout(timer);
     };
-  }, [setAvailableUpdate]);
+  }, []);
 
   const isControlsPanelOpen =
     isDockVisible &&
@@ -302,15 +313,9 @@ export function BottomDockApp() {
   useEffect(() => {
     if (!isTopFloatingSplit || !isDockVisible) return;
     const measure = () => {
-      const nextLeft = Math.ceil(
-        leftIslandRef.current?.getBoundingClientRect().width ?? 0,
-      );
-      const nextPill = Math.ceil(
-        embeddedPillRef.current?.getBoundingClientRect().width ?? 0,
-      );
-      const nextRight = Math.ceil(
-        rightIslandRef.current?.getBoundingClientRect().width ?? 0,
-      );
+      const nextLeft = Math.ceil(leftIslandRef.current?.getBoundingClientRect().width ?? 0);
+      const nextPill = Math.ceil(embeddedPillRef.current?.getBoundingClientRect().width ?? 0);
+      const nextRight = Math.ceil(rightIslandRef.current?.getBoundingClientRect().width ?? 0);
       setMeasuredRowWidths((prev) => {
         const left = nextLeft > 0 ? nextLeft : prev.left;
         const pill = nextPill > 0 ? nextPill : prev.pill;
@@ -324,11 +329,7 @@ export function BottomDockApp() {
 
     measure();
     const observer = new ResizeObserver(measure);
-    for (const node of [
-      leftIslandRef.current,
-      embeddedPillRef.current,
-      rightIslandRef.current,
-    ]) {
+    for (const node of [leftIslandRef.current, embeddedPillRef.current, rightIslandRef.current]) {
       if (node) observer.observe(node);
     }
     return () => observer.disconnect();
@@ -356,7 +357,6 @@ export function BottomDockApp() {
         edgePadPx: 12,
       })
     : undefined;
-  const laptopBattery = batteryDevices.find((d) => d.source === "laptop") ?? null;
   const rowGapPx = isAttachedIsland
     ? Math.max(8, dockSizeMetrics.islandRowGapPx - 4)
     : dockSizeMetrics.islandRowGapPx;
@@ -502,12 +502,8 @@ export function BottomDockApp() {
     >
       <AnimatePresence>
         {showEdgeIndicator && (
-          <motion.div
-            key={
-              isTopFloatingSplit
-                ? "top-split-edge-indicator"
-                : "bottom-dock-edge-indicator"
-            }
+          <m.div
+            key={isTopFloatingSplit ? "top-split-edge-indicator" : "bottom-dock-edge-indicator"}
             initial={{ opacity: 0, scaleX: 0.72, y: isTopFloatingSplit ? -4 : 4 }}
             animate={{ opacity: 1, scaleX: 1, y: 0 }}
             exit={{ opacity: 0, scaleX: 0.72, y: isTopFloatingSplit ? -4 : 4 }}
@@ -523,15 +519,13 @@ export function BottomDockApp() {
           />
         )}
         {isDockVisible && (
-          <motion.div
+          <m.div
             key="bottom-dock-main"
             initial={{ opacity: 0, y: isTopFloatingSplit ? -28 : 34, scale: 0.96 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: isTopFloatingSplit ? -28 : 34, scale: 0.96 }}
             transition={
-              springPresets.isReduced
-                ? springPresets.contentTransition
-                : springPresets.dockEntry
+              springPresets.isReduced ? springPresets.contentTransition : springPresets.dockEntry
             }
             className={`relative flex flex-col items-center ${
               isFullWidthBar || isTopFloatingSplit ? "w-full" : ""
@@ -597,9 +591,7 @@ export function BottomDockApp() {
             >
               {isTopFloatingSplit ? (
                 <>
-                  <div className={isAlertPeekOnly ? "hidden" : "shrink-0"}>
-                    {leftIslandNode}
-                  </div>
+                  <div className={isAlertPeekOnly ? "hidden" : "shrink-0"}>{leftIslandNode}</div>
                   <div className="shrink-0">
                     <TopPillCore
                       hostMode="embedded-top-split"
@@ -615,9 +607,7 @@ export function BottomDockApp() {
                   <div className={isAlertPeekOnly ? "hidden" : "min-w-0 shrink-0"}>
                     {centerIslandNode}
                   </div>
-                  <div className={isAlertPeekOnly ? "hidden" : "shrink-0"}>
-                    {rightIslandNode}
-                  </div>
+                  <div className={isAlertPeekOnly ? "hidden" : "shrink-0"}>{rightIslandNode}</div>
                 </>
               ) : (
                 <>
@@ -633,7 +623,7 @@ export function BottomDockApp() {
                 </>
               )}
             </div>
-          </motion.div>
+          </m.div>
         )}
       </AnimatePresence>
     </div>

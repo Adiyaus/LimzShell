@@ -59,7 +59,9 @@ export function resolveMediaDisplayPositionMs(media: MediaTimelineFields): {
 }
 
 export function isMediaSeekable(media: SeekableMediaFields): boolean {
-  return media.hasSession && media.canSeek && Number.isFinite(media.durationMs) && media.durationMs > 0;
+  return (
+    media.hasSession && media.canSeek && Number.isFinite(media.durationMs) && media.durationMs > 0
+  );
 }
 
 export function clampSeekMs(positionMs: number, durationMs: number): number {
@@ -78,7 +80,12 @@ export function pointerClientXToSeekMs(
   rectWidth: number,
   durationMs: number,
 ): number {
-  if (!Number.isFinite(rectWidth) || rectWidth <= 0 || !Number.isFinite(durationMs) || durationMs <= 0) {
+  if (
+    !Number.isFinite(rectWidth) ||
+    rectWidth <= 0 ||
+    !Number.isFinite(durationMs) ||
+    durationMs <= 0
+  ) {
     return 0;
   }
   const ratio = Math.min(1, Math.max(0, (clientX - rectLeft) / rectWidth));

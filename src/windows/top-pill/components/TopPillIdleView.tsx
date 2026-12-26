@@ -1,5 +1,5 @@
-import type { RefObject } from "react";
-import { AnimatePresence, motion, type Transition } from "framer-motion";
+import { memo, type RefObject } from "react";
+import { AnimatePresence, m, type Transition } from "framer-motion";
 import {
   IconBell,
   IconBellOff,
@@ -47,7 +47,7 @@ export function AudioVisualizerBars({ active }: { active: boolean }) {
     <span className="flex h-4 items-end gap-[2.5px]" aria-hidden="true">
       {heights.map((base, idx) =>
         active ? (
-          <motion.span
+          <m.span
             key={idx}
             className="h-4 w-[2.5px] origin-bottom rounded-full bg-[var(--accent-primary)]"
             style={{ willChange: "transform" }}
@@ -124,14 +124,7 @@ function IdleBatteryGlyph({
           strokeOpacity="0.54"
           strokeWidth="1.25"
         />
-        <rect
-          x="2.6"
-          y="3.1"
-          width={fillWidth}
-          height="5.8"
-          rx="1.1"
-          fill={fillColor}
-        />
+        <rect x="2.6" y="3.1" width={fillWidth} height="5.8" rx="1.1" fill={fillColor} />
         <path
           d="M16.7 4C17.5 4 18 4.55 18 6C18 7.45 17.5 8 16.7 8V4Z"
           fill="currentColor"
@@ -230,7 +223,7 @@ interface TopPillIdleViewProps {
   onOpenNotificationsTab: () => void;
 }
 
-export function TopPillIdleView({
+export const TopPillIdleView = memo(function TopPillIdleView({
   idleRowRef,
   systemToastRef,
   now,
@@ -260,7 +253,9 @@ export function TopPillIdleView({
 
   const pillMetrics = getTopPillSizeMetrics(topPillSize, topPillScalePercent);
   const effectiveIdleHeight =
-    forcedIdleHeightPx !== undefined && Number.isFinite(forcedIdleHeightPx) && forcedIdleHeightPx > 0
+    forcedIdleHeightPx !== undefined &&
+    Number.isFinite(forcedIdleHeightPx) &&
+    forcedIdleHeightPx > 0
       ? Math.max(24, Math.round(forcedIdleHeightPx))
       : pillMetrics.idleHeight;
   const idleInnerRowHeightPx = Math.max(18, effectiveIdleHeight - 8);
@@ -302,7 +297,7 @@ export function TopPillIdleView({
         style={{ height: idleInnerRowHeightPx }}
         className="inline-flex w-max shrink-0 cursor-pointer items-center justify-center whitespace-nowrap"
       >
-        <motion.div
+        <m.div
           key={isExclusivePomodoro ? "pomo-exclusive" : "idle-standard"}
           initial={{ opacity: 0, scale: 0.96 }}
           animate={{ opacity: 1, scale: 1 }}
@@ -312,11 +307,7 @@ export function TopPillIdleView({
         >
           {isExclusivePomodoro ? (
             <div className="inline-flex items-center gap-1.5">
-              <MiniProgressRing
-                ratio={pomodoroRatio}
-                phase={pomodoro.phase}
-                sizePx={iconPx}
-              />
+              <MiniProgressRing ratio={pomodoroRatio} phase={pomodoro.phase} sizePx={iconPx} />
               <IconTimer
                 style={{ width: iconPx, height: iconPx }}
                 className="shrink-0 text-[var(--shell-text-secondary)]"
@@ -347,7 +338,10 @@ export function TopPillIdleView({
 
               {hasIdleMiddleZone && (
                 <>
-                  <span className="h-3.5 w-px shrink-0 bg-[var(--shell-divider-zone)]" aria-hidden="true" />
+                  <span
+                    className="h-3.5 w-px shrink-0 bg-[var(--shell-divider-zone)]"
+                    aria-hidden="true"
+                  />
                   <div style={{ gap: Math.max(6, idleGapPx) }} className="flex items-center">
                     {showIdleMedia && (
                       <div className="flex items-center gap-1.5">
@@ -413,10 +407,7 @@ export function TopPillIdleView({
                         aria-label="Keep Awake Active"
                         className="flex items-center text-[var(--accent-primary)]"
                       >
-                        <IconCoffee
-                          active
-                          style={{ width: iconPx - 1, height: iconPx - 1 }}
-                        />
+                        <IconCoffee active style={{ width: iconPx - 1, height: iconPx - 1 }} />
                       </span>
                     )}
 
@@ -446,7 +437,7 @@ export function TopPillIdleView({
                     )}
 
                     {idleNotifBadge.showBadge && (
-                      <motion.button
+                      <m.button
                         type="button"
                         whileTap={{ scale: 0.95 }}
                         onClick={(e) => {
@@ -478,10 +469,8 @@ export function TopPillIdleView({
                             className="text-[var(--accent-primary)]"
                           />
                         )}
-                        {idleNotifBadge.showUnreadCount && (
-                          <span>{idleNotifBadge.badgeText}</span>
-                        )}
-                      </motion.button>
+                        {idleNotifBadge.showUnreadCount && <span>{idleNotifBadge.badgeText}</span>}
+                      </m.button>
                     )}
                   </div>
                 </>
@@ -489,7 +478,10 @@ export function TopPillIdleView({
 
               {hasIdleBatteryZone && laptopBattery && (
                 <>
-                  <span className="h-3.5 w-px shrink-0 bg-[var(--shell-divider-zone)]" aria-hidden="true" />
+                  <span
+                    className="h-3.5 w-px shrink-0 bg-[var(--shell-divider-zone)]"
+                    aria-hidden="true"
+                  />
                   <IdleBatteryGlyph
                     percentage={laptopBattery.percentage}
                     isCharging={laptopBattery.isCharging}
@@ -501,7 +493,7 @@ export function TopPillIdleView({
               )}
             </>
           )}
-        </motion.div>
+        </m.div>
       </div>
 
       <AnimatePresence>
@@ -515,4 +507,4 @@ export function TopPillIdleView({
       </AnimatePresence>
     </>
   );
-}
+});

@@ -192,11 +192,7 @@ export function IconMic({ active, ...props }: ShellIconProps) {
 export function IconMicOff({ active, ...props }: ShellIconProps) {
   return (
     <IconSvg active={active} glowColor="rgba(248, 113, 113, 0.5)" {...props}>
-      <path
-        d="M8.75 6.25a3.25 3.25 0 0 1 6.5 0v4.1"
-        fill="currentColor"
-        fillOpacity={0.22}
-      />
+      <path d="M8.75 6.25a3.25 3.25 0 0 1 6.5 0v4.1" fill="currentColor" fillOpacity={0.22} />
       <path d="M8.75 10.3v.95a3.25 3.25 0 0 0 5.45 2.4" />
       <path d="M5.5 11.2a6.5 6.5 0 0 0 11.1 4.6" />
       <path d="M12 17.7V21M9 21h6" />

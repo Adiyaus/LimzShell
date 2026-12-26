@@ -73,7 +73,14 @@ LimzShell replaces the native Windows 11 taskbar with a cohesive, ultra-responsi
   - **Custom `Alt+Tab` Window Switcher:** Fast visual switcher backed by hardened low-level keyboard hooks.
 - **Right Island (Control Center & Settings):** Quick toggles, per-app Audio Mixer, Customization controls, General preferences, and one-click Diagnostics export.
 
-### What's New in `v1.6.0`
+### What's New in `v1.7.0`
+- **Unified Top Floating Split Mode:** Optionally move all four capsules (System & Weather, embedded Top Pill, App Dock, and Quick Controls) into a single top row while keeping `top-pill` hidden (`SW_HIDE`) and suspended in memory.
+- **Native WebView2 Memory Control:** Lowers WebView2 memory target level (`ICoreWebView2_19::SetMemoryUsageTargetLevel`) while resting, restores normal mode when panels open, and suspends hidden or suppressed renderers (`ICoreWebView2_3::TrySuspend` / `Resume`) before waking them ahead of reveal or edge-peek.
+- **Leaner Startup & Render Efficiency:** Splits 11 non-idle panels with `React.lazy` plus hover/focus preloading (cutting eager `bottom-dock` JS by 41.9% and eliminating Vite's 500 kB chunk warning), uses Framer Motion `LazyMotion` (`m.*`) with `reducedMotion="user"`, and isolates Zustand subscriptions so media or Pomodoro ticks do not cascade across dock islands.
+- **Unified Adaptive Hit-Tester & Event-Driven Clipboard:** Merges overlay click-through hit-testing into one adaptive thread (18ms active/near edges -> 45ms moving -> 100ms stationary -> 120ms hidden) and replaces 400ms clipboard polling with a Win32 `WM_CLIPBOARDUPDATE` listener that skips password manager entries marked `ExcludeClipboardContentFromMonitorProcessing` or `CanIncludeInClipboardHistory = 0`.
+- **Modular Codebase & Automated Guardrails:** Breaks large frontend and Rust modules into domain-focused submodules, adds `@biomejs/biome` (`npm run lint`) to CI and Release checks, and enforces manifest/Git-tag version parity and `npm run check:ipc` before tagged builds.
+
+### Highlights from `v1.6.0`
 - **5 Multi-Material Surface Themes (Zero Blur, 60fps):** Switch live between **Obsidian** (default Stealth Matte), **Liquid Glass** (optical dark translucency with specular sheen and Fresnel rims), **Daylight** (true light porcelain with WCAG AA deep ink and accent overrides), **Cyber HUD** (accent-reactive neon trace + pure-CSS micro-grid), and **Warm Studio** (analog espresso matte) in **Settings -> Customization -> Surface Theme**.
 - **Shape Profiles & Border Styles:** Customize outer and inner concentric geometry with **Pill**, **Squircle**, or **Sharp** shape profiles and **Subtle** or **Crisp** border weights across all 5 themes.
 - **Top Pill Notch Mode:** Anchor the Top Pill flush to the top edge of the monitor (`y = 0`) with flat top corners, shape-synced bottom corners, and theme-matched concave SVG bezel wings that morph smoothly across idle, HUD, and expanded states with zero top dead-zone.
@@ -104,7 +111,7 @@ LimzShell replaces the native Windows 11 taskbar with a cohesive, ultra-responsi
 ## Installation
 
 ### Download Installer (Recommended)
-1. Download **`LimzShell_1.6.0_x64-setup.exe`** from the [**Latest Release**](https://github.com/Adiyaus/LimzShell/releases/latest).
+1. Download **`LimzShell_1.7.0_x64-setup.exe`** from the [**Latest Release**](https://github.com/Adiyaus/LimzShell/releases/latest).
 2. Run the NSIS installer. *(If Windows SmartScreen appears on unsigned community builds, click **More info -> Run anyway**.)*
 3. **Upgrading from an earlier version:** Launch LimzShell once after installing so the startup task automatically migrates to the new production binary path.
 
@@ -131,7 +138,7 @@ Press **`Ctrl + Alt + Shift + R`** at any time to immediately restore the native
 - **Backend Execution Allowlist:** `launch_app` and `open_stash_item` validate targets strictly against indexed apps, pinned entries, and user-stashed paths in Rust.
 - **Manual Weather Mode:** Toggle **Settings -> General -> Weather Location** to **Manual** to disable automatic geolocation and reverse-geocoding network requests.
 - **Non-Admin Least Privilege:** Runs strictly at standard user privilege (`LeastPrivilege`) so launched apps never inherit Administrator rights and desktop drag-and-drop works normally across Windows UIPI boundaries.
-- **Local-Only Diagnostics:** Rolling `tracing` logs stay strictly on your machine under `%LOCALAPPDATA%\LimzShell\logs` and exclude clipboard contents.
+- **Local-Only Diagnostics & Clipboard Privacy:** Rolling `tracing` logs stay strictly on your machine under `%LOCALAPPDATA%\LimzShell\logs` and exclude clipboard contents. The event-driven clipboard watcher also checks Windows privacy formats (`ExcludeClipboardContentFromMonitorProcessing` and `CanIncludeInClipboardHistory = 0`) so password manager copies stay out of clipboard history.
 
 ---
 
@@ -169,12 +176,15 @@ npm run tauri dev
 ### Verification & Production Build
 ```powershell
 # Frontend checks
+npm run check:ipc
+npm run lint
 npx tsc --noEmit
 npm run build
-node --experimental-strip-types --test src/windows/top-pill/*.test.ts src/windows/bottom-dock/*.test.ts
+npm test
 
 # Rust checks
-cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets
+cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
+cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
 cargo test --manifest-path src-tauri/Cargo.toml
 cargo check --manifest-path src-tauri/Cargo.toml --bins
 

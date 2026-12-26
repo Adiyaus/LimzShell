@@ -62,9 +62,7 @@ export function useCenterOverlay({
 
     if (current === "search") {
       if (notifyBackend) {
-        void invoke("hide_search_panel").catch((err) =>
-          recordDiagnosticError("search.hide", err),
-        );
+        void invoke("hide_search_panel").catch((err) => recordDiagnosticError("search.hide", err));
       }
       return;
     }
@@ -115,7 +113,7 @@ export function useCenterOverlay({
     let active = true;
     const unlisteners: Array<() => void> = [];
 
-    const register = <T,>(eventName: string, handler: (payload: T) => void) => {
+    const register = <T>(eventName: string, handler: (payload: T) => void) => {
       void listen<T>(eventName, (event) => {
         if (active) handler(event.payload);
       })
@@ -123,9 +121,7 @@ export function useCenterOverlay({
           if (active) unlisteners.push(unlisten);
           else unlisten();
         })
-        .catch((err) =>
-          recordDiagnosticError(`overlay.listen.${eventName}`, err),
-        );
+        .catch((err) => recordDiagnosticError(`overlay.listen.${eventName}`, err));
     };
 
     register<InstalledApp[]>(SHELL_EVENTS.INSTALLED_APPS_UPDATED, (list) => {
@@ -178,10 +174,7 @@ export function useCenterOverlay({
         setAutoHidden(false);
       }
       onBeforeOverlayOpenRef.current();
-      switcherRef.current.openSwitcherSession(
-        payload?.windows ?? [],
-        payload?.initialIndex ?? 0,
-      );
+      switcherRef.current.openSwitcherSession(payload?.windows ?? [], payload?.initialIndex ?? 0);
       centerOverlayModeRef.current = transition.nextMode;
       setCenterOverlayMode(transition.nextMode);
     });
@@ -205,12 +198,8 @@ export function useCenterOverlay({
       }
     };
 
-    register<void>(SHELL_EVENTS.SWITCHER_COMMIT, () =>
-      handleSwitcherCloseEvent("switcher-commit"),
-    );
-    register<void>(SHELL_EVENTS.SWITCHER_CANCEL, () =>
-      handleSwitcherCloseEvent("switcher-cancel"),
-    );
+    register<void>(SHELL_EVENTS.SWITCHER_COMMIT, () => handleSwitcherCloseEvent("switcher-commit"));
+    register<void>(SHELL_EVENTS.SWITCHER_CANCEL, () => handleSwitcherCloseEvent("switcher-cancel"));
 
     return () => {
       active = false;

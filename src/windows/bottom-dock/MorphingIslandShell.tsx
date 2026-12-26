@@ -6,14 +6,10 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
-import { AnimatePresence, motion, type Transition } from "framer-motion";
+import { AnimatePresence, m, type Transition } from "framer-motion";
 import { EdgeConcaveWing } from "@/components/EdgeConcaveWing";
 import { useShellStore } from "@/stores/useShellStore";
-import type {
-  BottomDockLayoutMode,
-  ShellShapeProfile,
-  ShellSizePreset,
-} from "@/types/ipc";
+import type { BottomDockLayoutMode, ShellShapeProfile, ShellSizePreset } from "@/types/ipc";
 import {
   BOTTOM_DOCK_ATTACHED_WING_HEIGHT,
   BOTTOM_DOCK_ATTACHED_WING_WIDTH,
@@ -94,9 +90,8 @@ export function MorphingIslandShell({
   const idleMeasureRef = useRef<HTMLDivElement | null>(null);
   const expandedMeasureRef = useRef<HTMLDivElement | null>(null);
   const [idleWidth, setIdleWidth] = useState<number>(160);
-  const [expandedContentHeight, setExpandedContentHeight] = useState<number>(
-    fallbackExpandedHeight,
-  );
+  const [expandedContentHeight, setExpandedContentHeight] =
+    useState<number>(fallbackExpandedHeight);
   const storeShapeProfile = useShellStore((s) => s.customization.shapeProfile);
   const storeLayoutMode = useShellStore((s) => s.customization.bottomDockLayoutMode);
   const storeScalePercent = useShellStore((s) => s.customization.bottomDockScalePercent);
@@ -180,7 +175,7 @@ export function MorphingIslandShell({
       <>
         <AnimatePresence initial={false}>
           {isExpanded && (
-            <motion.div
+            <m.div
               key={`fullbar-panel-${expandedKey}`}
               data-fullbar-overlay="true"
               initial={{ opacity: 0, scale: 0.96, y: 8 }}
@@ -206,7 +201,7 @@ export function MorphingIslandShell({
               className={`glass-surface glass-border pointer-events-auto fixed z-20 overflow-hidden rounded-[var(--shell-radius-panel)] text-[var(--shell-text-primary)] ${anchorClass}`}
             >
               <div ref={expandedMeasureRef}>{expandedContent}</div>
-            </motion.div>
+            </m.div>
           )}
         </AnimatePresence>
 
@@ -231,7 +226,7 @@ export function MorphingIslandShell({
   }
 
   const islandBody = (
-    <motion.div
+    <m.div
       ref={islandRef}
       initial={false}
       animate={{
@@ -260,7 +255,7 @@ export function MorphingIslandShell({
       {/* Expanded Shelf (anchored above the trigger bar when unfolding up, or below when unfolding down) */}
       <AnimatePresence initial={false}>
         {isExpanded && (
-          <motion.div
+          <m.div
             key="island-expanded-bay"
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
@@ -282,7 +277,7 @@ export function MorphingIslandShell({
             }`}
           >
             <AnimatePresence mode="popLayout" initial={false}>
-              <motion.div
+              <m.div
                 key={expandedKey}
                 initial={{ opacity: 0, scale: 0.96, y: isUnfoldDown ? -4 : 4 }}
                 animate={{ opacity: 1, scale: 1, y: 0 }}
@@ -291,18 +286,16 @@ export function MorphingIslandShell({
                 style={{ willChange: "transform, opacity" }}
               >
                 {expandedContent}
-              </motion.div>
+              </m.div>
             </AnimatePresence>
-          </motion.div>
+          </m.div>
         )}
       </AnimatePresence>
 
       {/* Dock / Trigger Bar (always seated inside the same Surface 0 chassis) */}
       <div
         style={{ height: sizeMetrics.islandIdleHeight }}
-        className={`absolute inset-x-0 ${
-          isUnfoldDown ? "top-0" : "bottom-0"
-        } flex items-center ${
+        className={`absolute inset-x-0 ${isUnfoldDown ? "top-0" : "bottom-0"} flex items-center ${
           horizontalAlign === "left"
             ? "justify-start"
             : horizontalAlign === "right"
@@ -317,7 +310,7 @@ export function MorphingIslandShell({
           {bottomBar}
         </div>
       </div>
-    </motion.div>
+    </m.div>
   );
 
   if (!isAttached) {
@@ -352,7 +345,7 @@ export function PillSwitch({
   accent?: "emerald" | "sky" | "indigo";
 }) {
   return (
-    <motion.button
+    <m.button
       type="button"
       role="switch"
       whileTap={{ scale: 0.95 }}
@@ -360,22 +353,18 @@ export function PillSwitch({
       aria-label={ariaLabel}
       onClick={onToggle}
       className={`ui-transition relative flex h-[20px] w-[36px] shrink-0 items-center rounded-full p-[2px] ${
-        checked
-          ? "bg-[var(--accent-primary)]"
-          : "recessed-well ring-1 ring-[var(--shell-border)]"
+        checked ? "bg-[var(--accent-primary)]" : "recessed-well ring-1 ring-[var(--shell-border)]"
       }`}
     >
-      <motion.span
+      <m.span
         animate={{ x: checked ? 16 : 0 }}
         transition={{ type: "spring", stiffness: 480, damping: 32, mass: 0.6 }}
         style={{ willChange: "transform" }}
         className={`block h-[16px] w-[16px] rounded-full shadow-sm transition-colors ${
-          checked
-            ? "bg-[var(--shell-switch-thumb-on)]"
-            : "bg-[var(--shell-switch-thumb-off)]"
+          checked ? "bg-[var(--shell-switch-thumb-on)]" : "bg-[var(--shell-switch-thumb-off)]"
         }`}
       />
-    </motion.button>
+    </m.button>
   );
 }
 
@@ -414,7 +403,7 @@ export function OledSlider({
           : "hover:ring-1 hover:ring-[var(--shell-border-strong)]"
       } ${disabled ? "opacity-40" : ""}`}
     >
-      <motion.div
+      <m.div
         animate={{ scaleX: fillRatio }}
         transition={
           dragging

@@ -116,10 +116,7 @@ export function useHoverPreview({
 
     void invoke<WindowPreview[]>("get_app_window_previews", { hwnds })
       .then((previews) => {
-        if (
-          previewRequestSeqRef.current !== reqId ||
-          activeTargetKeyRef.current !== targetKey
-        ) {
+        if (previewRequestSeqRef.current !== reqId || activeTargetKeyRef.current !== targetKey) {
           return;
         }
         const activeAllowed = new Set(activeTargetHwndsRef.current);
@@ -134,10 +131,7 @@ export function useHoverPreview({
         });
       })
       .catch(() => {
-        if (
-          previewRequestSeqRef.current !== reqId ||
-          activeTargetKeyRef.current !== targetKey
-        ) {
+        if (previewRequestSeqRef.current !== reqId || activeTargetKeyRef.current !== targetKey) {
           return;
         }
         setHoverPreview((prev) => {
@@ -202,10 +196,7 @@ export function useHoverPreview({
             hoverPreviewRef.current = updated;
             setHoverPreview(updated);
           }
-          if (
-            ipcStartedKeyRef.current !== item.key &&
-            previewIpcTimerRef.current === null
-          ) {
+          if (ipcStartedKeyRef.current !== item.key && previewIpcTimerRef.current === null) {
             previewIpcTimerRef.current = window.setTimeout(() => {
               previewIpcTimerRef.current = null;
               if (!canShowPreviewRef.current || activeTargetKeyRef.current !== item.key) {

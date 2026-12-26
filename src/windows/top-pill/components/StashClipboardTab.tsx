@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { motion } from "framer-motion";
+import { m } from "framer-motion";
 import {
   IconCheck,
   IconClipboard,
@@ -78,7 +78,9 @@ export function StashClipboardTab({
     return (
       <div className="flex flex-col items-center justify-center py-4 text-center">
         <IconClipboard className="mb-2 h-5 w-5 text-[var(--shell-text-secondary)]" />
-        <p className="text-[14px] font-medium text-[var(--shell-text-primary)]">Clipboard history empty</p>
+        <p className="text-[14px] font-medium text-[var(--shell-text-primary)]">
+          Clipboard history empty
+        </p>
         <p className="mt-0.5 text-[13px] text-[var(--shell-text-secondary)]">
           Copied text, images, and files appear here
         </p>
@@ -135,7 +137,7 @@ export function StashClipboardTab({
                 </span>
               )}
 
-              <motion.button
+              <m.button
                 type="button"
                 whileTap={{ scale: 0.95 }}
                 onClick={(e) => {
@@ -155,9 +157,9 @@ export function StashClipboardTab({
                 ) : (
                   <IconPin className="h-3.5 w-3.5" />
                 )}
-              </motion.button>
+              </m.button>
 
-              <motion.button
+              <m.button
                 type="button"
                 whileTap={{ scale: 0.95 }}
                 onClick={(e) => {
@@ -169,7 +171,7 @@ export function StashClipboardTab({
                 className="ui-transition flex h-7 w-7 items-center justify-center rounded-[var(--shell-radius-inner)] text-[var(--shell-text-secondary)] opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 hover:bg-[var(--shell-active-bg)] hover:text-[var(--semantic-crimson)] focus-visible:opacity-100"
               >
                 <IconX className="h-3.5 w-3.5" />
-              </motion.button>
+              </m.button>
             </div>
           </div>
         );

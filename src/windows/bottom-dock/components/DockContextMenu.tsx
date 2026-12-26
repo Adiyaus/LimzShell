@@ -1,5 +1,5 @@
 import type { RefObject } from "react";
-import { motion, type Transition } from "framer-motion";
+import { m, type Transition } from "framer-motion";
 import {
   IconArrowLeft,
   IconArrowRight,
@@ -59,7 +59,7 @@ export function DockContextMenu({
   const isUnfoldDown = unfoldDirection === "down";
 
   return (
-    <motion.div
+    <m.div
       ref={menuRef}
       initial={{ opacity: 0, y: isUnfoldDown ? -4 : 8, scale: 0.95 }}
       animate={{ opacity: 1, y: 0, scale: 1 }}
@@ -179,6 +179,6 @@ export function DockContextMenu({
           <span>Restore &amp; Quit</span>
         </button>
       </GlassSurface>
-    </motion.div>
+    </m.div>
   );
 }

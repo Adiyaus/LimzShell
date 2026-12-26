@@ -110,9 +110,7 @@ interface ShellState {
   setMicStatus: (status: MicrophoneStatus) => void;
   setPrivacyStatus: (status: PrivacyIndicatorState) => void;
   setAvailableUpdate: (info: AppUpdateInfo | null) => void;
-  setPomodoro: (
-    updater: PomodoroState | ((prev: PomodoroState) => PomodoroState),
-  ) => void;
+  setPomodoro: (updater: PomodoroState | ((prev: PomodoroState) => PomodoroState)) => void;
   setPomodoroPreset: (phase: Exclude<PomodoroPhase, "idle">, minutes: number) => void;
 }
 
@@ -150,8 +148,7 @@ export const useShellStore = create<ShellState>((set) => ({
   },
   setActiveTheme: (theme) => set({ activeTheme: theme }),
   setPillExpanded: (expanded) => set({ isPillExpanded: expanded }),
-  togglePillExpanded: () =>
-    set((state) => ({ isPillExpanded: !state.isPillExpanded })),
+  togglePillExpanded: () => set((state) => ({ isPillExpanded: !state.isPillExpanded })),
   setActivePillTab: (tab) => set({ activePillTab: tab }),
   setMedia: (media) =>
     set({
@@ -170,8 +167,7 @@ export const useShellStore = create<ShellState>((set) => ({
   setAvailableUpdate: (availableUpdate) => set({ availableUpdate }),
   setPomodoro: (updater) =>
     set((state) => ({
-      pomodoro:
-        typeof updater === "function" ? updater(state.pomodoro) : updater,
+      pomodoro: typeof updater === "function" ? updater(state.pomodoro) : updater,
     })),
   setPomodoroPreset: (phase, minutes) => {
     const secs = Math.max(1, Math.round(minutes)) * 60;

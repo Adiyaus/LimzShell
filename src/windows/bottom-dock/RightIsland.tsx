@@ -1,5 +1,5 @@
 import type { RefObject } from "react";
-import { motion } from "framer-motion";
+import { m } from "framer-motion";
 import {
   IconBattery,
   IconBatteryCharging,
@@ -22,15 +22,10 @@ import type {
 import { getBottomDockSizeMetrics } from "./dockHelpers";
 import { MorphingIslandShell } from "./MorphingIslandShell";
 import { QuickControlsPanel, type ControlsSubView } from "./QuickControlsPill";
+import { preloadSettingsGeneralTab } from "./components/right-island/ShellSettingsPanel";
 import type { WeatherLocation } from "./dockHelpers";
 
-export type RightIslandMode =
-  | "controls"
-  | "wifi"
-  | "bluetooth"
-  | "sound"
-  | "shell"
-  | null;
+export type RightIslandMode = "controls" | "wifi" | "bluetooth" | "sound" | "shell" | null;
 
 interface RightIslandProps {
   islandRef: RefObject<HTMLDivElement | null>;
@@ -102,19 +97,9 @@ export function RightIsland({
   const sideIconPx = Math.max(12, Math.min(16, sizeMetrics.sideTextPx + 2));
   const springs = resolveShellSpringPresets(customization.animationStyle);
 
-  const expandedWidth =
-    mode === "shell"
-      ? 372
-      : mode === "sound"
-        ? 364
-        : 352;
+  const expandedWidth = mode === "shell" ? 372 : mode === "sound" ? 364 : 352;
 
-  const fallbackExpandedHeight =
-    mode === "shell"
-      ? 446
-      : mode === "sound"
-        ? 364
-        : 304;
+  const fallbackExpandedHeight = mode === "shell" ? 446 : mode === "sound" ? 364 : 304;
 
   const handleToggleControlsTrigger = () => {
     if (mode === "controls") {
@@ -152,9 +137,7 @@ export function RightIsland({
             taskbarSettings={taskbarSettings}
             customization={customization}
             subView={resolveControlsSubView(mode)}
-            onChangeSubView={(sub) =>
-              onSelectMode(sub === "main" ? "controls" : sub)
-            }
+            onChangeSubView={(sub) => onSelectMode(sub === "main" ? "controls" : sub)}
             onUpdateControls={onUpdateControls}
             onRefreshControls={onRefreshControls}
             onToggleDnd={onToggleDnd}
@@ -176,7 +159,7 @@ export function RightIsland({
           className="flex items-center gap-1"
         >
           {/* Quick Controls Trigger */}
-          <motion.button
+          <m.button
             type="button"
             whileTap={{ scale: 0.95 }}
             onClick={handleToggleControlsTrigger}
@@ -194,13 +177,13 @@ export function RightIsland({
             }`}
           >
             {isControlsGroupActive && (
-              <motion.span
+              <m.span
                 layoutId="right-island-active-pill"
                 transition={springs.indicatorTransition}
                 className="surface-selected pointer-events-none absolute inset-0 rounded-[var(--shell-radius-pill)]"
               >
                 <span className="active-indicator-h absolute inset-x-3 bottom-0" />
-              </motion.span>
+              </m.span>
             )}
 
             <span className="relative z-10 flex items-center gap-1.5">
@@ -238,7 +221,10 @@ export function RightIsland({
               {dndEnabled && (
                 <IconMoon
                   active
-                  style={{ width: Math.max(12, sideIconPx - 1), height: Math.max(12, sideIconPx - 1) }}
+                  style={{
+                    width: Math.max(12, sideIconPx - 1),
+                    height: Math.max(12, sideIconPx - 1),
+                  }}
                   className="text-[var(--accent-primary)]"
                 />
               )}
@@ -292,14 +278,16 @@ export function RightIsland({
                 </>
               )}
             </span>
-          </motion.button>
+          </m.button>
 
           <span aria-hidden="true" className="h-4 w-px shrink-0 bg-[var(--shell-divider-zone)]" />
 
           {/* Shell & Taskbar Settings Trigger */}
-          <motion.button
+          <m.button
             type="button"
             whileTap={{ scale: 0.95 }}
+            onPointerEnter={preloadSettingsGeneralTab}
+            onFocus={preloadSettingsGeneralTab}
             onClick={handleToggleShellTrigger}
             title="Shell & Taskbar Settings"
             aria-label="Shell & Taskbar Settings"
@@ -314,20 +302,20 @@ export function RightIsland({
             }`}
           >
             {mode === "shell" && (
-              <motion.span
+              <m.span
                 layoutId="right-island-active-pill"
                 transition={springs.indicatorTransition}
                 className="surface-selected pointer-events-none absolute inset-0 rounded-[var(--shell-radius-pill)]"
               >
                 <span className="active-indicator-h absolute inset-x-2.5 bottom-0" />
-              </motion.span>
+              </m.span>
             )}
             <IconSettings
               active={mode === "shell"}
               style={{ width: sideIconPx, height: sideIconPx }}
               className="relative z-10"
             />
-          </motion.button>
+          </m.button>
         </div>
       }
     />

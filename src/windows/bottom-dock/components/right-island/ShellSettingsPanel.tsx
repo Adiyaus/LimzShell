@@ -1,16 +1,28 @@
-import { useState } from "react";
-import { AnimatePresence, motion } from "framer-motion";
-import {
-  IconArrowLeft,
-  IconSettings,
-  IconSliders,
-} from "@/components/icons/ShellIcons";
+import { lazy, Suspense, useState } from "react";
+import { AnimatePresence, m } from "framer-motion";
+import { IconArrowLeft, IconSettings, IconSliders } from "@/components/icons/ShellIcons";
 import { resolveShellSpringPresets } from "@/stores/shellCustomization";
 import type { ShellCustomizationConfig, TaskbarSettings } from "@/types/ipc";
 import type { ShellSettingsSubTab } from "../../QuickControlsPill";
 import type { WeatherLocation } from "../../dockHelpers";
-import { SettingsCustomizationTab } from "./SettingsCustomizationTab";
-import { SettingsGeneralTab } from "./SettingsGeneralTab";
+
+const loadSettingsGeneralTab = () =>
+  import("./SettingsGeneralTab").then((mod) => ({ default: mod.SettingsGeneralTab }));
+const loadSettingsCustomizationTab = () =>
+  import("./SettingsCustomizationTab").then((mod) => ({
+    default: mod.SettingsCustomizationTab,
+  }));
+
+const SettingsGeneralTab = lazy(loadSettingsGeneralTab);
+const SettingsCustomizationTab = lazy(loadSettingsCustomizationTab);
+
+export function preloadSettingsGeneralTab() {
+  void loadSettingsGeneralTab();
+}
+
+export function preloadSettingsCustomizationTab() {
+  void loadSettingsCustomizationTab();
+}
 
 interface ShellSettingsPanelProps {
   taskbarSettings: TaskbarSettings;
@@ -42,7 +54,7 @@ export function ShellSettingsPanel({
     <div>
       <div className="mb-2.5 flex items-center justify-between gap-2">
         <div className="flex items-center gap-1.5">
-          <motion.button
+          <m.button
             type="button"
             whileTap={{ scale: 0.95 }}
             onClick={onBack}
@@ -51,7 +63,7 @@ export function ShellSettingsPanel({
             className="ui-transition flex h-7 w-7 items-center justify-center rounded-[var(--shell-radius-inner)] text-[var(--shell-text-secondary)] hover:bg-[var(--shell-hover-bg)] hover:text-[var(--shell-text-primary)]"
           >
             <IconArrowLeft className="h-4 w-4" />
-          </motion.button>
+          </m.button>
           <span className="text-[14px] font-semibold tracking-[-0.015em] text-[var(--shell-text-primary)]">
             Shell Settings
           </span>
@@ -74,12 +86,18 @@ export function ShellSettingsPanel({
         ).map(({ id, label, Icon }) => {
           const active = shellTab === id;
           return (
-            <motion.button
+            <m.button
               key={id}
               type="button"
               role="tab"
               whileTap={{ scale: 0.95 }}
               aria-selected={active}
+              onPointerEnter={() =>
+                id === "general" ? preloadSettingsGeneralTab() : preloadSettingsCustomizationTab()
+              }
+              onFocus={() =>
+                id === "general" ? preloadSettingsGeneralTab() : preloadSettingsCustomizationTab()
+              }
               onClick={() => setShellTab(id)}
               className={`ui-transition relative flex items-center justify-center gap-1.5 py-2 text-[13.5px] font-medium ${
                 active
@@ -90,40 +108,42 @@ export function ShellSettingsPanel({
               <Icon active={active} className="h-4 w-4" />
               <span>{label}</span>
               {active && (
-                <motion.span
+                <m.span
                   layoutId="shell-settings-subtab-pill"
                   transition={springs.indicatorTransition}
                   className="active-indicator-h absolute inset-x-6 bottom-0"
                 />
               )}
-            </motion.button>
+            </m.button>
           );
         })}
       </div>
 
-      <AnimatePresence mode="wait" initial={false}>
-        {shellTab === "general" ? (
-          <SettingsGeneralTab
-            taskbarSettings={taskbarSettings}
-            customization={customization}
-            indicatorTransition={springs.indicatorTransition}
-            contentTransition={springs.contentTransition}
-            onUpdateTaskbarSettings={onUpdateTaskbarSettings}
-            onUpdateCustomization={onUpdateCustomization}
-            onWeatherLocationResolved={onWeatherLocationResolved}
-            onQuitLimzShell={onQuitLimzShell}
-          />
-        ) : (
-          <SettingsCustomizationTab
-            customization={customization}
-            indicatorTransition={springs.indicatorTransition}
-            contentTransition={springs.contentTransition}
-            onUpdateCustomization={onUpdateCustomization}
-            onResetCustomization={onResetCustomization}
-            onTestPomodoroChime={onTestPomodoroChime}
-          />
-        )}
-      </AnimatePresence>
+      <Suspense fallback={null}>
+        <AnimatePresence mode="wait" initial={false}>
+          {shellTab === "general" ? (
+            <SettingsGeneralTab
+              taskbarSettings={taskbarSettings}
+              customization={customization}
+              indicatorTransition={springs.indicatorTransition}
+              contentTransition={springs.contentTransition}
+              onUpdateTaskbarSettings={onUpdateTaskbarSettings}
+              onUpdateCustomization={onUpdateCustomization}
+              onWeatherLocationResolved={onWeatherLocationResolved}
+              onQuitLimzShell={onQuitLimzShell}
+            />
+          ) : (
+            <SettingsCustomizationTab
+              customization={customization}
+              indicatorTransition={springs.indicatorTransition}
+              contentTransition={springs.contentTransition}
+              onUpdateCustomization={onUpdateCustomization}
+              onResetCustomization={onResetCustomization}
+              onTestPomodoroChime={onTestPomodoroChime}
+            />
+          )}
+        </AnimatePresence>
+      </Suspense>
     </div>
   );
 }

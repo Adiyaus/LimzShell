@@ -7,14 +7,18 @@ use tauri::{AppHandle, Manager};
 use crate::models::{DockRect, FullscreenMode};
 use crate::os::fullscreen::RectBounds;
 
+pub mod bounds_math;
 pub mod hit_test;
+pub mod monitor;
 pub mod positioning;
 pub mod subclass;
+pub mod visibility;
 
 pub use crate::os::taskbar::DOCK_RESERVED_BOTTOM_LOGICAL;
 pub use hit_test::*;
 pub use positioning::*;
 pub use subclass::*;
+pub use visibility::*;
 
 pub const TOP_PILL_CANVAS_WIDTH: f64 = 476.0;
 pub const TOP_PILL_CANVAS_HEIGHT: f64 = 276.0;

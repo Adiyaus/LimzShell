@@ -58,11 +58,7 @@ test("getDropzoneImageButtonLabel and getDropzoneCopyPathsLabel adapt to counts"
 
 test("getDropzoneCopyPathsPayload joins non-empty paths with newlines", () => {
   assert.equal(
-    getDropzoneCopyPathsPayload([
-      { path: "C:\\a.png" },
-      { path: "  " },
-      { path: "C:\\b.txt" },
-    ]),
+    getDropzoneCopyPathsPayload([{ path: "C:\\a.png" }, { path: "  " }, { path: "C:\\b.txt" }]),
     "C:\\a.png\nC:\\b.txt",
   );
 });
@@ -95,7 +91,10 @@ test("formatDropzoneResultTitle summarizes single and multi-file outputs cleanly
 });
 
 test("formatDropzoneError produces friendly non-empty error copy", () => {
-  assert.equal(formatDropzoneError("Total input size exceeds 250 MB zip limit"), "Total input size exceeds 250 MB zip limit");
+  assert.equal(
+    formatDropzoneError("Total input size exceeds 250 MB zip limit"),
+    "Total input size exceeds 250 MB zip limit",
+  );
   assert.equal(formatDropzoneError(new Error("Access denied")), "Access denied");
   assert.equal(formatDropzoneError(""), "Dropzone action failed");
 });

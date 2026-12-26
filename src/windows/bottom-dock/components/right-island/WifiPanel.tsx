@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { motion, type Transition } from "framer-motion";
+import { m, type Transition } from "framer-motion";
 import {
   IconArrowLeft,
   IconExternalLink,
@@ -77,9 +77,7 @@ export function WifiPanel({
       })
       .catch((err) => {
         onSetWifiNotice(
-          typeof err === "string"
-            ? err
-            : `Cannot connect to ${net.ssid}. Try More Settings.`,
+          typeof err === "string" ? err : `Cannot connect to ${net.ssid}. Try More Settings.`,
         );
       })
       .finally(() => setConnectingSsid(null));
@@ -108,7 +106,7 @@ export function WifiPanel({
     <div>
       <div className="mb-2.5 flex items-center justify-between gap-2">
         <div className="flex items-center gap-1.5">
-          <motion.button
+          <m.button
             type="button"
             whileTap={{ scale: 0.95 }}
             onClick={onBack}
@@ -117,14 +115,14 @@ export function WifiPanel({
             className="ui-transition flex h-7 w-7 items-center justify-center rounded-[var(--shell-radius-inner)] text-[var(--shell-text-secondary)] hover:bg-[var(--shell-hover-bg)] hover:text-[var(--shell-text-primary)]"
           >
             <IconArrowLeft className="h-4 w-4" />
-          </motion.button>
+          </m.button>
           <span className="text-[14px] font-semibold tracking-[-0.015em] text-[var(--shell-text-primary)]">
             Wi-Fi
           </span>
         </div>
 
         <div className="flex items-center gap-2">
-          <motion.button
+          <m.button
             type="button"
             whileTap={{ scale: 0.95 }}
             onClick={() => loadWifiList(true)}
@@ -134,7 +132,7 @@ export function WifiPanel({
             className="ui-transition flex h-7 w-7 items-center justify-center rounded-[var(--shell-radius-inner)] text-[var(--shell-text-secondary)] hover:bg-[var(--shell-hover-bg)] hover:text-[var(--shell-text-primary)] disabled:opacity-40"
           >
             <IconRefresh className={`h-4 w-4 ${loadingWifi ? "animate-spin" : ""}`} />
-          </motion.button>
+          </m.button>
           <PillSwitch
             checked={controls.wifiEnabled}
             onToggle={() => onToggleWifi(() => loadWifiList(true))}
@@ -147,14 +145,14 @@ export function WifiPanel({
         <div className="border-t border-[var(--shell-divider)] py-5 text-center">
           <IconWifiOff className="mx-auto mb-2 h-6 w-6 text-[var(--shell-text-secondary)]" />
           <p className="text-[13.5px] font-medium text-[var(--shell-text-primary)]">Wi-Fi is off</p>
-          <motion.button
+          <m.button
             type="button"
             whileTap={{ scale: 0.95 }}
             onClick={() => onToggleWifi(() => loadWifiList(true))}
             className="oled-interactive mt-3 rounded-[var(--shell-radius-sm)] px-3.5 py-1.5 text-[12.5px] font-medium text-[var(--shell-text-primary)]"
           >
             Turn On Wi-Fi
-          </motion.button>
+          </m.button>
         </div>
       ) : (
         <div className="pill-scroll flex max-h-[196px] flex-col divide-y divide-[var(--shell-divider)] overflow-y-auto border-t border-[var(--shell-divider)] pr-0.5">
@@ -177,7 +175,7 @@ export function WifiPanel({
                   }`}
                 >
                   {net.isConnected && (
-                    <motion.span
+                    <m.span
                       layoutId="wifi-active-row-bar"
                       transition={indicatorTransition}
                       aria-hidden="true"
@@ -225,7 +223,7 @@ export function WifiPanel({
                   </button>
 
                   {net.isConnected ? (
-                    <motion.button
+                    <m.button
                       type="button"
                       whileTap={{ scale: 0.95 }}
                       onClick={handleDisconnectWifi}
@@ -233,9 +231,9 @@ export function WifiPanel({
                       className="ui-transition shrink-0 rounded-[var(--shell-radius-inner)] px-2.5 py-1 text-[12px] font-medium text-[var(--semantic-emerald)] hover:bg-[var(--semantic-crimson-soft)] hover:text-[var(--semantic-crimson)]"
                     >
                       Connected
-                    </motion.button>
+                    </m.button>
                   ) : (
-                    <motion.button
+                    <m.button
                       type="button"
                       whileTap={{ scale: 0.95 }}
                       disabled={isBusy}
@@ -243,7 +241,7 @@ export function WifiPanel({
                       className="oled-interactive shrink-0 rounded-[var(--shell-radius-inner)] px-2.5 py-1 text-[12px] font-medium text-[var(--shell-text-primary)] opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 disabled:opacity-45"
                     >
                       {isBusy ? "..." : "Connect"}
-                    </motion.button>
+                    </m.button>
                   )}
                 </div>
               );

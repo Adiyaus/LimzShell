@@ -36,6 +36,12 @@ jobs:
       - name: Install npm dependencies
         run: npm ci
 
+      - name: Check IPC TypeScript bindings sync
+        run: npm run check:ipc
+
+      - name: Lint and format check (Biome)
+        run: npm run lint
+
       - name: Typecheck TypeScript
         run: npx tsc --noEmit
 
@@ -56,6 +62,30 @@ jobs:
 
       - name: Verify Rust binary targets
         run: cargo check --manifest-path src-tauri/Cargo.toml --bins
+
+      - name: Verify version parity across manifests and Git tag
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $pkgVersion = [string](Get-Content "package.json" -Raw | ConvertFrom-Json).version
+          $tauriVersion = [string](Get-Content "src-tauri/tauri.conf.json" -Raw | ConvertFrom-Json).version
+          $cargoRaw = Get-Content "src-tauri/Cargo.toml" -Raw
+          if ($cargoRaw -notmatch '(?ms)\[package\].*?^\s*version\s*=\s*"([^"]+)"') {
+            throw "Unable to read [package] version from src-tauri/Cargo.toml"
+          }
+          $cargoVersion = $Matches[1]
+
+          if ($pkgVersion -ne $cargoVersion -or $pkgVersion -ne $tauriVersion) {
+            throw "Version mismatch: package.json=$pkgVersion, Cargo.toml=$cargoVersion, tauri.conf.json=$tauriVersion"
+          }
+
+          if ($env:GITHUB_REF_TYPE -eq "tag") {
+            $expectedTag = "v$pkgVersion"
+            if ($env:GITHUB_REF_NAME -ne $expectedTag) {
+              throw "Git tag mismatch: expected $expectedTag, got $($env:GITHUB_REF_NAME)"
+            }
+          }
+          Write-Host "Version parity verified: v$pkgVersion"
 
       - name: Build NSIS installer
         shell: pwsh

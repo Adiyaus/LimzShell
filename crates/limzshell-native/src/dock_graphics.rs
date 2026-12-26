@@ -5,7 +5,9 @@ use std::rc::Rc;
 
 use limzshell_core::events::{WeatherIconKind, WeatherSnapshot};
 use limzshell_core::models::{
-    BottomDockLayoutMode, CaffeineStatus, PrivacyIndicatorState, ShellShapeProfile, SystemStats,
+    AudioSessionVolume, BluetoothDeviceInfo, BottomDockLayoutMode, CaffeineStatus,
+    MicrophoneStatus, PrivacyIndicatorState, QuickControlsState, ShellShapeProfile, SystemStats,
+    WifiNetwork,
 };
 use limzshell_core::os::wic::image_bytes_to_rgba;
 use limzshell_core::services::preview::RawWindowPreviewBgra;
@@ -18,11 +20,11 @@ use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_PIXEL_FORMAT, D2D_POINT_2F, D2D_RECT_F, D2D_SIZE_U,
 };
 use windows::Win32::Graphics::Direct2D::{
-    ID2D1Bitmap1, ID2D1LinearGradientBrush, ID2D1PathGeometry1, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-    D2D1_BITMAP_OPTIONS_NONE, D2D1_BITMAP_PROPERTIES1, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE,
-    D2D1_EXTEND_MODE_CLAMP, D2D1_GAMMA_2_2, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
-    D2D1_LAYER_OPTIONS1_NONE, D2D1_LAYER_PARAMETERS1, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES,
-    D2D1_ROUNDED_RECT,
+    ID2D1Bitmap1, ID2D1Factory1, ID2D1LinearGradientBrush, ID2D1PathGeometry1,
+    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_BITMAP_OPTIONS_NONE, D2D1_BITMAP_PROPERTIES1,
+    D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE, D2D1_EXTEND_MODE_CLAMP, D2D1_GAMMA_2_2,
+    D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, D2D1_LAYER_OPTIONS1_NONE, D2D1_LAYER_PARAMETERS1,
+    D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_ROUNDED_RECT,
 };
 use windows::Win32::Graphics::DirectWrite::{
     IDWriteTextFormat, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_FONT_WEIGHT_NORMAL,
@@ -33,13 +35,15 @@ use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Dxgi::DXGI_PRESENT;
 
 use crate::dock_layout::{
-    DockHitTarget, DockLayout, PreviewCardLayout, QuickControlsFlyoutLayout,
-    SystemWeatherFlyoutLayout,
+    DockHitTarget, DockLayout, LeftSystemPanelLayout, LeftWeatherPanelLayout, PreviewCardLayout,
+    RightControlsPanelLayout,
 };
 use crate::dock_state::{
-    dock_island_radius, DockAppSlot, ATTACHED_WING_HEIGHT, ATTACHED_WING_WIDTH,
+    dock_island_radius, ControlCenterSubView, DockAppSlot, PendingPowerConfirm,
+    ATTACHED_WING_HEIGHT, ATTACHED_WING_WIDTH,
 };
 use crate::gpu::{is_device_lost, SharedGraphicsDevice, WindowRenderSurface};
+use crate::icons::{draw_lucide_centered, LucideIcon};
 use crate::layout::RectF;
 use crate::theme::{Rgba, ThemePalette};
 
@@ -58,22 +62,35 @@ pub struct DockRenderState<'a> {
     pub volume_muted: bool,
     pub brightness_supported: bool,
     pub brightness_percent: u8,
+    pub network: &'a QuickControlsState,
+    pub mic: &'a MicrophoneStatus,
+    pub audio_sessions: &'a [AudioSessionVolume],
+    pub mixer_scroll: usize,
+    pub wifi_networks: &'a [WifiNetwork],
+    pub bt_devices: &'a [BluetoothDeviceInfo],
+    pub subview_scroll: usize,
+    pub power_confirm: PendingPowerConfirm,
     pub clock_text: &'a str,
     pub battery_percent: Option<(u8, bool)>,
     pub hovered: DockHitTarget,
     pub pressed: DockHitTarget,
     pub hover_lift: f32,
-    pub flyout_opacity: f32,
     pub preview_opacity: f32,
     pub preview_title: &'a str,
     pub preview_minimized: bool,
     pub preview_hwnd: Option<isize>,
+    pub center_dock_suspended: bool,
 }
 
 struct DockTextFormats {
     metric_label: IDWriteTextFormat,
     metric_val: IDWriteTextFormat,
     weather_temp: IDWriteTextFormat,
+    weather_hero: IDWriteTextFormat,
+    stat_hero: IDWriteTextFormat,
+    panel_title: IDWriteTextFormat,
+    section_caps: IDWriteTextFormat,
+    small_label: IDWriteTextFormat,
     volume_pct: IDWriteTextFormat,
     monogram: IDWriteTextFormat,
     preview_title: IDWriteTextFormat,
@@ -246,28 +263,102 @@ impl DockGraphicsEngine {
                 height: layout.row_height,
             };
             self.paint_full_width_bar(bar, palette)?;
+            if layout.left_expand_progress > 0.01 {
+                self.paint_island_shell(
+                    layout.left_island,
+                    layout.left_radius,
+                    layout.left_radius,
+                    false,
+                    palette,
+                )?;
+            }
+            if layout.right_expand_progress > 0.01 {
+                self.paint_island_shell(
+                    layout.right_island,
+                    layout.right_radius,
+                    layout.right_radius,
+                    false,
+                    palette,
+                )?;
+            }
         } else {
             let (top_r, bot_r) =
                 dock_island_radius(layout.row_height, state.shape, layout.layout_mode);
             let attached = layout.layout_mode == BottomDockLayoutMode::AttachedIsland;
+            let left_bot_r = if attached { 0.0 } else { layout.left_radius };
+            let right_bot_r = if attached { 0.0 } else { layout.right_radius };
 
-            self.paint_island_shell(layout.left_island, top_r, bot_r, attached, palette)?;
-            self.paint_island_shell(layout.center_island, top_r, bot_r, attached, palette)?;
-            self.paint_island_shell(layout.right_island, top_r, bot_r, attached, palette)?;
+            self.paint_island_shell(
+                layout.left_island,
+                layout.left_radius,
+                left_bot_r,
+                attached,
+                palette,
+            )?;
+            if !state.center_dock_suspended {
+                self.paint_island_shell(layout.center_island, top_r, bot_r, attached, palette)?;
+            }
+            self.paint_island_shell(
+                layout.right_island,
+                layout.right_radius,
+                right_bot_r,
+                attached,
+                palette,
+            )?;
         }
 
-        self.paint_left_island_content(state)?;
-        self.paint_center_apps_content(state)?;
-        self.paint_right_island_content(state)?;
-
-        if let Some(ref sys) = layout.system_flyout {
-            if state.flyout_opacity > 0.01 {
-                self.paint_system_weather_flyout(sys, state)?;
+        // Left Island: clipped cross-fade between resting metrics and expanded System or Weather.
+        let left_rest_alpha = (1.0 - layout.left_expand_progress * 2.8).clamp(0.0, 1.0);
+        let left_exp_alpha = ((layout.left_expand_progress - 0.22) / 0.78).clamp(0.0, 1.0);
+        if left_rest_alpha > 0.02 {
+            self.with_clipped_layer(
+                layout.left_island,
+                layout.left_radius,
+                left_rest_alpha,
+                |this| this.paint_left_island_content(state),
+            )?;
+        }
+        if left_exp_alpha > 0.02 {
+            if let Some(ref sys) = layout.left_system_panel {
+                self.with_clipped_layer(
+                    layout.left_island,
+                    layout.left_radius,
+                    left_exp_alpha,
+                    |this| this.paint_left_system_panel(sys, state),
+                )?;
+            } else if let Some(ref wx) = layout.left_weather_panel {
+                self.with_clipped_layer(
+                    layout.left_island,
+                    layout.left_radius,
+                    left_exp_alpha,
+                    |this| this.paint_left_weather_panel(wx, state),
+                )?;
             }
         }
-        if let Some(ref ctrl) = layout.controls_flyout {
-            if state.flyout_opacity > 0.01 {
-                self.paint_quick_controls_flyout(ctrl, state)?;
+
+        if !state.center_dock_suspended {
+            self.paint_center_apps_content(state)?;
+        }
+
+        // Right Island: clipped cross-fade between resting quick strip and expanded Control Center.
+        let right_rest_alpha = (1.0 - layout.right_expand_progress * 2.8).clamp(0.0, 1.0);
+        let right_exp_alpha = ((layout.right_expand_progress - 0.22) / 0.78).clamp(0.0, 1.0);
+        if right_rest_alpha > 0.02 {
+            self.with_clipped_layer(
+                layout.right_island,
+                layout.right_radius,
+                right_rest_alpha,
+                |this| this.paint_right_island_content(state),
+            )?;
+        }
+        if right_exp_alpha > 0.02 {
+            if let Some(ref ctrl) = layout.right_controls_panel {
+                self.with_clipped_layer(
+                    layout.right_island,
+                    layout.right_radius,
+                    right_exp_alpha,
+                    |this| this.paint_right_controls_panel(ctrl, state),
+                )?;
             }
         }
 
@@ -278,6 +369,47 @@ impl DockGraphicsEngine {
         }
 
         Ok(())
+    }
+
+    fn with_clipped_layer<F>(
+        &mut self,
+        bounds: RectF,
+        radius: f32,
+        opacity: f32,
+        paint: F,
+    ) -> windows::core::Result<()>
+    where
+        F: FnOnce(&mut Self) -> windows::core::Result<()>,
+    {
+        let r = radius
+            .min(bounds.width * 0.5)
+            .min(bounds.height * 0.5)
+            .max(1.0);
+        let clip_geom = unsafe {
+            self.gpu
+                .borrow()
+                .d2d_factory
+                .CreateRoundedRectangleGeometry(&to_rounded_rect(bounds, r))?
+        };
+        let layer_params = D2D1_LAYER_PARAMETERS1 {
+            contentBounds: to_d2d_rect(bounds),
+            geometricMask: ManuallyDrop::new(Some(clip_geom.into())),
+            maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+            maskTransform: Matrix3x2::identity(),
+            opacity: opacity.clamp(0.0, 1.0),
+            opacityBrush: ManuallyDrop::new(None),
+            layerOptions: D2D1_LAYER_OPTIONS1_NONE,
+        };
+        unsafe {
+            self.surface.d2d_ctx.PushLayer(&layer_params, None);
+        }
+        let res = paint(self);
+        unsafe {
+            self.surface.d2d_ctx.PopLayer();
+            let _ = ManuallyDrop::into_inner(layer_params.geometricMask);
+            let _ = ManuallyDrop::into_inner(layer_params.opacityBrush);
+        }
+        res
     }
 
     fn paint_full_width_bar(
@@ -387,182 +519,37 @@ impl DockGraphicsEngine {
         Ok(())
     }
 
-    /// Builds a single unified path for an `AttachedIsland` with seamless concave bottom wings
-    /// matching `edgeConcaveWingGeometry.ts` (zero alpha overlap seam).
     fn build_attached_island_geometries(
         &self,
         rect: RectF,
         top_r: f32,
     ) -> windows::core::Result<(ID2D1PathGeometry1, ID2D1PathGeometry1)> {
         let factory = &self.gpu.borrow().d2d_factory;
-        let r = top_r
-            .min(rect.height - ATTACHED_WING_HEIGHT)
-            .min(rect.width * 0.5)
-            .max(2.0);
-        let w = ATTACHED_WING_WIDTH;
-        let h = ATTACHED_WING_HEIGHT;
-        let cx = w * 0.62;
-        let cy = h * 0.68;
-
-        let x0 = rect.x;
-        let x1 = rect.right();
-        let y0 = rect.y;
-        let y1 = rect.bottom();
-        let wing_top_y = y1 - h;
-
-        let fill_geom: ID2D1PathGeometry1 = unsafe { factory.CreatePathGeometry()? };
-        let stroke_geom: ID2D1PathGeometry1 = unsafe { factory.CreatePathGeometry()? };
-
-        unsafe {
-            let sink = fill_geom.Open()?;
-            sink.BeginFigure(D2D_POINT_2F { x: x0 - w, y: y1 }, D2D1_FIGURE_BEGIN_FILLED);
-            // Left concave flare ascending into left vertical wall.
-            sink.AddBezier(&D2D1_BEZIER_SEGMENT {
-                point1: D2D_POINT_2F {
-                    x: x0 - w + cx,
-                    y: y1,
-                },
-                point2: D2D_POINT_2F {
-                    x: x0,
-                    y: wing_top_y + cy,
-                },
-                point3: D2D_POINT_2F {
-                    x: x0,
-                    y: wing_top_y,
-                },
-            });
-            sink.AddLine(D2D_POINT_2F { x: x0, y: y0 + r });
-            // Top-left rounded corner.
-            sink.AddBezier(&D2D1_BEZIER_SEGMENT {
-                point1: D2D_POINT_2F {
-                    x: x0,
-                    y: y0 + r * 0.45,
-                },
-                point2: D2D_POINT_2F {
-                    x: x0 + r * 0.45,
-                    y: y0,
-                },
-                point3: D2D_POINT_2F { x: x0 + r, y: y0 },
-            });
-            sink.AddLine(D2D_POINT_2F { x: x1 - r, y: y0 });
-            // Top-right rounded corner.
-            sink.AddBezier(&D2D1_BEZIER_SEGMENT {
-                point1: D2D_POINT_2F {
-                    x: x1 - r * 0.45,
-                    y: y0,
-                },
-                point2: D2D_POINT_2F {
-                    x: x1,
-                    y: y0 + r * 0.45,
-                },
-                point3: D2D_POINT_2F { x: x1, y: y0 + r },
-            });
-            sink.AddLine(D2D_POINT_2F {
-                x: x1,
-                y: wing_top_y,
-            });
-            // Right concave flare descending to bottom edge.
-            sink.AddBezier(&D2D1_BEZIER_SEGMENT {
-                point1: D2D_POINT_2F {
-                    x: x1,
-                    y: wing_top_y + cy,
-                },
-                point2: D2D_POINT_2F {
-                    x: x1 + w - cx,
-                    y: y1,
-                },
-                point3: D2D_POINT_2F { x: x1 + w, y: y1 },
-            });
-            sink.EndFigure(D2D1_FIGURE_END_CLOSED);
-            sink.Close()?;
-
-            // Open stroke along the outer edge (skipping bottom screen edge).
-            let s = stroke_geom.Open()?;
-            s.BeginFigure(
-                D2D_POINT_2F {
-                    x: x0 - w,
-                    y: y1 - 0.5,
-                },
-                D2D1_FIGURE_BEGIN_HOLLOW,
-            );
-            s.AddBezier(&D2D1_BEZIER_SEGMENT {
-                point1: D2D_POINT_2F {
-                    x: x0 - w + cx,
-                    y: y1 - 0.5,
-                },
-                point2: D2D_POINT_2F {
-                    x: x0 + 0.5,
-                    y: wing_top_y + cy,
-                },
-                point3: D2D_POINT_2F {
-                    x: x0 + 0.5,
-                    y: wing_top_y,
-                },
-            });
-            s.AddLine(D2D_POINT_2F {
-                x: x0 + 0.5,
-                y: y0 + r,
-            });
-            s.AddBezier(&D2D1_BEZIER_SEGMENT {
-                point1: D2D_POINT_2F {
-                    x: x0 + 0.5,
-                    y: y0 + r * 0.45,
-                },
-                point2: D2D_POINT_2F {
-                    x: x0 + r * 0.45,
-                    y: y0 + 0.5,
-                },
-                point3: D2D_POINT_2F {
-                    x: x0 + r,
-                    y: y0 + 0.5,
-                },
-            });
-            s.AddLine(D2D_POINT_2F {
-                x: x1 - r,
-                y: y0 + 0.5,
-            });
-            s.AddBezier(&D2D1_BEZIER_SEGMENT {
-                point1: D2D_POINT_2F {
-                    x: x1 - r * 0.45,
-                    y: y0 + 0.5,
-                },
-                point2: D2D_POINT_2F {
-                    x: x1 - 0.5,
-                    y: y0 + r * 0.45,
-                },
-                point3: D2D_POINT_2F {
-                    x: x1 - 0.5,
-                    y: y0 + r,
-                },
-            });
-            s.AddLine(D2D_POINT_2F {
-                x: x1 - 0.5,
-                y: wing_top_y,
-            });
-            s.AddBezier(&D2D1_BEZIER_SEGMENT {
-                point1: D2D_POINT_2F {
-                    x: x1 - 0.5,
-                    y: wing_top_y + cy,
-                },
-                point2: D2D_POINT_2F {
-                    x: x1 + w - cx,
-                    y: y1 - 0.5,
-                },
-                point3: D2D_POINT_2F {
-                    x: x1 + w,
-                    y: y1 - 0.5,
-                },
-            });
-            s.EndFigure(D2D1_FIGURE_END_OPEN);
-            s.Close()?;
-        }
-
-        Ok((fill_geom, stroke_geom))
+        build_attached_island_geometries_with_factory(factory, rect, top_r)
     }
 
     fn paint_left_island_content(&self, state: &DockRenderState<'_>) -> windows::core::Result<()> {
         let layout = state.layout;
         let p = state.palette;
+        let seg_r = ThemePalette::small_radius(state.shape);
+
+        // Subtle hover/press highlight on CPU/RAM segment.
+        if state.hovered == DockHitTarget::LeftCpuRamHit
+            || state.pressed == DockHitTarget::LeftCpuRamHit
+        {
+            let bg = if state.pressed == DockHitTarget::LeftCpuRamHit {
+                p.pressed_bg
+            } else {
+                p.hover_bg
+            };
+            unsafe {
+                self.surface.solid_brush.SetColor(&bg.to_d2d());
+                self.surface.d2d_ctx.FillRoundedRectangle(
+                    &to_rounded_rect(layout.left_cpu_ram_hit, seg_r),
+                    &self.surface.solid_brush,
+                );
+            }
+        }
 
         let cpu_val = format!(
             "{:>2}%",
@@ -592,22 +579,46 @@ impl DockGraphicsEngine {
         let div_x = layout.weather_rect.x - 4.0;
         self.draw_vertical_divider(div_x, layout.row_y, layout.row_height, p.divider_zone);
 
+        // Subtle hover/press highlight on Weather segment.
+        if state.hovered == DockHitTarget::LeftWeatherHit
+            || state.pressed == DockHitTarget::LeftWeatherHit
+        {
+            let bg = if state.pressed == DockHitTarget::LeftWeatherHit {
+                p.pressed_bg
+            } else {
+                p.hover_bg
+            };
+            unsafe {
+                self.surface.solid_brush.SetColor(&bg.to_d2d());
+                self.surface.d2d_ctx.FillRoundedRectangle(
+                    &to_rounded_rect(layout.weather_rect, seg_r),
+                    &self.surface.solid_brush,
+                );
+            }
+        }
+
         // Weather icon + tabular temp (honest fallback "--°" when offline/loading).
         let icon_cx = layout.weather_rect.x + 10.0;
-        let icon_cy = layout.row_y + layout.row_height * 0.5;
+        let icon_cy = layout.weather_rect.y + layout.weather_rect.height * 0.5;
         let weather_tone = if state.weather.is_offline || state.weather.temperature_c.is_none() {
             p.text_muted
         } else {
             match state.weather.icon_kind {
-                WeatherIconKind::Sun => p.semantic_amber,
-                WeatherIconKind::Moon => p.accent,
+                WeatherIconKind::Sun => p.brightness_fill,
+                WeatherIconKind::Moon => p.text_secondary,
                 WeatherIconKind::Rain | WeatherIconKind::Storm | WeatherIconKind::Snow => {
-                    p.semantic_ice
+                    p.text_primary
                 }
                 WeatherIconKind::Cloud => p.text_secondary,
             }
         };
-        self.draw_weather_glyph(icon_cx, icon_cy, state.weather.icon_kind, weather_tone);
+        self.draw_icon(
+            weather_lucide_icon(state.weather.icon_kind),
+            icon_cx,
+            icon_cy,
+            13.5,
+            weather_tone,
+        );
 
         let temp_str = match state.weather.temperature_c {
             Some(c) => format!("{c}\u{00B0}"),
@@ -615,9 +626,9 @@ impl DockGraphicsEngine {
         };
         let temp_rect = RectF {
             x: layout.weather_rect.x + 20.0,
-            y: layout.row_y,
+            y: layout.weather_rect.y,
             width: layout.weather_rect.width - 20.0,
-            height: layout.row_height,
+            height: layout.weather_rect.height,
         };
         self.draw_tabular_text(
             &temp_str,
@@ -655,9 +666,8 @@ impl DockGraphicsEngine {
         }
 
         // Caffeine interactive toggle button.
-        let caff_r = ThemePalette::small_radius(state.shape);
-        let caff_hovered = state.hovered == DockHitTarget::CaffeineButton;
-        let caff_pressed = state.pressed == DockHitTarget::CaffeineButton;
+        let caff_hovered = state.hovered == DockHitTarget::LeftCaffeineHit;
+        let caff_pressed = state.pressed == DockHitTarget::LeftCaffeineHit;
         let caff_bg = if state.caffeine.active {
             p.accent_soft
         } else if caff_pressed {
@@ -671,7 +681,7 @@ impl DockGraphicsEngine {
             unsafe {
                 self.surface.solid_brush.SetColor(&caff_bg.to_d2d());
                 self.surface.d2d_ctx.FillRoundedRectangle(
-                    &to_rounded_rect(layout.caffeine_btn, caff_r),
+                    &to_rounded_rect(layout.caffeine_btn, seg_r),
                     &self.surface.solid_brush,
                 );
             }
@@ -683,9 +693,11 @@ impl DockGraphicsEngine {
         } else {
             p.text_secondary
         };
-        self.draw_caffeine_glyph(
+        self.draw_icon(
+            LucideIcon::Coffee,
             layout.caffeine_btn.x + layout.caffeine_btn.width * 0.5,
             layout.caffeine_btn.y + layout.caffeine_btn.height * 0.5,
+            13.5,
             caff_color,
         );
 
@@ -817,12 +829,13 @@ impl DockGraphicsEngine {
     fn paint_right_island_content(&self, state: &DockRenderState<'_>) -> windows::core::Result<()> {
         let layout = state.layout;
         let p = state.palette;
-        let hovered = state.hovered == DockHitTarget::VolumeButton;
-        let pressed = state.pressed == DockHitTarget::VolumeButton;
+        let r = ThemePalette::small_radius(state.shape);
 
-        if hovered || pressed {
-            let bg = if pressed { p.pressed_bg } else { p.hover_bg };
-            let r = ThemePalette::small_radius(state.shape);
+        // Volume segment (icon + %).
+        let vol_hov = state.hovered == DockHitTarget::RightVolumeHit;
+        let vol_prs = state.pressed == DockHitTarget::RightVolumeHit;
+        if vol_hov || vol_prs {
+            let bg = if vol_prs { p.pressed_bg } else { p.hover_bg };
             unsafe {
                 self.surface.solid_brush.SetColor(&bg.to_d2d());
                 self.surface.d2d_ctx.FillRoundedRectangle(
@@ -831,44 +844,153 @@ impl DockGraphicsEngine {
                 );
             }
         }
-
         let spk_color = if state.volume_muted || state.volume_percent == 0 {
             p.semantic_crimson
-        } else if hovered {
+        } else if vol_hov {
             p.text_primary
         } else {
             p.text_secondary
         };
-        let spk_cx = layout.volume_btn.x + 12.0;
-        let spk_cy = layout.volume_btn.y + layout.volume_btn.height * 0.5;
-        self.draw_speaker_glyph(
-            spk_cx,
-            spk_cy,
-            state.volume_muted || state.volume_percent == 0,
+        self.draw_icon(
+            volume_lucide_icon(state.volume_percent, state.volume_muted),
+            layout.volume_btn.x + 10.0,
+            layout.volume_btn.y + layout.volume_btn.height * 0.5,
+            13.5,
             spk_color,
         );
-
-        let pct_text = if state.volume_muted {
+        let vol_text = if state.volume_muted {
             String::from("Mute")
         } else {
             format!("{}%", state.volume_percent.min(100))
         };
-        let pct_rect = RectF {
-            x: layout.volume_btn.x + 22.0,
+        let vol_rect = RectF {
+            x: layout.volume_btn.x + 20.0,
             y: layout.volume_btn.y,
-            width: layout.volume_btn.width - 26.0,
+            width: layout.volume_btn.width - 23.0,
             height: layout.volume_btn.height,
         };
         self.draw_tabular_text(
-            &pct_text,
+            &vol_text,
             &self.formats.volume_pct,
-            pct_rect,
+            vol_rect,
             if state.volume_muted {
                 p.semantic_crimson
             } else {
                 p.text_primary
             },
         )?;
+
+        // Brightness segment (sun icon + %).
+        let br_hov = state.hovered == DockHitTarget::RightBrightnessHit;
+        let br_prs = state.pressed == DockHitTarget::RightBrightnessHit;
+        if br_hov || br_prs {
+            let bg = if br_prs { p.pressed_bg } else { p.hover_bg };
+            unsafe {
+                self.surface.solid_brush.SetColor(&bg.to_d2d());
+                self.surface.d2d_ctx.FillRoundedRectangle(
+                    &to_rounded_rect(layout.brightness_btn, r),
+                    &self.surface.solid_brush,
+                );
+            }
+        }
+        let sun_color = if !state.brightness_supported {
+            p.text_muted
+        } else if br_hov {
+            p.text_primary
+        } else {
+            p.text_secondary
+        };
+        self.draw_icon(
+            LucideIcon::Sun,
+            layout.brightness_btn.x + 10.0,
+            layout.brightness_btn.y + layout.brightness_btn.height * 0.5,
+            13.5,
+            sun_color,
+        );
+        let br_text = if state.brightness_supported {
+            format!("{}%", state.brightness_percent.min(100))
+        } else {
+            String::from("--%")
+        };
+        let br_rect = RectF {
+            x: layout.brightness_btn.x + 19.0,
+            y: layout.brightness_btn.y,
+            width: layout.brightness_btn.width - 22.0,
+            height: layout.brightness_btn.height,
+        };
+        self.draw_tabular_text(
+            &br_text,
+            &self.formats.volume_pct,
+            br_rect,
+            if state.brightness_supported {
+                p.text_primary
+            } else {
+                p.text_muted
+            },
+        )?;
+
+        // Micro-hairline divider before connectivity indicators (12 DIP tall).
+        self.draw_vertical_divider(
+            layout.right_status_btn.x - 3.0,
+            layout.row_y,
+            layout.row_height,
+            p.divider_zone,
+        );
+
+        // Compact Wi-Fi + Bluetooth status indicators (uniform calm monochrome).
+        let st_hov = state.hovered == DockHitTarget::RightStatusHit;
+        let st_prs = state.pressed == DockHitTarget::RightStatusHit;
+        if st_hov || st_prs {
+            let bg = if st_prs { p.pressed_bg } else { p.hover_bg };
+            unsafe {
+                self.surface.solid_brush.SetColor(&bg.to_d2d());
+                self.surface.d2d_ctx.FillRoundedRectangle(
+                    &to_rounded_rect(layout.right_status_btn, r),
+                    &self.surface.solid_brush,
+                );
+            }
+        }
+        let icon_cy = layout.right_status_btn.y + layout.right_status_btn.height * 0.5;
+        let wifi_icon = if state.network.wifi_enabled {
+            LucideIcon::Wifi
+        } else {
+            LucideIcon::WifiOff
+        };
+        let bt_icon = if state.network.bluetooth_enabled {
+            LucideIcon::Bluetooth
+        } else {
+            LucideIcon::BluetoothOff
+        };
+        self.draw_icon(
+            wifi_icon,
+            layout.right_status_btn.x + 11.0,
+            icon_cy,
+            13.5,
+            if state.network.wifi_enabled {
+                if st_hov {
+                    p.text_primary
+                } else {
+                    p.text_secondary
+                }
+            } else {
+                p.text_muted
+            },
+        );
+        self.draw_icon(
+            bt_icon,
+            layout.right_status_btn.x + 28.0,
+            icon_cy,
+            13.5,
+            if state.network.bluetooth_enabled {
+                if st_hov {
+                    p.text_primary
+                } else {
+                    p.text_secondary
+                }
+            } else {
+                p.text_muted
+            },
+        );
 
         if let Some(status_rect) = layout.fullwidth_status_rect {
             self.draw_vertical_divider(
@@ -895,450 +1017,1599 @@ impl DockGraphicsEngine {
         Ok(())
     }
 
-    fn paint_system_weather_flyout(
-        &mut self,
-        fly: &SystemWeatherFlyoutLayout,
+    fn draw_icon(&self, icon: LucideIcon, cx: f32, cy: f32, size: f32, color: Rgba) {
+        let gpu = self.gpu.borrow();
+        draw_lucide_centered(
+            &self.surface.d2d_ctx,
+            &gpu,
+            &self.surface.solid_brush,
+            icon,
+            cx,
+            cy,
+            size,
+            color,
+        );
+    }
+
+    fn paint_left_system_panel(
+        &self,
+        sys: &LeftSystemPanelLayout,
         state: &DockRenderState<'_>,
     ) -> windows::core::Result<()> {
         let p = state.palette;
-        let alpha = state.flyout_opacity.clamp(0.0, 1.0);
-        let card = fly.card;
-        let r = 14.0;
-        let grad = self.surface_gradient(card, p)?;
         let ctx = &self.surface.d2d_ctx;
+        let bounds = sys.bounds;
+        let unfold_down = state.layout.layout_mode == BottomDockLayoutMode::TopFloatingSplit;
 
-        let layer_params = D2D1_LAYER_PARAMETERS1 {
-            contentBounds: to_d2d_rect(card.inflated(6.0, 8.0)),
-            geometricMask: ManuallyDrop::new(None),
-            maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-            maskTransform: Matrix3x2::identity(),
-            opacity: alpha,
-            opacityBrush: ManuallyDrop::new(None),
-            layerOptions: D2D1_LAYER_OPTIONS1_NONE,
-        };
-        unsafe {
-            ctx.PushLayer(&layer_params, None);
-        }
+        // Unified Header Bar: CPU icon + "System Monitor" | Weather switch pill + Collapse button.
+        let hdr_cy = sys.header_title.y + sys.header_title.height * 0.5;
+        self.draw_icon(LucideIcon::Cpu, bounds.x + 21.0, hdr_cy, 14.0, p.accent);
+        self.draw_plain_text(
+            "System Monitor",
+            &self.formats.panel_title,
+            sys.header_title,
+            p.text_primary,
+        )?;
+        self.draw_flyout_action_button(
+            sys.tab_weather_btn,
+            "Weather",
+            false,
+            state.hovered == DockHitTarget::LeftTabWeather,
+            state.pressed == DockHitTarget::LeftTabWeather,
+            p,
+        )?;
+        self.draw_collapse_button(
+            sys.collapse_btn,
+            unfold_down,
+            state.hovered == DockHitTarget::PanelCollapseButton,
+            state.pressed == DockHitTarget::PanelCollapseButton,
+            p,
+        );
+        self.draw_horizontal_divider(
+            bounds.x + 14.0,
+            bounds.right() - 14.0,
+            sys.header_title.bottom() + 5.0,
+            p.divider,
+        );
 
-        let draw_res = (|| -> windows::core::Result<()> {
-            let shadow_rr = to_rounded_rect(
-                RectF {
-                    x: card.x - 1.0,
-                    y: card.y + 4.0,
-                    width: card.width + 2.0,
-                    height: card.height + 2.0,
-                },
-                r + 1.0,
-            );
-            let card_rr = to_rounded_rect(card, r);
+        // 2 side-by-side recessed stat cards (CPU & Memory).
+        let cpu_pct = state.stats.cpu_usage_percent.clamp(0.0, 100.0);
+        let ram_pct = state.stats.memory_usage_percent.clamp(0.0, 100.0);
+        let used_gb = state.stats.memory_used_mb as f32 / 1024.0;
+        let total_gb = (state.stats.memory_total_mb as f32 / 1024.0).max(0.1);
+
+        for (card, bar, is_cpu) in [
+            (sys.cpu_card, sys.cpu_bar, true),
+            (sys.ram_card, sys.ram_bar, false),
+        ] {
+            let rr = to_rounded_rect(card, 10.0);
             unsafe {
-                self.surface.solid_brush.SetColor(&p.shadow_outer.to_d2d());
-                ctx.FillRoundedRectangle(&shadow_rr, &self.surface.solid_brush);
-                ctx.FillRoundedRectangle(&card_rr, &grad);
-                self.surface.solid_brush.SetColor(&p.border.to_d2d());
-                ctx.DrawRoundedRectangle(&card_rr, &self.surface.solid_brush, 1.0, None);
+                self.surface.solid_brush.SetColor(&p.card_bg.to_d2d());
+                ctx.FillRoundedRectangle(&rr, &self.surface.solid_brush);
+                self.surface.solid_brush.SetColor(&p.card_border.to_d2d());
+                ctx.DrawRoundedRectangle(&rr, &self.surface.solid_brush, 1.0, None);
+            }
+            let top_y = card.y + 8.0;
+            let pct = if is_cpu { cpu_pct } else { ram_pct };
+            let fill_col = p.load_fill(pct);
+            if is_cpu {
+                self.draw_icon(LucideIcon::Cpu, card.x + 16.0, top_y + 6.0, 13.0, fill_col);
+                self.draw_plain_text(
+                    "CPU",
+                    &self.formats.metric_label,
+                    RectF {
+                        x: card.x + 26.0,
+                        y: top_y - 1.0,
+                        width: 48.0,
+                        height: 14.0,
+                    },
+                    p.text_secondary,
+                )?;
+                self.draw_tabular_text(
+                    "Load",
+                    &self.formats.small_label,
+                    RectF {
+                        x: card.right() - 56.0,
+                        y: top_y - 1.0,
+                        width: 46.0,
+                        height: 14.0,
+                    },
+                    p.text_muted,
+                )?;
+            } else {
+                self.draw_icon(
+                    LucideIcon::MemoryStick,
+                    card.x + 16.0,
+                    top_y + 6.0,
+                    13.0,
+                    fill_col,
+                );
+                self.draw_plain_text(
+                    "Memory",
+                    &self.formats.metric_label,
+                    RectF {
+                        x: card.x + 26.0,
+                        y: top_y - 1.0,
+                        width: 56.0,
+                        height: 14.0,
+                    },
+                    p.text_secondary,
+                )?;
+                let gb_str = format!("{used_gb:.1}/{total_gb:.0}G");
+                self.draw_tabular_text(
+                    &gb_str,
+                    &self.formats.small_label,
+                    RectF {
+                        x: card.right() - 72.0,
+                        y: top_y - 1.0,
+                        width: 62.0,
+                        height: 14.0,
+                    },
+                    p.text_secondary,
+                )?;
             }
 
-            // CPU metric + progress bar.
-            let cpu_pct = state.stats.cpu_usage_percent.clamp(0.0, 100.0);
-            let cpu_val = format!("{:.0}%", cpu_pct.round());
-            self.draw_plain_text(
-                "CPU",
-                &self.formats.metric_label,
-                fly.cpu_label,
-                p.text_secondary,
-            )?;
+            let val_str = format!("{:.0}%", pct.round());
             self.draw_tabular_text(
-                &cpu_val,
-                &self.formats.metric_val,
-                fly.cpu_label,
+                &val_str,
+                &self.formats.stat_hero,
+                RectF {
+                    x: card.x + 10.0,
+                    y: card.y + 23.0,
+                    width: card.width - 20.0,
+                    height: 22.0,
+                },
                 p.text_primary,
             )?;
-            self.draw_progress_bar(fly.cpu_bar, cpu_pct / 100.0, p.well_bg, p.accent);
+            self.draw_progress_bar(bar, pct / 100.0, p.well_bg, fill_col);
+        }
 
-            // RAM metric (`used / total GB`) + progress bar.
-            let ram_pct = state.stats.memory_usage_percent.clamp(0.0, 100.0);
-            let used_gb = state.stats.memory_used_mb as f32 / 1024.0;
-            let total_gb = (state.stats.memory_total_mb as f32 / 1024.0).max(0.1);
-            let ram_val = format!("{used_gb:.1} / {total_gb:.1} GB ({:.0}%)", ram_pct.round());
-            self.draw_plain_text(
-                "Memory",
-                &self.formats.metric_label,
-                fly.ram_label,
-                p.text_secondary,
-            )?;
-            self.draw_tabular_text(
-                &ram_val,
-                &self.formats.metric_val,
-                fly.ram_label,
-                p.text_primary,
-            )?;
-            self.draw_progress_bar(fly.ram_bar, ram_pct / 100.0, p.well_bg, p.semantic_ice);
+        self.draw_horizontal_divider(
+            bounds.x + 14.0,
+            bounds.right() - 14.0,
+            sys.proc_header.y - 5.0,
+            p.divider,
+        );
 
-            self.draw_horizontal_divider(
-                card.x + 14.0,
-                card.right() - 14.0,
-                fly.proc_header.y - 5.0,
-                p.divider,
-            );
+        // Top Processes section header with aligned CPU & MEM column headers.
+        self.draw_plain_text(
+            "TOP PROCESSES",
+            &self.formats.section_caps,
+            RectF {
+                x: sys.proc_header.x,
+                y: sys.proc_header.y,
+                width: (sys.proc_header.width - 106.0).max(80.0),
+                height: sys.proc_header.height,
+            },
+            p.text_muted,
+        )?;
+        self.draw_tabular_text(
+            "CPU",
+            &self.formats.small_label,
+            RectF {
+                x: sys.proc_header.right() - 102.0,
+                y: sys.proc_header.y,
+                width: 42.0,
+                height: sys.proc_header.height,
+            },
+            p.text_muted,
+        )?;
+        self.draw_tabular_text(
+            "MEM",
+            &self.formats.small_label,
+            RectF {
+                x: sys.proc_header.right() - 56.0,
+                y: sys.proc_header.y,
+                width: 56.0,
+                height: sys.proc_header.height,
+            },
+            p.text_muted,
+        )?;
 
-            // Top running processes (polled only while flyout is open).
-            self.draw_plain_text(
-                "Top Processes",
-                &self.formats.metric_label,
-                fly.proc_header,
-                p.text_secondary,
-            )?;
-            if state.stats.top_processes.is_empty() {
-                if let Some(first_row) = fly.proc_rows.first() {
-                    self.draw_plain_text(
-                        "Sampling active processes...",
-                        &self.formats.metric_label,
-                        *first_row,
-                        p.text_muted,
-                    )?;
+        if state.stats.top_processes.is_empty() {
+            if let Some(first_row) = sys.proc_rows.first() {
+                self.draw_plain_text(
+                    "Sampling active processes...",
+                    &self.formats.metric_label,
+                    *first_row,
+                    p.text_muted,
+                )?;
+            }
+        } else {
+            for (idx, (row_rect, proc_item)) in sys
+                .proc_rows
+                .iter()
+                .zip(state.stats.top_processes.iter())
+                .enumerate()
+            {
+                if idx % 2 == 1 {
+                    unsafe {
+                        self.surface.solid_brush.SetColor(&p.card_bg.to_d2d());
+                        ctx.FillRoundedRectangle(
+                            &to_rounded_rect(*row_rect, 5.0),
+                            &self.surface.solid_brush,
+                        );
+                    }
                 }
+                let name_rect = RectF {
+                    x: row_rect.x + 4.0,
+                    y: row_rect.y,
+                    width: (row_rect.width - 110.0).max(60.0),
+                    height: row_rect.height,
+                };
+                let cpu_col_rect = RectF {
+                    x: row_rect.right() - 102.0,
+                    y: row_rect.y,
+                    width: 42.0,
+                    height: row_rect.height,
+                };
+                let mem_col_rect = RectF {
+                    x: row_rect.right() - 56.0,
+                    y: row_rect.y,
+                    width: 54.0,
+                    height: row_rect.height,
+                };
+                self.draw_plain_text(
+                    &proc_item.name,
+                    &self.formats.preview_title,
+                    name_rect,
+                    p.text_body,
+                )?;
+                let cpu_s = format!("{:.1}%", proc_item.cpu_percent);
+                let mem_s = format!("{} MB", proc_item.memory_mb);
+                self.draw_tabular_text(
+                    &cpu_s,
+                    &self.formats.status_trailing,
+                    cpu_col_rect,
+                    p.text_secondary,
+                )?;
+                self.draw_tabular_text(
+                    &mem_s,
+                    &self.formats.status_trailing,
+                    mem_col_rect,
+                    p.text_primary,
+                )?;
+            }
+        }
+
+        // Hairline footer: Mic chip + Cam chip + Keep Awake button with coffee icon.
+        self.draw_horizontal_divider(
+            bounds.x + 14.0,
+            bounds.right() - 14.0,
+            sys.caffeine_btn.y - 6.0,
+            p.divider,
+        );
+
+        let (mic_label, mic_bg, mic_fg) = if state.privacy.mic_active {
+            if state.privacy.mic_muted {
+                ("Muted", p.semantic_crimson_soft, p.semantic_crimson)
             } else {
-                for (row_rect, proc_item) in
-                    fly.proc_rows.iter().zip(state.stats.top_processes.iter())
-                {
-                    let name_rect = RectF {
-                        x: row_rect.x,
-                        y: row_rect.y,
-                        width: (row_rect.width - 104.0).max(60.0),
-                        height: row_rect.height,
+                ("Active", p.semantic_amber_soft, p.semantic_amber)
+            }
+        } else {
+            ("Mic Idle", p.card_bg, p.text_secondary)
+        };
+        unsafe {
+            self.surface.solid_brush.SetColor(&mic_bg.to_d2d());
+            ctx.FillRoundedRectangle(
+                &to_rounded_rect(sys.mic_chip, 7.0),
+                &self.surface.solid_brush,
+            );
+        }
+        self.draw_icon(
+            if state.privacy.mic_muted {
+                LucideIcon::MicOff
+            } else {
+                LucideIcon::Mic
+            },
+            sys.mic_chip.x + 12.0,
+            sys.mic_chip.y + sys.mic_chip.height * 0.5,
+            12.5,
+            mic_fg,
+        );
+        self.draw_plain_text(
+            mic_label,
+            &self.formats.metric_label,
+            RectF {
+                x: sys.mic_chip.x + 22.0,
+                y: sys.mic_chip.y,
+                width: sys.mic_chip.width - 26.0,
+                height: sys.mic_chip.height,
+            },
+            mic_fg,
+        )?;
+
+        let (cam_label, cam_bg, cam_fg) = if state.privacy.camera_active {
+            ("Active", p.semantic_emerald_soft, p.semantic_emerald)
+        } else {
+            ("Cam Idle", p.card_bg, p.text_secondary)
+        };
+        unsafe {
+            self.surface.solid_brush.SetColor(&cam_bg.to_d2d());
+            ctx.FillRoundedRectangle(
+                &to_rounded_rect(sys.cam_chip, 7.0),
+                &self.surface.solid_brush,
+            );
+        }
+        self.draw_icon(
+            LucideIcon::Camera,
+            sys.cam_chip.x + 12.0,
+            sys.cam_chip.y + sys.cam_chip.height * 0.5,
+            12.5,
+            cam_fg,
+        );
+        self.draw_plain_text(
+            cam_label,
+            &self.formats.metric_label,
+            RectF {
+                x: sys.cam_chip.x + 22.0,
+                y: sys.cam_chip.y,
+                width: sys.cam_chip.width - 26.0,
+                height: sys.cam_chip.height,
+            },
+            cam_fg,
+        )?;
+
+        // Keep Awake button with coffee icon.
+        let caff_hov = state.hovered == DockHitTarget::LeftSystemCaffeineButton;
+        let caff_prs = state.pressed == DockHitTarget::LeftSystemCaffeineButton;
+        let caff_bg = if state.caffeine.active {
+            p.accent_soft
+        } else if caff_prs {
+            p.pressed_bg
+        } else if caff_hov {
+            p.hover_bg
+        } else {
+            p.interactive_bg
+        };
+        let caff_border = if state.caffeine.active {
+            p.accent_border
+        } else {
+            p.card_border
+        };
+        let caff_fg = if state.caffeine.active {
+            p.accent
+        } else {
+            p.text_primary
+        };
+        unsafe {
+            self.surface.solid_brush.SetColor(&caff_bg.to_d2d());
+            ctx.FillRoundedRectangle(
+                &to_rounded_rect(sys.caffeine_btn, 7.0),
+                &self.surface.solid_brush,
+            );
+            self.surface.solid_brush.SetColor(&caff_border.to_d2d());
+            ctx.DrawRoundedRectangle(
+                &to_rounded_rect(sys.caffeine_btn, 7.0),
+                &self.surface.solid_brush,
+                1.0,
+                None,
+            );
+        }
+        self.draw_icon(
+            LucideIcon::Coffee,
+            sys.caffeine_btn.x + 14.0,
+            sys.caffeine_btn.y + sys.caffeine_btn.height * 0.5,
+            13.0,
+            caff_fg,
+        );
+        self.draw_plain_text(
+            if state.caffeine.active {
+                "Awake On"
+            } else {
+                "Awake"
+            },
+            &self.formats.metric_label,
+            RectF {
+                x: sys.caffeine_btn.x + 25.0,
+                y: sys.caffeine_btn.y,
+                width: sys.caffeine_btn.width - 28.0,
+                height: sys.caffeine_btn.height,
+            },
+            caff_fg,
+        )?;
+        Ok(())
+    }
+
+    fn paint_left_weather_panel(
+        &self,
+        wx: &LeftWeatherPanelLayout,
+        state: &DockRenderState<'_>,
+    ) -> windows::core::Result<()> {
+        let p = state.palette;
+        let ctx = &self.surface.d2d_ctx;
+        let unfold_down = state.layout.layout_mode == BottomDockLayoutMode::TopFloatingSplit;
+
+        // Unified Header Bar: map-pin + city | System pill + Refresh icon + Collapse button.
+        let hdr_cy = wx.header_city.y + wx.header_city.height * 0.5;
+        self.draw_icon(
+            LucideIcon::MapPin,
+            wx.bounds.x + 21.0,
+            hdr_cy,
+            14.0,
+            p.accent,
+        );
+        let city_text = if state.weather.city.is_empty() {
+            if state.weather.is_offline {
+                "Weather Offline"
+            } else {
+                "Locating..."
+            }
+        } else {
+            state.weather.city.as_str()
+        };
+        self.draw_plain_text(
+            city_text,
+            &self.formats.panel_title,
+            wx.header_city,
+            p.text_primary,
+        )?;
+        self.draw_flyout_action_button(
+            wx.tab_system_btn,
+            "System",
+            false,
+            state.hovered == DockHitTarget::LeftTabSystem,
+            state.pressed == DockHitTarget::LeftTabSystem,
+            p,
+        )?;
+
+        // Refresh icon button.
+        let ref_hov = state.hovered == DockHitTarget::LeftWeatherRefreshButton;
+        let ref_prs = state.pressed == DockHitTarget::LeftWeatherRefreshButton;
+        if ref_hov || ref_prs {
+            let bg = if ref_prs { p.pressed_bg } else { p.hover_bg };
+            unsafe {
+                self.surface.solid_brush.SetColor(&bg.to_d2d());
+                ctx.FillRoundedRectangle(
+                    &to_rounded_rect(wx.refresh_btn, 7.0),
+                    &self.surface.solid_brush,
+                );
+            }
+        }
+        self.draw_icon(
+            LucideIcon::RefreshCw,
+            wx.refresh_btn.x + wx.refresh_btn.width * 0.5,
+            wx.refresh_btn.y + wx.refresh_btn.height * 0.5,
+            13.0,
+            if ref_hov {
+                p.text_primary
+            } else {
+                p.text_secondary
+            },
+        );
+
+        self.draw_collapse_button(
+            wx.collapse_btn,
+            unfold_down,
+            state.hovered == DockHitTarget::PanelCollapseButton,
+            state.pressed == DockHitTarget::PanelCollapseButton,
+            p,
+        );
+        self.draw_horizontal_divider(
+            wx.bounds.x + 14.0,
+            wx.bounds.right() - 14.0,
+            wx.header_city.bottom() + 6.0,
+            p.divider,
+        );
+
+        // Hero temperature + condition on left, recessed weather vector icon on right.
+        let wx_tone = if state.weather.is_offline || state.weather.temperature_c.is_none() {
+            p.text_muted
+        } else {
+            match state.weather.icon_kind {
+                WeatherIconKind::Sun => p.semantic_amber,
+                WeatherIconKind::Moon => p.accent,
+                WeatherIconKind::Rain | WeatherIconKind::Storm | WeatherIconKind::Snow => {
+                    p.semantic_ice
+                }
+                WeatherIconKind::Cloud => p.text_secondary,
+            }
+        };
+        let temp_str = match state.weather.temperature_c {
+            Some(c) => format!("{c}\u{00B0}C"),
+            None => String::from("--\u{00B0}C"),
+        };
+        self.draw_tabular_text(
+            &temp_str,
+            &self.formats.weather_hero,
+            wx.temp_rect,
+            p.text_primary,
+        )?;
+
+        let cond_text = if state.weather.condition_label.is_empty() {
+            if state.weather.is_offline {
+                "Offline"
+            } else {
+                "Updating forecast..."
+            }
+        } else {
+            state.weather.condition_label.as_str()
+        };
+        self.draw_plain_text(
+            cond_text,
+            &self.formats.preview_title,
+            wx.condition_rect,
+            p.text_secondary,
+        )?;
+
+        let icon_rr = to_rounded_rect(wx.icon_rect, 12.0);
+        unsafe {
+            self.surface.solid_brush.SetColor(&p.card_bg.to_d2d());
+            ctx.FillRoundedRectangle(&icon_rr, &self.surface.solid_brush);
+            self.surface.solid_brush.SetColor(&p.card_border.to_d2d());
+            ctx.DrawRoundedRectangle(&icon_rr, &self.surface.solid_brush, 1.0, None);
+        }
+        self.draw_icon(
+            weather_lucide_icon(state.weather.icon_kind),
+            wx.icon_rect.x + wx.icon_rect.width * 0.5,
+            wx.icon_rect.y + wx.icon_rect.height * 0.5,
+            26.0,
+            wx_tone,
+        );
+
+        // Footer detail chips.
+        self.draw_horizontal_divider(
+            wx.bounds.x + 14.0,
+            wx.bounds.right() - 14.0,
+            wx.detail_rect.y - 6.0,
+            p.divider,
+        );
+        let phase_text = if state.weather.is_day {
+            "Daytime"
+        } else {
+            "Nighttime"
+        };
+        let chip1 = RectF {
+            x: wx.detail_rect.x,
+            y: wx.detail_rect.y + 1.0,
+            width: 82.0,
+            height: 24.0,
+        };
+        let chip2 = RectF {
+            x: chip1.right() + 6.0,
+            y: wx.detail_rect.y + 1.0,
+            width: (wx.detail_rect.width - 88.0).max(80.0),
+            height: 24.0,
+        };
+        for c_rect in [chip1, chip2] {
+            unsafe {
+                self.surface.solid_brush.SetColor(&p.card_bg.to_d2d());
+                ctx.FillRoundedRectangle(&to_rounded_rect(c_rect, 7.0), &self.surface.solid_brush);
+            }
+        }
+        self.draw_plain_text(phase_text, &self.formats.monogram, chip1, p.text_body)?;
+        let source_detail = if state.weather.is_offline {
+            String::from("Offline cache")
+        } else if let Some(code) = state.weather.weather_code {
+            format!("Open-Meteo  WMO {code}")
+        } else {
+            String::from("Open-Meteo Live")
+        };
+        self.draw_plain_text(
+            &source_detail,
+            &self.formats.monogram,
+            chip2,
+            p.text_secondary,
+        )?;
+        Ok(())
+    }
+
+    fn paint_right_controls_panel(
+        &self,
+        ctrl: &RightControlsPanelLayout,
+        state: &DockRenderState<'_>,
+    ) -> windows::core::Result<()> {
+        let p = state.palette;
+        let ctx = &self.surface.d2d_ctx;
+        let unfold_down = state.layout.layout_mode == BottomDockLayoutMode::TopFloatingSplit;
+
+        if ctrl.subview != ControlCenterSubView::Main {
+            return self.paint_right_controls_subview(ctrl, state);
+        }
+
+        // Unified Header Bar: icon + "Control Center" | Mic Mute pill + Settings gear + Collapse.
+        let hdr_cy = ctrl.header_title.y + ctrl.header_title.height * 0.5;
+        self.draw_icon(
+            LucideIcon::SlidersHorizontal,
+            ctrl.bounds.x + 21.0,
+            hdr_cy,
+            14.0,
+            p.text_secondary,
+        );
+        self.draw_plain_text(
+            "Control Center",
+            &self.formats.panel_title,
+            ctrl.header_title,
+            p.text_primary,
+        )?;
+
+        // Mic Mute pill in header with crisp vector icon.
+        let mic_muted = state.mic.available && state.mic.muted;
+        let mic_hov = state.hovered == DockHitTarget::CcMicToggle;
+        let mic_bg = if mic_muted {
+            p.semantic_crimson_soft
+        } else if mic_hov {
+            p.hover_bg
+        } else {
+            p.interactive_bg
+        };
+        let mic_fg = if !state.mic.available {
+            p.text_muted
+        } else if mic_muted {
+            p.semantic_crimson
+        } else {
+            p.text_body
+        };
+        unsafe {
+            self.surface.solid_brush.SetColor(&mic_bg.to_d2d());
+            ctx.FillRoundedRectangle(
+                &to_rounded_rect(ctrl.mic_toggle, 7.0),
+                &self.surface.solid_brush,
+            );
+        }
+        self.draw_icon(
+            if mic_muted {
+                LucideIcon::MicOff
+            } else {
+                LucideIcon::Mic
+            },
+            ctrl.mic_toggle.x + 12.0,
+            ctrl.mic_toggle.y + ctrl.mic_toggle.height * 0.5,
+            13.0,
+            mic_fg,
+        );
+        self.draw_plain_text(
+            if mic_muted { "Muted" } else { "Mic" },
+            &self.formats.metric_label,
+            RectF {
+                x: ctrl.mic_toggle.x + 22.0,
+                y: ctrl.mic_toggle.y,
+                width: ctrl.mic_toggle.width - 25.0,
+                height: ctrl.mic_toggle.height,
+            },
+            mic_fg,
+        )?;
+
+        // Settings gear button.
+        let set_hov = state.hovered == DockHitTarget::CcSettingsButton;
+        let set_prs = state.pressed == DockHitTarget::CcSettingsButton;
+        if set_hov || set_prs {
+            let bg = if set_prs { p.pressed_bg } else { p.hover_bg };
+            unsafe {
+                self.surface.solid_brush.SetColor(&bg.to_d2d());
+                ctx.FillRoundedRectangle(
+                    &to_rounded_rect(ctrl.settings_btn, 7.0),
+                    &self.surface.solid_brush,
+                );
+            }
+        }
+        self.draw_icon(
+            LucideIcon::Settings,
+            ctrl.settings_btn.x + ctrl.settings_btn.width * 0.5,
+            ctrl.settings_btn.y + ctrl.settings_btn.height * 0.5,
+            14.0,
+            if set_hov {
+                p.text_primary
+            } else {
+                p.text_secondary
+            },
+        );
+
+        self.draw_collapse_button(
+            ctrl.collapse_btn,
+            unfold_down,
+            state.hovered == DockHitTarget::PanelCollapseButton,
+            state.pressed == DockHitTarget::PanelCollapseButton,
+            p,
+        );
+        self.draw_horizontal_divider(
+            ctrl.bounds.x + 14.0,
+            ctrl.bounds.right() - 14.0,
+            ctrl.header_title.bottom() + 5.0,
+            p.divider,
+        );
+
+        // Row 1: Two spacious Quick Setting Tiles (Wi-Fi + Bluetooth).
+        let wifi_sub = if state.network.wifi_connected && !state.network.network_label.is_empty() {
+            state.network.network_label.as_str()
+        } else if state.network.wifi_enabled {
+            "On"
+        } else {
+            "Off"
+        };
+        self.draw_quick_setting_tile(
+            ctrl.wifi_toggle,
+            ctrl.wifi_expand,
+            "Wi-Fi",
+            wifi_sub,
+            true,
+            state.network.wifi_enabled,
+            state.hovered == DockHitTarget::CcWifiToggle,
+            state.hovered == DockHitTarget::CcWifiExpand,
+            p,
+        )?;
+
+        let bt_sub = if state.network.bluetooth_enabled {
+            "On"
+        } else {
+            "Off"
+        };
+        self.draw_quick_setting_tile(
+            ctrl.bt_toggle,
+            ctrl.bt_expand,
+            "Bluetooth",
+            bt_sub,
+            false,
+            state.network.bluetooth_enabled,
+            state.hovered == DockHitTarget::CcBtToggle,
+            state.hovered == DockHitTarget::CcBtExpand,
+            p,
+        )?;
+
+        // Row 2: Master Volume slider.
+        let mute_hov = state.hovered == DockHitTarget::RightControlsMuteButton;
+        let mute_prs = state.pressed == DockHitTarget::RightControlsMuteButton;
+        let mute_bg = if state.volume_muted {
+            p.semantic_crimson_soft
+        } else if mute_prs {
+            p.pressed_bg
+        } else if mute_hov {
+            p.hover_bg
+        } else {
+            p.card_bg
+        };
+        unsafe {
+            self.surface.solid_brush.SetColor(&mute_bg.to_d2d());
+            ctx.FillRoundedRectangle(
+                &to_rounded_rect(ctrl.vol_mute_btn, 7.0),
+                &self.surface.solid_brush,
+            );
+        }
+        self.draw_icon(
+            volume_lucide_icon(state.volume_percent, state.volume_muted),
+            ctrl.vol_mute_btn.x + ctrl.vol_mute_btn.width * 0.5,
+            ctrl.vol_mute_btn.y + ctrl.vol_mute_btn.height * 0.5,
+            14.0,
+            if state.volume_muted {
+                p.semantic_crimson
+            } else {
+                p.text_primary
+            },
+        );
+        self.draw_plain_text(
+            "Volume",
+            &self.formats.preview_title,
+            ctrl.vol_label,
+            p.text_primary,
+        )?;
+        let vol_str = if state.volume_muted {
+            String::from("Muted")
+        } else {
+            format!("{}%", state.volume_percent.min(100))
+        };
+        self.draw_tabular_text(
+            &vol_str,
+            &self.formats.volume_pct,
+            ctrl.vol_value,
+            if state.volume_muted {
+                p.semantic_crimson
+            } else {
+                p.text_primary
+            },
+        )?;
+        let vol_ratio = (state.volume_percent.min(100) as f32) / 100.0;
+        self.draw_slider(
+            ctrl.vol_slider_track,
+            vol_ratio,
+            p.slider_track_bg,
+            if state.volume_muted {
+                p.text_muted.with_alpha(0.50)
+            } else {
+                p.slider_fill
+            },
+            if state.volume_muted {
+                p.text_muted.with_alpha(0.75)
+            } else {
+                p.text_primary
+            },
+            p.border,
+            state.hovered == DockHitTarget::RightControlsVolumeSlider
+                || state.pressed == DockHitTarget::RightControlsVolumeSlider,
+        );
+
+        // Row 3: Display Brightness slider (aligned with Volume icon & track).
+        unsafe {
+            self.surface.solid_brush.SetColor(&p.card_bg.to_d2d());
+            ctx.FillRoundedRectangle(
+                &to_rounded_rect(ctrl.bright_icon_rect, 7.0),
+                &self.surface.solid_brush,
+            );
+        }
+        self.draw_icon(
+            LucideIcon::Sun,
+            ctrl.bright_icon_rect.x + ctrl.bright_icon_rect.width * 0.5,
+            ctrl.bright_icon_rect.y + ctrl.bright_icon_rect.height * 0.5,
+            14.0,
+            if state.brightness_supported {
+                p.brightness_fill
+            } else {
+                p.text_muted
+            },
+        );
+        self.draw_plain_text(
+            "Brightness",
+            &self.formats.preview_title,
+            ctrl.bright_label,
+            if state.brightness_supported {
+                p.text_primary
+            } else {
+                p.text_muted
+            },
+        )?;
+        let bright_str = if state.brightness_supported {
+            format!("{}%", state.brightness_percent.min(100))
+        } else {
+            String::from("N/A")
+        };
+        self.draw_tabular_text(
+            &bright_str,
+            &self.formats.volume_pct,
+            ctrl.bright_value,
+            if state.brightness_supported {
+                p.text_primary
+            } else {
+                p.text_muted
+            },
+        )?;
+        let bright_ratio = if state.brightness_supported {
+            (state.brightness_percent.min(100) as f32) / 100.0
+        } else {
+            0.0
+        };
+        self.draw_slider(
+            ctrl.bright_slider_track,
+            bright_ratio,
+            p.slider_track_bg,
+            if state.brightness_supported {
+                p.brightness_fill
+            } else {
+                p.text_muted
+            },
+            if state.brightness_supported {
+                p.text_primary
+            } else {
+                p.text_muted
+            },
+            p.border,
+            state.brightness_supported
+                && (state.hovered == DockHitTarget::RightControlsBrightnessSlider
+                    || state.pressed == DockHitTarget::RightControlsBrightnessSlider),
+        );
+
+        // Row 4: Per-App Audio Mixer (strictly locked 4-column grid).
+        self.draw_horizontal_divider(
+            ctrl.bounds.x + 14.0,
+            ctrl.bounds.right() - 14.0,
+            ctrl.mixer_header.y - 6.0,
+            p.divider,
+        );
+        self.draw_plain_text(
+            "APP MIXER",
+            &self.formats.section_caps,
+            ctrl.mixer_header,
+            p.text_muted,
+        )?;
+        if state.audio_sessions.is_empty() {
+            let empty_rect = RectF {
+                x: ctrl.mixer_header.x,
+                y: ctrl.mixer_header.bottom() + 4.0,
+                width: ctrl.mixer_header.width,
+                height: 26.0,
+            };
+            self.draw_plain_text(
+                "No active audio apps",
+                &self.formats.metric_label,
+                empty_rect,
+                p.text_muted,
+            )?;
+        } else {
+            for (row_idx, row_lay) in ctrl.mixer_rows.iter().enumerate() {
+                let Some(sess) = state.audio_sessions.get(state.mixer_scroll + row_idx) else {
+                    break;
+                };
+                let m_bg = if sess.is_muted {
+                    p.semantic_crimson_soft
+                } else if state.hovered == DockHitTarget::CcAppMute(row_idx) {
+                    p.hover_bg
+                } else {
+                    p.card_bg
+                };
+                unsafe {
+                    self.surface.solid_brush.SetColor(&m_bg.to_d2d());
+                    ctx.FillRoundedRectangle(
+                        &to_rounded_rect(row_lay.mute_btn, 6.0),
+                        &self.surface.solid_brush,
+                    );
+                }
+                self.draw_icon(
+                    volume_lucide_icon(sess.volume_percent, sess.is_muted),
+                    row_lay.mute_btn.x + row_lay.mute_btn.width * 0.5,
+                    row_lay.mute_btn.y + row_lay.mute_btn.height * 0.5,
+                    13.0,
+                    if sess.is_muted {
+                        p.semantic_crimson
+                    } else {
+                        p.text_secondary
+                    },
+                );
+                self.draw_plain_text(
+                    &sess.name,
+                    &self.formats.preview_title,
+                    row_lay.name_rect,
+                    if sess.is_muted {
+                        p.text_secondary
+                    } else {
+                        p.text_body
+                    },
+                )?;
+                // Keep real volume position when muted, dimmed so columns stay aligned and honest.
+                let app_ratio = (sess.volume_percent.min(100) as f32) / 100.0;
+                self.draw_slider(
+                    row_lay.slider_track,
+                    app_ratio,
+                    p.slider_track_bg,
+                    if sess.is_muted {
+                        p.text_muted.with_alpha(0.45)
+                    } else {
+                        p.slider_fill
+                    },
+                    if sess.is_muted {
+                        p.text_muted.with_alpha(0.75)
+                    } else {
+                        p.text_primary
+                    },
+                    p.border,
+                    state.hovered == DockHitTarget::CcAppSlider(row_idx)
+                        || state.pressed == DockHitTarget::CcAppSlider(row_idx),
+                );
+                let pct_str = format!("{}%", sess.volume_percent.min(100));
+                self.draw_tabular_text(
+                    &pct_str,
+                    &self.formats.status_trailing,
+                    row_lay.pct_rect,
+                    if sess.is_muted {
+                        p.text_muted
+                    } else {
+                        p.text_secondary
+                    },
+                )?;
+            }
+        }
+
+        // Row 5: Semantic Power Menu with crisp vector icons (or inline confirm).
+        let p_div_y = if ctrl.power_lock.width > 0.0 {
+            ctrl.power_lock.y - 6.0
+        } else {
+            ctrl.power_confirm_yes.y - 6.0
+        };
+        self.draw_horizontal_divider(
+            ctrl.bounds.x + 14.0,
+            ctrl.bounds.right() - 14.0,
+            p_div_y,
+            p.divider,
+        );
+        if state.power_confirm == PendingPowerConfirm::None {
+            self.draw_semantic_power_btn(
+                ctrl.power_lock,
+                "Lock",
+                PowerGlyphKind::Lock,
+                p.semantic_emerald,
+                p.semantic_emerald_soft,
+                state.hovered == DockHitTarget::CcPowerLock,
+                p,
+            )?;
+            self.draw_semantic_power_btn(
+                ctrl.power_sleep,
+                "Sleep",
+                PowerGlyphKind::Sleep,
+                p.semantic_ice,
+                p.semantic_ice_soft,
+                state.hovered == DockHitTarget::CcPowerSleep,
+                p,
+            )?;
+            self.draw_semantic_power_btn(
+                ctrl.power_restart,
+                "Restart",
+                PowerGlyphKind::Restart,
+                p.semantic_amber,
+                p.semantic_amber_soft,
+                state.hovered == DockHitTarget::CcPowerRestart,
+                p,
+            )?;
+            self.draw_semantic_power_btn(
+                ctrl.power_shutdown,
+                "Shut down",
+                PowerGlyphKind::Shutdown,
+                p.semantic_crimson,
+                p.semantic_crimson_soft,
+                state.hovered == DockHitTarget::CcPowerShutdown,
+                p,
+            )?;
+        } else {
+            let (prompt, tone, soft) = match state.power_confirm {
+                PendingPowerConfirm::Restart => {
+                    ("Confirm Restart?", p.semantic_amber, p.semantic_amber_soft)
+                }
+                PendingPowerConfirm::Shutdown => (
+                    "Confirm Shutdown?",
+                    p.semantic_crimson,
+                    p.semantic_crimson_soft,
+                ),
+                PendingPowerConfirm::None => ("", p.text_primary, p.interactive_bg),
+            };
+            self.draw_plain_text(
+                prompt,
+                &self.formats.preview_title,
+                ctrl.power_confirm_label,
+                tone,
+            )?;
+            self.draw_flyout_action_button(
+                ctrl.power_confirm_yes,
+                "Confirm",
+                false,
+                state.hovered == DockHitTarget::CcPowerConfirmYes,
+                state.pressed == DockHitTarget::CcPowerConfirmYes,
+                ThemePalette {
+                    interactive_bg: soft,
+                    text_primary: tone,
+                    ..p
+                },
+            )?;
+            self.draw_flyout_action_button(
+                ctrl.power_confirm_cancel,
+                "Cancel",
+                false,
+                state.hovered == DockHitTarget::CcPowerConfirmCancel,
+                state.pressed == DockHitTarget::CcPowerConfirmCancel,
+                p,
+            )?;
+        }
+        Ok(())
+    }
+
+    fn paint_right_controls_subview(
+        &self,
+        ctrl: &RightControlsPanelLayout,
+        state: &DockRenderState<'_>,
+    ) -> windows::core::Result<()> {
+        let p = state.palette;
+        let ctx = &self.surface.d2d_ctx;
+        let unfold_down = state.layout.layout_mode == BottomDockLayoutMode::TopFloatingSplit;
+
+        // Back button with crisp left arrow vector glyph.
+        let back_hov = state.hovered == DockHitTarget::CcSubViewBack;
+        let back_prs = state.pressed == DockHitTarget::CcSubViewBack;
+        let back_bg = if back_prs {
+            p.pressed_bg
+        } else if back_hov {
+            p.hover_bg
+        } else {
+            p.interactive_bg
+        };
+        unsafe {
+            self.surface.solid_brush.SetColor(&back_bg.to_d2d());
+            ctx.FillRoundedRectangle(
+                &to_rounded_rect(ctrl.subview_back, 7.0),
+                &self.surface.solid_brush,
+            );
+            self.surface.solid_brush.SetColor(&p.card_border.to_d2d());
+            ctx.DrawRoundedRectangle(
+                &to_rounded_rect(ctrl.subview_back, 7.0),
+                &self.surface.solid_brush,
+                1.0,
+                None,
+            );
+        }
+        let back_fg = if back_hov {
+            p.text_primary
+        } else {
+            p.text_body
+        };
+        self.draw_icon(
+            LucideIcon::ArrowLeft,
+            ctrl.subview_back.x + 12.0,
+            ctrl.subview_back.y + ctrl.subview_back.height * 0.5,
+            13.0,
+            back_fg,
+        );
+        self.draw_plain_text(
+            "Back",
+            &self.formats.metric_label,
+            RectF {
+                x: ctrl.subview_back.x + 22.0,
+                y: ctrl.subview_back.y,
+                width: ctrl.subview_back.width - 24.0,
+                height: ctrl.subview_back.height,
+            },
+            back_fg,
+        )?;
+
+        let title = if ctrl.subview == ControlCenterSubView::WifiList {
+            "Wi-Fi"
+        } else {
+            "Bluetooth"
+        };
+        self.draw_plain_text(
+            title,
+            &self.formats.panel_title,
+            ctrl.subview_title,
+            p.text_primary,
+        )?;
+
+        if ctrl.subview_scan.width > 0.0 {
+            let scan_lbl = if ctrl.subview == ControlCenterSubView::WifiList {
+                "Scan"
+            } else {
+                "Reload"
+            };
+            self.draw_flyout_action_button(
+                ctrl.subview_scan,
+                scan_lbl,
+                false,
+                state.hovered == DockHitTarget::CcSubViewScan,
+                state.pressed == DockHitTarget::CcSubViewScan,
+                p,
+            )?;
+        }
+
+        self.draw_collapse_button(
+            ctrl.collapse_btn,
+            unfold_down,
+            state.hovered == DockHitTarget::PanelCollapseButton,
+            state.pressed == DockHitTarget::PanelCollapseButton,
+            p,
+        );
+
+        self.draw_horizontal_divider(
+            ctrl.bounds.x + 14.0,
+            ctrl.bounds.right() - 14.0,
+            ctrl.subview_back.bottom() + 6.0,
+            p.divider,
+        );
+
+        if ctrl.subview == ControlCenterSubView::WifiList {
+            if state.wifi_networks.is_empty() {
+                let empty_r = RectF {
+                    x: ctrl.bounds.x + 14.0,
+                    y: ctrl.subview_back.bottom() + 18.0,
+                    width: ctrl.bounds.width - 28.0,
+                    height: 24.0,
+                };
+                self.draw_plain_text(
+                    "No Wi-Fi networks found (click Scan)",
+                    &self.formats.metric_label,
+                    empty_r,
+                    p.text_muted,
+                )?;
+            } else {
+                for (i, row_rect) in ctrl.subview_rows.iter().enumerate() {
+                    let Some(net) = state.wifi_networks.get(state.subview_scroll + i) else {
+                        break;
                     };
-                    let val_rect = RectF {
-                        x: name_rect.right() + 4.0,
+                    let hov = state.hovered == DockHitTarget::CcSubViewRow(i);
+                    let bg = if net.is_connected {
+                        p.accent_soft
+                    } else if hov {
+                        p.hover_bg
+                    } else {
+                        p.card_bg
+                    };
+                    unsafe {
+                        self.surface.solid_brush.SetColor(&bg.to_d2d());
+                        ctx.FillRoundedRectangle(
+                            &to_rounded_rect(*row_rect, 8.0),
+                            &self.surface.solid_brush,
+                        );
+                        if net.is_connected {
+                            let ind = RectF {
+                                x: row_rect.x + 3.0,
+                                y: row_rect.y + 8.0,
+                                width: 3.0,
+                                height: row_rect.height - 16.0,
+                            };
+                            self.surface.solid_brush.SetColor(&p.accent.to_d2d());
+                            ctx.FillRoundedRectangle(
+                                &to_rounded_rect(ind, 1.5),
+                                &self.surface.solid_brush,
+                            );
+                        }
+                    }
+                    self.draw_icon(
+                        LucideIcon::Wifi,
+                        row_rect.x + 18.0,
+                        row_rect.y + row_rect.height * 0.5,
+                        14.0,
+                        if net.is_connected {
+                            p.accent
+                        } else {
+                            p.text_secondary
+                        },
+                    );
+                    let name_r = RectF {
+                        x: row_rect.x + 32.0,
+                        y: row_rect.y + 3.0,
+                        width: row_rect.width - 96.0,
+                        height: 16.0,
+                    };
+                    let meta_r = RectF {
+                        x: row_rect.x + 32.0,
+                        y: row_rect.y + 18.0,
+                        width: row_rect.width - 96.0,
+                        height: 14.0,
+                    };
+                    let sig_r = RectF {
+                        x: row_rect.right() - 56.0,
                         y: row_rect.y,
-                        width: 100.0,
+                        width: 46.0,
                         height: row_rect.height,
                     };
                     self.draw_plain_text(
-                        &proc_item.name,
+                        &net.ssid,
                         &self.formats.preview_title,
-                        name_rect,
-                        p.text_body,
+                        name_r,
+                        p.text_primary,
                     )?;
-                    let stat = format!("{:.1}%  {} MB", proc_item.cpu_percent, proc_item.memory_mb);
+                    let meta = if net.is_connected {
+                        format!("Connected  |  {}", net.security_label)
+                    } else if net.has_profile {
+                        format!("Saved  |  {}", net.security_label)
+                    } else {
+                        net.security_label.clone()
+                    };
+                    self.draw_plain_text(
+                        &meta,
+                        &self.formats.metric_label,
+                        meta_r,
+                        if net.is_connected {
+                            p.accent
+                        } else {
+                            p.text_secondary
+                        },
+                    )?;
+                    let sig = format!("{}%", net.signal_quality);
                     self.draw_tabular_text(
-                        &stat,
+                        &sig,
                         &self.formats.status_trailing,
-                        val_rect,
+                        sig_r,
                         p.text_secondary,
                     )?;
                 }
             }
-
-            // Privacy status row (Mic / Camera).
-            self.draw_horizontal_divider(
-                card.x + 14.0,
-                card.right() - 14.0,
-                fly.privacy_row.y - 4.0,
-                p.divider,
-            );
-            let mic_str = if state.privacy.mic_active {
-                if state.privacy.mic_muted {
-                    "Mic Muted"
-                } else {
-                    "Mic Active"
-                }
-            } else {
-                "Mic Idle"
-            };
-            let cam_str = if state.privacy.camera_active {
-                "Camera Active"
-            } else {
-                "Camera Idle"
-            };
-            let priv_text = format!("Privacy: {mic_str} / {cam_str}");
-            let priv_col = if state.privacy.camera_active {
-                p.semantic_emerald
-            } else if state.privacy.mic_active {
-                p.semantic_amber
-            } else {
-                p.text_secondary
+        } else if state.bt_devices.is_empty() {
+            let empty_r = RectF {
+                x: ctrl.bounds.x + 14.0,
+                y: ctrl.subview_back.bottom() + 18.0,
+                width: ctrl.bounds.width - 28.0,
+                height: 24.0,
             };
             self.draw_plain_text(
-                &priv_text,
+                "No paired Bluetooth devices",
                 &self.formats.metric_label,
-                fly.privacy_row,
-                priv_col,
+                empty_r,
+                p.text_muted,
             )?;
-
-            // Weather detail + Refresh + Caffeine quick toggle.
-            self.draw_horizontal_divider(
-                card.x + 14.0,
-                card.right() - 14.0,
-                fly.weather_section.y - 4.0,
-                p.divider,
-            );
-            let wx_icon_cx = fly.weather_section.x + 9.0;
-            let wx_icon_cy = fly.weather_section.y + 18.0;
-            let wx_tone = if state.weather.is_offline || state.weather.temperature_c.is_none() {
-                p.text_muted
-            } else {
-                match state.weather.icon_kind {
-                    WeatherIconKind::Sun => p.semantic_amber,
-                    WeatherIconKind::Moon => p.accent,
-                    WeatherIconKind::Rain | WeatherIconKind::Storm | WeatherIconKind::Snow => {
-                        p.semantic_ice
+        } else {
+            for (i, row_rect) in ctrl.subview_rows.iter().enumerate() {
+                let Some(dev) = state.bt_devices.get(state.subview_scroll + i) else {
+                    break;
+                };
+                let bg = if dev.is_connected {
+                    p.accent_soft
+                } else {
+                    p.card_bg
+                };
+                unsafe {
+                    self.surface.solid_brush.SetColor(&bg.to_d2d());
+                    ctx.FillRoundedRectangle(
+                        &to_rounded_rect(*row_rect, 8.0),
+                        &self.surface.solid_brush,
+                    );
+                    if dev.is_connected {
+                        let ind = RectF {
+                            x: row_rect.x + 3.0,
+                            y: row_rect.y + 8.0,
+                            width: 3.0,
+                            height: row_rect.height - 16.0,
+                        };
+                        self.surface.solid_brush.SetColor(&p.accent.to_d2d());
+                        ctx.FillRoundedRectangle(
+                            &to_rounded_rect(ind, 1.5),
+                            &self.surface.solid_brush,
+                        );
                     }
-                    WeatherIconKind::Cloud => p.text_secondary,
                 }
-            };
-            self.draw_weather_glyph(wx_icon_cx, wx_icon_cy, state.weather.icon_kind, wx_tone);
-
-            let city_text = if state.weather.city.is_empty() {
-                if state.weather.is_offline {
-                    "Weather Offline"
+                self.draw_icon(
+                    LucideIcon::Bluetooth,
+                    row_rect.x + 18.0,
+                    row_rect.y + row_rect.height * 0.5,
+                    14.0,
+                    if dev.is_connected {
+                        p.accent
+                    } else {
+                        p.text_secondary
+                    },
+                );
+                let name_r = RectF {
+                    x: row_rect.x + 32.0,
+                    y: row_rect.y + 3.0,
+                    width: row_rect.width - 96.0,
+                    height: 16.0,
+                };
+                let meta_r = RectF {
+                    x: row_rect.x + 32.0,
+                    y: row_rect.y + 18.0,
+                    width: row_rect.width - 96.0,
+                    height: 14.0,
+                };
+                let bat_r = RectF {
+                    x: row_rect.right() - 56.0,
+                    y: row_rect.y,
+                    width: 46.0,
+                    height: row_rect.height,
+                };
+                self.draw_plain_text(
+                    &dev.name,
+                    &self.formats.preview_title,
+                    name_r,
+                    p.text_primary,
+                )?;
+                let status = if dev.is_connected {
+                    "Connected"
                 } else {
-                    "Locating..."
+                    "Paired"
+                };
+                self.draw_plain_text(
+                    status,
+                    &self.formats.metric_label,
+                    meta_r,
+                    if dev.is_connected {
+                        p.semantic_emerald
+                    } else {
+                        p.text_secondary
+                    },
+                )?;
+                if let Some(pct) = dev.battery_percent {
+                    let b = format!("{pct}%");
+                    self.draw_tabular_text(
+                        &b,
+                        &self.formats.status_trailing,
+                        bat_r,
+                        p.text_secondary,
+                    )?;
                 }
-            } else {
-                state.weather.city.as_str()
-            };
-            let cond_line = match state.weather.temperature_c {
-                Some(c) => format!("{c}\u{00B0}  {}", state.weather.condition_label),
-                None => String::from("--\u{00B0}  Unavailable"),
-            };
-            let city_rect = RectF {
-                x: fly.weather_section.x + 22.0,
-                y: fly.weather_section.y + 1.0,
-                width: (fly.weather_section.width - 22.0).max(40.0),
-                height: 16.0,
-            };
-            let cond_rect = RectF {
-                x: fly.weather_section.x + 22.0,
-                y: fly.weather_section.y + 18.0,
-                width: (fly.weather_section.width - 22.0).max(40.0),
-                height: 16.0,
-            };
-            self.draw_plain_text(
-                city_text,
-                &self.formats.preview_title,
-                city_rect,
-                p.text_primary,
-            )?;
-            self.draw_tabular_text(
-                &cond_line,
-                &self.formats.metric_label,
-                cond_rect,
-                p.text_secondary,
-            )?;
-
-            // Refresh button.
-            self.draw_flyout_action_button(
-                fly.weather_refresh_btn,
-                "Refresh",
-                false,
-                state.hovered == DockHitTarget::FlyoutWeatherRefreshButton,
-                state.pressed == DockHitTarget::FlyoutWeatherRefreshButton,
-                p,
-            )?;
-
-            // Quick Caffeine button.
-            self.draw_flyout_action_button(
-                fly.caffeine_btn,
-                if state.caffeine.active {
-                    "Awake"
-                } else {
-                    "Sleep"
-                },
-                state.caffeine.active,
-                state.hovered == DockHitTarget::FlyoutCaffeineButton,
-                state.pressed == DockHitTarget::FlyoutCaffeineButton,
-                p,
-            )?;
-
-            Ok(())
-        })();
-
-        unsafe {
-            ctx.PopLayer();
-            let _ = ManuallyDrop::into_inner(layer_params.geometricMask);
-            let _ = ManuallyDrop::into_inner(layer_params.opacityBrush);
+            }
         }
-        draw_res
+        Ok(())
     }
 
-    fn paint_quick_controls_flyout(
-        &mut self,
-        fly: &QuickControlsFlyoutLayout,
-        state: &DockRenderState<'_>,
+    #[allow(clippy::too_many_arguments)]
+    fn draw_quick_setting_tile(
+        &self,
+        main_r: RectF,
+        chev_r: RectF,
+        title: &str,
+        subtitle: &str,
+        is_wifi: bool,
+        active: bool,
+        hov_main: bool,
+        hov_chev: bool,
+        p: ThemePalette,
     ) -> windows::core::Result<()> {
-        let p = state.palette;
-        let alpha = state.flyout_opacity.clamp(0.0, 1.0);
-        let card = fly.card;
-        let r = 14.0;
-        let grad = self.surface_gradient(card, p)?;
+        let full = RectF {
+            x: main_r.x,
+            y: main_r.y,
+            width: main_r.width + chev_r.width,
+            height: main_r.height,
+        };
+        let bg = if active {
+            p.tile_active_bg
+        } else if hov_main || hov_chev {
+            p.hover_bg
+        } else {
+            p.card_bg
+        };
+        let border = if active {
+            p.tile_active_border
+        } else {
+            p.card_border
+        };
         let ctx = &self.surface.d2d_ctx;
+        unsafe {
+            self.surface.solid_brush.SetColor(&bg.to_d2d());
+            ctx.FillRoundedRectangle(&to_rounded_rect(full, 10.0), &self.surface.solid_brush);
+            self.surface.solid_brush.SetColor(&border.to_d2d());
+            ctx.DrawRoundedRectangle(
+                &to_rounded_rect(full, 10.0),
+                &self.surface.solid_brush,
+                1.0,
+                None,
+            );
+            // Vertical hairline separator before chevron.
+            self.surface.solid_brush.SetColor(&p.divider.to_d2d());
+            ctx.DrawLine(
+                D2D_POINT_2F {
+                    x: chev_r.x,
+                    y: full.y + 9.0,
+                },
+                D2D_POINT_2F {
+                    x: chev_r.x,
+                    y: full.bottom() - 9.0,
+                },
+                &self.surface.solid_brush,
+                1.0,
+                None,
+            );
+        }
 
-        let layer_params = D2D1_LAYER_PARAMETERS1 {
-            contentBounds: to_d2d_rect(card.inflated(6.0, 8.0)),
-            geometricMask: ManuallyDrop::new(None),
-            maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-            maskTransform: Matrix3x2::identity(),
-            opacity: alpha,
-            opacityBrush: ManuallyDrop::new(None),
-            layerOptions: D2D1_LAYER_OPTIONS1_NONE,
+        // Circular icon badge on the left carrying the restrained accent.
+        let badge_cx = main_r.x + 20.0;
+        let badge_cy = main_r.y + main_r.height * 0.5;
+        let badge_bg = if active {
+            p.accent_soft
+        } else {
+            p.interactive_bg
         };
         unsafe {
-            ctx.PushLayer(&layer_params, None);
+            self.surface.solid_brush.SetColor(&badge_bg.to_d2d());
+            ctx.FillEllipse(
+                &D2D1_ELLIPSE {
+                    point: D2D_POINT_2F {
+                        x: badge_cx,
+                        y: badge_cy,
+                    },
+                    radiusX: 12.5,
+                    radiusY: 12.5,
+                },
+                &self.surface.solid_brush,
+            );
         }
+        let icon_col = if active { p.accent } else { p.text_secondary };
+        let icon = match (is_wifi, active) {
+            (true, true) => LucideIcon::Wifi,
+            (true, false) => LucideIcon::WifiOff,
+            (false, true) => LucideIcon::Bluetooth,
+            (false, false) => LucideIcon::BluetoothOff,
+        };
+        self.draw_icon(icon, badge_cx, badge_cy, 13.5, icon_col);
 
-        let draw_res = (|| -> windows::core::Result<()> {
-            let shadow_rr = to_rounded_rect(
-                RectF {
-                    x: card.x - 1.0,
-                    y: card.y + 4.0,
-                    width: card.width + 2.0,
-                    height: card.height + 2.0,
-                },
-                r + 1.0,
-            );
-            let card_rr = to_rounded_rect(card, r);
-            unsafe {
-                self.surface.solid_brush.SetColor(&p.shadow_outer.to_d2d());
-                ctx.FillRoundedRectangle(&shadow_rr, &self.surface.solid_brush);
-                ctx.FillRoundedRectangle(&card_rr, &grad);
-                self.surface.solid_brush.SetColor(&p.border.to_d2d());
-                ctx.DrawRoundedRectangle(&card_rr, &self.surface.solid_brush, 1.0, None);
-            }
-
-            // Mute toggle button.
-            let mute_hov = state.hovered == DockHitTarget::FlyoutVolumeMuteButton;
-            let mute_prs = state.pressed == DockHitTarget::FlyoutVolumeMuteButton;
-            let mute_bg = if state.volume_muted {
-                p.semantic_crimson_soft
-            } else if mute_prs {
-                p.pressed_bg
-            } else if mute_hov {
-                p.hover_bg
+        let text_x = main_r.x + 38.0;
+        let text_w = (main_r.width - 42.0).max(28.0);
+        self.draw_plain_text(
+            title,
+            &self.formats.preview_title,
+            RectF {
+                x: text_x,
+                y: main_r.y + 6.0,
+                width: text_w,
+                height: 16.0,
+            },
+            if active { p.text_primary } else { p.text_body },
+        )?;
+        self.draw_plain_text(
+            subtitle,
+            &self.formats.metric_label,
+            RectF {
+                x: text_x,
+                y: main_r.y + 22.0,
+                width: text_w,
+                height: 15.0,
+            },
+            if active {
+                p.text_body
             } else {
-                p.interactive_bg
-            };
-            unsafe {
-                self.surface.solid_brush.SetColor(&mute_bg.to_d2d());
-                ctx.FillRoundedRectangle(
-                    &to_rounded_rect(fly.vol_mute_btn, 7.0),
-                    &self.surface.solid_brush,
-                );
-            }
-            self.draw_speaker_glyph(
-                fly.vol_mute_btn.x + fly.vol_mute_btn.width * 0.5,
-                fly.vol_mute_btn.y + fly.vol_mute_btn.height * 0.5,
-                state.volume_muted || state.volume_percent == 0,
-                if state.volume_muted {
-                    p.semantic_crimson
-                } else {
-                    p.text_primary
-                },
-            );
+                p.text_secondary
+            },
+        )?;
 
-            // Volume label, value, and interactive slider.
-            self.draw_plain_text(
-                "Volume",
-                &self.formats.preview_title,
-                fly.vol_label,
-                p.text_primary,
-            )?;
-            let vol_str = if state.volume_muted {
-                String::from("Muted")
+        self.draw_icon(
+            LucideIcon::ChevronRight,
+            chev_r.x + chev_r.width * 0.5,
+            chev_r.y + chev_r.height * 0.5,
+            13.0,
+            if hov_chev {
+                p.text_primary
             } else {
-                format!("{}%", state.volume_percent.min(100))
-            };
-            self.draw_tabular_text(
-                &vol_str,
-                &self.formats.volume_pct,
-                fly.vol_value,
-                if state.volume_muted {
-                    p.semantic_crimson
-                } else {
-                    p.text_secondary
-                },
-            )?;
-            let vol_ratio = if state.volume_muted {
-                0.0
-            } else {
-                (state.volume_percent.min(100) as f32) / 100.0
-            };
-            self.draw_slider(
-                fly.vol_slider_track,
-                vol_ratio,
-                p.well_bg,
-                if state.volume_muted {
-                    p.text_muted
-                } else {
-                    p.accent
-                },
-                p.text_primary,
-                state.hovered == DockHitTarget::FlyoutVolumeSlider
-                    || state.pressed == DockHitTarget::FlyoutVolumeSlider,
-            );
+                p.text_secondary
+            },
+        );
+        Ok(())
+    }
 
-            self.draw_horizontal_divider(
-                card.x + 14.0,
-                card.right() - 14.0,
-                fly.bright_label.y - 10.0,
-                p.divider,
-            );
-
-            // Brightness label, value, and interactive slider.
-            self.draw_plain_text(
-                "Brightness",
-                &self.formats.preview_title,
-                fly.bright_label,
-                if state.brightness_supported {
-                    p.text_primary
-                } else {
-                    p.text_muted
-                },
-            )?;
-            let bright_str = if state.brightness_supported {
-                format!("{}%", state.brightness_percent.min(100))
-            } else {
-                String::from("N/A")
-            };
-            self.draw_tabular_text(
-                &bright_str,
-                &self.formats.volume_pct,
-                fly.bright_value,
-                p.text_secondary,
-            )?;
-            let bright_ratio = if state.brightness_supported {
-                (state.brightness_percent.min(100) as f32) / 100.0
-            } else {
-                0.0
-            };
-            self.draw_slider(
-                fly.bright_slider_track,
-                bright_ratio,
-                p.well_bg,
-                if state.brightness_supported {
-                    p.semantic_amber
-                } else {
-                    p.text_muted
-                },
-                if state.brightness_supported {
-                    p.text_primary
-                } else {
-                    p.text_muted
-                },
-                state.brightness_supported
-                    && (state.hovered == DockHitTarget::FlyoutBrightnessSlider
-                        || state.pressed == DockHitTarget::FlyoutBrightnessSlider),
-            );
-
-            Ok(())
-        })();
-
+    #[allow(clippy::too_many_arguments)]
+    fn draw_semantic_power_btn(
+        &self,
+        rect: RectF,
+        label: &str,
+        kind: PowerGlyphKind,
+        tone: Rgba,
+        hover_tint: Rgba,
+        hovered: bool,
+        p: ThemePalette,
+    ) -> windows::core::Result<()> {
+        let bg = if hovered { hover_tint } else { p.card_bg };
+        let border = if hovered {
+            tone.with_alpha(0.40)
+        } else {
+            p.card_border
+        };
+        let fg = if hovered { tone } else { p.text_body };
+        let rr = to_rounded_rect(rect, 8.0);
         unsafe {
-            ctx.PopLayer();
-            let _ = ManuallyDrop::into_inner(layer_params.geometricMask);
-            let _ = ManuallyDrop::into_inner(layer_params.opacityBrush);
+            self.surface.solid_brush.SetColor(&bg.to_d2d());
+            self.surface
+                .d2d_ctx
+                .FillRoundedRectangle(&rr, &self.surface.solid_brush);
+            self.surface.solid_brush.SetColor(&border.to_d2d());
+            self.surface
+                .d2d_ctx
+                .DrawRoundedRectangle(&rr, &self.surface.solid_brush, 1.0, None);
         }
-        draw_res
+        let icon_cx = rect.x + 12.0;
+        let icon_cy = rect.y + rect.height * 0.5;
+        let icon_col = if hovered { tone } else { p.text_secondary };
+        let icon = match kind {
+            PowerGlyphKind::Lock => LucideIcon::Lock,
+            PowerGlyphKind::Sleep => LucideIcon::Moon,
+            PowerGlyphKind::Restart => LucideIcon::RotateCw,
+            PowerGlyphKind::Shutdown => LucideIcon::Power,
+        };
+        self.draw_icon(icon, icon_cx, icon_cy, 12.5, icon_col);
+        self.draw_plain_text(
+            label,
+            &self.formats.metric_label,
+            RectF {
+                x: rect.x + 21.0,
+                y: rect.y,
+                width: (rect.width - 24.0).max(20.0),
+                height: rect.height,
+            },
+            fg,
+        )
+    }
+
+    fn draw_collapse_button(
+        &self,
+        rect: RectF,
+        unfold_down: bool,
+        hovered: bool,
+        pressed: bool,
+        p: ThemePalette,
+    ) {
+        let ctx = &self.surface.d2d_ctx;
+        if hovered || pressed {
+            let bg = if pressed { p.pressed_bg } else { p.hover_bg };
+            unsafe {
+                self.surface.solid_brush.SetColor(&bg.to_d2d());
+                ctx.FillRoundedRectangle(&to_rounded_rect(rect, 7.0), &self.surface.solid_brush);
+            }
+        }
+        let col = if hovered {
+            p.text_primary
+        } else {
+            p.text_secondary
+        };
+        let icon = if unfold_down {
+            LucideIcon::ChevronUp
+        } else {
+            LucideIcon::ChevronDown
+        };
+        self.draw_icon(
+            icon,
+            rect.x + rect.width * 0.5,
+            rect.y + rect.height * 0.5,
+            13.5,
+            col,
+        );
     }
 
     fn draw_progress_bar(&self, track: RectF, ratio: f32, bg: Rgba, fill: Rgba) {
@@ -1361,6 +2632,7 @@ impl DockGraphicsEngine {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn draw_slider(
         &self,
         track: RectF,
@@ -1368,25 +2640,39 @@ impl DockGraphicsEngine {
         bg: Rgba,
         fill: Rgba,
         thumb_col: Rgba,
+        ring_col: Rgba,
         active: bool,
     ) {
         self.draw_progress_bar(track, ratio, bg, fill);
         let thumb_x = track.x + track.width * ratio.clamp(0.0, 1.0);
         let thumb_y = track.y + track.height * 0.5;
-        let thumb_r = if active { 6.5 } else { 5.5 };
+        let thumb_r = if active { 5.5 } else { 5.0 };
+        let ell = D2D1_ELLIPSE {
+            point: D2D_POINT_2F {
+                x: thumb_x,
+                y: thumb_y,
+            },
+            radiusX: thumb_r,
+            radiusY: thumb_r,
+        };
         unsafe {
             self.surface.solid_brush.SetColor(&thumb_col.to_d2d());
-            self.surface.d2d_ctx.FillEllipse(
-                &D2D1_ELLIPSE {
-                    point: D2D_POINT_2F {
-                        x: thumb_x,
-                        y: thumb_y,
+            self.surface
+                .d2d_ctx
+                .FillEllipse(&ell, &self.surface.solid_brush);
+            if active {
+                self.surface.solid_brush.SetColor(&ring_col.to_d2d());
+                self.surface.d2d_ctx.DrawEllipse(
+                    &D2D1_ELLIPSE {
+                        point: ell.point,
+                        radiusX: thumb_r + 1.5,
+                        radiusY: thumb_r + 1.5,
                     },
-                    radiusX: thumb_r,
-                    radiusY: thumb_r,
-                },
-                &self.surface.solid_brush,
-            );
+                    &self.surface.solid_brush,
+                    1.2,
+                    None,
+                );
+            }
         }
     }
 
@@ -1511,38 +2797,13 @@ impl DockGraphicsEngine {
             } else {
                 p.text_secondary
             };
-            let cx = preview.close_btn.x + preview.close_btn.width * 0.5;
-            let cy = preview.close_btn.y + preview.close_btn.height * 0.5;
-            let stroke = &self.gpu.borrow().round_stroke;
-            unsafe {
-                self.surface.solid_brush.SetColor(&x_col.to_d2d());
-                ctx.DrawLine(
-                    D2D_POINT_2F {
-                        x: cx - 3.5,
-                        y: cy - 3.5,
-                    },
-                    D2D_POINT_2F {
-                        x: cx + 3.5,
-                        y: cy + 3.5,
-                    },
-                    &self.surface.solid_brush,
-                    1.5,
-                    stroke,
-                );
-                ctx.DrawLine(
-                    D2D_POINT_2F {
-                        x: cx + 3.5,
-                        y: cy - 3.5,
-                    },
-                    D2D_POINT_2F {
-                        x: cx - 3.5,
-                        y: cy + 3.5,
-                    },
-                    &self.surface.solid_brush,
-                    1.5,
-                    stroke,
-                );
-            }
+            self.draw_icon(
+                LucideIcon::X,
+                preview.close_btn.x + preview.close_btn.width * 0.5,
+                preview.close_btn.y + preview.close_btn.height * 0.5,
+                12.0,
+                x_col,
+            );
 
             // Recessed thumbnail frame (`R_inner = 12 - 6 = 6px`).
             let frame_rr = to_rounded_rect(preview.thumb_frame, 6.0);
@@ -1637,218 +2898,17 @@ impl DockGraphicsEngine {
     }
 
     fn draw_vertical_divider(&self, x: f32, row_y: f32, row_h: f32, color: Rgba) {
-        let inset = (row_h * 0.24).clamp(6.0, 12.0);
+        let half = 6.0_f32.min((row_h - 8.0) * 0.5).max(3.0);
+        let cy = row_y + row_h * 0.5;
         unsafe {
             self.surface.solid_brush.SetColor(&color.to_d2d());
             self.surface.d2d_ctx.DrawLine(
-                D2D_POINT_2F {
-                    x,
-                    y: row_y + inset,
-                },
-                D2D_POINT_2F {
-                    x,
-                    y: row_y + row_h - inset,
-                },
+                D2D_POINT_2F { x, y: cy - half },
+                D2D_POINT_2F { x, y: cy + half },
                 &self.surface.solid_brush,
                 1.0,
                 None,
             );
-        }
-    }
-
-    fn draw_weather_glyph(&self, cx: f32, cy: f32, kind: WeatherIconKind, color: Rgba) {
-        let ctx = &self.surface.d2d_ctx;
-        let stroke = &self.gpu.borrow().round_stroke;
-        unsafe {
-            self.surface.solid_brush.SetColor(&color.to_d2d());
-            match kind {
-                WeatherIconKind::Sun => {
-                    ctx.FillEllipse(
-                        &D2D1_ELLIPSE {
-                            point: D2D_POINT_2F { x: cx, y: cy },
-                            radiusX: 3.4,
-                            radiusY: 3.4,
-                        },
-                        &self.surface.solid_brush,
-                    );
-                    for (dx, dy) in [(0.0, -5.8), (0.0, 5.8), (-5.8, 0.0), (5.8, 0.0)] {
-                        ctx.DrawLine(
-                            D2D_POINT_2F {
-                                x: cx + dx * 0.72,
-                                y: cy + dy * 0.72,
-                            },
-                            D2D_POINT_2F {
-                                x: cx + dx,
-                                y: cy + dy,
-                            },
-                            &self.surface.solid_brush,
-                            1.4,
-                            stroke,
-                        );
-                    }
-                }
-                WeatherIconKind::Moon => {
-                    ctx.DrawEllipse(
-                        &D2D1_ELLIPSE {
-                            point: D2D_POINT_2F { x: cx, y: cy },
-                            radiusX: 4.2,
-                            radiusY: 4.2,
-                        },
-                        &self.surface.solid_brush,
-                        1.5,
-                        None,
-                    );
-                }
-                WeatherIconKind::Cloud
-                | WeatherIconKind::Rain
-                | WeatherIconKind::Snow
-                | WeatherIconKind::Storm => {
-                    let cloud_rr = to_rounded_rect(
-                        RectF {
-                            x: cx - 5.5,
-                            y: cy - 3.5,
-                            width: 11.0,
-                            height: 6.0,
-                        },
-                        3.0,
-                    );
-                    ctx.FillRoundedRectangle(&cloud_rr, &self.surface.solid_brush);
-                    if matches!(kind, WeatherIconKind::Rain | WeatherIconKind::Storm) {
-                        for dx in [-2.5_f32, 0.5, 3.0] {
-                            ctx.DrawLine(
-                                D2D_POINT_2F {
-                                    x: cx + dx,
-                                    y: cy + 3.6,
-                                },
-                                D2D_POINT_2F {
-                                    x: cx + dx - 1.0,
-                                    y: cy + 6.2,
-                                },
-                                &self.surface.solid_brush,
-                                1.3,
-                                stroke,
-                            );
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    fn draw_caffeine_glyph(&self, cx: f32, cy: f32, color: Rgba) {
-        let ctx = &self.surface.d2d_ctx;
-        let stroke = &self.gpu.borrow().round_stroke;
-        let cup = to_rounded_rect(
-            RectF {
-                x: cx - 5.0,
-                y: cy - 3.5,
-                width: 8.5,
-                height: 7.5,
-            },
-            2.0,
-        );
-        unsafe {
-            self.surface.solid_brush.SetColor(&color.to_d2d());
-            ctx.DrawRoundedRectangle(&cup, &self.surface.solid_brush, 1.5, stroke);
-            ctx.DrawEllipse(
-                &D2D1_ELLIPSE {
-                    point: D2D_POINT_2F {
-                        x: cx + 4.4,
-                        y: cy - 0.2,
-                    },
-                    radiusX: 1.8,
-                    radiusY: 2.2,
-                },
-                &self.surface.solid_brush,
-                1.3,
-                None,
-            );
-        }
-    }
-
-    fn draw_speaker_glyph(&self, cx: f32, cy: f32, muted: bool, color: Rgba) {
-        let ctx = &self.surface.d2d_ctx;
-        let stroke = &self.gpu.borrow().round_stroke;
-        let body = to_rounded_rect(
-            RectF {
-                x: cx - 5.5,
-                y: cy - 3.0,
-                width: 4.5,
-                height: 6.0,
-            },
-            1.2,
-        );
-        unsafe {
-            self.surface.solid_brush.SetColor(&color.to_d2d());
-            ctx.FillRoundedRectangle(&body, &self.surface.solid_brush);
-            ctx.DrawLine(
-                D2D_POINT_2F {
-                    x: cx - 1.0,
-                    y: cy - 2.5,
-                },
-                D2D_POINT_2F {
-                    x: cx + 2.2,
-                    y: cy - 5.0,
-                },
-                &self.surface.solid_brush,
-                1.6,
-                stroke,
-            );
-            ctx.DrawLine(
-                D2D_POINT_2F {
-                    x: cx - 1.0,
-                    y: cy + 2.5,
-                },
-                D2D_POINT_2F {
-                    x: cx + 2.2,
-                    y: cy + 5.0,
-                },
-                &self.surface.solid_brush,
-                1.6,
-                stroke,
-            );
-            ctx.DrawLine(
-                D2D_POINT_2F {
-                    x: cx + 2.2,
-                    y: cy - 5.0,
-                },
-                D2D_POINT_2F {
-                    x: cx + 2.2,
-                    y: cy + 5.0,
-                },
-                &self.surface.solid_brush,
-                1.6,
-                stroke,
-            );
-            if muted {
-                ctx.DrawLine(
-                    D2D_POINT_2F {
-                        x: cx - 5.5,
-                        y: cy - 5.5,
-                    },
-                    D2D_POINT_2F {
-                        x: cx + 6.0,
-                        y: cy + 5.5,
-                    },
-                    &self.surface.solid_brush,
-                    1.6,
-                    stroke,
-                );
-            } else {
-                ctx.DrawLine(
-                    D2D_POINT_2F {
-                        x: cx + 4.8,
-                        y: cy - 2.6,
-                    },
-                    D2D_POINT_2F {
-                        x: cx + 4.8,
-                        y: cy + 2.6,
-                    },
-                    &self.surface.solid_brush,
-                    1.4,
-                    stroke,
-                );
-            }
         }
     }
 
@@ -1999,6 +3059,31 @@ fn create_dock_formats(dev: &SharedGraphicsDevice) -> Result<DockTextFormats, St
             12.0,
             DWRITE_TEXT_ALIGNMENT_LEADING,
         )?,
+        weather_hero: dev.build_text_format(
+            DWRITE_FONT_WEIGHT_SEMI_BOLD,
+            28.0,
+            DWRITE_TEXT_ALIGNMENT_LEADING,
+        )?,
+        stat_hero: dev.build_text_format(
+            DWRITE_FONT_WEIGHT_SEMI_BOLD,
+            20.0,
+            DWRITE_TEXT_ALIGNMENT_LEADING,
+        )?,
+        panel_title: dev.build_text_format(
+            DWRITE_FONT_WEIGHT_SEMI_BOLD,
+            13.0,
+            DWRITE_TEXT_ALIGNMENT_LEADING,
+        )?,
+        section_caps: dev.build_text_format(
+            DWRITE_FONT_WEIGHT_SEMI_BOLD,
+            9.5,
+            DWRITE_TEXT_ALIGNMENT_LEADING,
+        )?,
+        small_label: dev.build_text_format(
+            DWRITE_FONT_WEIGHT_MEDIUM,
+            10.0,
+            DWRITE_TEXT_ALIGNMENT_TRAILING,
+        )?,
         volume_pct: dev.build_text_format(
             DWRITE_FONT_WEIGHT_MEDIUM,
             11.5,
@@ -2006,7 +3091,7 @@ fn create_dock_formats(dev: &SharedGraphicsDevice) -> Result<DockTextFormats, St
         )?,
         monogram: dev.build_text_format(
             DWRITE_FONT_WEIGHT_SEMI_BOLD,
-            12.0,
+            11.0,
             DWRITE_TEXT_ALIGNMENT_CENTER,
         )?,
         preview_title: dev.build_text_format(
@@ -2021,10 +3106,39 @@ fn create_dock_formats(dev: &SharedGraphicsDevice) -> Result<DockTextFormats, St
         )?,
         status_trailing: dev.build_text_format(
             DWRITE_FONT_WEIGHT_NORMAL,
-            11.5,
+            11.0,
             DWRITE_TEXT_ALIGNMENT_TRAILING,
         )?,
     })
+}
+
+#[derive(Debug, Clone, Copy)]
+enum PowerGlyphKind {
+    Lock,
+    Sleep,
+    Restart,
+    Shutdown,
+}
+
+fn weather_lucide_icon(kind: WeatherIconKind) -> LucideIcon {
+    match kind {
+        WeatherIconKind::Sun => LucideIcon::Sun,
+        WeatherIconKind::Moon => LucideIcon::Moon,
+        WeatherIconKind::Cloud => LucideIcon::Cloud,
+        WeatherIconKind::Rain => LucideIcon::CloudRain,
+        WeatherIconKind::Snow => LucideIcon::CloudSnow,
+        WeatherIconKind::Storm => LucideIcon::CloudLightning,
+    }
+}
+
+fn volume_lucide_icon(percent: u8, muted: bool) -> LucideIcon {
+    if muted || percent == 0 {
+        LucideIcon::VolumeX
+    } else if percent < 50 {
+        LucideIcon::Volume1
+    } else {
+        LucideIcon::Volume2
+    }
 }
 
 fn create_bitmap_from_rgba(
@@ -2103,4 +3217,170 @@ fn to_rounded_rect(r: RectF, radius: f32) -> D2D1_ROUNDED_RECT {
         radiusX: radius,
         radiusY: radius,
     }
+}
+
+/// Builds a single unified path for an `AttachedIsland` with seamless concave bottom wings.
+pub fn build_attached_island_geometries_with_factory(
+    factory: &ID2D1Factory1,
+    rect: RectF,
+    top_r: f32,
+) -> windows::core::Result<(ID2D1PathGeometry1, ID2D1PathGeometry1)> {
+    let r = top_r
+        .min(rect.height - ATTACHED_WING_HEIGHT)
+        .min(rect.width * 0.5)
+        .max(2.0);
+    let w = ATTACHED_WING_WIDTH;
+    let h = ATTACHED_WING_HEIGHT;
+    let cx = w * 0.62;
+    let cy = h * 0.68;
+
+    let x0 = rect.x;
+    let x1 = rect.right();
+    let y0 = rect.y;
+    let y1 = rect.bottom();
+    let wing_top_y = y1 - h;
+
+    let fill_geom: ID2D1PathGeometry1 = unsafe { factory.CreatePathGeometry()? };
+    let stroke_geom: ID2D1PathGeometry1 = unsafe { factory.CreatePathGeometry()? };
+
+    unsafe {
+        let sink = fill_geom.Open()?;
+        sink.BeginFigure(D2D_POINT_2F { x: x0 - w, y: y1 }, D2D1_FIGURE_BEGIN_FILLED);
+        sink.AddBezier(&D2D1_BEZIER_SEGMENT {
+            point1: D2D_POINT_2F {
+                x: x0 - w + cx,
+                y: y1,
+            },
+            point2: D2D_POINT_2F {
+                x: x0,
+                y: wing_top_y + cy,
+            },
+            point3: D2D_POINT_2F {
+                x: x0,
+                y: wing_top_y,
+            },
+        });
+        sink.AddLine(D2D_POINT_2F { x: x0, y: y0 + r });
+        sink.AddBezier(&D2D1_BEZIER_SEGMENT {
+            point1: D2D_POINT_2F {
+                x: x0,
+                y: y0 + r * 0.45,
+            },
+            point2: D2D_POINT_2F {
+                x: x0 + r * 0.45,
+                y: y0,
+            },
+            point3: D2D_POINT_2F { x: x0 + r, y: y0 },
+        });
+        sink.AddLine(D2D_POINT_2F { x: x1 - r, y: y0 });
+        sink.AddBezier(&D2D1_BEZIER_SEGMENT {
+            point1: D2D_POINT_2F {
+                x: x1 - r * 0.45,
+                y: y0,
+            },
+            point2: D2D_POINT_2F {
+                x: x1,
+                y: y0 + r * 0.45,
+            },
+            point3: D2D_POINT_2F { x: x1, y: y0 + r },
+        });
+        sink.AddLine(D2D_POINT_2F {
+            x: x1,
+            y: wing_top_y,
+        });
+        sink.AddBezier(&D2D1_BEZIER_SEGMENT {
+            point1: D2D_POINT_2F {
+                x: x1,
+                y: wing_top_y + cy,
+            },
+            point2: D2D_POINT_2F {
+                x: x1 + w - cx,
+                y: y1,
+            },
+            point3: D2D_POINT_2F { x: x1 + w, y: y1 },
+        });
+        sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+        sink.Close()?;
+
+        let s = stroke_geom.Open()?;
+        s.BeginFigure(
+            D2D_POINT_2F {
+                x: x0 - w,
+                y: y1 - 0.5,
+            },
+            D2D1_FIGURE_BEGIN_HOLLOW,
+        );
+        s.AddBezier(&D2D1_BEZIER_SEGMENT {
+            point1: D2D_POINT_2F {
+                x: x0 - w + cx,
+                y: y1 - 0.5,
+            },
+            point2: D2D_POINT_2F {
+                x: x0 + 0.5,
+                y: wing_top_y + cy,
+            },
+            point3: D2D_POINT_2F {
+                x: x0 + 0.5,
+                y: wing_top_y,
+            },
+        });
+        s.AddLine(D2D_POINT_2F {
+            x: x0 + 0.5,
+            y: y0 + r,
+        });
+        s.AddBezier(&D2D1_BEZIER_SEGMENT {
+            point1: D2D_POINT_2F {
+                x: x0 + 0.5,
+                y: y0 + r * 0.45,
+            },
+            point2: D2D_POINT_2F {
+                x: x0 + r * 0.45,
+                y: y0 + 0.5,
+            },
+            point3: D2D_POINT_2F {
+                x: x0 + r,
+                y: y0 + 0.5,
+            },
+        });
+        s.AddLine(D2D_POINT_2F {
+            x: x1 - r,
+            y: y0 + 0.5,
+        });
+        s.AddBezier(&D2D1_BEZIER_SEGMENT {
+            point1: D2D_POINT_2F {
+                x: x1 - r * 0.45,
+                y: y0 + 0.5,
+            },
+            point2: D2D_POINT_2F {
+                x: x1 - 0.5,
+                y: y0 + r * 0.45,
+            },
+            point3: D2D_POINT_2F {
+                x: x1 - 0.5,
+                y: y0 + r,
+            },
+        });
+        s.AddLine(D2D_POINT_2F {
+            x: x1 - 0.5,
+            y: wing_top_y,
+        });
+        s.AddBezier(&D2D1_BEZIER_SEGMENT {
+            point1: D2D_POINT_2F {
+                x: x1 - 0.5,
+                y: wing_top_y + cy,
+            },
+            point2: D2D_POINT_2F {
+                x: x1 + w - cx,
+                y: y1 - 0.5,
+            },
+            point3: D2D_POINT_2F {
+                x: x1 + w,
+                y: y1 - 0.5,
+            },
+        });
+        s.EndFigure(D2D1_FIGURE_END_OPEN);
+        s.Close()?;
+    }
+
+    Ok((fill_geom, stroke_geom))
 }

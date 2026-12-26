@@ -40,7 +40,9 @@ use windows::Win32::Graphics::Dxgi::{
     DXGI_USAGE_RENDER_TARGET_OUTPUT,
 };
 
-/// Single process-wide GPU & typography device shared by `TopPillHost` and `BottomDockHost`.
+use crate::icons::IconCache;
+
+/// Single process-wide GPU & typography device shared by all native hosts.
 pub struct SharedGraphicsDevice {
     _d3d_device: ID3D11Device,
     dxgi_device: IDXGIDevice,
@@ -54,6 +56,7 @@ pub struct SharedGraphicsDevice {
     pub dcomp_device: IDCompositionDevice,
     pub round_stroke: ID2D1StrokeStyle1,
     pub dashed_stroke: ID2D1StrokeStyle1,
+    pub icon_cache: IconCache,
     generation: u64,
 }
 
@@ -140,6 +143,7 @@ impl SharedGraphicsDevice {
         let dashes = [4.0_f32, 4.0_f32];
         let dashed_stroke = unsafe { d2d_factory.CreateStrokeStyle(&dashed_props, Some(&dashes)) }
             .map_err(|e| format!("CreateStrokeStyle(dashed) failed: {e}"))?;
+        let icon_cache = IconCache::build(&d2d_factory)?;
 
         Ok(Self {
             _d3d_device: d3d_device,
@@ -154,6 +158,7 @@ impl SharedGraphicsDevice {
             dcomp_device,
             round_stroke,
             dashed_stroke,
+            icon_cache,
             generation,
         })
     }
@@ -435,17 +440,25 @@ fn bind_swapchain_target(
 }
 
 fn resolve_ui_font_family(dwrite: &IDWriteFactory) -> HSTRING {
-    let candidate = HSTRING::from("Segoe UI Variable");
+    const CANDIDATES: &[&str] = &[
+        "Plus Jakarta Sans",
+        "Inter",
+        "Segoe UI Variable Text",
+        "Segoe UI Variable",
+    ];
     let mut collection = None;
     if unsafe { dwrite.GetSystemFontCollection(&mut collection, false) }.is_ok() {
         if let Some(col) = collection {
-            let mut idx = 0u32;
-            let mut exists = FALSE;
-            if unsafe { col.FindFamilyName(PCWSTR(candidate.as_ptr()), &mut idx, &mut exists) }
-                .is_ok()
-                && exists.as_bool()
-            {
-                return candidate;
+            for name in CANDIDATES {
+                let candidate = HSTRING::from(*name);
+                let mut idx = 0u32;
+                let mut exists = FALSE;
+                if unsafe { col.FindFamilyName(PCWSTR(candidate.as_ptr()), &mut idx, &mut exists) }
+                    .is_ok()
+                    && exists.as_bool()
+                {
+                    return candidate;
+                }
             }
         }
     }

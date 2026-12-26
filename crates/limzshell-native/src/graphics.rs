@@ -11,9 +11,9 @@ use limzshell_core::models::{
 use limzshell_core::services::hud::format_hud_label;
 use limzshell_core::services::media::MediaThumbnailRgba;
 use limzshell_core::services::notifications::NotificationAccessStatus;
-use windows::core::{HSTRING, PCWSTR};
+use windows::core::HSTRING;
 use windows::Foundation::Numerics::Matrix3x2;
-use windows::Win32::Foundation::{FALSE, HWND};
+use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_BEZIER_SEGMENT, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED,
     D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_CLOSED, D2D1_FIGURE_END_OPEN, D2D1_GRADIENT_STOP,
@@ -44,6 +44,7 @@ use windows::Win32::Graphics::Dxgi::{
 };
 
 use crate::gpu::{is_device_lost, SharedGraphicsDevice};
+use crate::icons::{draw_lucide_centered, draw_lucide_icon, LucideIcon};
 use crate::layout::{
     max_list_scroll_y, AlertLayout, DragOverLayout, ExpandedLayout, HardwareHudLayout, HitTarget,
     IdleLayout, IncomingNotifLayout, RectF, ToastLayout,
@@ -127,20 +128,6 @@ struct CachedSurfaceGradient {
     brush: ID2D1LinearGradientBrush,
 }
 
-struct CachedGlyphs {
-    bell: ID2D1PathGeometry1,
-    moon: ID2D1PathGeometry1,
-    speaker: ID2D1PathGeometry1,
-    timer_hands: ID2D1PathGeometry1,
-    coffee_cup: ID2D1PathGeometry1,
-    coffee_handle: ID2D1PathGeometry1,
-    prev_tri: ID2D1PathGeometry1,
-    next_tri: ID2D1PathGeometry1,
-    play_tri: ID2D1PathGeometry1,
-    chevron_up: ID2D1PathGeometry1,
-    charging_bolt: ID2D1PathGeometry1,
-}
-
 struct TextFormats {
     clock: IDWriteTextFormat,
     idle_label: IDWriteTextFormat,
@@ -181,7 +168,6 @@ pub struct GraphicsEngine {
     solid_brush: ID2D1SolidColorBrush,
     surface_gradient: Option<CachedSurfaceGradient>,
     sheen_gradient: Option<(bool, ID2D1LinearGradientBrush)>,
-    glyphs: CachedGlyphs,
     album_art: Option<CachedAlbumArt>,
 }
 
@@ -193,21 +179,20 @@ impl GraphicsEngine {
         height_px: u32,
         scale: f32,
     ) -> Result<Self, String> {
-        let (surface, d2d_factory, dwrite, round_stroke, dashed_stroke, generation) = {
+        let (surface, d2d_factory, dwrite, font_family, round_stroke, dashed_stroke, generation) = {
             let dev = gpu.borrow();
             let surface = dev.create_window_surface(hwnd, width_px, height_px, scale)?;
             (
                 surface,
                 dev.d2d_factory.clone(),
                 dev.dwrite.clone(),
+                dev.font_family.clone(),
                 dev.round_stroke.clone(),
                 dev.dashed_stroke.clone(),
                 dev.generation(),
             )
         };
-        let formats = create_text_formats(&dwrite)?;
-        let glyphs = build_cached_glyphs(&d2d_factory)
-            .map_err(|e| format!("build_cached_glyphs failed: {e}"))?;
+        let formats = create_text_formats(&dwrite, &font_family)?;
 
         Ok(Self {
             gpu,
@@ -229,7 +214,6 @@ impl GraphicsEngine {
             solid_brush: surface.solid_brush,
             surface_gradient: None,
             sheen_gradient: None,
-            glyphs,
             album_art: None,
         })
     }
@@ -2479,229 +2463,59 @@ impl GraphicsEngine {
         Ok(())
     }
 
+    fn draw_lucide(&self, icon: LucideIcon, r: RectF, color: Rgba, stroke_width: f32) {
+        let gpu = self.gpu.borrow();
+        draw_lucide_icon(
+            &self.d2d_ctx,
+            &gpu,
+            &self.solid_brush,
+            icon,
+            r,
+            color,
+            stroke_width,
+        );
+    }
+
     fn draw_tab_icon(&self, tab: ActiveTab, r: RectF, color: Rgba) -> windows::core::Result<()> {
-        match tab {
-            ActiveTab::Media => self.draw_mini_disc_glyph(r, color),
-            ActiveTab::Pomodoro => {
-                let brush = self.solid_brush(color);
-                let cx = r.x + r.width * 0.5;
-                let cy = r.y + r.height * 0.54;
-                let rad = (r.width.min(r.height) * 0.36).max(3.5);
-                unsafe {
-                    self.d2d_ctx.DrawEllipse(
-                        &D2D1_ELLIPSE {
-                            point: D2D_POINT_2F { x: cx, y: cy },
-                            radiusX: rad,
-                            radiusY: rad,
-                        },
-                        brush,
-                        1.4,
-                        &self.round_stroke,
-                    );
-                    self.d2d_ctx.DrawLine(
-                        D2D_POINT_2F { x: cx, y: cy },
-                        D2D_POINT_2F {
-                            x: cx,
-                            y: cy - rad * 0.55,
-                        },
-                        brush,
-                        1.4,
-                        &self.round_stroke,
-                    );
-                    self.d2d_ctx.DrawLine(
-                        D2D_POINT_2F { x: cx, y: cy },
-                        D2D_POINT_2F {
-                            x: cx + rad * 0.45,
-                            y: cy + rad * 0.15,
-                        },
-                        brush,
-                        1.4,
-                        &self.round_stroke,
-                    );
-                }
-                Ok(())
-            }
-            ActiveTab::Stash => self.draw_stash_item_glyph(r, true, false, color),
-            ActiveTab::Battery => self.draw_mini_battery_glyph(r, 75, false, color),
-            ActiveTab::Notifications => self.draw_bell_glyph(r, color),
-        }
+        let icon = match tab {
+            ActiveTab::Media => LucideIcon::Music,
+            ActiveTab::Pomodoro => LucideIcon::Timer,
+            ActiveTab::Stash => LucideIcon::Paperclip,
+            ActiveTab::Battery => LucideIcon::Battery,
+            ActiveTab::Notifications => LucideIcon::Bell,
+        };
+        self.draw_lucide(icon, r, color, 1.85);
+        Ok(())
     }
 
     fn draw_bell_glyph(&self, r: RectF, color: Rgba) -> windows::core::Result<()> {
-        let sx = r.width / 14.0;
-        let sy = r.height / 14.0;
-        let stroke_w = 1.35 / sx.min(sy).max(0.5);
-        let mat = Matrix3x2 {
-            M11: sx,
-            M12: 0.0,
-            M21: 0.0,
-            M22: sy,
-            M31: r.x,
-            M32: r.y,
-        };
-        let brush = self.solid_brush(color);
-        self.with_transform(mat, || {
-            unsafe {
-                self.d2d_ctx
-                    .DrawGeometry(&self.glyphs.bell, brush, stroke_w, &self.round_stroke);
-            }
-            Ok(())
-        })?;
-        let cx = r.x + r.width * 0.5;
-        unsafe {
-            self.d2d_ctx.DrawLine(
-                D2D_POINT_2F {
-                    x: cx - 1.5,
-                    y: r.y + r.height * 0.88,
-                },
-                D2D_POINT_2F {
-                    x: cx + 1.5,
-                    y: r.y + r.height * 0.88,
-                },
-                brush,
-                1.5,
-                &self.round_stroke,
-            );
-        }
+        self.draw_lucide(LucideIcon::Bell, r, color, 1.85);
         Ok(())
     }
 
     fn draw_moon_glyph(&self, r: RectF, color: Rgba) -> windows::core::Result<()> {
-        let sx = r.width / 10.0;
-        let sy = r.height / 10.0;
-        let stroke_w = 1.5 / sx.min(sy).max(0.5);
-        let mat = Matrix3x2 {
-            M11: sx,
-            M12: 0.0,
-            M21: 0.0,
-            M22: sy,
-            M31: r.x,
-            M32: r.y,
-        };
-        let brush = self.solid_brush(color);
-        self.with_transform(mat, || {
-            unsafe {
-                self.d2d_ctx
-                    .DrawGeometry(&self.glyphs.moon, brush, stroke_w, &self.round_stroke);
-            }
-            Ok(())
-        })
+        self.draw_lucide(LucideIcon::Moon, r, color, 1.85);
+        Ok(())
     }
 
     fn draw_stash_item_glyph(
         &self,
         r: RectF,
         is_file: bool,
-        is_image: bool,
+        _is_image: bool,
         color: Rgba,
     ) -> windows::core::Result<()> {
-        let brush = self.solid_brush(color);
-        let box_r = RectF {
-            x: r.x + 1.5,
-            y: r.y + 1.5,
-            width: (r.width - 3.0).max(4.0),
-            height: (r.height - 3.0).max(4.0),
+        let icon = if is_file {
+            LucideIcon::Folder
+        } else {
+            LucideIcon::Paperclip
         };
-        let rr = to_rounded_rect(box_r, 2.5);
-        unsafe {
-            self.d2d_ctx
-                .DrawRoundedRectangle(&rr, brush, 1.35, &self.round_stroke);
-            if is_image {
-                let cx = box_r.x + box_r.width * 0.34;
-                let cy = box_r.y + box_r.height * 0.36;
-                self.d2d_ctx.FillEllipse(
-                    &D2D1_ELLIPSE {
-                        point: D2D_POINT_2F { x: cx, y: cy },
-                        radiusX: 1.4,
-                        radiusY: 1.4,
-                    },
-                    brush,
-                );
-                self.d2d_ctx.DrawLine(
-                    D2D_POINT_2F {
-                        x: box_r.x + 2.0,
-                        y: box_r.bottom() - 2.0,
-                    },
-                    D2D_POINT_2F {
-                        x: box_r.x + box_r.width * 0.65,
-                        y: box_r.y + box_r.height * 0.52,
-                    },
-                    brush,
-                    1.2,
-                    &self.round_stroke,
-                );
-            } else if is_file {
-                self.d2d_ctx.DrawLine(
-                    D2D_POINT_2F {
-                        x: box_r.x + 2.5,
-                        y: box_r.y + box_r.height * 0.36,
-                    },
-                    D2D_POINT_2F {
-                        x: box_r.right() - 2.5,
-                        y: box_r.y + box_r.height * 0.36,
-                    },
-                    brush,
-                    1.2,
-                    &self.round_stroke,
-                );
-            } else {
-                let y1 = box_r.y + box_r.height * 0.38;
-                let y2 = box_r.y + box_r.height * 0.66;
-                self.d2d_ctx.DrawLine(
-                    D2D_POINT_2F {
-                        x: box_r.x + 2.5,
-                        y: y1,
-                    },
-                    D2D_POINT_2F {
-                        x: box_r.right() - 2.5,
-                        y: y1,
-                    },
-                    brush,
-                    1.2,
-                    &self.round_stroke,
-                );
-                self.d2d_ctx.DrawLine(
-                    D2D_POINT_2F {
-                        x: box_r.x + 2.5,
-                        y: y2,
-                    },
-                    D2D_POINT_2F {
-                        x: box_r.right() - 4.0,
-                        y: y2,
-                    },
-                    brush,
-                    1.2,
-                    &self.round_stroke,
-                );
-            }
-        }
+        self.draw_lucide(icon, r, color, 1.85);
         Ok(())
     }
 
-    fn draw_pin_glyph(&self, r: RectF, pinned: bool, color: Rgba) -> windows::core::Result<()> {
-        let brush = self.solid_brush(color);
-        let cx = r.x + r.width * 0.5;
-        let cy = r.y + r.height * 0.44;
-        unsafe {
-            let ell = D2D1_ELLIPSE {
-                point: D2D_POINT_2F { x: cx, y: cy },
-                radiusX: 2.8,
-                radiusY: 2.8,
-            };
-            if pinned {
-                self.d2d_ctx.FillEllipse(&ell, brush);
-            } else {
-                self.d2d_ctx
-                    .DrawEllipse(&ell, brush, 1.3, &self.round_stroke);
-            }
-            self.d2d_ctx.DrawLine(
-                D2D_POINT_2F { x: cx, y: cy + 2.8 },
-                D2D_POINT_2F { x: cx, y: cy + 6.2 },
-                brush,
-                1.3,
-                &self.round_stroke,
-            );
-        }
+    fn draw_pin_glyph(&self, r: RectF, _pinned: bool, color: Rgba) -> windows::core::Result<()> {
+        self.draw_lucide(LucideIcon::Pin, r, color, 1.85);
         Ok(())
     }
 
@@ -2712,107 +2526,19 @@ impl GraphicsEngine {
         muted: bool,
         color: Rgba,
     ) -> windows::core::Result<()> {
-        let cy = r.y + r.height * 0.5;
-        let brush = self.solid_brush(color);
-        self.with_translation(r.x, cy, || {
-            unsafe {
-                self.d2d_ctx.FillGeometry(&self.glyphs.speaker, brush, None);
-            }
-            Ok(())
-        })?;
-        unsafe {
-            if muted || level == 0 {
-                self.d2d_ctx.DrawLine(
-                    D2D_POINT_2F {
-                        x: r.x + 12.0,
-                        y: cy - 3.2,
-                    },
-                    D2D_POINT_2F {
-                        x: r.x + 16.5,
-                        y: cy + 3.2,
-                    },
-                    brush,
-                    1.6,
-                    &self.round_stroke,
-                );
-                self.d2d_ctx.DrawLine(
-                    D2D_POINT_2F {
-                        x: r.x + 16.5,
-                        y: cy - 3.2,
-                    },
-                    D2D_POINT_2F {
-                        x: r.x + 12.0,
-                        y: cy + 3.2,
-                    },
-                    brush,
-                    1.6,
-                    &self.round_stroke,
-                );
-            } else {
-                self.d2d_ctx.DrawLine(
-                    D2D_POINT_2F {
-                        x: r.x + 12.5,
-                        y: cy - 3.0,
-                    },
-                    D2D_POINT_2F {
-                        x: r.x + 12.5,
-                        y: cy + 3.0,
-                    },
-                    brush,
-                    1.5,
-                    &self.round_stroke,
-                );
-                if level >= 50 {
-                    self.d2d_ctx.DrawLine(
-                        D2D_POINT_2F {
-                            x: r.x + 15.8,
-                            y: cy - 5.2,
-                        },
-                        D2D_POINT_2F {
-                            x: r.x + 15.8,
-                            y: cy + 5.2,
-                        },
-                        brush,
-                        1.5,
-                        &self.round_stroke,
-                    );
-                }
-            }
-        }
+        let icon = if muted || level == 0 {
+            LucideIcon::VolumeX
+        } else if level < 50 {
+            LucideIcon::Volume1
+        } else {
+            LucideIcon::Volume2
+        };
+        self.draw_lucide(icon, r, color, 1.85);
         Ok(())
     }
 
     fn draw_sun_glyph(&self, r: RectF, color: Rgba) -> windows::core::Result<()> {
-        let brush = self.solid_brush(color);
-        let cx = r.x + r.width * 0.5;
-        let cy = r.y + r.height * 0.5;
-        unsafe {
-            self.d2d_ctx.FillEllipse(
-                &D2D1_ELLIPSE {
-                    point: D2D_POINT_2F { x: cx, y: cy },
-                    radiusX: 3.4,
-                    radiusY: 3.4,
-                },
-                brush,
-            );
-            for i in 0..8 {
-                let angle = (i as f32) * std::f32::consts::FRAC_PI_4;
-                let (s, c) = angle.sin_cos();
-                self.d2d_ctx.DrawLine(
-                    D2D_POINT_2F {
-                        x: cx + c * 5.6,
-                        y: cy + s * 5.6,
-                    },
-                    D2D_POINT_2F {
-                        x: cx + c * 7.6,
-                        y: cy + s * 7.6,
-                    },
-                    brush,
-                    1.4,
-                    &self.round_stroke,
-                );
-            }
-        }
+        self.draw_lucide(LucideIcon::Sun, r, color, 1.85);
         Ok(())
     }
 
@@ -3165,95 +2891,32 @@ impl GraphicsEngine {
     }
 
     fn draw_timer_glyph(&self, rect: RectF, color: Rgba) -> windows::core::Result<()> {
-        let cx = rect.x + rect.width * 0.5;
-        let cy = rect.y + rect.height * 0.5 + 1.5;
-        let r = 8.0;
-        let dial = D2D1_ELLIPSE {
-            point: D2D_POINT_2F { x: cx, y: cy },
-            radiusX: r,
-            radiusY: r,
-        };
-        let fill = self.solid_brush(color.with_alpha(0.14));
-        unsafe {
-            self.d2d_ctx.FillEllipse(&dial, fill);
-        }
-        let brush = self.solid_brush(color);
-        unsafe {
-            self.d2d_ctx.DrawEllipse(&dial, brush, 1.7, None);
-            self.d2d_ctx.DrawLine(
-                D2D_POINT_2F {
-                    x: cx - 3.0,
-                    y: cy - r - 2.6,
-                },
-                D2D_POINT_2F {
-                    x: cx + 3.0,
-                    y: cy - r - 2.6,
-                },
-                brush,
-                1.7,
-                &self.round_stroke,
-            );
-        }
-        self.with_translation(cx, cy, || {
-            unsafe {
-                self.d2d_ctx
-                    .DrawGeometry(&self.glyphs.timer_hands, brush, 1.7, &self.round_stroke);
-            }
-            Ok(())
-        })
+        let gpu = self.gpu.borrow();
+        draw_lucide_centered(
+            &self.d2d_ctx,
+            &gpu,
+            &self.solid_brush,
+            LucideIcon::Timer,
+            rect.x + rect.width * 0.5,
+            rect.y + rect.height * 0.5,
+            18.0,
+            color,
+        );
+        Ok(())
     }
 
     fn draw_coffee_glyph(&self, rect: RectF, color: Rgba) -> windows::core::Result<()> {
-        let cx = rect.x + rect.width * 0.5 - 1.0;
-        let cy = rect.y + rect.height * 0.5 + 1.5;
-        self.with_translation(cx, cy, || {
-            let fill = self.solid_brush(color.with_alpha(0.14));
-            unsafe {
-                self.d2d_ctx
-                    .FillGeometry(&self.glyphs.coffee_cup, fill, None);
-            }
-            let brush = self.solid_brush(color);
-            unsafe {
-                self.d2d_ctx
-                    .DrawGeometry(&self.glyphs.coffee_cup, brush, 1.6, &self.round_stroke);
-                self.d2d_ctx.DrawGeometry(
-                    &self.glyphs.coffee_handle,
-                    brush,
-                    1.6,
-                    &self.round_stroke,
-                );
-            }
-            Ok(())
-        })?;
-        let brush = self.solid_brush(color);
-        unsafe {
-            self.d2d_ctx.DrawLine(
-                D2D_POINT_2F {
-                    x: cx - 2.5,
-                    y: cy - 7.5,
-                },
-                D2D_POINT_2F {
-                    x: cx - 2.5,
-                    y: cy - 9.8,
-                },
-                brush,
-                1.4,
-                &self.round_stroke,
-            );
-            self.d2d_ctx.DrawLine(
-                D2D_POINT_2F {
-                    x: cx + 1.5,
-                    y: cy - 7.5,
-                },
-                D2D_POINT_2F {
-                    x: cx + 1.5,
-                    y: cy - 9.8,
-                },
-                brush,
-                1.4,
-                &self.round_stroke,
-            );
-        }
+        let gpu = self.gpu.borrow();
+        draw_lucide_centered(
+            &self.d2d_ctx,
+            &gpu,
+            &self.solid_brush,
+            LucideIcon::Coffee,
+            rect.x + rect.width * 0.5,
+            rect.y + rect.height * 0.5,
+            18.0,
+            color,
+        );
         Ok(())
     }
 
@@ -3303,53 +2966,26 @@ impl GraphicsEngine {
     fn draw_mini_battery_glyph(
         &self,
         rect: RectF,
-        percentage: u8,
+        _percentage: u8,
         is_charging: bool,
         color: Rgba,
     ) -> windows::core::Result<()> {
-        let cx = rect.x + rect.width * 0.5;
-        let cy = rect.y + rect.height * 0.5;
-        let body = RectF {
-            x: cx - 6.5,
-            y: cy - 4.0,
-            width: 11.5,
-            height: 8.0,
+        let icon = if is_charging {
+            LucideIcon::BatteryCharging
+        } else {
+            LucideIcon::Battery
         };
-        let brush = self.solid_brush(color);
-        let rr = to_rounded_rect(body, 2.0);
-        unsafe {
-            self.d2d_ctx.DrawRoundedRectangle(&rr, brush, 1.2, None);
-        }
-        let tip = RectF {
-            x: body.right() + 0.8,
-            y: cy - 1.8,
-            width: 1.4,
-            height: 3.6,
-        };
-        self.fill_rounded(tip, 0.6, color)?;
-
-        let fill_w = ((body.width - 3.6) * (percentage.min(100) as f32 / 100.0)).max(1.5);
-        self.fill_rounded(
-            RectF {
-                x: body.x + 1.8,
-                y: body.y + 1.8,
-                width: fill_w,
-                height: body.height - 3.6,
-            },
-            0.8,
+        let gpu = self.gpu.borrow();
+        draw_lucide_centered(
+            &self.d2d_ctx,
+            &gpu,
+            &self.solid_brush,
+            icon,
+            rect.x + rect.width * 0.5,
+            rect.y + rect.height * 0.5,
+            15.0,
             color,
-        )?;
-
-        if is_charging {
-            let bolt_brush = self.solid_brush(Rgba::from_hex(0xFFFFFF, 0.92));
-            self.with_translation(cx, cy, || {
-                unsafe {
-                    self.d2d_ctx
-                        .FillGeometry(&self.glyphs.charging_bolt, bolt_brush, None);
-                }
-                Ok(())
-            })?;
-        }
+        );
         Ok(())
     }
 
@@ -3409,134 +3045,92 @@ impl GraphicsEngine {
     }
 
     fn draw_prev_glyph(&self, rect: RectF, color: Rgba) -> windows::core::Result<()> {
-        let cx = rect.x + rect.width * 0.5;
-        let cy = rect.y + rect.height * 0.5;
-        self.fill_rounded(
-            RectF {
-                x: cx - 5.5,
-                y: cy - 4.5,
-                width: 1.8,
-                height: 9.0,
-            },
-            0.9,
+        let gpu = self.gpu.borrow();
+        draw_lucide_centered(
+            &self.d2d_ctx,
+            &gpu,
+            &self.solid_brush,
+            LucideIcon::SkipBack,
+            rect.x + rect.width * 0.5,
+            rect.y + rect.height * 0.5,
+            14.0,
             color,
-        )?;
-        let brush = self.solid_brush(color);
-        self.with_translation(cx, cy, || {
-            unsafe {
-                self.d2d_ctx
-                    .FillGeometry(&self.glyphs.prev_tri, brush, None);
-            }
-            Ok(())
-        })
+        );
+        Ok(())
     }
 
     fn draw_next_glyph(&self, rect: RectF, color: Rgba) -> windows::core::Result<()> {
-        let cx = rect.x + rect.width * 0.5;
-        let cy = rect.y + rect.height * 0.5;
-        let brush = self.solid_brush(color);
-        self.with_translation(cx, cy, || {
-            unsafe {
-                self.d2d_ctx
-                    .FillGeometry(&self.glyphs.next_tri, brush, None);
-            }
-            Ok(())
-        })?;
-        self.fill_rounded(
-            RectF {
-                x: cx + 3.7,
-                y: cy - 4.5,
-                width: 1.8,
-                height: 9.0,
-            },
-            0.9,
+        let gpu = self.gpu.borrow();
+        draw_lucide_centered(
+            &self.d2d_ctx,
+            &gpu,
+            &self.solid_brush,
+            LucideIcon::SkipForward,
+            rect.x + rect.width * 0.5,
+            rect.y + rect.height * 0.5,
+            14.0,
             color,
-        )
+        );
+        Ok(())
     }
 
     fn draw_play_glyph(&self, rect: RectF, color: Rgba) -> windows::core::Result<()> {
-        let cx = rect.x + rect.width * 0.5 + 0.8;
-        let cy = rect.y + rect.height * 0.5;
-        let brush = self.solid_brush(color);
-        self.with_translation(cx, cy, || {
-            unsafe {
-                self.d2d_ctx
-                    .FillGeometry(&self.glyphs.play_tri, brush, None);
-            }
-            Ok(())
-        })
+        let gpu = self.gpu.borrow();
+        draw_lucide_centered(
+            &self.d2d_ctx,
+            &gpu,
+            &self.solid_brush,
+            LucideIcon::Play,
+            rect.x + rect.width * 0.5 + 0.5,
+            rect.y + rect.height * 0.5,
+            14.0,
+            color,
+        );
+        Ok(())
     }
 
     fn draw_pause_glyph(&self, rect: RectF, color: Rgba) -> windows::core::Result<()> {
-        let cx = rect.x + rect.width * 0.5;
-        let cy = rect.y + rect.height * 0.5;
-        self.fill_rounded(
-            RectF {
-                x: cx - 4.4,
-                y: cy - 5.4,
-                width: 3.0,
-                height: 10.8,
-            },
-            1.2,
+        let gpu = self.gpu.borrow();
+        draw_lucide_centered(
+            &self.d2d_ctx,
+            &gpu,
+            &self.solid_brush,
+            LucideIcon::Pause,
+            rect.x + rect.width * 0.5,
+            rect.y + rect.height * 0.5,
+            14.0,
             color,
-        )?;
-        self.fill_rounded(
-            RectF {
-                x: cx + 1.4,
-                y: cy - 5.4,
-                width: 3.0,
-                height: 10.8,
-            },
-            1.2,
-            color,
-        )
+        );
+        Ok(())
     }
 
     fn draw_chevron_up(&self, rect: RectF, color: Rgba) -> windows::core::Result<()> {
-        let cx = rect.x + rect.width * 0.5;
-        let cy = rect.y + rect.height * 0.5;
-        let brush = self.solid_brush(color);
-        self.with_translation(cx, cy, || {
-            unsafe {
-                self.d2d_ctx
-                    .DrawGeometry(&self.glyphs.chevron_up, brush, 1.6, &self.round_stroke);
-            }
-            Ok(())
-        })
+        let gpu = self.gpu.borrow();
+        draw_lucide_centered(
+            &self.d2d_ctx,
+            &gpu,
+            &self.solid_brush,
+            LucideIcon::ChevronUp,
+            rect.x + rect.width * 0.5,
+            rect.y + rect.height * 0.5,
+            13.5,
+            color,
+        );
+        Ok(())
     }
 
     fn draw_close_x(&self, rect: RectF, color: Rgba) -> windows::core::Result<()> {
-        let cx = rect.x + rect.width * 0.5;
-        let cy = rect.y + rect.height * 0.5;
-        let brush = self.solid_brush(color);
-        unsafe {
-            self.d2d_ctx.DrawLine(
-                D2D_POINT_2F {
-                    x: cx - 3.5,
-                    y: cy - 3.5,
-                },
-                D2D_POINT_2F {
-                    x: cx + 3.5,
-                    y: cy + 3.5,
-                },
-                brush,
-                1.5,
-                &self.round_stroke,
-            );
-            self.d2d_ctx.DrawLine(
-                D2D_POINT_2F {
-                    x: cx + 3.5,
-                    y: cy - 3.5,
-                },
-                D2D_POINT_2F {
-                    x: cx - 3.5,
-                    y: cy + 3.5,
-                },
-                brush,
-                1.5,
-                &self.round_stroke,
-            );
-        }
+        let gpu = self.gpu.borrow();
+        draw_lucide_centered(
+            &self.d2d_ctx,
+            &gpu,
+            &self.solid_brush,
+            LucideIcon::X,
+            rect.x + rect.width * 0.5,
+            rect.y + rect.height * 0.5,
+            12.0,
+            color,
+        );
         Ok(())
     }
 
@@ -3769,199 +3363,6 @@ impl GraphicsEngine {
     }
 }
 
-fn build_cached_glyphs(factory: &ID2D1Factory1) -> windows::core::Result<CachedGlyphs> {
-    let make_tri = |p0: D2D_POINT_2F,
-                    p1: D2D_POINT_2F,
-                    p2: D2D_POINT_2F|
-     -> windows::core::Result<ID2D1PathGeometry1> {
-        let g: ID2D1PathGeometry1 = unsafe { factory.CreatePathGeometry()? };
-        let sink = unsafe { g.Open()? };
-        unsafe {
-            sink.BeginFigure(p0, D2D1_FIGURE_BEGIN_FILLED);
-            sink.AddLine(p1);
-            sink.AddLine(p2);
-            sink.EndFigure(D2D1_FIGURE_END_CLOSED);
-            sink.Close()?;
-        }
-        Ok(g)
-    };
-
-    // Bell in 14x14 reference space.
-    let bell: ID2D1PathGeometry1 = unsafe { factory.CreatePathGeometry()? };
-    {
-        let sink = unsafe { bell.Open()? };
-        let cx = 7.0_f32;
-        let top = 14.0 * 0.14;
-        let bot = 14.0 * 0.74;
-        let hw = 14.0 * 0.34;
-        unsafe {
-            sink.BeginFigure(
-                D2D_POINT_2F { x: cx - hw, y: bot },
-                D2D1_FIGURE_BEGIN_HOLLOW,
-            );
-            sink.AddLine(D2D_POINT_2F {
-                x: cx - hw * 0.78,
-                y: top + 14.0 * 0.24,
-            });
-            sink.AddBezier(&D2D1_BEZIER_SEGMENT {
-                point1: D2D_POINT_2F {
-                    x: cx - hw * 0.78,
-                    y: top,
-                },
-                point2: D2D_POINT_2F {
-                    x: cx + hw * 0.78,
-                    y: top,
-                },
-                point3: D2D_POINT_2F {
-                    x: cx + hw * 0.78,
-                    y: top + 14.0 * 0.24,
-                },
-            });
-            sink.AddLine(D2D_POINT_2F { x: cx + hw, y: bot });
-            sink.AddLine(D2D_POINT_2F { x: cx - hw, y: bot });
-            sink.EndFigure(D2D1_FIGURE_END_CLOSED);
-            sink.Close()?;
-        }
-    }
-
-    // Moon in 10x10 reference space.
-    let moon: ID2D1PathGeometry1 = unsafe { factory.CreatePathGeometry()? };
-    {
-        let sink = unsafe { moon.Open()? };
-        let cx = 5.0_f32;
-        let cy = 5.0_f32;
-        let rad = 4.2_f32;
-        unsafe {
-            sink.BeginFigure(
-                D2D_POINT_2F {
-                    x: cx + rad * 0.15,
-                    y: cy - rad,
-                },
-                D2D1_FIGURE_BEGIN_HOLLOW,
-            );
-            sink.AddArc(&D2D1_ARC_SEGMENT {
-                point: D2D_POINT_2F {
-                    x: cx + rad * 0.85,
-                    y: cy + rad * 0.45,
-                },
-                size: D2D_SIZE_F {
-                    width: rad,
-                    height: rad,
-                },
-                rotationAngle: 0.0,
-                sweepDirection:
-                    windows::Win32::Graphics::Direct2D::D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE,
-                arcSize: D2D1_ARC_SIZE_LARGE,
-            });
-            sink.EndFigure(D2D1_FIGURE_END_OPEN);
-            sink.Close()?;
-        }
-    }
-
-    // Speaker cone with origin at (r.x, cy).
-    let speaker: ID2D1PathGeometry1 = unsafe { factory.CreatePathGeometry()? };
-    {
-        let sink = unsafe { speaker.Open()? };
-        unsafe {
-            sink.BeginFigure(D2D_POINT_2F { x: 1.5, y: -3.0 }, D2D1_FIGURE_BEGIN_FILLED);
-            sink.AddLine(D2D_POINT_2F { x: 5.0, y: -3.0 });
-            sink.AddLine(D2D_POINT_2F { x: 9.2, y: -6.5 });
-            sink.AddLine(D2D_POINT_2F { x: 9.2, y: 6.5 });
-            sink.AddLine(D2D_POINT_2F { x: 5.0, y: 3.0 });
-            sink.AddLine(D2D_POINT_2F { x: 1.5, y: 3.0 });
-            sink.EndFigure(D2D1_FIGURE_END_CLOSED);
-            sink.Close()?;
-        }
-    }
-
-    let timer_hands: ID2D1PathGeometry1 = unsafe { factory.CreatePathGeometry()? };
-    {
-        let sink = unsafe { timer_hands.Open()? };
-        unsafe {
-            sink.BeginFigure(D2D_POINT_2F { x: 0.0, y: -4.2 }, D2D1_FIGURE_BEGIN_HOLLOW);
-            sink.AddLine(D2D_POINT_2F { x: 0.0, y: 0.0 });
-            sink.AddLine(D2D_POINT_2F { x: 3.2, y: 1.8 });
-            sink.EndFigure(D2D1_FIGURE_END_OPEN);
-            sink.Close()?;
-        }
-    }
-
-    let coffee_cup: ID2D1PathGeometry1 = unsafe { factory.CreatePathGeometry()? };
-    {
-        let sink = unsafe { coffee_cup.Open()? };
-        unsafe {
-            sink.BeginFigure(D2D_POINT_2F { x: -6.5, y: -4.5 }, D2D1_FIGURE_BEGIN_FILLED);
-            sink.AddLine(D2D_POINT_2F { x: 5.5, y: -4.5 });
-            sink.AddLine(D2D_POINT_2F { x: 4.5, y: 4.5 });
-            sink.AddLine(D2D_POINT_2F { x: -5.5, y: 4.5 });
-            sink.EndFigure(D2D1_FIGURE_END_CLOSED);
-            sink.Close()?;
-        }
-    }
-
-    let coffee_handle: ID2D1PathGeometry1 = unsafe { factory.CreatePathGeometry()? };
-    {
-        let sink = unsafe { coffee_handle.Open()? };
-        unsafe {
-            sink.BeginFigure(D2D_POINT_2F { x: 5.5, y: -3.0 }, D2D1_FIGURE_BEGIN_HOLLOW);
-            sink.AddArc(&D2D1_ARC_SEGMENT {
-                point: D2D_POINT_2F { x: 5.0, y: 2.6 },
-                size: D2D_SIZE_F {
-                    width: 3.2,
-                    height: 2.8,
-                },
-                rotationAngle: 0.0,
-                sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE,
-                arcSize: D2D1_ARC_SIZE_SMALL,
-            });
-            sink.EndFigure(D2D1_FIGURE_END_OPEN);
-            sink.Close()?;
-        }
-    }
-
-    let chevron_up: ID2D1PathGeometry1 = unsafe { factory.CreatePathGeometry()? };
-    {
-        let sink = unsafe { chevron_up.Open()? };
-        unsafe {
-            sink.BeginFigure(D2D_POINT_2F { x: -4.0, y: 1.8 }, D2D1_FIGURE_BEGIN_HOLLOW);
-            sink.AddLine(D2D_POINT_2F { x: 0.0, y: -2.2 });
-            sink.AddLine(D2D_POINT_2F { x: 4.0, y: 1.8 });
-            sink.EndFigure(D2D1_FIGURE_END_OPEN);
-            sink.Close()?;
-        }
-    }
-
-    Ok(CachedGlyphs {
-        bell,
-        moon,
-        speaker,
-        timer_hands,
-        coffee_cup,
-        coffee_handle,
-        prev_tri: make_tri(
-            D2D_POINT_2F { x: -2.6, y: 0.0 },
-            D2D_POINT_2F { x: 5.0, y: -4.6 },
-            D2D_POINT_2F { x: 5.0, y: 4.6 },
-        )?,
-        next_tri: make_tri(
-            D2D_POINT_2F { x: 2.6, y: 0.0 },
-            D2D_POINT_2F { x: -5.0, y: -4.6 },
-            D2D_POINT_2F { x: -5.0, y: 4.6 },
-        )?,
-        play_tri: make_tri(
-            D2D_POINT_2F { x: -4.5, y: -5.6 },
-            D2D_POINT_2F { x: 5.4, y: 0.0 },
-            D2D_POINT_2F { x: -4.5, y: 5.6 },
-        )?,
-        chevron_up,
-        charging_bolt: make_tri(
-            D2D_POINT_2F { x: 1.0, y: -3.0 },
-            D2D_POINT_2F { x: -2.0, y: 0.5 },
-            D2D_POINT_2F { x: 1.5, y: 3.0 },
-        )?,
-    })
-}
-
 fn pomodoro_phase_tone(engine: PomodoroEngine, palette: ThemePalette) -> (Rgba, Rgba) {
     if engine.is_paused_mid_session() {
         return (palette.semantic_amber, palette.semantic_amber_soft);
@@ -4016,8 +3417,10 @@ fn bind_swapchain_target(
     Ok(bitmap)
 }
 
-fn create_text_formats(dwrite: &IDWriteFactory) -> Result<TextFormats, String> {
-    let font_family = resolve_ui_font_family(dwrite);
+fn create_text_formats(
+    dwrite: &IDWriteFactory,
+    font_family: &HSTRING,
+) -> Result<TextFormats, String> {
     let tabular = unsafe { dwrite.CreateTypography() }
         .map_err(|e| format!("CreateTypography failed: {e}"))?;
     unsafe {
@@ -4032,136 +3435,118 @@ fn create_text_formats(dwrite: &IDWriteFactory) -> Result<TextFormats, String> {
     Ok(TextFormats {
         clock: build_format(
             dwrite,
-            &font_family,
+            font_family,
             DWRITE_FONT_WEIGHT_SEMI_BOLD,
             13.0,
             DWRITE_TEXT_ALIGNMENT_LEADING,
         )?,
         idle_label: build_format(
             dwrite,
-            &font_family,
+            font_family,
             DWRITE_FONT_WEIGHT_MEDIUM,
             12.0,
             DWRITE_TEXT_ALIGNMENT_LEADING,
         )?,
         idle_battery: build_format(
             dwrite,
-            &font_family,
+            font_family,
             DWRITE_FONT_WEIGHT_MEDIUM,
             11.5,
             DWRITE_TEXT_ALIGNMENT_TRAILING,
         )?,
         header_time: build_format(
             dwrite,
-            &font_family,
+            font_family,
             DWRITE_FONT_WEIGHT_MEDIUM,
             11.5,
             DWRITE_TEXT_ALIGNMENT_LEADING,
         )?,
         tab_label: build_format(
             dwrite,
-            &font_family,
+            font_family,
             DWRITE_FONT_WEIGHT_MEDIUM,
             11.5,
             DWRITE_TEXT_ALIGNMENT_CENTER,
         )?,
         source_badge: build_format(
             dwrite,
-            &font_family,
+            font_family,
             DWRITE_FONT_WEIGHT_MEDIUM,
             11.0,
             DWRITE_TEXT_ALIGNMENT_TRAILING,
         )?,
         title: build_format(
             dwrite,
-            &font_family,
+            font_family,
             DWRITE_FONT_WEIGHT_SEMI_BOLD,
             14.0,
             DWRITE_TEXT_ALIGNMENT_LEADING,
         )?,
         artist: build_format(
             dwrite,
-            &font_family,
+            font_family,
             DWRITE_FONT_WEIGHT_NORMAL,
             12.0,
             DWRITE_TEXT_ALIGNMENT_LEADING,
         )?,
         time_leading: build_format(
             dwrite,
-            &font_family,
+            font_family,
             DWRITE_FONT_WEIGHT_NORMAL,
             11.0,
             DWRITE_TEXT_ALIGNMENT_LEADING,
         )?,
         time_trailing: build_format(
             dwrite,
-            &font_family,
+            font_family,
             DWRITE_FONT_WEIGHT_NORMAL,
             11.0,
             DWRITE_TEXT_ALIGNMENT_TRAILING,
         )?,
         pomo_countdown: build_format(
             dwrite,
-            &font_family,
+            font_family,
             DWRITE_FONT_WEIGHT_SEMI_BOLD,
             28.0,
             DWRITE_TEXT_ALIGNMENT_LEADING,
         )?,
         btn_center: build_format(
             dwrite,
-            &font_family,
+            font_family,
             DWRITE_FONT_WEIGHT_SEMI_BOLD,
             12.0,
             DWRITE_TEXT_ALIGNMENT_CENTER,
         )?,
         small_center: build_format(
             dwrite,
-            &font_family,
+            font_family,
             DWRITE_FONT_WEIGHT_MEDIUM,
             11.5,
             DWRITE_TEXT_ALIGNMENT_CENTER,
         )?,
         row_title: build_format(
             dwrite,
-            &font_family,
+            font_family,
             DWRITE_FONT_WEIGHT_MEDIUM,
             12.5,
             DWRITE_TEXT_ALIGNMENT_LEADING,
         )?,
         row_sub: build_format(
             dwrite,
-            &font_family,
+            font_family,
             DWRITE_FONT_WEIGHT_NORMAL,
             11.0,
             DWRITE_TEXT_ALIGNMENT_LEADING,
         )?,
         row_pct: build_format(
             dwrite,
-            &font_family,
+            font_family,
             DWRITE_FONT_WEIGHT_SEMI_BOLD,
             12.5,
             DWRITE_TEXT_ALIGNMENT_TRAILING,
         )?,
         tabular,
     })
-}
-
-fn resolve_ui_font_family(dwrite: &IDWriteFactory) -> HSTRING {
-    let candidate = HSTRING::from("Segoe UI Variable");
-    let mut collection = None;
-    if unsafe { dwrite.GetSystemFontCollection(&mut collection, false) }.is_ok() {
-        if let Some(col) = collection {
-            let mut idx = 0u32;
-            let mut exists = FALSE;
-            if unsafe { col.FindFamilyName(PCWSTR(candidate.as_ptr()), &mut idx, &mut exists) }
-                .is_ok()
-                && exists.as_bool()
-            {
-                return candidate;
-            }
-        }
-    }
-    HSTRING::from("Segoe UI")
 }
 
 fn build_format(

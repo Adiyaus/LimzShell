@@ -1,5 +1,6 @@
 pub mod apps;
 pub mod battery;
+pub mod controls;
 pub mod customization;
 pub mod dropzone;
 pub mod hud;
@@ -7,6 +8,8 @@ pub mod icon_cache;
 pub mod media;
 pub mod notifications;
 pub mod preview;
+pub mod search;
 pub mod stash;
 pub mod stats;
+pub mod switcher;
 pub mod weather;

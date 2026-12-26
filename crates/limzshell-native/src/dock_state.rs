@@ -9,7 +9,7 @@ use limzshell_core::services::stats::format_clean_app_name;
 use crate::spring::SpringValue;
 
 pub const BOTTOM_DOCK_FLOATING_CANVAS_WIDTH: f32 = 1380.0;
-pub const BOTTOM_DOCK_CANVAS_HEIGHT: f32 = 360.0;
+pub const BOTTOM_DOCK_CANVAS_HEIGHT: f32 = 440.0;
 pub const BOTTOM_DOCK_FLOATING_MARGIN_Y: f32 = 8.0;
 pub const ATTACHED_WING_WIDTH: f32 = 14.0;
 pub const ATTACHED_WING_HEIGHT: f32 = 14.0;
@@ -19,22 +19,55 @@ pub const HOVER_PREVIEW_CLOSE_MS: u32 = 240;
 pub const HOVER_PREVIEW_CARD_WIDTH: f32 = 224.0;
 pub const HOVER_PREVIEW_CARD_HEIGHT: f32 = 152.0;
 
-pub const SYSTEM_FLYOUT_WIDTH: f32 = 316.0;
-pub const SYSTEM_FLYOUT_HEIGHT: f32 = 278.0;
-pub const CONTROLS_FLYOUT_WIDTH: f32 = 256.0;
-pub const CONTROLS_FLYOUT_HEIGHT: f32 = 128.0;
+pub const LEFT_SYSTEM_EXPAND_WIDTH: f32 = 340.0;
+pub const LEFT_SYSTEM_EXPAND_HEIGHT: f32 = 290.0;
+pub const LEFT_WEATHER_EXPAND_WIDTH: f32 = 312.0;
+pub const LEFT_WEATHER_EXPAND_HEIGHT: f32 = 166.0;
+pub const RIGHT_CONTROLS_EXPAND_WIDTH: f32 = 372.0;
+pub const RIGHT_CONTROLS_MAIN_BASE_HEIGHT: f32 = 264.0;
+pub const RIGHT_CONTROLS_MIXER_ROW_HEIGHT: f32 = 30.0;
+pub const RIGHT_CONTROLS_SUBVIEW_HEIGHT: f32 = 300.0;
 pub const FLYOUT_GAP_Y: f32 = 10.0;
-pub const FLYOUT_SETTLE_DIP: f32 = 5.0;
+pub const MORPH_CONTENT_SETTLE_DIP: f32 = 5.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum DockFlyoutMode {
+pub enum ControlCenterSubView {
     #[default]
-    None,
-    SystemWeather,
-    QuickControls,
+    Main,
+    WifiList,
+    BluetoothList,
 }
 
-impl DockFlyoutMode {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PendingPowerConfirm {
+    #[default]
+    None,
+    Restart,
+    Shutdown,
+}
+
+pub fn right_controls_target_height(subview: ControlCenterSubView, mixer_count: usize) -> f32 {
+    match subview {
+        ControlCenterSubView::Main => {
+            let visible_rows = mixer_count.clamp(1, 3) as f32;
+            RIGHT_CONTROLS_MAIN_BASE_HEIGHT + visible_rows * RIGHT_CONTROLS_MIXER_ROW_HEIGHT
+        }
+        ControlCenterSubView::WifiList | ControlCenterSubView::BluetoothList => {
+            RIGHT_CONTROLS_SUBVIEW_HEIGHT
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DockExpandMode {
+    #[default]
+    None,
+    LeftSystem,
+    LeftWeather,
+    RightControls,
+}
+
+impl DockExpandMode {
     pub fn toggle(self, target: Self) -> Self {
         if self == target {
             Self::None
@@ -45,6 +78,14 @@ impl DockFlyoutMode {
 
     pub fn is_open(self) -> bool {
         self != Self::None
+    }
+
+    pub fn is_left(self) -> bool {
+        matches!(self, Self::LeftSystem | Self::LeftWeather)
+    }
+
+    pub fn is_right(self) -> bool {
+        matches!(self, Self::RightControls)
     }
 }
 
@@ -360,7 +401,14 @@ pub struct DockAnimator {
     pub preview_opacity: SpringValue,
     pub preview_x: SpringValue,
     pub hover_lift: SpringValue,
-    pub flyout_progress: SpringValue,
+    pub left_expand: SpringValue,
+    pub left_width: SpringValue,
+    pub left_height: SpringValue,
+    pub left_radius: SpringValue,
+    pub right_expand: SpringValue,
+    pub right_width: SpringValue,
+    pub right_height: SpringValue,
+    pub right_radius: SpringValue,
     pub style: ShellAnimationStyle,
 }
 
@@ -376,8 +424,39 @@ impl DockAnimator {
             preview_opacity: SpringValue::new(0.0, 480.0, 40.0, 0.75),
             preview_x: SpringValue::new(0.0, 460.0, 38.0, 0.80),
             hover_lift: SpringValue::new(0.0, 560.0, 42.0, 0.75),
-            flyout_progress: SpringValue::new(0.0, k, d, m),
+            left_expand: SpringValue::new(0.0, k, d, m),
+            left_width: SpringValue::new(0.0, k, d, m),
+            left_height: SpringValue::new(0.0, k, d, m),
+            left_radius: SpringValue::new(0.0, k, d, m),
+            right_expand: SpringValue::new(0.0, k, d, m),
+            right_width: SpringValue::new(0.0, k, d, m),
+            right_height: SpringValue::new(0.0, k, d, m),
+            right_radius: SpringValue::new(0.0, k, d, m),
             style,
+        }
+    }
+
+    pub fn set_animation_style(&mut self, style: ShellAnimationStyle) {
+        self.style = style;
+        let (k, d, m) = match style {
+            ShellAnimationStyle::Smooth => (380.0, 34.0, 0.85),
+            ShellAnimationStyle::Snappy => (520.0, 39.0, 0.75),
+            ShellAnimationStyle::Reduced => (900.0, 65.0, 0.40),
+        };
+        for s in [
+            &mut self.hide_progress,
+            &mut self.left_expand,
+            &mut self.left_width,
+            &mut self.left_height,
+            &mut self.left_radius,
+            &mut self.right_expand,
+            &mut self.right_width,
+            &mut self.right_height,
+            &mut self.right_radius,
+        ] {
+            s.stiffness = k;
+            s.damping = d;
+            s.mass = m;
         }
     }
 
@@ -400,12 +479,33 @@ impl DockAnimator {
         self.hover_lift.set_target(if active { 1.0 } else { 0.0 });
     }
 
-    pub fn set_flyout_open(&mut self, open: bool, snap: bool) {
-        let target = if open { 1.0 } else { 0.0 };
-        if snap {
-            self.flyout_progress.snap_to(target);
+    pub fn sync_left_morph(&mut self, expanded: bool, w: f32, h: f32, r: f32, snap: bool) {
+        let exp = if expanded { 1.0 } else { 0.0 };
+        if snap || self.left_width.position <= 1.0 {
+            self.left_expand.snap_to(exp);
+            self.left_width.snap_to(w);
+            self.left_height.snap_to(h);
+            self.left_radius.snap_to(r);
         } else {
-            self.flyout_progress.set_target(target);
+            self.left_expand.set_target(exp);
+            self.left_width.set_target(w);
+            self.left_height.set_target(h);
+            self.left_radius.set_target(r);
+        }
+    }
+
+    pub fn sync_right_morph(&mut self, expanded: bool, w: f32, h: f32, r: f32, snap: bool) {
+        let exp = if expanded { 1.0 } else { 0.0 };
+        if snap || self.right_width.position <= 1.0 {
+            self.right_expand.snap_to(exp);
+            self.right_width.snap_to(w);
+            self.right_height.snap_to(h);
+            self.right_radius.snap_to(r);
+        } else {
+            self.right_expand.set_target(exp);
+            self.right_width.set_target(w);
+            self.right_height.set_target(h);
+            self.right_radius.set_target(r);
         }
     }
 
@@ -415,7 +515,14 @@ impl DockAnimator {
         self.preview_opacity.step(dt_secs, instant);
         self.preview_x.step(dt_secs, instant);
         self.hover_lift.step(dt_secs, instant);
-        self.flyout_progress.step(dt_secs, instant);
+        self.left_expand.step(dt_secs, instant);
+        self.left_width.step(dt_secs, instant);
+        self.left_height.step(dt_secs, instant);
+        self.left_radius.step(dt_secs, instant);
+        self.right_expand.step(dt_secs, instant);
+        self.right_width.step(dt_secs, instant);
+        self.right_height.step(dt_secs, instant);
+        self.right_radius.step(dt_secs, instant);
 
         if self.hide_progress.is_settled(0.004, 0.02) {
             self.hide_progress.snap_to(self.hide_progress.target);
@@ -429,8 +536,22 @@ impl DockAnimator {
         if self.hover_lift.is_settled(0.005, 0.02) {
             self.hover_lift.snap_to(self.hover_lift.target);
         }
-        if self.flyout_progress.is_settled(0.005, 0.02) {
-            self.flyout_progress.snap_to(self.flyout_progress.target);
+        for s in [&mut self.left_expand, &mut self.right_expand] {
+            if s.is_settled(0.005, 0.02) {
+                s.snap_to(s.target);
+            }
+        }
+        for s in [
+            &mut self.left_width,
+            &mut self.left_height,
+            &mut self.left_radius,
+            &mut self.right_width,
+            &mut self.right_height,
+            &mut self.right_radius,
+        ] {
+            if s.is_settled(0.25, 0.8) {
+                s.snap_to(s.target);
+            }
         }
     }
 
@@ -439,7 +560,14 @@ impl DockAnimator {
             && self.preview_opacity.is_settled(0.005, 0.02)
             && self.preview_x.is_settled(0.25, 0.8)
             && self.hover_lift.is_settled(0.005, 0.02)
-            && self.flyout_progress.is_settled(0.005, 0.02))
+            && self.left_expand.is_settled(0.005, 0.02)
+            && self.left_width.is_settled(0.25, 0.8)
+            && self.left_height.is_settled(0.25, 0.8)
+            && self.left_radius.is_settled(0.25, 0.8)
+            && self.right_expand.is_settled(0.005, 0.02)
+            && self.right_width.is_settled(0.25, 0.8)
+            && self.right_height.is_settled(0.25, 0.8)
+            && self.right_radius.is_settled(0.25, 0.8))
     }
 }
 
@@ -617,15 +745,20 @@ mod tests {
     }
 
     #[test]
-    fn flyout_mode_toggles_mutually_exclusively() {
-        let mode = DockFlyoutMode::None;
-        let sys = mode.toggle(DockFlyoutMode::SystemWeather);
-        assert_eq!(sys, DockFlyoutMode::SystemWeather);
-        let ctrl = sys.toggle(DockFlyoutMode::QuickControls);
-        assert_eq!(ctrl, DockFlyoutMode::QuickControls);
+    fn expand_mode_toggles_mutually_exclusively_between_system_weather_and_controls() {
+        let mode = DockExpandMode::None;
+        let sys = mode.toggle(DockExpandMode::LeftSystem);
+        assert_eq!(sys, DockExpandMode::LeftSystem);
+        assert!(sys.is_left());
+        let wx = sys.toggle(DockExpandMode::LeftWeather);
+        assert_eq!(wx, DockExpandMode::LeftWeather);
+        assert!(wx.is_left());
+        let ctrl = wx.toggle(DockExpandMode::RightControls);
+        assert_eq!(ctrl, DockExpandMode::RightControls);
+        assert!(ctrl.is_right());
         assert_eq!(
-            ctrl.toggle(DockFlyoutMode::QuickControls),
-            DockFlyoutMode::None
+            ctrl.toggle(DockExpandMode::RightControls),
+            DockExpandMode::None
         );
     }
 }

@@ -328,6 +328,7 @@ pub fn install_core_panic_restore_hook() {
     CORE_PANIC_HOOK_ONCE.call_once(|| {
         let prev_hook = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
+            crate::os::keyboard_hook::uninstall_keyboard_hook_core();
             flyout_cloak::restore_all_cloaked_windows();
             restore_windows_taskbar_core();
             prev_hook(info);

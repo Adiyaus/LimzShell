@@ -55,6 +55,15 @@ pub struct ThemePalette {
     pub divider: Rgba,
     pub divider_zone: Rgba,
     pub well_bg: Rgba,
+    pub card_bg: Rgba,
+    pub card_border: Rgba,
+    pub tile_active_bg: Rgba,
+    pub tile_active_border: Rgba,
+    pub input_bg: Rgba,
+    pub input_border: Rgba,
+    pub input_focus_border: Rgba,
+    pub slider_track_bg: Rgba,
+    pub slider_fill: Rgba,
     pub hover_bg: Rgba,
     pub pressed_bg: Rgba,
     pub interactive_bg: Rgba,
@@ -66,6 +75,7 @@ pub struct ThemePalette {
     pub accent: Rgba,
     pub accent_soft: Rgba,
     pub accent_border: Rgba,
+    pub brightness_fill: Rgba,
     pub semantic_emerald: Rgba,
     pub semantic_emerald_soft: Rgba,
     pub semantic_ice: Rgba,
@@ -162,8 +172,8 @@ impl ThemePalette {
                 Rgba::from_hex(0x0369A1, 0.13),
                 Rgba::from_hex(0xB45309, 1.0),
                 Rgba::from_hex(0xB45309, 0.13),
-                Rgba::from_hex(0xDC2626, 1.0),
-                Rgba::from_hex(0xDC2626, 0.12),
+                Rgba::from_hex(0xB91C1C, 1.0),
+                Rgba::from_hex(0xB91C1C, 0.12),
             )
         } else {
             (
@@ -178,20 +188,64 @@ impl ThemePalette {
             )
         };
 
+        let brightness_fill = if is_light {
+            Rgba::from_hex(0xB45309, 1.0)
+        } else {
+            Rgba::from_hex(0xD9B675, 1.0)
+        };
+        let (
+            tile_active_bg,
+            tile_active_border,
+            input_bg,
+            input_border,
+            input_focus_border,
+            slider_track_bg,
+            slider_fill,
+        ) = if is_light {
+            (
+                Rgba::from_hex(0x0F172A, 0.085),
+                Rgba::from_hex(0x0F172A, 0.16),
+                Rgba::from_hex(0x0F172A, 0.055),
+                Rgba::from_hex(0x0F172A, 0.14),
+                Rgba::from_hex(0x0F172A, 0.30),
+                Rgba::from_hex(0x0F172A, 0.13),
+                Rgba::from_hex(0x1E293B, 1.0),
+            )
+        } else {
+            (
+                Rgba::from_hex(0xFFFFFF, 0.09),
+                Rgba::from_hex(0xFFFFFF, 0.13),
+                Rgba::from_hex(0xFFFFFF, 0.045),
+                Rgba::from_hex(0xFFFFFF, 0.08),
+                Rgba::from_hex(0xFFFFFF, 0.18),
+                Rgba::from_hex(0xFFFFFF, 0.12),
+                Rgba::from_hex(0xE8ECF2, 1.0),
+            )
+        };
+
         match theme {
             SurfaceThemePreset::Obsidian => Self {
                 is_light: false,
                 has_liquid_sheen: false,
                 has_cyber_grid: false,
-                surface_top: Rgba::from_hex(0x0D0E12, 1.0),
-                surface_mid: Rgba::from_hex(0x07080B, 1.0),
-                surface_bottom: Rgba::from_hex(0x040507, 1.0),
-                border: Rgba::from_hex(0xFFFFFF, if crisp { 0.22 } else { 0.10 }),
-                specular_top: Rgba::from_hex(0xFFFFFF, if crisp { 0.22 } else { 0.11 }),
+                surface_top: Rgba::from_hex(0x0B0C0F, 1.0),
+                surface_mid: Rgba::from_hex(0x08090C, 1.0),
+                surface_bottom: Rgba::from_hex(0x050608, 1.0),
+                border: Rgba::from_hex(0xFFFFFF, if crisp { 0.18 } else { 0.075 }),
+                specular_top: Rgba::from_hex(0xFFFFFF, if crisp { 0.12 } else { 0.04 }),
                 inner_bottom_rim: Rgba::from_hex(0xFFFFFF, 0.0),
-                divider: Rgba::from_hex(0xFFFFFF, if crisp { 0.13 } else { 0.07 }),
-                divider_zone: Rgba::from_hex(0xFFFFFF, if crisp { 0.18 } else { 0.10 }),
-                well_bg: Rgba::from_hex(0x020305, 0.78),
+                divider: Rgba::from_hex(0xFFFFFF, if crisp { 0.12 } else { 0.065 }),
+                divider_zone: Rgba::from_hex(0xFFFFFF, if crisp { 0.16 } else { 0.10 }),
+                well_bg: Rgba::from_hex(0x020305, 0.76),
+                card_bg: Rgba::from_hex(0xFFFFFF, 0.035),
+                card_border: Rgba::from_hex(0xFFFFFF, if crisp { 0.13 } else { 0.065 }),
+                tile_active_bg,
+                tile_active_border,
+                input_bg,
+                input_border,
+                input_focus_border,
+                slider_track_bg,
+                slider_fill,
                 hover_bg: Rgba::from_hex(0xFFFFFF, 0.075),
                 pressed_bg: Rgba::from_hex(0xFFFFFF, 0.14),
                 interactive_bg: Rgba::from_hex(0xFFFFFF, 0.04),
@@ -203,6 +257,7 @@ impl ThemePalette {
                 accent,
                 accent_soft,
                 accent_border,
+                brightness_fill,
                 semantic_emerald,
                 semantic_emerald_soft,
                 semantic_ice,
@@ -227,6 +282,15 @@ impl ThemePalette {
                 divider: Rgba::from_hex(0xFFFFFF, if crisp { 0.20 } else { 0.12 }),
                 divider_zone: Rgba::from_hex(0xFFFFFF, if crisp { 0.28 } else { 0.18 }),
                 well_bg: Rgba::from_hex(0x050910, 0.62),
+                card_bg: Rgba::from_hex(0xFFFFFF, 0.055),
+                card_border: Rgba::from_hex(0xFFFFFF, if crisp { 0.22 } else { 0.12 }),
+                tile_active_bg,
+                tile_active_border,
+                input_bg,
+                input_border,
+                input_focus_border,
+                slider_track_bg,
+                slider_fill,
                 hover_bg: Rgba::from_hex(0xFFFFFF, 0.12),
                 pressed_bg: Rgba::from_hex(0xFFFFFF, 0.20),
                 interactive_bg: Rgba::from_hex(0xFFFFFF, 0.08),
@@ -238,6 +302,7 @@ impl ThemePalette {
                 accent,
                 accent_soft,
                 accent_border,
+                brightness_fill,
                 semantic_emerald,
                 semantic_emerald_soft,
                 semantic_ice,
@@ -262,6 +327,15 @@ impl ThemePalette {
                 divider: Rgba::from_hex(0x0F172A, if crisp { 0.18 } else { 0.10 }),
                 divider_zone: Rgba::from_hex(0x0F172A, if crisp { 0.26 } else { 0.16 }),
                 well_bg: Rgba::from_hex(0x0F172A, 0.08),
+                card_bg: Rgba::from_hex(0x0F172A, 0.038),
+                card_border: Rgba::from_hex(0x0F172A, if crisp { 0.18 } else { 0.10 }),
+                tile_active_bg,
+                tile_active_border,
+                input_bg,
+                input_border,
+                input_focus_border,
+                slider_track_bg,
+                slider_fill,
                 hover_bg: Rgba::from_hex(0x0F172A, 0.075),
                 pressed_bg: Rgba::from_hex(0x0F172A, 0.13),
                 interactive_bg: Rgba::from_hex(0x0F172A, 0.045),
@@ -273,6 +347,7 @@ impl ThemePalette {
                 accent,
                 accent_soft,
                 accent_border,
+                brightness_fill,
                 semantic_emerald,
                 semantic_emerald_soft,
                 semantic_ice,
@@ -297,6 +372,15 @@ impl ThemePalette {
                 divider: Rgba::from_hex(0x94A3B8, if crisp { 0.20 } else { 0.12 }),
                 divider_zone: Rgba::from_hex(0x94A3B8, if crisp { 0.28 } else { 0.16 }),
                 well_bg: Rgba::from_hex(0x02040A, 0.86),
+                card_bg: Rgba::from_hex(0xFFFFFF, 0.03),
+                card_border: Rgba::from_hex(0x94A3B8, if crisp { 0.22 } else { 0.12 }),
+                tile_active_bg,
+                tile_active_border,
+                input_bg,
+                input_border,
+                input_focus_border,
+                slider_track_bg,
+                slider_fill,
                 hover_bg: Rgba::from_hex(0xFFFFFF, 0.07),
                 pressed_bg: Rgba::from_hex(0xFFFFFF, 0.14),
                 interactive_bg: Rgba::from_hex(0xFFFFFF, 0.045),
@@ -308,6 +392,7 @@ impl ThemePalette {
                 accent,
                 accent_soft,
                 accent_border,
+                brightness_fill,
                 semantic_emerald,
                 semantic_emerald_soft,
                 semantic_ice,
@@ -332,6 +417,15 @@ impl ThemePalette {
                 divider: Rgba::from_hex(0xEDE4D3, if crisp { 0.16 } else { 0.09 }),
                 divider_zone: Rgba::from_hex(0xEDE4D3, if crisp { 0.22 } else { 0.13 }),
                 well_bg: Rgba::from_hex(0x0A0806, 0.80),
+                card_bg: Rgba::from_hex(0xEDE4D3, 0.038),
+                card_border: Rgba::from_hex(0xEDE4D3, if crisp { 0.18 } else { 0.09 }),
+                tile_active_bg: Rgba::from_hex(0xEDE4D3, 0.10),
+                tile_active_border: Rgba::from_hex(0xEDE4D3, 0.16),
+                input_bg: Rgba::from_hex(0xEDE4D3, 0.05),
+                input_border: Rgba::from_hex(0xEDE4D3, 0.10),
+                input_focus_border: Rgba::from_hex(0xEDE4D3, 0.22),
+                slider_track_bg: Rgba::from_hex(0xEDE4D3, 0.14),
+                slider_fill: Rgba::from_hex(0xEDE4D3, 1.0),
                 hover_bg: Rgba::from_hex(0xEDE4D3, 0.08),
                 pressed_bg: Rgba::from_hex(0xEDE4D3, 0.15),
                 interactive_bg: Rgba::from_hex(0xEDE4D3, 0.045),
@@ -343,6 +437,7 @@ impl ThemePalette {
                 accent,
                 accent_soft,
                 accent_border,
+                brightness_fill,
                 semantic_emerald,
                 semantic_emerald_soft,
                 semantic_ice,
@@ -354,6 +449,16 @@ impl ThemePalette {
                 shadow_outer: Rgba::from_hex(0x080502, 0.26),
                 shadow_inner: Rgba::from_hex(0x080502, 0.40),
             },
+        }
+    }
+
+    pub fn load_fill(&self, percent: f32) -> Rgba {
+        if percent >= 88.0 {
+            self.semantic_crimson
+        } else if percent >= 70.0 {
+            self.semantic_amber
+        } else {
+            self.accent
         }
     }
 
@@ -494,6 +599,10 @@ mod tests {
                     ("short-emerald", p.semantic_emerald),
                     ("long-ice", p.semantic_ice),
                     ("paused-amber", p.semantic_amber),
+                    ("brightness-fill", p.brightness_fill),
+                    ("load-low", p.load_fill(25.0)),
+                    ("load-warn", p.load_fill(75.0)),
+                    ("load-crit", p.load_fill(92.0)),
                 ] {
                     let c_tone = contrast_ratio(tone, p.surface_mid);
                     assert!(
@@ -507,6 +616,18 @@ mod tests {
                         "{theme:?}/{accent:?} {name} CTA label contrast below WCAG AA: {c_cta:.2}"
                     );
                 }
+
+                let card_bg = composite_over(p.card_bg, p.surface_mid);
+                let c_card_primary = contrast_ratio(p.text_primary, card_bg);
+                let c_card_secondary = contrast_ratio(p.text_secondary, card_bg);
+                assert!(
+                    c_card_primary >= 7.0,
+                    "{theme:?}/{accent:?} card primary contrast too low: {c_card_primary:.2}"
+                );
+                assert!(
+                    c_card_secondary >= 4.5,
+                    "{theme:?}/{accent:?} card secondary contrast below WCAG AA: {c_card_secondary:.2}"
+                );
             }
         }
     }

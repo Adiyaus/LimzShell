@@ -52,6 +52,7 @@ use crate::bridge::{
     CORE_EVENT_FULLSCREEN, CORE_EVENT_HARDWARE_HUD, CORE_EVENT_INCOMING_NOTIFICATION,
     CORE_EVENT_MEDIA, CORE_EVENT_NOTIFICATIONS, CORE_EVENT_STASH, WM_APP_CORE_EVENT,
 };
+use crate::dock_state::{ATTACHED_WING_HEIGHT, ATTACHED_WING_WIDTH, BOTTOM_DOCK_FLOATING_MARGIN_Y};
 use crate::drop_target::{
     DropTargetGuard, DROP_EVENT_DROPPED, DROP_EVENT_ENTER, DROP_EVENT_LEAVE, WM_APP_DROP_EVENT,
 };
@@ -100,6 +101,9 @@ const HOTKEY_TOGGLE_ID: i32 = 2;
 const HOTKEY_THEME_ID: i32 = 3;
 const HOTKEY_NOTCH_ID: i32 = 4;
 const HOTKEY_DOCK_LAYOUT_ID: i32 = 5;
+const HOTKEY_SEARCH_ID: i32 = 6;
+const HOTKEY_SETTINGS_ID: i32 = 7;
+const VK_OEM_COMMA_U32: u32 = 0xBC;
 
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const WM_APP_CLICK_OUTSIDE: u32 = WM_APP + 2;
@@ -275,6 +279,33 @@ pub fn compute_top_pill_region_rects(
     out
 }
 
+pub fn compute_dock_overlay_region_rects(
+    capsule: RectF,
+    radius_dip: f32,
+    attached_bottom: bool,
+    scale: f32,
+) -> Vec<RegionRect> {
+    let mut out = Vec::with_capacity(if attached_bottom { 2 } else { 1 });
+    let radius = if attached_bottom { 0.0 } else { radius_dip };
+    if let Some(main) = RegionRect::from_logical(capsule, WINDOW_REGION_MARGIN_PX, radius, scale) {
+        out.push(main);
+    }
+    if attached_bottom {
+        let wing_rect = RectF {
+            x: (capsule.x - ATTACHED_WING_WIDTH).max(0.0),
+            y: (capsule.bottom() - ATTACHED_WING_HEIGHT).max(0.0),
+            width: capsule.width + ATTACHED_WING_WIDTH * 2.0,
+            height: ATTACHED_WING_HEIGHT,
+        };
+        if let Some(wings) =
+            RegionRect::from_logical(wing_rect, WINDOW_REGION_MARGIN_PX, 0.0, scale)
+        {
+            out.push(wings);
+        }
+    }
+    out
+}
+
 pub fn compute_top_split_window_pos(
     mon_left: i32,
     mon_top: i32,
@@ -321,6 +352,41 @@ pub fn compute_top_center_bounds(
     let x = mon_left + (mon_width - width as i32) / 2;
     let y = mon_top + margin;
     (x, y, width, height)
+}
+
+pub fn resolve_top_pill_window_bounds(
+    mon_left: i32,
+    mon_top: i32,
+    mon_width: i32,
+    scale: f32,
+    layout_mode: TopPillLayoutMode,
+    top_split_anchor_x_dip: Option<f32>,
+    dock_top_margin_dip: f32,
+) -> (i32, i32, u32, u32) {
+    let safe_scale = if scale.is_finite() && scale > 0.25 {
+        scale
+    } else {
+        1.0
+    };
+    if let Some(center_x_dip) = top_split_anchor_x_dip {
+        let width = (TOP_PILL_CANVAS_WIDTH * safe_scale).round().max(1.0) as u32;
+        let height = (TOP_PILL_CANVAS_HEIGHT * safe_scale).round().max(1.0) as u32;
+        let (x, floating_y) = compute_top_split_window_pos(
+            mon_left,
+            mon_top,
+            center_x_dip,
+            dock_top_margin_dip,
+            safe_scale,
+        );
+        let y = if layout_mode == TopPillLayoutMode::Notch {
+            mon_top
+        } else {
+            floating_y
+        };
+        (x, y, width, height)
+    } else {
+        compute_top_center_bounds(mon_left, mon_top, mon_width, safe_scale, layout_mode)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -449,7 +515,10 @@ struct TopPillState {
     last_window_pos: Option<(i32, i32)>,
     fullscreen_hidden: bool,
     pending_theme_sync: Option<SurfaceThemePreset>,
+    pending_pill_layout_sync: Option<TopPillLayoutMode>,
     pending_dock_layout_cycle: bool,
+    pending_toggle_search: bool,
+    pending_toggle_settings: bool,
 }
 
 fn collect_filtered_stash_entries<'a>(
@@ -833,19 +902,13 @@ impl TopPillState {
     }
 
     fn update_hook_screen_rect(&self) {
-        let target = compute_morph_target(
-            self.machine.mode(),
-            self.idle_width,
-            self.config.top_pill_size,
-            self.config.top_pill_scale_percent,
-            self.config.shape_profile,
-            self.config.top_pill_layout_mode,
-        );
+        let eff_layout = self.effective_pill_layout_mode();
+        let target = self.compute_effective_morph_target(self.machine.mode());
         let pill = compute_morph_pill_rect(
             TOP_PILL_CANVAS_WIDTH,
             target.width,
             target.height,
-            self.config.top_pill_layout_mode,
+            eff_layout,
         );
         let mut tl = POINT {
             x: (pill.x * self.scale).floor() as i32,
@@ -1070,16 +1133,21 @@ impl TopPillState {
         }
     }
 
-    fn toggle_notch_live(&mut self) {
-        self.config.top_pill_layout_mode = toggle_layout_mode(self.config.top_pill_layout_mode);
+    fn reposition_window(&mut self) {
+        if self.top_split_idle_height.is_some() && self.top_split_anchor_x_dip.is_none() {
+            return;
+        }
         let mon_rect = monitor_rect_for_window(self.hwnd);
-        let (x, y, w, h) = compute_top_center_bounds(
+        let (x, y, w, h) = resolve_top_pill_window_bounds(
             mon_rect.left,
             mon_rect.top,
             mon_rect.right - mon_rect.left,
             self.scale,
-            self.config.top_pill_layout_mode,
+            self.effective_pill_layout_mode(),
+            self.top_split_anchor_x_dip,
+            BOTTOM_DOCK_FLOATING_MARGIN_Y,
         );
+        self.last_window_pos = Some((x, y));
         unsafe {
             let _ = SetWindowPos(
                 self.hwnd,
@@ -1091,6 +1159,13 @@ impl TopPillState {
                 SWP_NOACTIVATE,
             );
         }
+        self.sync_window_region();
+    }
+
+    fn toggle_notch_live(&mut self) {
+        self.config.top_pill_layout_mode = toggle_layout_mode(self.config.top_pill_layout_mode);
+        self.pending_pill_layout_sync = Some(self.config.top_pill_layout_mode);
+        self.reposition_window();
         self.recompute_layouts_and_targets(false);
     }
 
@@ -1247,12 +1322,14 @@ impl TopPillState {
         let next_scale = new_dpi as f32 / 96.0;
         self.scale = next_scale;
         let mon_rect = monitor_rect_for_window(self.hwnd);
-        let (x, y, w, h) = compute_top_center_bounds(
+        let (x, y, w, h) = resolve_top_pill_window_bounds(
             mon_rect.left,
             mon_rect.top,
             mon_rect.right - mon_rect.left,
             next_scale,
-            self.config.top_pill_layout_mode,
+            self.effective_pill_layout_mode(),
+            self.top_split_anchor_x_dip,
+            BOTTOM_DOCK_FLOATING_MARGIN_Y,
         );
         unsafe {
             let _ = SetWindowPos(
@@ -1492,7 +1569,10 @@ impl TopPillHost {
             last_window_pos: None,
             fullscreen_hidden: false,
             pending_theme_sync: None,
+            pending_pill_layout_sync: None,
             pending_dock_layout_cycle: false,
+            pending_toggle_search: false,
+            pending_toggle_settings: false,
         });
 
         boxed.refresh_clock_strings();
@@ -1511,6 +1591,13 @@ impl TopPillHost {
                 HOTKEY_DOCK_LAYOUT_ID,
                 MOD_CONTROL | MOD_ALT,
                 b'D' as u32,
+            );
+            let _ = RegisterHotKey(hwnd, HOTKEY_SEARCH_ID, MOD_CONTROL | MOD_ALT, b'S' as u32);
+            let _ = RegisterHotKey(
+                hwnd,
+                HOTKEY_SETTINGS_ID,
+                MOD_CONTROL | MOD_ALT,
+                VK_OEM_COMMA_U32,
             );
             let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         }
@@ -1551,6 +1638,10 @@ impl TopPillHost {
         unsafe { (*self.state).pending_theme_sync.take() }
     }
 
+    pub fn take_pending_pill_layout_sync(&self) -> Option<TopPillLayoutMode> {
+        unsafe { (*self.state).pending_pill_layout_sync.take() }
+    }
+
     pub fn take_pending_dock_layout_cycle(&self) -> bool {
         unsafe {
             let st = &mut *self.state;
@@ -1560,30 +1651,49 @@ impl TopPillHost {
         }
     }
 
+    pub fn take_pending_toggle_search(&self) -> bool {
+        unsafe {
+            let st = &mut *self.state;
+            let val = st.pending_toggle_search;
+            st.pending_toggle_search = false;
+            val
+        }
+    }
+
+    pub fn take_pending_toggle_settings(&self) -> bool {
+        unsafe {
+            let st = &mut *self.state;
+            let val = st.pending_toggle_settings;
+            st.pending_toggle_settings = false;
+            val
+        }
+    }
+
+    pub fn apply_customization_live(&self, config: &ShellCustomizationConfig) {
+        unsafe {
+            let st = &mut *self.state;
+            let prev_layout = st.config.top_pill_layout_mode;
+            st.config = config.clone();
+            st.palette = ThemePalette::resolve(
+                st.config.surface_theme,
+                st.config.accent_color,
+                st.config.border_style,
+            );
+            if prev_layout != st.config.top_pill_layout_mode {
+                st.reposition_window();
+            }
+            st.recompute_layouts_and_targets(false);
+            st.dirty = true;
+        }
+    }
+
     pub fn set_top_split_mode(&self, idle_height_dip: Option<f32>) {
         unsafe {
             let st = &mut *self.state;
             st.top_split_idle_height = idle_height_dip;
             if idle_height_dip.is_none() {
                 st.top_split_anchor_x_dip = None;
-                let mon_rect = monitor_rect_for_window(st.hwnd);
-                let (x, y, w, h) = compute_top_center_bounds(
-                    mon_rect.left,
-                    mon_rect.top,
-                    mon_rect.right - mon_rect.left,
-                    st.scale,
-                    st.config.top_pill_layout_mode,
-                );
-                st.last_window_pos = Some((x, y));
-                let _ = SetWindowPos(
-                    st.hwnd,
-                    HWND_TOPMOST,
-                    x,
-                    y,
-                    w as i32,
-                    h as i32,
-                    SWP_NOACTIVATE,
-                );
+                st.reposition_window();
             }
             st.recompute_layouts_and_targets(true);
             st.sync_window_visibility();
@@ -1663,6 +1773,8 @@ impl Drop for TopPillHost {
                 HOTKEY_THEME_ID,
                 HOTKEY_NOTCH_ID,
                 HOTKEY_DOCK_LAYOUT_ID,
+                HOTKEY_SEARCH_ID,
+                HOTKEY_SETTINGS_ID,
             ] {
                 let _ = UnregisterHotKey(self.hwnd, hotkey_id);
             }
@@ -1989,6 +2101,12 @@ unsafe extern "system" fn wnd_proc(
                 HOTKEY_NOTCH_ID => state.toggle_notch_live(),
                 HOTKEY_DOCK_LAYOUT_ID => {
                     state.pending_dock_layout_cycle = true;
+                }
+                HOTKEY_SEARCH_ID => {
+                    state.pending_toggle_search = true;
+                }
+                HOTKEY_SETTINGS_ID => {
+                    state.pending_toggle_settings = true;
                 }
                 _ => {}
             }
@@ -2619,5 +2737,100 @@ mod tests {
             let pill_top_px = wy as f32 + PILL_TOP_INSET_FLOATING * scale;
             assert!((pill_top_px - 8.0 * scale).abs() <= 1.0);
         }
+    }
+
+    #[test]
+    fn top_split_notch_floating_toggle_cycle_never_jumps_to_standalone_center() {
+        use crate::dock_layout::{compute_dock_layout, IslandMorphState};
+        use crate::dock_state::{
+            ControlCenterSubView, DockExpandMode, PendingPowerConfirm,
+            BOTTOM_DOCK_FLOATING_MARGIN_Y,
+        };
+        use limzshell_core::models::{BottomDockLayoutMode, ShellShapeProfile, ShellSizePreset};
+
+        let mon_w = 1920_i32;
+        let scale = 1.0_f32;
+        let pill_w = 188.0_f32;
+        let layout = compute_dock_layout(
+            mon_w as f32,
+            440.0,
+            ShellSizePreset::Default,
+            100,
+            ShellShapeProfile::Pill,
+            BottomDockLayoutMode::TopFloatingSplit,
+            8,
+            Some(5),
+            false,
+            pill_w,
+            None,
+            DockExpandMode::None,
+            ControlCenterSubView::Main,
+            PendingPowerConfirm::None,
+            0,
+            0,
+            IslandMorphState::default(),
+            0.0,
+            None,
+        );
+        let slot = layout
+            .top_split_pill_slot
+            .expect("TopFloatingSplit must reserve pill slot");
+        let anchor_x = slot.x + slot.width * 0.5;
+        let standalone_center_x = (mon_w as f32) * 0.5;
+        assert!(
+            (anchor_x - standalone_center_x).abs() > 40.0,
+            "Slot center ({anchor_x}) should differ from standalone monitor center ({standalone_center_x})"
+        );
+
+        // 1. Initial Floating in TopFloatingSplit
+        let (x0, y0, w0, h0) = resolve_top_pill_window_bounds(
+            0,
+            0,
+            mon_w,
+            scale,
+            TopPillLayoutMode::Floating,
+            Some(anchor_x),
+            BOTTOM_DOCK_FLOATING_MARGIN_Y,
+        );
+        assert_eq!((w0, h0), (476, 276));
+
+        // 2. Toggle to Notch while TopFloatingSplit is active: X stays locked to slot, never mon_center_x.
+        let (x_notch, y_notch, _, _) = resolve_top_pill_window_bounds(
+            0,
+            0,
+            mon_w,
+            scale,
+            TopPillLayoutMode::Notch,
+            Some(anchor_x),
+            BOTTOM_DOCK_FLOATING_MARGIN_Y,
+        );
+        assert_eq!(
+            x_notch, x0,
+            "Notch toggle must lock X to top_split_anchor_x"
+        );
+        assert_eq!(y_notch, 0);
+
+        // 3. Toggle back to Floating: X and Y return 100% to TopFloatingSplit slot with zero overlap.
+        let (x1, y1, _, _) = resolve_top_pill_window_bounds(
+            0,
+            0,
+            mon_w,
+            scale,
+            TopPillLayoutMode::Floating,
+            Some(anchor_x),
+            BOTTOM_DOCK_FLOATING_MARGIN_Y,
+        );
+        assert_eq!((x1, y1), (x0, y0));
+
+        let pill_screen_left = x1 as f32 + (TOP_PILL_CANVAS_WIDTH - pill_w) * 0.5;
+        let pill_screen_right = pill_screen_left + pill_w;
+        assert!(
+            pill_screen_left >= layout.left_island.right() - 0.5,
+            "TopPill overlaps LeftIsland"
+        );
+        assert!(
+            pill_screen_right <= layout.center_island.x + 0.5,
+            "TopPill overlaps CenterAppsDock"
+        );
     }
 }

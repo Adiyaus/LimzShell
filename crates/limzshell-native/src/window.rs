@@ -3,6 +3,8 @@ use std::mem::size_of;
 use std::ptr::null_mut;
 use std::time::Instant;
 
+use limzshell_core::models::MediaState;
+use limzshell_core::services::media::{format_mm_ss, progress_ratio, MediaAction};
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{BOOL, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
@@ -31,19 +33,17 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
+use crate::bridge::{CoreBridge, CORE_EVENT_MEDIA, WM_APP_CORE_EVENT};
 use crate::graphics::{GraphicsEngine, RenderState};
 use crate::layout::{
     compute_expanded_layout, compute_idle_layout, compute_idle_width, compute_morph_pill_rect,
     hit_test_point, ExpandedLayout, HitTarget, IdleLayout, RectF,
 };
-use crate::smtc::{
-    format_mm_ss, progress_ratio, MediaAction, MediaSnapshot, SmtcBridge, WM_APP_MEDIA_UPDATED,
-};
 use crate::spring::PillAnimator;
 use crate::theme::{CANVAS_HEIGHT, CANVAS_WIDTH, TOP_MARGIN};
 
-const CLASS_NAME: PCWSTR = w!("LimzShellNativeTopPillPoC");
-const WINDOW_TITLE: PCWSTR = w!("LimzShell Native Top Pill PoC");
+const CLASS_NAME: PCWSTR = w!("LimzShellNativeTopPill");
+const WINDOW_TITLE: PCWSTR = w!("LimzShell Native Top Pill");
 const TIMER_CLOCK_ID: usize = 1;
 const HOTKEY_QUIT_ID: i32 = 1;
 const HOTKEY_TOGGLE_ID: i32 = 2;
@@ -89,16 +89,17 @@ struct TopPillState {
     hovered: HitTarget,
     pressed: HitTarget,
     dirty: bool,
+    needs_gpu_trim: bool,
     last_frame: Instant,
     clock_text: String,
     date_time_text: String,
-    media: MediaSnapshot,
+    media: MediaState,
     idle_width: f32,
     idle_layout: IdleLayout,
     expanded_layout: ExpandedLayout,
     animator: PillAnimator,
     graphics: GraphicsEngine,
-    smtc: SmtcBridge,
+    core: CoreBridge,
 }
 
 impl TopPillState {
@@ -161,7 +162,7 @@ impl TopPillState {
     }
 
     fn sync_media_from_bridge(&mut self) {
-        self.media = self.smtc.snapshot();
+        self.media = self.core.media_snapshot();
         let next_label = if self.media.has_session && !self.media.title.is_empty() {
             Some(self.media.title.as_str())
         } else {
@@ -199,7 +200,7 @@ impl TopPillState {
             return;
         }
         self.dirty = false;
-        let (pos_secs, dur_secs) = self.media.live_timeline_secs();
+        let (pos_secs, dur_secs) = self.core.live_timeline_secs();
         let ratio = progress_ratio(pos_secs, dur_secs);
         let time_text = if self.media.has_session && dur_secs > 0.0 {
             format!("{} / {}", format_mm_ss(pos_secs), format_mm_ss(dur_secs))
@@ -225,7 +226,16 @@ impl TopPillState {
             idle_layout: &self.idle_layout,
             expanded_layout: &self.expanded_layout,
         };
-        let _ = self.graphics.render(&state);
+        if self.graphics.render(&state).is_ok() {
+            self.needs_gpu_trim = true;
+        }
+    }
+
+    fn trim_gpu_if_idle(&mut self) {
+        if self.needs_gpu_trim && !self.dirty && !self.animator.is_active() {
+            self.graphics.trim_gpu_memory();
+            self.needs_gpu_trim = false;
+        }
     }
 
     fn hit_test_client_logical(&self, lx: f32, ly: f32) -> HitTarget {
@@ -344,7 +354,7 @@ impl TopPillHost {
         let idle_layout = compute_idle_layout(CANVAS_WIDTH, idle_width)?;
         let expanded_layout = compute_expanded_layout(CANVAS_WIDTH)?;
         let graphics = GraphicsEngine::new(hwnd, w, h, scale)?;
-        let smtc = SmtcBridge::start(hwnd);
+        let core = CoreBridge::start(hwnd);
 
         let mut boxed = Box::new(TopPillState {
             hwnd,
@@ -355,16 +365,17 @@ impl TopPillHost {
             hovered: HitTarget::Outside,
             pressed: HitTarget::Outside,
             dirty: true,
+            needs_gpu_trim: false,
             last_frame: Instant::now(),
             clock_text: String::new(),
             date_time_text: String::new(),
-            media: MediaSnapshot::default(),
+            media: MediaState::default(),
             idle_width,
             idle_layout,
             expanded_layout,
             animator: PillAnimator::new(idle_width),
             graphics,
-            smtc,
+            core,
         });
 
         boxed.refresh_clock_strings();
@@ -383,6 +394,7 @@ impl TopPillHost {
             state: state_ptr,
         };
         host.render_if_dirty();
+        host.trim_gpu_if_idle();
         Ok(host)
     }
 
@@ -396,6 +408,10 @@ impl TopPillHost {
 
     pub fn render_if_dirty(&self) {
         unsafe { (*self.state).render_if_dirty() };
+    }
+
+    pub fn trim_gpu_if_idle(&self) {
+        unsafe { (*self.state).trim_gpu_if_idle() };
     }
 }
 
@@ -411,7 +427,7 @@ impl Drop for TopPillHost {
             }
             if !self.state.is_null() {
                 let mut boxed = Box::from_raw(self.state);
-                boxed.smtc.shutdown();
+                boxed.core.shutdown();
                 self.state = null_mut();
             }
         }
@@ -514,9 +530,9 @@ unsafe extern "system" fn wnd_proc(
 
             if target == was_pressed {
                 match target {
-                    HitTarget::Prev => state.smtc.send_action(MediaAction::Previous),
-                    HitTarget::PlayPause => state.smtc.send_action(MediaAction::PlayPause),
-                    HitTarget::Next => state.smtc.send_action(MediaAction::Next),
+                    HitTarget::Prev => state.core.send_media_action(MediaAction::Previous),
+                    HitTarget::PlayPause => state.core.send_media_action(MediaAction::PlayPause),
+                    HitTarget::Next => state.core.send_media_action(MediaAction::Next),
                     HitTarget::Close => state.set_expanded(false),
                     HitTarget::PillBody => state.toggle_expanded(),
                     HitTarget::Outside => {}
@@ -573,8 +589,10 @@ unsafe extern "system" fn wnd_proc(
             }
             LRESULT(0)
         }
-        WM_APP_MEDIA_UPDATED => {
-            state.sync_media_from_bridge();
+        WM_APP_CORE_EVENT => {
+            if wparam.0 == CORE_EVENT_MEDIA {
+                state.sync_media_from_bridge();
+            }
             LRESULT(0)
         }
         WM_DESTROY => {

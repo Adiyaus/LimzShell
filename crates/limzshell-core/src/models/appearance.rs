@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
-use ts_rs::TS;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default, TS)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 #[serde(rename_all = "lowercase")]
 pub enum ShellSizePreset {
     Compact,
@@ -10,7 +10,8 @@ pub enum ShellSizePreset {
     Large,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default, TS)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 pub enum EdgeIndicatorMode {
     #[serde(rename = "off")]
     Off,
@@ -21,7 +22,8 @@ pub enum EdgeIndicatorMode {
     Always,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default, TS)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 #[serde(rename_all = "lowercase")]
 pub enum PomodoroChimeVolume {
     Low,
@@ -30,7 +32,8 @@ pub enum PomodoroChimeVolume {
     High,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default, TS)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 #[serde(rename_all = "lowercase")]
 pub enum ShellAnimationStyle {
     Snappy,
@@ -39,7 +42,8 @@ pub enum ShellAnimationStyle {
     Reduced,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default, TS)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 #[serde(rename_all = "lowercase")]
 pub enum WeatherLocationMode {
     #[default]
@@ -47,7 +51,8 @@ pub enum WeatherLocationMode {
     Manual,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default, TS)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 #[serde(rename_all = "lowercase")]
 pub enum AccentColorPreset {
     #[default]
@@ -58,7 +63,8 @@ pub enum AccentColorPreset {
     Ice,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default, TS)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 #[serde(rename_all = "kebab-case")]
 pub enum SurfaceThemePreset {
     #[default]
@@ -69,7 +75,8 @@ pub enum SurfaceThemePreset {
     WarmStudio,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default, TS)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 #[serde(rename_all = "kebab-case")]
 pub enum ShellShapeProfile {
     #[default]
@@ -78,7 +85,8 @@ pub enum ShellShapeProfile {
     Sharp,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default, TS)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 #[serde(rename_all = "kebab-case")]
 pub enum ShellBorderStyle {
     #[default]
@@ -86,7 +94,8 @@ pub enum ShellBorderStyle {
     Crisp,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default, TS)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 #[serde(rename_all = "kebab-case")]
 pub enum TopPillLayoutMode {
     #[default]
@@ -94,7 +103,8 @@ pub enum TopPillLayoutMode {
     Notch,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default, TS)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 #[serde(rename_all = "kebab-case")]
 pub enum BottomDockLayoutMode {
     #[default]
@@ -156,7 +166,8 @@ pub fn sanitize_shell_scale_percent(value: u16) -> u16 {
     ((clamped + 2) / 5) * 5
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase", default)]
 pub struct ShellCustomizationConfig {
     pub top_pill_size: ShellSizePreset,
@@ -170,11 +181,11 @@ pub struct ShellCustomizationConfig {
     pub top_pill_idle_auto_hide: bool,
     pub bottom_dock_idle_auto_hide: bool,
     pub cursor_edge_peek_enabled: bool,
-    #[ts(type = "150 | 280 | 450")]
+    #[cfg_attr(feature = "ts-export", ts(type = "150 | 280 | 450"))]
     pub cursor_peek_delay_ms: u64,
     pub show_idle_battery: bool,
     pub notification_expand_enabled: bool,
-    #[ts(type = "3000 | 4500 | 7000")]
+    #[cfg_attr(feature = "ts-export", ts(type = "3000 | 4500 | 7000"))]
     pub notification_banner_duration_ms: u64,
     pub suppress_native_toasts: bool,
     pub hardware_hud_enabled: bool,

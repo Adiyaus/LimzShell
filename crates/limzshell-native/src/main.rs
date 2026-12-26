@@ -1,9 +1,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 #![cfg_attr(not(test), deny(clippy::unwrap_used))]
 
+mod bridge;
 mod graphics;
 mod layout;
-mod smtc;
 mod spring;
 mod theme;
 mod window;
@@ -42,7 +42,7 @@ impl Drop for ComStaGuard {
 
 fn main() {
     if let Err(err) = run() {
-        eprintln!("limzshell-native-poc fatal error: {err}");
+        eprintln!("limzshell-native fatal error: {err}");
     }
 }
 
@@ -68,6 +68,7 @@ fn run() -> Result<(), String> {
             }
         } else {
             host.render_if_dirty();
+            host.trim_gpu_if_idle();
             let ret = unsafe { GetMessageW(&mut msg, HWND(null_mut()), 0, 0) };
             if ret.0 <= 0 {
                 break 'event_loop;

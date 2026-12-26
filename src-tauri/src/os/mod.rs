@@ -1,6 +1,36 @@
-use tauri::{AppHandle, Manager, WindowEvent};
+use std::sync::Arc;
+
+use limzshell_core::events::{ShellEvent, ShellEventSink};
+use tauri::{AppHandle, Emitter, Manager, WindowEvent};
 
 use crate::commands::{battery, controls, media, notifications, search, stash, system};
+
+pub(crate) struct TauriEventSink(AppHandle);
+
+impl ShellEventSink for TauriEventSink {
+    fn emit(&self, event: ShellEvent) {
+        match event {
+            ShellEvent::MediaUpdated(state) => {
+                let _ = self.0.emit(media::MEDIA_CHANGED_EVENT, &state);
+            }
+            ShellEvent::BatteryUpdated(devices) => {
+                let _ = self.0.emit(battery::BATTERY_UPDATED_EVENT, &devices);
+            }
+            ShellEvent::CaffeineUpdated(status) => {
+                let _ = self
+                    .0
+                    .emit(caffeine::CAFFEINE_STATUS_CHANGED_EVENT, &status);
+            }
+            ShellEvent::PrivacyUpdated(state) => {
+                let _ = self.0.emit(privacy::PRIVACY_STATUS_CHANGED_EVENT, &state);
+            }
+        }
+    }
+}
+
+pub(crate) fn tauri_event_sink(app: &AppHandle) -> Arc<dyn ShellEventSink> {
+    Arc::new(TauriEventSink(app.clone()))
+}
 
 pub mod caffeine;
 pub mod diagnostics;

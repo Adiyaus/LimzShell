@@ -1,0 +1,49 @@
+[package]
+name = "limzshell-core"
+version = "0.1.0"
+description = "Shared Win32/WinRT backend core for LimzShell (Tauri v1.7+ and Native v2.0)"
+edition = "2021"
+
+[features]
+default = []
+ts-export = ["dep:ts-rs"]
+
+[dependencies]
+base64 = "0.23"
+serde = { workspace = true }
+sysinfo = "0.33"
+tokio = { workspace = true }
+tracing = { workspace = true }
+tracing-appender = "0.2"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+ts-rs = { version = "12", features = ["serde-compat"], optional = true }
+windows-core = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }
+
+[dependencies.windows]
+workspace = true
+features = [
+    "Foundation",
+    "Foundation_Collections",
+    "Storage_Streams",
+    "Media_Control",
+    "Devices_Bluetooth",
+    "Devices_Bluetooth_GenericAttributeProfile",
+    "Devices_Enumeration",
+    "Win32_Devices_DeviceAndDriverInstallation",
+    "Win32_Devices_Properties",
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Graphics_Imaging",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Memory",
+    "Win32_System_Power",
+    "Win32_System_Registry",
+    "Win32_System_Variant",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_PropertiesSystem",
+    "Win32_UI_WindowsAndMessaging",
+]

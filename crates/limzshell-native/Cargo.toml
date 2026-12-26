@@ -1,20 +1,18 @@
 [package]
-name = "limzshell-native-poc"
+name = "limzshell-native"
 version = "0.1.0"
-description = "LimzShell v2.0 Phase 0 Native Top Pill Proof of Concept"
+description = "LimzShell v2.0 Native Win32/Direct2D/DirectComposition Shell"
 edition = "2021"
 
 [dependencies]
-taffy = "0.7"
-windows-core = "0.58"
+limzshell-core = { path = "../limzshell-core" }
+taffy = { workspace = true }
+windows-core = { workspace = true }
 
 [dependencies.windows]
-version = "0.58"
+workspace = true
 features = [
-    "Foundation",
-    "Foundation_Collections",
     "Foundation_Numerics",
-    "Media_Control",
     "Win32_Foundation",
     "Win32_Graphics_Direct2D",
     "Win32_Graphics_Direct2D_Common",
@@ -34,9 +32,3 @@ features = [
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_WindowsAndMessaging",
 ]
-
-[profile.release]
-opt-level = "s"
-lto = "thin"
-codegen-units = 1
-strip = true

@@ -26,8 +26,8 @@ pub use allowlist::*;
 pub use apps::*;
 pub use icon_cache::*;
 pub(crate) use win32_icons::{
-    extract_icon_from_location, extract_shell_icon_base64, extract_shell_item_image_base64,
-    parse_taskbar_lnk_pin_ex, resolve_app_icon_for_exe,
+    extract_icon_from_location_png_bytes, extract_shell_icon_png_bytes,
+    extract_shell_item_image_png_bytes, parse_taskbar_lnk_pin_ex, resolve_app_icon_for_exe,
 };
 
 pub use autostart::*;

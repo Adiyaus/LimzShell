@@ -42,7 +42,7 @@ use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_SAMPLE_DESC,
 };
 use windows::Win32::Graphics::Dxgi::{
-    IDXGIAdapter, IDXGIDevice, IDXGIFactory2, IDXGISurface, IDXGISwapChain1,
+    IDXGIAdapter, IDXGIDevice, IDXGIDevice3, IDXGIFactory2, IDXGISurface, IDXGISwapChain1,
     DXGI_ERROR_DEVICE_REMOVED, DXGI_ERROR_DEVICE_RESET, DXGI_PRESENT, DXGI_SCALING_STRETCH,
     DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_CHAIN_FLAG, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
     DXGI_USAGE_RENDER_TARGET_OUTPUT,
@@ -92,6 +92,7 @@ pub struct GraphicsEngine {
     height_px: u32,
     scale: f32,
     _d3d_device: ID3D11Device,
+    dxgi_device3: Option<IDXGIDevice3>,
     swap_chain: IDXGISwapChain1,
     d2d_factory: ID2D1Factory1,
     _d2d_device: ID2D1Device,
@@ -119,6 +120,7 @@ impl GraphicsEngine {
         let dxgi_device: IDXGIDevice = d3d_device
             .cast()
             .map_err(|e| format!("IDXGIDevice cast failed: {e}"))?;
+        let dxgi_device3: Option<IDXGIDevice3> = d3d_device.cast().ok();
         let dxgi_adapter: IDXGIAdapter =
             unsafe { dxgi_device.GetAdapter() }.map_err(|e| format!("GetAdapter failed: {e}"))?;
         let dxgi_factory: IDXGIFactory2 = unsafe { dxgi_adapter.GetParent() }
@@ -193,6 +195,7 @@ impl GraphicsEngine {
             height_px: h,
             scale: safe_scale,
             _d3d_device: d3d_device,
+            dxgi_device3,
             swap_chain,
             d2d_factory,
             _d2d_device: d2d_device,
@@ -241,6 +244,14 @@ impl GraphicsEngine {
                 .map_err(|e| format!("DComp Commit after resize failed: {e}"))?;
         }
         Ok(())
+    }
+
+    pub fn trim_gpu_memory(&self) {
+        if let Some(ref dev3) = self.dxgi_device3 {
+            unsafe {
+                dev3.Trim();
+            }
+        }
     }
 
     pub fn render(&mut self, state: &RenderState<'_>) -> Result<(), String> {

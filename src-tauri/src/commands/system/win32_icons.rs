@@ -23,7 +23,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::models::WindowsPinnedApp;
-use crate::os::wic::{hbitmap_to_png_data_uri_with_factory, hicon_to_png_data_uri, to_wide_null};
+use crate::os::wic::{
+    hbitmap_to_png_bytes_with_factory, hicon_to_png_bytes, png_bytes_to_data_uri, to_wide_null,
+};
 
 use super::allowlist::{resolve_executable_on_path, strip_apps_folder_prefix};
 use super::apps::{clean_shortcut_display_name, resolve_pin_target_and_key};
@@ -37,11 +39,11 @@ const PKEY_APP_USER_MODEL_ID: PROPERTYKEY = PROPERTYKEY {
     pid: 5,
 };
 
-pub(crate) fn extract_shell_item_image_base64(
+pub(crate) fn extract_shell_item_image_png_bytes(
     item: &IShellItem,
     max_dim: u32,
     wic_factory: Option<&IWICImagingFactory>,
-) -> Option<String> {
+) -> Option<Vec<u8>> {
     let factory: IShellItemImageFactory = item.cast().ok()?;
     let size = SIZE {
         cx: max_dim as i32,
@@ -54,10 +56,10 @@ pub(crate) fn extract_shell_item_image_base64(
             .ok()?
     };
     let _bmp_guard = OwnedBitmapGuard(hbm);
-    hbitmap_to_png_data_uri_with_factory(wic_factory, hbm, max_dim)
+    hbitmap_to_png_bytes_with_factory(wic_factory, hbm, max_dim)
 }
 
-fn extract_apps_folder_icon_base64(aumid: &str) -> Option<String> {
+fn extract_apps_folder_icon_png_bytes(aumid: &str) -> Option<Vec<u8>> {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
     }
@@ -65,12 +67,12 @@ fn extract_apps_folder_icon_base64(aumid: &str) -> Option<String> {
     let wide = to_wide_null(&parsing_path);
     let item: IShellItem =
         unsafe { SHCreateItemFromParsingName(PCWSTR(wide.as_ptr()), None).ok()? };
-    extract_shell_item_image_base64(&item, 48, None)
+    extract_shell_item_image_png_bytes(&item, 48, None)
 }
 
-pub(crate) fn extract_shell_icon_base64(path: &str) -> Option<String> {
+pub(crate) fn extract_shell_icon_png_bytes(path: &str) -> Option<Vec<u8>> {
     if let Some(aumid) = strip_apps_folder_prefix(path) {
-        return extract_apps_folder_icon_base64(aumid);
+        return extract_apps_folder_icon_png_bytes(aumid);
     }
     let resolved = resolve_executable_on_path(path);
     let target = resolved.as_deref().and_then(|p| p.to_str()).unwrap_or(path);
@@ -89,10 +91,10 @@ pub(crate) fn extract_shell_icon_base64(path: &str) -> Option<String> {
         return None;
     }
     let _icon_guard = OwnedIconGuard(shfi.hIcon);
-    hicon_to_png_data_uri(shfi.hIcon, 48)
+    hicon_to_png_bytes(shfi.hIcon, 48)
 }
 
-fn extract_hwnd_borrowed_icon_base64(hwnd: HWND) -> Option<String> {
+fn extract_hwnd_borrowed_icon_png_bytes(hwnd: HWND) -> Option<Vec<u8>> {
     for icon_kind in [ICON_BIG, ICON_SMALL2, ICON_SMALL] {
         let mut result: usize = 0;
         let sent = unsafe {
@@ -108,8 +110,8 @@ fn extract_hwnd_borrowed_icon_base64(hwnd: HWND) -> Option<String> {
         };
         if sent.0 != 0 && result != 0 {
             let hicon = HICON(result as *mut _);
-            if let Some(uri) = hicon_to_png_data_uri(hicon, 48) {
-                return Some(uri);
+            if let Some(bytes) = hicon_to_png_bytes(hicon, 48) {
+                return Some(bytes);
             }
         }
     }
@@ -118,8 +120,8 @@ fn extract_hwnd_borrowed_icon_base64(hwnd: HWND) -> Option<String> {
         let raw = unsafe { GetClassLongPtrW(hwnd, gclp) };
         if raw != 0 {
             let hicon = HICON(raw as *mut _);
-            if let Some(uri) = hicon_to_png_data_uri(hicon, 48) {
-                return Some(uri);
+            if let Some(bytes) = hicon_to_png_bytes(hicon, 48) {
+                return Some(bytes);
             }
         }
     }
@@ -137,25 +139,25 @@ pub(crate) fn get_or_extract_icon(
 
     if let (Some(cache), Some(key)) = (cache_opt, cache_key.as_ref()) {
         if let Ok(mut guard) = cache.lock() {
-            if let Some(cached) = guard.get(key) {
-                if cached.is_some() {
-                    return cached.clone();
-                }
+            if let Some(Some(uri)) = guard.get_data_uri(key) {
+                return Some(uri);
             }
         }
     }
 
     let extracted = exe_path
-        .and_then(extract_shell_icon_base64)
-        .or_else(|| hwnd.and_then(extract_hwnd_borrowed_icon_base64));
+        .and_then(extract_shell_icon_png_bytes)
+        .or_else(|| hwnd.and_then(extract_hwnd_borrowed_icon_png_bytes));
+
+    let uri = extracted.as_deref().map(png_bytes_to_data_uri);
 
     if let (Some(cache), Some(key)) = (cache_opt, cache_key) {
         if let Ok(mut guard) = cache.lock() {
-            guard.insert(key, extracted.clone());
+            guard.insert_png_bytes(key, extracted);
         }
     }
 
-    extracted
+    uri
 }
 
 pub(crate) fn resolve_app_icon_for_exe(app: &AppHandle, exe_path: &str) -> Option<String> {
@@ -164,7 +166,10 @@ pub(crate) fn resolve_app_icon_for_exe(app: &AppHandle, exe_path: &str) -> Optio
     get_or_extract_icon(cache, None, Some(exe_path))
 }
 
-pub(crate) fn extract_icon_from_location(icon_path: &str, icon_index: i32) -> Option<String> {
+pub(crate) fn extract_icon_from_location_png_bytes(
+    icon_path: &str,
+    icon_index: i32,
+) -> Option<Vec<u8>> {
     let expanded = expand_windows_env_vars(icon_path);
     if expanded.is_empty() {
         return None;
@@ -189,7 +194,7 @@ pub(crate) fn extract_icon_from_location(icon_path: &str, icon_index: i32) -> Op
         return None;
     }
     let _guard = OwnedIconGuard(large_icon);
-    hicon_to_png_data_uri(large_icon, 48)
+    hicon_to_png_bytes(large_icon, 48)
 }
 
 pub(crate) struct ParsedLnkMetadata {
@@ -264,27 +269,28 @@ pub(crate) fn parse_taskbar_lnk_pin_ex(
             cache
                 .lock()
                 .ok()
-                .and_then(|mut g| g.get(&cache_key).cloned())
+                .and_then(|mut g| g.get_data_uri(&cache_key))
                 .flatten()
         });
 
         cached_icon.or_else(|| {
-            let extracted = extract_icon_from_location(&icon_loc, icon_index)
-                .or_else(|| extract_shell_icon_base64(lnk_str))
+            let extracted = extract_icon_from_location_png_bytes(&icon_loc, icon_index)
+                .or_else(|| extract_shell_icon_png_bytes(lnk_str))
                 .or_else(|| {
                     if !target_path.is_empty() {
-                        extract_shell_icon_base64(&target_path)
+                        extract_shell_icon_png_bytes(&target_path)
                     } else {
-                        extract_shell_icon_base64(&launch_path)
+                        extract_shell_icon_png_bytes(&launch_path)
                     }
                 });
+            let uri = extracted.as_deref().map(png_bytes_to_data_uri);
 
             if let Some(cache) = icon_cache {
                 if let Ok(mut guard) = cache.lock() {
-                    guard.insert(cache_key, extracted.clone());
+                    guard.insert_png_bytes(cache_key, extracted);
                 }
             }
-            extracted
+            uri
         })
     } else {
         None

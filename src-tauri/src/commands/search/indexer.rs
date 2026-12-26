@@ -21,8 +21,8 @@ use windows::Win32::UI::Shell::{
 };
 
 use crate::commands::system::{
-    expand_windows_env_vars, extract_icon_from_location, extract_shell_icon_base64,
-    extract_shell_item_image_base64, is_safe_launcher_uri, parse_taskbar_lnk_pin_ex,
+    expand_windows_env_vars, extract_icon_from_location_png_bytes, extract_shell_icon_png_bytes,
+    extract_shell_item_image_png_bytes, is_safe_launcher_uri, parse_taskbar_lnk_pin_ex,
     strip_apps_folder_prefix, strip_windows_verbatim_prefix, update_installed_apps_allowlist,
     wide_buf_to_string, AppsSharedState, BoundedIconCache,
 };
@@ -400,7 +400,7 @@ fn collect_apps_folder_candidates(
                 cache
                     .lock()
                     .ok()
-                    .and_then(|mut g| g.get(&cache_key).cloned())
+                    .and_then(|mut g| g.get_data_uri(&cache_key))
                     .flatten()
             });
 
@@ -409,13 +409,14 @@ fn collect_apps_folder_candidates(
                     return None;
                 }
                 extracted_count += 1;
-                let extracted = extract_shell_item_image_base64(&item, 48, wic_factory.as_ref());
+                let extracted = extract_shell_item_image_png_bytes(&item, 48, wic_factory.as_ref());
+                let uri = extracted.as_deref().map(wic::png_bytes_to_data_uri);
                 if let Some(cache) = icon_cache {
                     if let Ok(mut guard) = cache.lock() {
-                        guard.insert(cache_key, extracted.clone());
+                        guard.insert_png_bytes(cache_key, extracted);
                     }
                 }
-                extracted
+                uri
             })
         };
 
@@ -710,7 +711,7 @@ pub async fn get_app_icons_batch(
                 .icon_cache
                 .lock()
                 .ok()
-                .and_then(|mut guard| guard.get(&cache_key).cloned());
+                .and_then(|mut guard| guard.get_data_uri(&cache_key));
             if let Some(cached_opt) = cached_hit {
                 if let Some(uri) = cached_opt {
                     results.insert(req_path, uri);
@@ -733,26 +734,27 @@ pub async fn get_app_icons_batch(
                 .and_then(|h| {
                     h.icon_location
                         .as_ref()
-                        .and_then(|(loc, idx)| extract_icon_from_location(loc, *idx))
+                        .and_then(|(loc, idx)| extract_icon_from_location_png_bytes(loc, *idx))
                         .or_else(|| {
                             h.lnk_path
                                 .as_deref()
                                 .and_then(|p| p.to_str())
-                                .and_then(extract_shell_icon_base64)
+                                .and_then(extract_shell_icon_png_bytes)
                         })
                 })
                 .or_else(|| {
                     if is_safe_launcher_uri(&canonical_path) {
                         None
                     } else {
-                        extract_shell_icon_base64(&canonical_path)
+                        extract_shell_icon_png_bytes(&canonical_path)
                     }
                 });
+            let uri = extracted.as_deref().map(wic::png_bytes_to_data_uri);
 
             if let Ok(mut guard) = apps_state.icon_cache.lock() {
-                guard.insert(cache_key, extracted.clone());
+                guard.insert_png_bytes(cache_key, extracted);
             }
-            if let Some(uri) = extracted {
+            if let Some(uri) = uri {
                 results.insert(req_path, uri);
             }
         }

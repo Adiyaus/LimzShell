@@ -1,17 +1,29 @@
 use std::mem::size_of;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use tauri::AppHandle;
-use windows::core::{w, HRESULT, PCWSTR};
-use windows::Win32::Foundation::{HWND, S_FALSE, S_OK};
-use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
+use windows::core::{w, PCWSTR};
+use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_LWIN,
 };
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
+pub use limzshell_core::services::hud::{
+    clamp_percent, enter_com_mta, should_uninitialize_com, ComMtaGuard,
+};
+
+pub(super) fn ensure_com_mta() {
+    unsafe {
+        let _ = windows::Win32::System::Com::CoInitializeEx(
+            None,
+            windows::Win32::System::Com::COINIT_MULTITHREADED,
+        );
+    }
+}
+
 use crate::models::QuickControlsState;
+use crate::os::tauri_event_sink;
 use crate::os::wic::to_wide_null;
 
 pub mod audio;
@@ -25,11 +37,6 @@ pub use connectivity::*;
 pub const SYSTEM_VOLUME_CHANGED_EVENT: &str = "system-volume-changed";
 pub const SYSTEM_BRIGHTNESS_CHANGED_EVENT: &str = "system-brightness-changed";
 pub const MIC_STATUS_CHANGED_EVENT: &str = "mic-status-changed";
-pub(super) static CONTROLS_WATCHERS_STOP: AtomicBool = AtomicBool::new(false);
-
-pub fn clamp_percent(value: u8) -> u8 {
-    value.min(100)
-}
 
 pub fn is_allowed_settings_uri(uri: &str) -> bool {
     matches!(
@@ -42,61 +49,24 @@ pub fn is_allowed_settings_uri(uri: &str) -> bool {
     )
 }
 
-pub(super) fn should_uninitialize_com(hr: HRESULT) -> bool {
-    hr == S_OK || hr == S_FALSE
-}
-
-/// RAII guard for COM MTA initialization; calls `CoUninitialize` only when `CoInitializeEx` returned `S_OK` or `S_FALSE`.
-pub struct ComMtaGuard(bool);
-
-impl Drop for ComMtaGuard {
-    fn drop(&mut self) {
-        if self.0 {
-            unsafe {
-                CoUninitialize();
-            }
-        }
-    }
-}
-
-pub fn enter_com_mta() -> ComMtaGuard {
-    let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
-    ComMtaGuard(should_uninitialize_com(hr))
-}
-
-pub(super) fn ensure_com_mta() {
-    unsafe {
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-    }
-}
-
 /// Starts zero-polling event-driven WASAPI volume (`IAudioEndpointVolumeCallback`)
 /// and WMI display brightness (`WmiMonitorBrightnessEvent`) watchers.
 pub fn start_controls_watchers(app: &AppHandle) {
-    CONTROLS_WATCHERS_STOP.store(false, Ordering::Release);
-
-    let audio_app = app.clone();
-    let _ = std::thread::Builder::new()
-        .name(String::from("limzshell-audio-events"))
-        .spawn(move || audio::run_audio_volume_watcher(audio_app));
-
-    let brightness_app = app.clone();
-    let _ = std::thread::Builder::new()
-        .name(String::from("limzshell-brightness-events"))
-        .spawn(move || brightness::run_brightness_watcher(brightness_app));
+    limzshell_core::services::hud::start_hud_watchers(tauri_event_sink(app));
 }
 
 /// Signals event-driven volume and brightness threads to stop on shutdown.
 pub fn stop_controls_watchers() {
-    CONTROLS_WATCHERS_STOP.store(true, Ordering::Release);
+    limzshell_core::services::hud::stop_hud_watchers();
 }
 
 /// Returns current master volume, mute, hardware brightness, Wi-Fi, and Bluetooth status.
 #[tauri::command]
 pub async fn get_quick_controls_state() -> Result<QuickControlsState, String> {
     tokio::task::spawn_blocking(|| {
-        let (volume_percent, is_muted) = audio::read_volume_and_mute();
-        let (brightness_supported, brightness_percent) = brightness::read_brightness();
+        let (volume_percent, is_muted) = limzshell_core::services::hud::read_volume_and_mute();
+        let (brightness_supported, brightness_percent) =
+            limzshell_core::services::hud::read_brightness();
         let (wifi_connected, wifi_enabled, bluetooth_enabled, network_label) =
             connectivity::read_network_and_radios();
 
@@ -181,25 +151,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn clamp_percent_bounds_values_to_0_100() {
-        assert_eq!(clamp_percent(0), 0);
-        assert_eq!(clamp_percent(64), 64);
-        assert_eq!(clamp_percent(200), 100);
-    }
-
-    #[test]
     fn is_allowed_settings_uri_restricts_to_known_windows_settings_pages() {
         assert!(is_allowed_settings_uri("ms-settings:network-wifi"));
         assert!(is_allowed_settings_uri("ms-settings:bluetooth"));
         assert!(!is_allowed_settings_uri("https://example.com"));
         assert!(!is_allowed_settings_uri("cmd.exe"));
-    }
-
-    #[test]
-    fn should_uninitialize_com_only_for_s_ok_and_s_false() {
-        use windows::Win32::Foundation::{RPC_E_CHANGED_MODE, S_FALSE, S_OK};
-        assert!(should_uninitialize_com(S_OK));
-        assert!(should_uninitialize_com(S_FALSE));
-        assert!(!should_uninitialize_com(RPC_E_CHANGED_MODE));
     }
 }

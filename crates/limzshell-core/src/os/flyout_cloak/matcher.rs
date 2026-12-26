@@ -1,4 +1,23 @@
-use crate::os::fullscreen::RectBounds;
+use windows::Win32::Foundation::RECT;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RectBounds {
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+}
+
+impl From<RECT> for RectBounds {
+    fn from(rect: RECT) -> Self {
+        Self {
+            left: rect.left,
+            top: rect.top,
+            right: rect.right,
+            bottom: rect.bottom,
+        }
+    }
+}
 
 pub(super) const OSD_CORRELATION_WINDOW_MS: u64 = 700;
 pub(super) const TOAST_CORRELATION_WINDOW_MS: u64 = 1200;

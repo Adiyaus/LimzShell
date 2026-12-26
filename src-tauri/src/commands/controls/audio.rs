@@ -1,34 +1,27 @@
 use std::collections::HashMap;
-use std::sync::atomic::Ordering;
-use std::sync::mpsc::{self, SyncSender};
-use std::time::Duration;
 
 use tauri::{AppHandle, Emitter};
-use windows::core::{implement, IUnknown, IUnknown_Vtbl, Interface, GUID, HRESULT, PCWSTR, PWSTR};
+use windows::core::{IUnknown, IUnknown_Vtbl, Interface, GUID, HRESULT, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{ERROR_NOT_FOUND, S_OK};
-use windows::Win32::Media::Audio::Endpoints::{
-    IAudioEndpointVolume, IAudioEndpointVolumeCallback, IAudioEndpointVolumeCallback_Impl,
-};
+use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
 use windows::Win32::Media::Audio::{
     eCapture, eCommunications, eConsole, eMultimedia, eRender, AudioSessionStateActive,
-    AudioSessionStateExpired, EDataFlow, ERole, IAudioSessionControl2, IAudioSessionEnumerator,
-    IAudioSessionManager2, IMMDevice, IMMDeviceEnumerator, IMMNotificationClient,
-    IMMNotificationClient_Impl, ISimpleAudioVolume, MMDeviceEnumerator,
-    AUDIO_VOLUME_NOTIFICATION_DATA, DEVICE_STATE, DEVICE_STATE_ACTIVE,
+    AudioSessionStateExpired, ERole, IAudioSessionControl2, IAudioSessionEnumerator,
+    IAudioSessionManager2, IMMDevice, IMMDeviceEnumerator, ISimpleAudioVolume, MMDeviceEnumerator,
+    DEVICE_STATE_ACTIVE,
 };
 use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_ALL, STGM_READ};
 use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, PROPERTYKEY};
 
+pub use limzshell_core::services::hud::{percent_to_scalar, scalar_to_percent};
+
 use crate::commands::system::{
     format_clean_app_name, normalize_app_key, resolve_app_icon_for_exe, resolve_process_exe_path,
 };
-use crate::models::{AudioOutputDevice, AudioSessionVolume, MicrophoneStatus, SystemVolumeEvent};
+use crate::models::{AudioOutputDevice, AudioSessionVolume, MicrophoneStatus};
 use crate::os::wic::to_wide_null;
 
-use super::{
-    clamp_percent, enter_com_mta, CONTROLS_WATCHERS_STOP, MIC_STATUS_CHANGED_EVENT,
-    SYSTEM_VOLUME_CHANGED_EVENT,
-};
+use super::{clamp_percent, enter_com_mta, MIC_STATUS_CHANGED_EVENT};
 
 const PKEY_DEVICE_FRIENDLY_NAME: PROPERTYKEY = PROPERTYKEY {
     fmtid: GUID::from_u128(0xa45c254e_df1c_4efd_8020_67d146a850e0),
@@ -95,17 +88,6 @@ fn take_cotask_pwstr(pwstr: PWSTR) -> String {
         return String::new();
     }
     unsafe { guard.0.to_string().unwrap_or_default() }
-}
-
-pub fn scalar_to_percent(scalar: f32) -> u8 {
-    if !scalar.is_finite() {
-        return 0;
-    }
-    (scalar.clamp(0.0, 1.0) * 100.0).round() as u8
-}
-
-pub fn percent_to_scalar(percent: u8) -> f32 {
-    clamp_percent(percent) as f32 / 100.0
 }
 
 #[derive(Debug, Clone)]
@@ -218,222 +200,11 @@ fn read_device_id(device: &IMMDevice) -> Option<String> {
     }
 }
 
-fn with_endpoint_volume<R>(
-    f: impl FnOnce(&IAudioEndpointVolume) -> Result<R, String>,
-) -> Result<R, String> {
-    let _com = enter_com_mta();
-    unsafe {
-        let enumerator: IMMDeviceEnumerator =
-            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
-                .map_err(|e| format!("MMDeviceEnumerator failed: {e}"))?;
-        let device = enumerator
-            .GetDefaultAudioEndpoint(eRender, eMultimedia)
-            .map_err(|e| format!("GetDefaultAudioEndpoint failed: {e}"))?;
-        let volume: IAudioEndpointVolume = device
-            .Activate(CLSCTX_ALL, None)
-            .map_err(|e| format!("Activate IAudioEndpointVolume failed: {e}"))?;
-        f(&volume)
-    }
-}
-
-pub(super) fn read_volume_and_mute() -> (u8, bool) {
-    with_endpoint_volume(|vol| unsafe {
-        let scalar = vol
-            .GetMasterVolumeLevelScalar()
-            .map_err(|e| format!("GetMasterVolumeLevelScalar failed: {e}"))?;
-        let muted = vol
-            .GetMute()
-            .map_err(|e| format!("GetMute failed: {e}"))?
-            .as_bool();
-        let pct = (scalar.clamp(0.0, 1.0) * 100.0).round() as u8;
-        Ok((pct, muted))
-    })
-    .unwrap_or((0, false))
-}
-
-#[derive(Debug, Clone, Copy)]
-enum AudioWatchSignal {
-    Volume { level: u8, muted: bool },
-    DefaultDeviceChanged,
-}
-
-#[implement(IAudioEndpointVolumeCallback)]
-struct EndpointVolumeCallback {
-    tx: SyncSender<AudioWatchSignal>,
-}
-
-impl IAudioEndpointVolumeCallback_Impl for EndpointVolumeCallback_Impl {
-    fn OnNotify(&self, pnotify: *mut AUDIO_VOLUME_NOTIFICATION_DATA) -> windows::core::Result<()> {
-        if !pnotify.is_null() {
-            crate::os::flyout_cloak::record_hardware_osd_trigger();
-            let data = unsafe { &*pnotify };
-            let level = scalar_to_percent(data.fMasterVolume);
-            let muted = data.bMuted.as_bool();
-            let _ = self.tx.try_send(AudioWatchSignal::Volume { level, muted });
-        }
-        Ok(())
-    }
-}
-
-#[implement(IMMNotificationClient)]
-struct AudioDeviceNotificationClient {
-    tx: SyncSender<AudioWatchSignal>,
-}
-
-impl IMMNotificationClient_Impl for AudioDeviceNotificationClient_Impl {
-    fn OnDeviceStateChanged(
-        &self,
-        _pwstrdeviceid: &PCWSTR,
-        _dwnewstate: DEVICE_STATE,
-    ) -> windows::core::Result<()> {
-        Ok(())
-    }
-
-    fn OnDeviceAdded(&self, _pwstrdeviceid: &PCWSTR) -> windows::core::Result<()> {
-        Ok(())
-    }
-
-    fn OnDeviceRemoved(&self, _pwstrdeviceid: &PCWSTR) -> windows::core::Result<()> {
-        Ok(())
-    }
-
-    fn OnDefaultDeviceChanged(
-        &self,
-        flow: EDataFlow,
-        role: ERole,
-        _pwstrdefaultdeviceid: &PCWSTR,
-    ) -> windows::core::Result<()> {
-        if flow == eRender && (role == eMultimedia || role == eConsole) {
-            let _ = self.tx.try_send(AudioWatchSignal::DefaultDeviceChanged);
-        }
-        Ok(())
-    }
-
-    fn OnPropertyValueChanged(
-        &self,
-        _pwstrdeviceid: &PCWSTR,
-        _key: &PROPERTYKEY,
-    ) -> windows::core::Result<()> {
-        Ok(())
-    }
-}
-
-struct BoundEndpointVolume {
-    endpoint: IAudioEndpointVolume,
-    callback: IAudioEndpointVolumeCallback,
-}
-
-impl Drop for BoundEndpointVolume {
-    fn drop(&mut self) {
-        unsafe {
-            let _ = self.endpoint.UnregisterControlChangeNotify(&self.callback);
-        }
-    }
-}
-
-struct DeviceNotificationGuard {
-    enumerator: IMMDeviceEnumerator,
-    client: IMMNotificationClient,
-}
-
-impl Drop for DeviceNotificationGuard {
-    fn drop(&mut self) {
-        unsafe {
-            let _ = self
-                .enumerator
-                .UnregisterEndpointNotificationCallback(&self.client);
-        }
-    }
-}
-
-fn bind_default_endpoint_volume(
-    enumerator: &IMMDeviceEnumerator,
-    tx: &SyncSender<AudioWatchSignal>,
-) -> Option<(BoundEndpointVolume, (u8, bool))> {
-    unsafe {
-        let device = enumerator
-            .GetDefaultAudioEndpoint(eRender, eMultimedia)
-            .ok()?;
-        let endpoint: IAudioEndpointVolume = device.Activate(CLSCTX_ALL, None).ok()?;
-        let callback: IAudioEndpointVolumeCallback =
-            EndpointVolumeCallback { tx: tx.clone() }.into();
-        endpoint.RegisterControlChangeNotify(&callback).ok()?;
-        let scalar = endpoint.GetMasterVolumeLevelScalar().unwrap_or(0.0);
-        let muted = endpoint.GetMute().map(|b| b.as_bool()).unwrap_or(false);
-        Some((
-            BoundEndpointVolume { endpoint, callback },
-            (scalar_to_percent(scalar), muted),
-        ))
-    }
-}
-
-pub(super) fn run_audio_volume_watcher(app: AppHandle) {
-    let _com = enter_com_mta();
-    let Ok(enumerator): windows::core::Result<IMMDeviceEnumerator> =
-        (unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) })
-    else {
-        return;
-    };
-
-    let (tx, rx) = mpsc::sync_channel::<AudioWatchSignal>(64);
-    let client: IMMNotificationClient = AudioDeviceNotificationClient { tx: tx.clone() }.into();
-    if unsafe { enumerator.RegisterEndpointNotificationCallback(&client) }.is_err() {
-        return;
-    }
-    let _dev_guard = DeviceNotificationGuard {
-        enumerator: enumerator.clone(),
-        client,
-    };
-
-    let mut bound = bind_default_endpoint_volume(&enumerator, &tx);
-    let mut last_state: Option<(u8, bool)> = bound.as_ref().map(|(_, s)| *s);
-
-    while !CONTROLS_WATCHERS_STOP.load(Ordering::Acquire) {
-        match rx.recv_timeout(Duration::from_millis(1500)) {
-            Ok(AudioWatchSignal::Volume { level, muted }) => {
-                crate::os::flyout_cloak::record_hardware_osd_trigger();
-                last_state = Some((level, muted));
-                let _ = app.emit(
-                    SYSTEM_VOLUME_CHANGED_EVENT,
-                    &SystemVolumeEvent { level, muted },
-                );
-            }
-            Ok(AudioWatchSignal::DefaultDeviceChanged) => {
-                // Coalesce burst role callbacks (eConsole/eMultimedia/eCommunications) and rebind to the new endpoint.
-                std::thread::sleep(Duration::from_millis(60));
-                while matches!(rx.try_recv(), Ok(AudioWatchSignal::DefaultDeviceChanged)) {}
-                drop(bound.take());
-                bound = bind_default_endpoint_volume(&enumerator, &tx);
-                if let Some((_, next_state @ (level, muted))) = &bound {
-                    if last_state != Some(*next_state) {
-                        last_state = Some(*next_state);
-                        let _ = app.emit(
-                            SYSTEM_VOLUME_CHANGED_EVENT,
-                            &SystemVolumeEvent {
-                                level: *level,
-                                muted: *muted,
-                            },
-                        );
-                    }
-                }
-            }
-            Err(mpsc::RecvTimeoutError::Timeout) => {}
-            Err(mpsc::RecvTimeoutError::Disconnected) => break,
-        }
-    }
-}
-
 /// Sets Windows master render endpoint volume (`0..=100`).
 #[tauri::command]
 pub async fn set_master_volume(percent: u8) -> Result<u8, String> {
-    let clamped = clamp_percent(percent);
     tokio::task::spawn_blocking(move || {
-        with_endpoint_volume(|vol| unsafe {
-            let scalar = clamped as f32 / 100.0;
-            vol.SetMasterVolumeLevelScalar(scalar, std::ptr::null())
-                .map_err(|e| format!("SetMasterVolumeLevelScalar failed: {e}"))?;
-            Ok(clamped)
-        })
+        limzshell_core::services::hud::set_master_volume_blocking(percent)
     })
     .await
     .map_err(|e| format!("Volume update task failed: {e}"))?
@@ -443,11 +214,7 @@ pub async fn set_master_volume(percent: u8) -> Result<u8, String> {
 #[tauri::command]
 pub async fn set_master_mute(muted: bool) -> Result<bool, String> {
     tokio::task::spawn_blocking(move || {
-        with_endpoint_volume(|vol| unsafe {
-            vol.SetMute(muted, std::ptr::null())
-                .map_err(|e| format!("SetMute failed: {e}"))?;
-            Ok(muted)
-        })
+        limzshell_core::services::hud::set_master_mute_blocking(muted)
     })
     .await
     .map_err(|e| format!("Mute update task failed: {e}"))?

@@ -1,8 +1,14 @@
 use std::f32::consts::FRAC_PI_2;
 use std::mem::ManuallyDrop;
 
-use limzshell_core::models::{BatteryDevice, BatterySourceKind, PomodoroPhase, ShellShapeProfile};
+use limzshell_core::events::{HardwareHudEvent, HardwareHudKind};
+use limzshell_core::models::{
+    BatteryDevice, BatterySourceKind, ClipboardItem, ClipboardItemKind, NotificationsState,
+    PomodoroPhase, ShellNotification, ShellShapeProfile, StashItem,
+};
+use limzshell_core::services::hud::format_hud_label;
 use limzshell_core::services::media::MediaThumbnailRgba;
+use limzshell_core::services::notifications::NotificationAccessStatus;
 use windows::core::{Interface, HSTRING, PCWSTR};
 use windows::Foundation::Numerics::Matrix3x2;
 use windows::Win32::Foundation::{D2DERR_RECREATE_TARGET, FALSE, HMODULE, HWND};
@@ -17,8 +23,8 @@ use windows::Win32::Graphics::Direct2D::{
     ID2D1StrokeStyle1, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_ARC_SEGMENT, D2D1_ARC_SIZE_LARGE,
     D2D1_ARC_SIZE_SMALL, D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1_BITMAP_OPTIONS_NONE,
     D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES1, D2D1_CAP_STYLE_ROUND,
-    D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE,
-    D2D1_EXTEND_MODE_CLAMP, D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_GAMMA_2_2,
+    D2D1_DASH_STYLE_CUSTOM, D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_DRAW_TEXT_OPTIONS_CLIP,
+    D2D1_ELLIPSE, D2D1_EXTEND_MODE_CLAMP, D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_GAMMA_2_2,
     D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, D2D1_LAYER_OPTIONS1_NONE, D2D1_LAYER_PARAMETERS1,
     D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_LINE_JOIN_ROUND, D2D1_ROUNDED_RECT,
     D2D1_STROKE_STYLE_PROPERTIES1, D2D1_SWEEP_DIRECTION_CLOCKWISE,
@@ -54,13 +60,23 @@ use windows::Win32::Graphics::Dxgi::{
     DXGI_USAGE_RENDER_TARGET_OUTPUT,
 };
 
-use crate::layout::{AlertLayout, ExpandedLayout, HitTarget, IdleLayout, RectF, ToastLayout};
+use crate::layout::{
+    AlertLayout, DragOverLayout, ExpandedLayout, HardwareHudLayout, HitTarget, IdleLayout,
+    IncomingNotifLayout, RectF, ToastLayout, VISIBLE_LIST_ROWS,
+};
 use crate::pomodoro::{format_duration_secs, PomodoroEngine};
 use crate::state_machine::{
-    format_eta_minutes, ActiveTab, PillToastKind, PillToastPayload, PomodoroAlertPayload,
-    TopPillMode, TOP_PILL_NOTCH_WING_HEIGHT, TOP_PILL_NOTCH_WING_WIDTH,
+    format_byte_size, format_eta_minutes, format_relative_time, ActiveTab, PillToastKind,
+    PillToastPayload, PomodoroAlertPayload, StashFilter, TopPillMode, TOP_PILL_NOTCH_WING_HEIGHT,
+    TOP_PILL_NOTCH_WING_WIDTH,
 };
 use crate::theme::{Rgba, ThemePalette};
+
+#[derive(Debug, Clone, Copy)]
+pub enum StashListEntry<'a> {
+    File(&'a StashItem),
+    Clipboard(&'a ClipboardItem),
+}
 
 pub struct RenderState<'a> {
     pub palette: ThemePalette,
@@ -68,11 +84,13 @@ pub struct RenderState<'a> {
     pub is_notch: bool,
     pub mode: TopPillMode,
     pub active_tab: ActiveTab,
+    pub stash_filter: StashFilter,
     pub pill_rect: RectF,
     pub bottom_radius: f32,
     pub expand_progress: f32,
     pub clock_text: &'a str,
     pub date_time_text: &'a str,
+    pub now_ms: u64,
     pub idle_battery: Option<(u8, bool)>,
     pub media_title: &'a str,
     pub media_artist: &'a str,
@@ -86,13 +104,23 @@ pub struct RenderState<'a> {
     pub time_dur_text: &'a str,
     pub pomodoro: PomodoroEngine,
     pub batteries: &'a [BatteryDevice],
+    pub notifications: &'a NotificationsState,
+    pub notification_access: NotificationAccessStatus,
+    pub notif_scroll_offset: usize,
+    pub stash_entries: &'a [StashListEntry<'a>],
+    pub stash_scroll_offset: usize,
     pub pomodoro_alert: Option<PomodoroAlertPayload>,
+    pub incoming_notification: Option<&'a ShellNotification>,
+    pub hardware_hud: Option<HardwareHudEvent>,
     pub system_toast: Option<&'a PillToastPayload>,
     pub hovered: HitTarget,
     pub pressed: HitTarget,
     pub idle_layout: &'a IdleLayout,
     pub expanded_layout: &'a ExpandedLayout,
     pub alert_layout: &'a AlertLayout,
+    pub incoming_layout: &'a IncomingNotifLayout,
+    pub hud_layout: &'a HardwareHudLayout,
+    pub drag_over_layout: &'a DragOverLayout,
     pub toast_layout: &'a ToastLayout,
 }
 
@@ -139,6 +167,7 @@ pub struct GraphicsEngine {
     _dcomp_target: IDCompositionTarget,
     _dcomp_visual: IDCompositionVisual,
     round_stroke: ID2D1StrokeStyle1,
+    dashed_stroke: ID2D1StrokeStyle1,
     album_art: Option<CachedAlbumArt>,
 }
 
@@ -224,6 +253,16 @@ impl GraphicsEngine {
         };
         let round_stroke = unsafe { d2d_factory.CreateStrokeStyle(&stroke_props, None) }
             .map_err(|e| format!("CreateStrokeStyle failed: {e}"))?;
+        let dashed_props = D2D1_STROKE_STYLE_PROPERTIES1 {
+            startCap: D2D1_CAP_STYLE_ROUND,
+            endCap: D2D1_CAP_STYLE_ROUND,
+            lineJoin: D2D1_LINE_JOIN_ROUND,
+            dashStyle: D2D1_DASH_STYLE_CUSTOM,
+            ..Default::default()
+        };
+        let dashes = [4.0_f32, 4.0_f32];
+        let dashed_stroke = unsafe { d2d_factory.CreateStrokeStyle(&dashed_props, Some(&dashes)) }
+            .map_err(|e| format!("CreateStrokeStyle(dashed) failed: {e}"))?;
 
         Ok(Self {
             hwnd,
@@ -243,6 +282,7 @@ impl GraphicsEngine {
             _dcomp_target: dcomp_target,
             _dcomp_visual: dcomp_visual,
             round_stroke,
+            dashed_stroke,
             album_art: None,
         })
     }
@@ -844,10 +884,15 @@ impl GraphicsEngine {
         if p > 0.25 {
             let alpha = ((p - 0.25) / 0.75).clamp(0.0, 1.0);
             match state.mode {
+                TopPillMode::DragOverActive => self.paint_drag_over(state, alpha)?,
                 TopPillMode::ManualExpanded { .. } => self.paint_expanded_content(state, alpha)?,
                 TopPillMode::PomodoroAlert => self.paint_pomodoro_alert(state, alpha)?,
+                TopPillMode::IncomingNotification => {
+                    self.paint_incoming_notification(state, alpha)?
+                }
+                TopPillMode::HardwareHud => self.paint_hardware_hud(state, alpha)?,
                 TopPillMode::SystemToast => self.paint_system_toast(state, alpha)?,
-                _ => {}
+                TopPillMode::Idle => {}
             }
         }
         Ok(())
@@ -949,6 +994,20 @@ impl GraphicsEngine {
             )?;
         }
 
+        if let Some(ind) = layout.notif_indicator {
+            if state.notifications.dnd_enabled {
+                self.draw_moon_glyph(ind, p.semantic_amber.with_alpha(alpha))?;
+            } else if state.notifications.unread_count > 0 {
+                let dot = RectF {
+                    x: ind.x + (ind.width - 5.0) * 0.5,
+                    y: ind.y + (ind.height - 5.0) * 0.5,
+                    width: 5.0,
+                    height: 5.0,
+                };
+                self.fill_dot(dot, p.accent.with_alpha(alpha))?;
+            }
+        }
+
         Ok(())
     }
 
@@ -975,10 +1034,16 @@ impl GraphicsEngine {
                 HitTarget::TabPomodoro,
                 layout.tab_pomodoro,
             ),
+            (ActiveTab::Stash, HitTarget::TabStash, layout.tab_stash),
             (
                 ActiveTab::Battery,
                 HitTarget::TabBattery,
                 layout.tab_battery,
+            ),
+            (
+                ActiveTab::Notifications,
+                HitTarget::TabNotifications,
+                layout.tab_notifications,
             ),
         ];
         let tab_r = ThemePalette::small_radius(state.shape);
@@ -989,23 +1054,68 @@ impl GraphicsEngine {
             if is_active {
                 self.fill_rounded(rect, tab_r, p.accent_soft.with_alpha(alpha))?;
                 self.stroke_rounded(rect, tab_r, p.accent_border.with_alpha(alpha))?;
+                let bar = RectF {
+                    x: rect.x + 12.0,
+                    y: rect.bottom() - 2.0,
+                    width: (rect.width - 24.0).max(8.0),
+                    height: 2.0,
+                };
+                self.fill_rounded(bar, 1.0, p.accent.with_alpha(alpha))?;
             } else if is_pressed {
                 self.fill_rounded(rect, tab_r, p.pressed_bg.with_alpha(alpha))?;
             } else if is_hovered {
                 self.fill_rounded(rect, tab_r, p.hover_bg.with_alpha(alpha))?;
             }
-            let text_col = if is_active || is_hovered {
+
+            let fg = if is_active || is_hovered {
                 p.text_primary
             } else {
                 p.text_secondary
             };
-            self.draw_text(
-                tab.label(),
-                &self.formats.tab_label,
-                rect,
-                text_col.with_alpha(alpha),
-                false,
-            )?;
+
+            if is_active {
+                let icon_rect = RectF {
+                    x: rect.x + 7.0,
+                    y: rect.y + (rect.height - 13.0) * 0.5,
+                    width: 13.0,
+                    height: 13.0,
+                };
+                self.draw_tab_icon(tab, icon_rect, p.accent.with_alpha(alpha))?;
+                let label_rect = RectF {
+                    x: icon_rect.right() + 3.0,
+                    y: rect.y,
+                    width: (rect.right() - icon_rect.right() - 7.0).max(20.0),
+                    height: rect.height,
+                };
+                self.draw_text(
+                    tab.label(),
+                    &self.formats.tab_label,
+                    label_rect,
+                    fg.with_alpha(alpha),
+                    false,
+                )?;
+            } else {
+                let icon_rect = RectF {
+                    x: rect.x + (rect.width - 13.0) * 0.5,
+                    y: rect.y + (rect.height - 13.0) * 0.5,
+                    width: 13.0,
+                    height: 13.0,
+                };
+                self.draw_tab_icon(tab, icon_rect, fg.with_alpha(alpha))?;
+            }
+
+            if tab == ActiveTab::Notifications
+                && state.notifications.unread_count > 0
+                && !state.notifications.dnd_enabled
+            {
+                let badge = RectF {
+                    x: rect.right() - 7.0,
+                    y: rect.y + 3.0,
+                    width: 5.0,
+                    height: 5.0,
+                };
+                self.fill_dot(badge, p.accent.with_alpha(alpha))?;
+            }
         }
 
         self.paint_button_bg(
@@ -1026,7 +1136,9 @@ impl GraphicsEngine {
         match state.active_tab {
             ActiveTab::Media => self.paint_media_tab(state, alpha),
             ActiveTab::Pomodoro => self.paint_pomodoro_tab(state, alpha),
+            ActiveTab::Stash => self.paint_stash_tab(state, alpha),
             ActiveTab::Battery => self.paint_battery_tab(state, alpha),
+            ActiveTab::Notifications => self.paint_notifications_tab(state, alpha),
         }
     }
 
@@ -1725,6 +1837,1098 @@ impl GraphicsEngine {
         Ok(())
     }
 
+    fn paint_notifications_tab(
+        &self,
+        state: &RenderState<'_>,
+        alpha: f32,
+    ) -> windows::core::Result<()> {
+        let n = &state.expanded_layout.notifications;
+        let p = state.palette;
+        let btn_r = ThemePalette::small_radius(state.shape);
+
+        let status_text = if state.notifications.dnd_enabled {
+            String::from("Do Not Disturb")
+        } else if state.notifications.unread_count > 0 {
+            format!("{} unread", state.notifications.unread_count)
+        } else {
+            String::from("Notifications")
+        };
+        let status_col = if state.notifications.dnd_enabled {
+            p.semantic_amber
+        } else {
+            p.text_secondary
+        };
+        self.draw_text(
+            &status_text,
+            &self.formats.row_sub,
+            n.status_label,
+            status_col.with_alpha(alpha),
+            true,
+        )?;
+
+        let dnd_tone = if state.notifications.dnd_enabled {
+            Some(p.semantic_amber)
+        } else {
+            None
+        };
+        self.paint_button_bg(
+            n.dnd_btn,
+            HitTarget::NotifToggleDnd,
+            state.hovered,
+            state.pressed,
+            dnd_tone,
+            true,
+            btn_r,
+            p,
+            alpha,
+        )?;
+        let dnd_fg = if state.notifications.dnd_enabled {
+            p.semantic_amber
+        } else {
+            p.text_secondary
+        };
+        self.draw_text(
+            "DND",
+            &self.formats.small_center,
+            n.dnd_btn,
+            dnd_fg.with_alpha(alpha),
+            false,
+        )?;
+
+        let has_items = !state.notifications.items.is_empty();
+        self.paint_button_bg(
+            n.clear_btn,
+            HitTarget::NotifClearAll,
+            state.hovered,
+            state.pressed,
+            None,
+            has_items,
+            btn_r,
+            p,
+            alpha,
+        )?;
+        let clear_fg = if has_items {
+            p.text_secondary
+        } else {
+            p.text_muted
+        };
+        self.draw_text(
+            "Clear All",
+            &self.formats.small_center,
+            n.clear_btn,
+            clear_fg.with_alpha(alpha),
+            false,
+        )?;
+
+        self.draw_horizontal_hairline(n.divider, p.divider.with_alpha(alpha))?;
+
+        if state.notifications.items.is_empty() {
+            let empty_msg = match state.notification_access {
+                NotificationAccessStatus::Denied => {
+                    "Notification access denied in Windows Settings"
+                }
+                NotificationAccessStatus::Unavailable => "Windows notification feed unavailable",
+                NotificationAccessStatus::Allowed | NotificationAccessStatus::DatabaseFallback => {
+                    "No notifications yet"
+                }
+            };
+            self.draw_text(
+                empty_msg,
+                &self.formats.small_center,
+                n.empty_box,
+                p.text_secondary.with_alpha(alpha),
+                false,
+            )?;
+            return Ok(());
+        }
+
+        let total = state.notifications.items.len();
+        let max_offset = total.saturating_sub(VISIBLE_LIST_ROWS);
+        let offset = state.notif_scroll_offset.min(max_offset);
+
+        for (row_idx, row_layout) in n.rows.iter().enumerate() {
+            let Some(item) = state.notifications.items.get(offset + row_idx) else {
+                break;
+            };
+            let is_dismiss_hover = state.hovered == HitTarget::NotifDismissRow(row_idx);
+            if is_dismiss_hover {
+                self.fill_rounded(row_layout.row, btn_r, p.hover_bg.with_alpha(alpha))?;
+            }
+
+            if !item.is_read {
+                self.fill_dot(row_layout.unread_dot, p.accent.with_alpha(alpha))?;
+            }
+            let rel = format_relative_time(item.timestamp_ms, state.now_ms);
+            let meta = format!("{}  {}", item.app_name, rel);
+            self.draw_text(
+                &meta,
+                &self.formats.row_sub,
+                row_layout.app_time,
+                p.text_secondary.with_alpha(alpha),
+                true,
+            )?;
+            self.draw_text(
+                &item.title,
+                &self.formats.row_title,
+                row_layout.title,
+                p.text_primary.with_alpha(alpha),
+                false,
+            )?;
+            if !item.body.is_empty() {
+                self.draw_text(
+                    &item.body,
+                    &self.formats.row_sub,
+                    row_layout.body,
+                    p.text_body.with_alpha(alpha * 0.88),
+                    false,
+                )?;
+            }
+
+            self.paint_button_bg(
+                row_layout.dismiss_btn,
+                HitTarget::NotifDismissRow(row_idx),
+                state.hovered,
+                state.pressed,
+                None,
+                true,
+                5.0,
+                p,
+                alpha,
+            )?;
+            self.draw_close_x(row_layout.dismiss_btn, p.text_secondary.with_alpha(alpha))?;
+        }
+
+        if total > VISIBLE_LIST_ROWS {
+            self.paint_scrollbar(n.scrollbar_track, offset, total, p, alpha)?;
+        }
+        Ok(())
+    }
+
+    fn paint_stash_tab(&self, state: &RenderState<'_>, alpha: f32) -> windows::core::Result<()> {
+        let s = &state.expanded_layout.stash;
+        let p = state.palette;
+        let btn_r = ThemePalette::small_radius(state.shape);
+
+        self.fill_rounded(s.filter_track, btn_r, p.well_bg.with_alpha(alpha))?;
+        let segs = [
+            (
+                StashFilter::All,
+                "All",
+                HitTarget::StashFilterAll,
+                s.filter_all,
+            ),
+            (
+                StashFilter::Clipboard,
+                "Clipboard",
+                HitTarget::StashFilterClipboard,
+                s.filter_clipboard,
+            ),
+            (
+                StashFilter::Files,
+                "Files",
+                HitTarget::StashFilterFiles,
+                s.filter_files,
+            ),
+        ];
+        let seg_r = (btn_r - 2.0).max(3.0);
+        for (filter, label, hit, rect) in segs {
+            let active = state.stash_filter == filter;
+            if active {
+                self.fill_rounded(rect, seg_r, p.accent_soft.with_alpha(alpha))?;
+                self.stroke_rounded(rect, seg_r, p.accent_border.with_alpha(alpha))?;
+            } else if state.hovered == hit {
+                self.fill_rounded(rect, seg_r, p.hover_bg.with_alpha(alpha))?;
+            }
+            let fg = if active || state.hovered == hit {
+                p.text_primary
+            } else {
+                p.text_secondary
+            };
+            self.draw_text(
+                label,
+                &self.formats.small_center,
+                rect,
+                fg.with_alpha(alpha),
+                false,
+            )?;
+        }
+
+        let has_entries = !state.stash_entries.is_empty();
+        self.paint_button_bg(
+            s.clear_btn,
+            HitTarget::StashClearUnpinned,
+            state.hovered,
+            state.pressed,
+            None,
+            has_entries,
+            btn_r,
+            p,
+            alpha,
+        )?;
+        self.draw_text(
+            "Clear",
+            &self.formats.small_center,
+            s.clear_btn,
+            if has_entries {
+                p.text_secondary.with_alpha(alpha)
+            } else {
+                p.text_muted.with_alpha(alpha)
+            },
+            false,
+        )?;
+
+        self.draw_horizontal_hairline(s.divider, p.divider.with_alpha(alpha))?;
+
+        if state.stash_entries.is_empty() {
+            let msg = match state.stash_filter {
+                StashFilter::All => "Drop files onto the pill or copy text to begin",
+                StashFilter::Clipboard => "Clipboard history is empty",
+                StashFilter::Files => "Drop files onto the pill for quick zip or PNG convert",
+            };
+            self.draw_text(
+                msg,
+                &self.formats.small_center,
+                s.empty_box,
+                p.text_secondary.with_alpha(alpha),
+                false,
+            )?;
+            return Ok(());
+        }
+
+        let total = state.stash_entries.len();
+        let max_offset = total.saturating_sub(VISIBLE_LIST_ROWS);
+        let offset = state.stash_scroll_offset.min(max_offset);
+
+        for (row_idx, row_layout) in s.rows.iter().enumerate() {
+            let Some(entry) = state.stash_entries.get(offset + row_idx) else {
+                break;
+            };
+            let row_hover = matches!(
+                state.hovered,
+                HitTarget::StashRowCopy(i)
+                    | HitTarget::StashRowPin(i)
+                    | HitTarget::StashRowZip(i)
+                    | HitTarget::StashRowConvertPng(i)
+                    | HitTarget::StashRowReveal(i)
+                    | HitTarget::StashRowDelete(i) if i == row_idx
+            );
+            if row_hover {
+                self.fill_rounded(row_layout.row, btn_r, p.hover_bg.with_alpha(alpha))?;
+            }
+
+            match *entry {
+                StashListEntry::File(file) => {
+                    self.draw_stash_item_glyph(
+                        row_layout.icon,
+                        true,
+                        false,
+                        p.accent.with_alpha(alpha),
+                    )?;
+                    self.draw_text(
+                        &file.name,
+                        &self.formats.row_title,
+                        row_layout.title,
+                        p.text_primary.with_alpha(alpha),
+                        false,
+                    )?;
+                    let sub = if file.is_dir {
+                        String::from("Folder  click to copy")
+                    } else {
+                        format!("{}  click to copy", format_byte_size(file.size_bytes))
+                    };
+                    self.draw_text(
+                        &sub,
+                        &self.formats.row_sub,
+                        row_layout.subtitle,
+                        p.text_secondary.with_alpha(alpha),
+                        true,
+                    )?;
+
+                    if row_layout.is_image_file {
+                        self.paint_button_bg(
+                            row_layout.convert_btn,
+                            HitTarget::StashRowConvertPng(row_idx),
+                            state.hovered,
+                            state.pressed,
+                            None,
+                            true,
+                            5.0,
+                            p,
+                            alpha,
+                        )?;
+                        self.draw_text(
+                            "PNG",
+                            &self.formats.small_center,
+                            row_layout.convert_btn,
+                            p.text_primary.with_alpha(alpha),
+                            false,
+                        )?;
+                    }
+                    self.paint_button_bg(
+                        row_layout.zip_btn,
+                        HitTarget::StashRowZip(row_idx),
+                        state.hovered,
+                        state.pressed,
+                        None,
+                        true,
+                        5.0,
+                        p,
+                        alpha,
+                    )?;
+                    self.draw_text(
+                        "Zip",
+                        &self.formats.small_center,
+                        row_layout.zip_btn,
+                        p.text_primary.with_alpha(alpha),
+                        false,
+                    )?;
+                    self.paint_button_bg(
+                        row_layout.reveal_btn,
+                        HitTarget::StashRowReveal(row_idx),
+                        state.hovered,
+                        state.pressed,
+                        None,
+                        true,
+                        5.0,
+                        p,
+                        alpha,
+                    )?;
+                    self.draw_text(
+                        "Show",
+                        &self.formats.small_center,
+                        row_layout.reveal_btn,
+                        p.text_secondary.with_alpha(alpha),
+                        false,
+                    )?;
+                }
+                StashListEntry::Clipboard(clip) => {
+                    let is_img = clip.kind == ClipboardItemKind::Image;
+                    let is_files = clip.kind == ClipboardItemKind::Files;
+                    let icon_col = if clip.pinned {
+                        p.semantic_amber
+                    } else {
+                        p.text_secondary
+                    };
+                    self.draw_stash_item_glyph(
+                        row_layout.icon,
+                        is_files,
+                        is_img,
+                        icon_col.with_alpha(alpha),
+                    )?;
+                    self.draw_text(
+                        &clip.preview_text,
+                        &self.formats.row_title,
+                        row_layout.title,
+                        p.text_primary.with_alpha(alpha),
+                        false,
+                    )?;
+                    let kind_label = match clip.kind {
+                        ClipboardItemKind::Text => "Text",
+                        ClipboardItemKind::Image => "Image",
+                        ClipboardItemKind::Files => "Files",
+                    };
+                    let sub = if clip.pinned {
+                        format!("{kind_label}  Pinned  click to copy")
+                    } else {
+                        format!("{kind_label}  click to copy")
+                    };
+                    self.draw_text(
+                        &sub,
+                        &self.formats.row_sub,
+                        row_layout.subtitle,
+                        p.text_secondary.with_alpha(alpha),
+                        false,
+                    )?;
+
+                    let pin_tone = if clip.pinned {
+                        Some(p.semantic_amber)
+                    } else {
+                        None
+                    };
+                    self.paint_button_bg(
+                        row_layout.pin_btn,
+                        HitTarget::StashRowPin(row_idx),
+                        state.hovered,
+                        state.pressed,
+                        pin_tone,
+                        true,
+                        5.0,
+                        p,
+                        alpha,
+                    )?;
+                    self.draw_pin_glyph(
+                        row_layout.pin_btn,
+                        clip.pinned,
+                        if clip.pinned {
+                            p.semantic_amber.with_alpha(alpha)
+                        } else {
+                            p.text_secondary.with_alpha(alpha)
+                        },
+                    )?;
+                }
+            }
+
+            self.paint_button_bg(
+                row_layout.delete_btn,
+                HitTarget::StashRowDelete(row_idx),
+                state.hovered,
+                state.pressed,
+                None,
+                true,
+                5.0,
+                p,
+                alpha,
+            )?;
+            self.draw_close_x(row_layout.delete_btn, p.text_secondary.with_alpha(alpha))?;
+        }
+
+        if total > VISIBLE_LIST_ROWS {
+            self.paint_scrollbar(s.scrollbar_track, offset, total, p, alpha)?;
+        }
+        Ok(())
+    }
+
+    fn paint_scrollbar(
+        &self,
+        track: RectF,
+        offset: usize,
+        total: usize,
+        p: ThemePalette,
+        alpha: f32,
+    ) -> windows::core::Result<()> {
+        self.fill_rounded(track, 1.5, p.well_bg.with_alpha(alpha))?;
+        let visible = VISIBLE_LIST_ROWS.min(total) as f32;
+        let thumb_h = (track.height * (visible / total as f32)).clamp(16.0, track.height);
+        let max_offset = total.saturating_sub(VISIBLE_LIST_ROWS).max(1) as f32;
+        let travel = (track.height - thumb_h).max(0.0);
+        let thumb_y = track.y + travel * (offset as f32 / max_offset).clamp(0.0, 1.0);
+        self.fill_rounded(
+            RectF {
+                x: track.x,
+                y: thumb_y,
+                width: track.width,
+                height: thumb_h,
+            },
+            1.5,
+            p.text_muted.with_alpha(alpha * 0.85),
+        )
+    }
+
+    fn paint_incoming_notification(
+        &self,
+        state: &RenderState<'_>,
+        alpha: f32,
+    ) -> windows::core::Result<()> {
+        let Some(notif) = state.incoming_notification else {
+            return Ok(());
+        };
+        let layout = state.incoming_layout;
+        let p = state.palette;
+
+        self.fill_rounded(
+            layout.icon_badge,
+            layout.icon_badge.height * 0.5,
+            p.accent_soft.with_alpha(alpha),
+        )?;
+        self.draw_bell_glyph(
+            RectF {
+                x: layout.icon_badge.x + 9.0,
+                y: layout.icon_badge.y + 9.0,
+                width: 14.0,
+                height: 14.0,
+            },
+            p.accent.with_alpha(alpha),
+        )?;
+
+        self.draw_text(
+            &notif.app_name,
+            &self.formats.row_sub,
+            layout.app_label,
+            p.accent.with_alpha(alpha),
+            false,
+        )?;
+        self.draw_text(
+            &notif.title,
+            &self.formats.row_title,
+            layout.title,
+            p.text_primary.with_alpha(alpha),
+            false,
+        )?;
+        if !notif.body.is_empty() {
+            self.draw_text(
+                &notif.body,
+                &self.formats.row_sub,
+                layout.body,
+                p.text_secondary.with_alpha(alpha),
+                false,
+            )?;
+        }
+
+        let btn_r = ThemePalette::small_radius(state.shape);
+        self.paint_button_bg(
+            layout.dismiss_btn,
+            HitTarget::IncomingNotifDismiss,
+            state.hovered,
+            state.pressed,
+            None,
+            true,
+            btn_r,
+            p,
+            alpha,
+        )?;
+        self.draw_close_x(layout.dismiss_btn, p.text_secondary.with_alpha(alpha))?;
+        Ok(())
+    }
+
+    fn paint_hardware_hud(&self, state: &RenderState<'_>, alpha: f32) -> windows::core::Result<()> {
+        let Some(hud) = state.hardware_hud else {
+            return Ok(());
+        };
+        let layout = state.hud_layout;
+        let p = state.palette;
+        let is_muted = hud.kind == HardwareHudKind::Volume && hud.muted;
+        let tone = if is_muted {
+            p.semantic_crimson
+        } else if hud.kind == HardwareHudKind::Brightness {
+            p.semantic_amber
+        } else {
+            p.accent
+        };
+
+        match hud.kind {
+            HardwareHudKind::Volume => {
+                self.draw_volume_glyph(layout.icon, hud.level, hud.muted, tone.with_alpha(alpha))?;
+            }
+            HardwareHudKind::Brightness => {
+                self.draw_sun_glyph(layout.icon, tone.with_alpha(alpha))?;
+            }
+        }
+
+        let track_r = layout.bar_track.height * 0.5;
+        self.fill_rounded(layout.bar_track, track_r, p.well_bg.with_alpha(alpha))?;
+        let ratio = if is_muted {
+            0.0
+        } else {
+            (hud.level.min(100) as f32) / 100.0
+        };
+        let fill_w = (layout.bar_track.width * ratio).max(if ratio > 0.0 { 4.0 } else { 0.0 });
+        if fill_w > 0.0 {
+            self.fill_rounded(
+                RectF {
+                    x: layout.bar_track.x,
+                    y: layout.bar_track.y,
+                    width: fill_w,
+                    height: layout.bar_track.height,
+                },
+                track_r,
+                tone.with_alpha(alpha),
+            )?;
+        }
+
+        let label = format_hud_label(hud);
+        self.draw_text(
+            &label,
+            &self.formats.row_pct,
+            layout.value_label,
+            if is_muted {
+                p.semantic_crimson.with_alpha(alpha)
+            } else {
+                p.text_primary.with_alpha(alpha)
+            },
+            true,
+        )?;
+        Ok(())
+    }
+
+    fn paint_drag_over(&self, state: &RenderState<'_>, alpha: f32) -> windows::core::Result<()> {
+        let layout = state.drag_over_layout;
+        let p = state.palette;
+        let box_r = ThemePalette::control_radius(state.shape);
+
+        self.fill_rounded(
+            layout.dashed_box,
+            box_r,
+            p.accent_soft.with_alpha(alpha * 0.7),
+        )?;
+        let rr = to_rounded_rect(layout.dashed_box, box_r);
+        let brush = self.solid_brush(p.accent.with_alpha(alpha))?;
+        unsafe {
+            self.d2d_ctx
+                .DrawRoundedRectangle(&rr, &brush, 1.5, &self.dashed_stroke);
+        }
+
+        self.draw_drop_arrow_glyph(layout.icon, p.accent.with_alpha(alpha))?;
+        self.draw_text(
+            "Drop files to Stash",
+            &self.formats.btn_center,
+            layout.title,
+            p.text_primary.with_alpha(alpha),
+            false,
+        )?;
+        self.draw_text(
+            "Release to stage for quick Zip, PNG convert, or Reveal",
+            &self.formats.small_center,
+            layout.subtitle,
+            p.text_secondary.with_alpha(alpha),
+            false,
+        )?;
+        Ok(())
+    }
+
+    fn draw_tab_icon(&self, tab: ActiveTab, r: RectF, color: Rgba) -> windows::core::Result<()> {
+        match tab {
+            ActiveTab::Media => self.draw_mini_disc_glyph(r, color),
+            ActiveTab::Pomodoro => {
+                let brush = self.solid_brush(color)?;
+                let cx = r.x + r.width * 0.5;
+                let cy = r.y + r.height * 0.54;
+                let rad = (r.width.min(r.height) * 0.36).max(3.5);
+                unsafe {
+                    self.d2d_ctx.DrawEllipse(
+                        &D2D1_ELLIPSE {
+                            point: D2D_POINT_2F { x: cx, y: cy },
+                            radiusX: rad,
+                            radiusY: rad,
+                        },
+                        &brush,
+                        1.4,
+                        &self.round_stroke,
+                    );
+                    self.d2d_ctx.DrawLine(
+                        D2D_POINT_2F { x: cx, y: cy },
+                        D2D_POINT_2F {
+                            x: cx,
+                            y: cy - rad * 0.55,
+                        },
+                        &brush,
+                        1.4,
+                        &self.round_stroke,
+                    );
+                    self.d2d_ctx.DrawLine(
+                        D2D_POINT_2F { x: cx, y: cy },
+                        D2D_POINT_2F {
+                            x: cx + rad * 0.45,
+                            y: cy + rad * 0.15,
+                        },
+                        &brush,
+                        1.4,
+                        &self.round_stroke,
+                    );
+                }
+                Ok(())
+            }
+            ActiveTab::Stash => self.draw_stash_item_glyph(r, true, false, color),
+            ActiveTab::Battery => self.draw_mini_battery_glyph(r, 75, false, color),
+            ActiveTab::Notifications => self.draw_bell_glyph(r, color),
+        }
+    }
+
+    fn draw_bell_glyph(&self, r: RectF, color: Rgba) -> windows::core::Result<()> {
+        let brush = self.solid_brush(color)?;
+        let cx = r.x + r.width * 0.5;
+        let top = r.y + r.height * 0.14;
+        let bot = r.y + r.height * 0.74;
+        let hw = r.width * 0.34;
+        let geom: ID2D1PathGeometry1 = unsafe { self.d2d_factory.CreatePathGeometry()? };
+        let sink = unsafe { geom.Open()? };
+        unsafe {
+            sink.BeginFigure(
+                D2D_POINT_2F { x: cx - hw, y: bot },
+                D2D1_FIGURE_BEGIN_HOLLOW,
+            );
+            sink.AddLine(D2D_POINT_2F {
+                x: cx - hw * 0.78,
+                y: top + r.height * 0.24,
+            });
+            sink.AddBezier(&D2D1_BEZIER_SEGMENT {
+                point1: D2D_POINT_2F {
+                    x: cx - hw * 0.78,
+                    y: top,
+                },
+                point2: D2D_POINT_2F {
+                    x: cx + hw * 0.78,
+                    y: top,
+                },
+                point3: D2D_POINT_2F {
+                    x: cx + hw * 0.78,
+                    y: top + r.height * 0.24,
+                },
+            });
+            sink.AddLine(D2D_POINT_2F { x: cx + hw, y: bot });
+            sink.AddLine(D2D_POINT_2F { x: cx - hw, y: bot });
+            sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+            sink.Close()?;
+            self.d2d_ctx
+                .DrawGeometry(&geom, &brush, 1.35, &self.round_stroke);
+            self.d2d_ctx.DrawLine(
+                D2D_POINT_2F {
+                    x: cx - 1.5,
+                    y: r.y + r.height * 0.88,
+                },
+                D2D_POINT_2F {
+                    x: cx + 1.5,
+                    y: r.y + r.height * 0.88,
+                },
+                &brush,
+                1.5,
+                &self.round_stroke,
+            );
+        }
+        Ok(())
+    }
+
+    fn draw_moon_glyph(&self, r: RectF, color: Rgba) -> windows::core::Result<()> {
+        let brush = self.solid_brush(color)?;
+        let cx = r.x + r.width * 0.5;
+        let cy = r.y + r.height * 0.5;
+        let rad = r.width.min(r.height) * 0.42;
+        let geom: ID2D1PathGeometry1 = unsafe { self.d2d_factory.CreatePathGeometry()? };
+        let sink = unsafe { geom.Open()? };
+        unsafe {
+            sink.BeginFigure(
+                D2D_POINT_2F {
+                    x: cx + rad * 0.15,
+                    y: cy - rad,
+                },
+                D2D1_FIGURE_BEGIN_HOLLOW,
+            );
+            sink.AddArc(&D2D1_ARC_SEGMENT {
+                point: D2D_POINT_2F {
+                    x: cx + rad * 0.85,
+                    y: cy + rad * 0.45,
+                },
+                size: D2D_SIZE_F {
+                    width: rad,
+                    height: rad,
+                },
+                rotationAngle: 0.0,
+                sweepDirection:
+                    windows::Win32::Graphics::Direct2D::D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE,
+                arcSize: D2D1_ARC_SIZE_LARGE,
+            });
+            sink.EndFigure(D2D1_FIGURE_END_OPEN);
+            sink.Close()?;
+            self.d2d_ctx
+                .DrawGeometry(&geom, &brush, 1.5, &self.round_stroke);
+        }
+        Ok(())
+    }
+
+    fn draw_stash_item_glyph(
+        &self,
+        r: RectF,
+        is_file: bool,
+        is_image: bool,
+        color: Rgba,
+    ) -> windows::core::Result<()> {
+        let brush = self.solid_brush(color)?;
+        let box_r = RectF {
+            x: r.x + 1.5,
+            y: r.y + 1.5,
+            width: (r.width - 3.0).max(4.0),
+            height: (r.height - 3.0).max(4.0),
+        };
+        let rr = to_rounded_rect(box_r, 2.5);
+        unsafe {
+            self.d2d_ctx
+                .DrawRoundedRectangle(&rr, &brush, 1.35, &self.round_stroke);
+            if is_image {
+                let cx = box_r.x + box_r.width * 0.34;
+                let cy = box_r.y + box_r.height * 0.36;
+                self.d2d_ctx.FillEllipse(
+                    &D2D1_ELLIPSE {
+                        point: D2D_POINT_2F { x: cx, y: cy },
+                        radiusX: 1.4,
+                        radiusY: 1.4,
+                    },
+                    &brush,
+                );
+                self.d2d_ctx.DrawLine(
+                    D2D_POINT_2F {
+                        x: box_r.x + 2.0,
+                        y: box_r.bottom() - 2.0,
+                    },
+                    D2D_POINT_2F {
+                        x: box_r.x + box_r.width * 0.65,
+                        y: box_r.y + box_r.height * 0.52,
+                    },
+                    &brush,
+                    1.2,
+                    &self.round_stroke,
+                );
+            } else if is_file {
+                self.d2d_ctx.DrawLine(
+                    D2D_POINT_2F {
+                        x: box_r.x + 2.5,
+                        y: box_r.y + box_r.height * 0.36,
+                    },
+                    D2D_POINT_2F {
+                        x: box_r.right() - 2.5,
+                        y: box_r.y + box_r.height * 0.36,
+                    },
+                    &brush,
+                    1.2,
+                    &self.round_stroke,
+                );
+            } else {
+                let y1 = box_r.y + box_r.height * 0.38;
+                let y2 = box_r.y + box_r.height * 0.66;
+                self.d2d_ctx.DrawLine(
+                    D2D_POINT_2F {
+                        x: box_r.x + 2.5,
+                        y: y1,
+                    },
+                    D2D_POINT_2F {
+                        x: box_r.right() - 2.5,
+                        y: y1,
+                    },
+                    &brush,
+                    1.2,
+                    &self.round_stroke,
+                );
+                self.d2d_ctx.DrawLine(
+                    D2D_POINT_2F {
+                        x: box_r.x + 2.5,
+                        y: y2,
+                    },
+                    D2D_POINT_2F {
+                        x: box_r.right() - 4.0,
+                        y: y2,
+                    },
+                    &brush,
+                    1.2,
+                    &self.round_stroke,
+                );
+            }
+        }
+        Ok(())
+    }
+
+    fn draw_pin_glyph(&self, r: RectF, pinned: bool, color: Rgba) -> windows::core::Result<()> {
+        let brush = self.solid_brush(color)?;
+        let cx = r.x + r.width * 0.5;
+        let cy = r.y + r.height * 0.44;
+        unsafe {
+            let ell = D2D1_ELLIPSE {
+                point: D2D_POINT_2F { x: cx, y: cy },
+                radiusX: 2.8,
+                radiusY: 2.8,
+            };
+            if pinned {
+                self.d2d_ctx.FillEllipse(&ell, &brush);
+            } else {
+                self.d2d_ctx
+                    .DrawEllipse(&ell, &brush, 1.3, &self.round_stroke);
+            }
+            self.d2d_ctx.DrawLine(
+                D2D_POINT_2F { x: cx, y: cy + 2.8 },
+                D2D_POINT_2F { x: cx, y: cy + 6.2 },
+                &brush,
+                1.3,
+                &self.round_stroke,
+            );
+        }
+        Ok(())
+    }
+
+    fn draw_volume_glyph(
+        &self,
+        r: RectF,
+        level: u8,
+        muted: bool,
+        color: Rgba,
+    ) -> windows::core::Result<()> {
+        let brush = self.solid_brush(color)?;
+        let cy = r.y + r.height * 0.5;
+        let geom: ID2D1PathGeometry1 = unsafe { self.d2d_factory.CreatePathGeometry()? };
+        let sink = unsafe { geom.Open()? };
+        unsafe {
+            sink.BeginFigure(
+                D2D_POINT_2F {
+                    x: r.x + 1.5,
+                    y: cy - 3.0,
+                },
+                D2D1_FIGURE_BEGIN_FILLED,
+            );
+            sink.AddLine(D2D_POINT_2F {
+                x: r.x + 5.0,
+                y: cy - 3.0,
+            });
+            sink.AddLine(D2D_POINT_2F {
+                x: r.x + 9.2,
+                y: cy - 6.5,
+            });
+            sink.AddLine(D2D_POINT_2F {
+                x: r.x + 9.2,
+                y: cy + 6.5,
+            });
+            sink.AddLine(D2D_POINT_2F {
+                x: r.x + 5.0,
+                y: cy + 3.0,
+            });
+            sink.AddLine(D2D_POINT_2F {
+                x: r.x + 1.5,
+                y: cy + 3.0,
+            });
+            sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+            sink.Close()?;
+            self.d2d_ctx.FillGeometry(&geom, &brush, None);
+
+            if muted || level == 0 {
+                self.d2d_ctx.DrawLine(
+                    D2D_POINT_2F {
+                        x: r.x + 12.0,
+                        y: cy - 3.2,
+                    },
+                    D2D_POINT_2F {
+                        x: r.x + 16.5,
+                        y: cy + 3.2,
+                    },
+                    &brush,
+                    1.6,
+                    &self.round_stroke,
+                );
+                self.d2d_ctx.DrawLine(
+                    D2D_POINT_2F {
+                        x: r.x + 16.5,
+                        y: cy - 3.2,
+                    },
+                    D2D_POINT_2F {
+                        x: r.x + 12.0,
+                        y: cy + 3.2,
+                    },
+                    &brush,
+                    1.6,
+                    &self.round_stroke,
+                );
+            } else {
+                self.d2d_ctx.DrawLine(
+                    D2D_POINT_2F {
+                        x: r.x + 12.5,
+                        y: cy - 3.0,
+                    },
+                    D2D_POINT_2F {
+                        x: r.x + 12.5,
+                        y: cy + 3.0,
+                    },
+                    &brush,
+                    1.5,
+                    &self.round_stroke,
+                );
+                if level >= 50 {
+                    self.d2d_ctx.DrawLine(
+                        D2D_POINT_2F {
+                            x: r.x + 15.8,
+                            y: cy - 5.2,
+                        },
+                        D2D_POINT_2F {
+                            x: r.x + 15.8,
+                            y: cy + 5.2,
+                        },
+                        &brush,
+                        1.5,
+                        &self.round_stroke,
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn draw_sun_glyph(&self, r: RectF, color: Rgba) -> windows::core::Result<()> {
+        let brush = self.solid_brush(color)?;
+        let cx = r.x + r.width * 0.5;
+        let cy = r.y + r.height * 0.5;
+        unsafe {
+            self.d2d_ctx.FillEllipse(
+                &D2D1_ELLIPSE {
+                    point: D2D_POINT_2F { x: cx, y: cy },
+                    radiusX: 3.4,
+                    radiusY: 3.4,
+                },
+                &brush,
+            );
+            for i in 0..8 {
+                let angle = (i as f32) * std::f32::consts::FRAC_PI_4;
+                let (s, c) = angle.sin_cos();
+                self.d2d_ctx.DrawLine(
+                    D2D_POINT_2F {
+                        x: cx + c * 5.6,
+                        y: cy + s * 5.6,
+                    },
+                    D2D_POINT_2F {
+                        x: cx + c * 7.6,
+                        y: cy + s * 7.6,
+                    },
+                    &brush,
+                    1.4,
+                    &self.round_stroke,
+                );
+            }
+        }
+        Ok(())
+    }
+
+    fn draw_drop_arrow_glyph(&self, r: RectF, color: Rgba) -> windows::core::Result<()> {
+        let brush = self.solid_brush(color)?;
+        let cx = r.x + r.width * 0.5;
+        unsafe {
+            self.d2d_ctx.DrawLine(
+                D2D_POINT_2F {
+                    x: cx,
+                    y: r.y + 3.0,
+                },
+                D2D_POINT_2F {
+                    x: cx,
+                    y: r.bottom() - 6.0,
+                },
+                &brush,
+                1.8,
+                &self.round_stroke,
+            );
+            self.d2d_ctx.DrawLine(
+                D2D_POINT_2F {
+                    x: cx - 4.5,
+                    y: r.bottom() - 10.5,
+                },
+                D2D_POINT_2F {
+                    x: cx,
+                    y: r.bottom() - 6.0,
+                },
+                &brush,
+                1.8,
+                &self.round_stroke,
+            );
+            self.d2d_ctx.DrawLine(
+                D2D_POINT_2F {
+                    x: cx + 4.5,
+                    y: r.bottom() - 10.5,
+                },
+                D2D_POINT_2F {
+                    x: cx,
+                    y: r.bottom() - 6.0,
+                },
+                &brush,
+                1.8,
+                &self.round_stroke,
+            );
+            self.d2d_ctx.DrawLine(
+                D2D_POINT_2F {
+                    x: r.x + 3.0,
+                    y: r.bottom() - 2.0,
+                },
+                D2D_POINT_2F {
+                    x: r.right() - 3.0,
+                    y: r.bottom() - 2.0,
+                },
+                &brush,
+                1.8,
+                &self.round_stroke,
+            );
+        }
+        Ok(())
+    }
+
     fn paint_system_toast(&self, state: &RenderState<'_>, alpha: f32) -> windows::core::Result<()> {
         let Some(toast) = state.system_toast else {
             return Ok(());
@@ -1734,6 +2938,7 @@ impl GraphicsEngine {
         let (tone, soft) = match toast.kind {
             PillToastKind::BluetoothConnected => (p.semantic_emerald, p.semantic_emerald_soft),
             PillToastKind::LowBattery => (p.semantic_crimson, p.semantic_crimson_soft),
+            PillToastKind::DropzoneAction => (p.accent, p.accent_soft),
         };
 
         self.fill_rounded(

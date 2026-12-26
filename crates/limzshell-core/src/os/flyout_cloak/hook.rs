@@ -7,8 +7,8 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering}
 use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
-use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
+use windows::core::{w, PCWSTR, PWSTR};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DwmGetWindowAttribute, DwmSetWindowAttribute, DWMWA_CLOAK, DWMWA_CLOAKED,
 };
@@ -16,30 +16,78 @@ use windows::Win32::Graphics::Gdi::{
     CreateRectRgn, DeleteObject, GetMonitorInfoW, MonitorFromWindow, SetWindowRgn, HRGN,
     MONITORINFO, MONITOR_DEFAULTTONEAREST,
 };
-use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::Win32::System::Threading::{
+    GetCurrentThreadId, OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
+    PROCESS_QUERY_LIMITED_INFORMATION,
+};
 use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, FindWindowExW, GetClassNameW, GetForegroundWindow, GetMessageW,
-    GetWindowLongW, GetWindowRect, GetWindowThreadProcessId, IsWindow, IsWindowVisible, KillTimer,
-    PeekMessageW, PostThreadMessageW, SetTimer, SetWindowPos, ShowWindowAsync, TranslateMessage,
-    CHILDID_SELF, EVENT_OBJECT_CREATE, EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE,
-    EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_SHOW, GWL_EXSTYLE, MSG, OBJID_WINDOW, PM_NOREMOVE,
-    SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOWNA,
-    WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_APP, WM_QUIT, WM_TIMER, WS_EX_NOACTIVATE,
-    WS_EX_TOPMOST,
+    GetWindowLongW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId,
+    IsWindow, IsWindowVisible, KillTimer, PeekMessageW, PostThreadMessageW, SetTimer, SetWindowPos,
+    ShowWindowAsync, TranslateMessage, CHILDID_SELF, EVENT_OBJECT_CREATE, EVENT_OBJECT_DESTROY,
+    EVENT_OBJECT_HIDE, EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_SHOW, GWL_EXSTYLE, MSG,
+    OBJID_WINDOW, PM_NOREMOVE, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
+    SW_HIDE, SW_SHOWNA, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_APP, WM_QUIT, WM_TIMER,
+    WS_EX_NOACTIVATE, WS_EX_TOPMOST,
 };
-
-use crate::commands::system::{read_window_title, resolve_process_exe_path};
-use crate::os::fullscreen::RectBounds;
 
 use super::matcher::{
     classify_flyout_window_with_osd, covers_most_of_monitor, has_nontrivial_osd_size,
     is_candidate_flyout_class, is_excluded_interactive_title, is_offscreen_rect,
     is_osd_host_process_and_class, is_pending_osd_candidate_eligible,
     is_toast_host_process_and_class, is_within_hw_osd_correlation, matches_hardware_osd_geometry,
-    should_restore_visibility, FlyoutSuppressionKind, FlyoutWindowCandidate, SuppressedWindowState,
-    OFFSCREEN_COORDINATE, OFFSCREEN_THRESHOLD,
+    should_restore_visibility, FlyoutSuppressionKind, FlyoutWindowCandidate, RectBounds,
+    SuppressedWindowState, OFFSCREEN_COORDINATE, OFFSCREEN_THRESHOLD,
 };
+
+struct HandleGuard(HANDLE);
+
+impl Drop for HandleGuard {
+    fn drop(&mut self) {
+        if !self.0.is_invalid() {
+            unsafe {
+                let _ = CloseHandle(self.0);
+            }
+        }
+    }
+}
+
+fn read_window_title(hwnd: HWND) -> String {
+    let len = unsafe { GetWindowTextLengthW(hwnd) };
+    if len <= 0 {
+        return String::new();
+    }
+    let mut buf = vec![0u16; (len as usize) + 1];
+    let read_len = unsafe { GetWindowTextW(hwnd, &mut buf) };
+    if read_len <= 0 {
+        return String::new();
+    }
+    String::from_utf16_lossy(&buf[..read_len as usize])
+}
+
+fn resolve_process_exe_path(pid: u32) -> Option<String> {
+    if pid == 0 {
+        return None;
+    }
+    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()? };
+    let _guard = HandleGuard(handle);
+    let mut buf = vec![0u16; 1024];
+    let mut size = buf.len() as u32;
+    let ok = unsafe {
+        QueryFullProcessImageNameW(
+            handle,
+            PROCESS_NAME_WIN32,
+            PWSTR(buf.as_mut_ptr()),
+            &mut size,
+        )
+        .is_ok()
+    };
+    if !ok || size == 0 {
+        return None;
+    }
+    Some(String::from_utf16_lossy(&buf[..size as usize]))
+}
 
 #[link(name = "user32")]
 extern "system" {

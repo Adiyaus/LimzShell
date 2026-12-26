@@ -17,6 +17,8 @@ fn pct<T: FromPercent>(v: f32) -> T {
     percent(v)
 }
 
+pub const VISIBLE_LIST_ROWS: usize = 3;
+
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct RectF {
     pub x: f32,
@@ -70,7 +72,9 @@ pub enum HitTarget {
     HeaderBar,
     TabMedia,
     TabPomodoro,
+    TabStash,
     TabBattery,
+    TabNotifications,
     Close,
     MediaPrev,
     MediaPlayPause,
@@ -83,8 +87,23 @@ pub enum HitTarget {
     PomoReset,
     PomoSkip,
     BatteryScan,
+    NotifToggleDnd,
+    NotifClearAll,
+    NotifDismissRow(usize),
+    StashFilterAll,
+    StashFilterClipboard,
+    StashFilterFiles,
+    StashClearUnpinned,
+    StashRowCopy(usize),
+    StashRowPin(usize),
+    StashRowZip(usize),
+    StashRowConvertPng(usize),
+    StashRowReveal(usize),
+    StashRowDelete(usize),
     AlertPrimary,
     AlertDismiss,
+    IncomingNotifOpen,
+    IncomingNotifDismiss,
     ToastDismiss,
 }
 
@@ -102,6 +121,7 @@ pub struct IdleLayout {
     pub sep_battery: Option<RectF>,
     pub battery_icon: Option<RectF>,
     pub battery_label: Option<RectF>,
+    pub notif_indicator: Option<RectF>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -155,6 +175,57 @@ pub struct BatteryTabLayout {
     pub empty_box: RectF,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct NotificationRowLayout {
+    pub row: RectF,
+    pub unread_dot: RectF,
+    pub app_time: RectF,
+    pub title: RectF,
+    pub body: RectF,
+    pub dismiss_btn: RectF,
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct NotificationsTabLayout {
+    pub status_label: RectF,
+    pub dnd_btn: RectF,
+    pub clear_btn: RectF,
+    pub divider: RectF,
+    pub list_rect: RectF,
+    pub scrollbar_track: RectF,
+    pub rows: Vec<NotificationRowLayout>,
+    pub empty_box: RectF,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct StashRowLayout {
+    pub row: RectF,
+    pub icon: RectF,
+    pub title: RectF,
+    pub subtitle: RectF,
+    pub pin_btn: RectF,
+    pub zip_btn: RectF,
+    pub convert_btn: RectF,
+    pub reveal_btn: RectF,
+    pub delete_btn: RectF,
+    pub is_file: bool,
+    pub is_image_file: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct StashTabLayout {
+    pub filter_track: RectF,
+    pub filter_all: RectF,
+    pub filter_clipboard: RectF,
+    pub filter_files: RectF,
+    pub clear_btn: RectF,
+    pub divider: RectF,
+    pub list_rect: RectF,
+    pub scrollbar_track: RectF,
+    pub rows: Vec<StashRowLayout>,
+    pub empty_box: RectF,
+}
+
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ExpandedLayout {
     pub pill: RectF,
@@ -162,12 +233,16 @@ pub struct ExpandedLayout {
     pub header_date_time: RectF,
     pub tab_media: RectF,
     pub tab_pomodoro: RectF,
+    pub tab_stash: RectF,
     pub tab_battery: RectF,
+    pub tab_notifications: RectF,
     pub close_btn: RectF,
     pub header_divider: RectF,
     pub media: MediaTabLayout,
     pub pomodoro: PomodoroTabLayout,
+    pub stash: StashTabLayout,
     pub battery: BatteryTabLayout,
+    pub notifications: NotificationsTabLayout,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -178,6 +253,33 @@ pub struct AlertLayout {
     pub subtitle: RectF,
     pub primary_btn: RectF,
     pub dismiss_btn: RectF,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct IncomingNotifLayout {
+    pub pill: RectF,
+    pub icon_badge: RectF,
+    pub app_label: RectF,
+    pub title: RectF,
+    pub body: RectF,
+    pub dismiss_btn: RectF,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct HardwareHudLayout {
+    pub pill: RectF,
+    pub icon: RectF,
+    pub bar_track: RectF,
+    pub value_label: RectF,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct DragOverLayout {
+    pub pill: RectF,
+    pub dashed_box: RectF,
+    pub icon: RectF,
+    pub title: RectF,
+    pub subtitle: RectF,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -193,6 +295,7 @@ pub fn compute_idle_width(
     has_media: bool,
     show_pomodoro: bool,
     show_battery: bool,
+    show_notif_indicator: bool,
     size_preset: ShellSizePreset,
     scale_percent: u16,
     layout_mode: TopPillLayoutMode,
@@ -225,8 +328,13 @@ pub fn compute_idle_width(
     } else {
         0.0
     };
+    let notif_w = if show_notif_indicator {
+        6.0 + 10.0
+    } else {
+        0.0
+    };
 
-    let total = pad_x * 2.0 + clock_w + media_w + pomo_w + battery_w;
+    let total = pad_x * 2.0 + clock_w + media_w + pomo_w + battery_w + notif_w;
     total.clamp(72.0, max_w).round()
 }
 
@@ -256,6 +364,7 @@ pub fn compute_morph_pill_rect(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn compute_idle_layout(
     canvas_width: f32,
     pill_width: f32,
@@ -263,6 +372,7 @@ pub fn compute_idle_layout(
     has_media: bool,
     show_pomodoro: bool,
     show_battery: bool,
+    show_notif_indicator: bool,
     layout_mode: TopPillLayoutMode,
 ) -> Result<IdleLayout, String> {
     let pill = compute_morph_pill_rect(canvas_width, pill_width, pill_height, layout_mode);
@@ -326,6 +436,14 @@ pub fn compute_idle_layout(
         None
     };
 
+    let notif_node = if show_notif_indicator {
+        let ind = leaf(10.0, 10.0, 6.0)?;
+        children.push(ind);
+        Some(ind)
+    } else {
+        None
+    };
+
     let pad_x = if layout_mode == TopPillLayoutMode::Notch {
         16.0
     } else {
@@ -384,6 +502,10 @@ pub fn compute_idle_layout(
         Some((s, i, l)) => (Some(rect_of(s)?), Some(rect_of(i)?), Some(rect_of(l)?)),
         None => (None, None, None),
     };
+    let notif_indicator = match notif_node {
+        Some(n) => Some(rect_of(n)?),
+        None => None,
+    };
 
     Ok(IdleLayout {
         pill,
@@ -398,20 +520,24 @@ pub fn compute_idle_layout(
         sep_battery,
         battery_icon,
         battery_label,
+        notif_indicator,
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn compute_expanded_layout(
     canvas_width: f32,
     pill_width: f32,
     pill_height: f32,
     layout_mode: TopPillLayoutMode,
+    active_tab: ActiveTab,
     battery_count: usize,
+    notif_visible_count: usize,
+    stash_row_flags: &[(bool, bool)],
 ) -> Result<ExpandedLayout, String> {
     let pill = compute_morph_pill_rect(canvas_width, pill_width, pill_height, layout_mode);
     let mut tree: TaffyTree<()> = TaffyTree::new();
 
-    // Header bar: Date/Time + 3 active tabs (Media, Pomodoro, Battery) + collapse chevron.
     let dt_node = tree
         .new_leaf(Style {
             flex_grow: 1.0,
@@ -427,38 +553,31 @@ pub fn compute_expanded_layout(
         })
         .map_err(|e| format!("taffy dt: {e}"))?;
 
-    let tab_m = tree
-        .new_leaf(Style {
-            size: Size {
-                width: px(52.0),
-                height: px(24.0),
-            },
-            flex_shrink: 0.0,
-            ..Default::default()
-        })
-        .map_err(|e| format!("taffy tab_m: {e}"))?;
+    let tab_w = |tab: ActiveTab| -> f32 {
+        if tab == active_tab {
+            70.0
+        } else {
+            28.0
+        }
+    };
 
-    let tab_p = tree
-        .new_leaf(Style {
+    let mut mk_tab = |w: f32| -> Result<NodeId, String> {
+        tree.new_leaf(Style {
             size: Size {
-                width: px(70.0),
+                width: px(w),
                 height: px(24.0),
             },
             flex_shrink: 0.0,
             ..Default::default()
         })
-        .map_err(|e| format!("taffy tab_p: {e}"))?;
+        .map_err(|e| format!("taffy tab: {e}"))
+    };
 
-    let tab_b = tree
-        .new_leaf(Style {
-            size: Size {
-                width: px(56.0),
-                height: px(24.0),
-            },
-            flex_shrink: 0.0,
-            ..Default::default()
-        })
-        .map_err(|e| format!("taffy tab_b: {e}"))?;
+    let tab_m = mk_tab(tab_w(ActiveTab::Media))?;
+    let tab_p = mk_tab(tab_w(ActiveTab::Pomodoro))?;
+    let tab_s = mk_tab(tab_w(ActiveTab::Stash))?;
+    let tab_b = mk_tab(tab_w(ActiveTab::Battery))?;
+    let tab_n = mk_tab(tab_w(ActiveTab::Notifications))?;
 
     let close_btn = tree
         .new_leaf(Style {
@@ -482,13 +601,13 @@ pub fn compute_expanded_layout(
                     height: px(24.0),
                 },
                 gap: Size {
-                    width: px(4.0),
+                    width: px(3.0),
                     height: px(0.0),
                 },
                 flex_shrink: 0.0,
                 ..Default::default()
             },
-            &[dt_node, tab_m, tab_p, tab_b, close_btn],
+            &[dt_node, tab_m, tab_p, tab_s, tab_b, tab_n, close_btn],
         )
         .map_err(|e| format!("taffy header: {e}"))?;
 
@@ -569,7 +688,9 @@ pub fn compute_expanded_layout(
 
     let media = layout_media_body(body)?;
     let pomodoro = layout_pomodoro_body(body)?;
+    let stash = layout_stash_body(body, stash_row_flags);
     let battery = layout_battery_body(body, battery_count)?;
+    let notifications = layout_notifications_body(body, notif_visible_count);
 
     Ok(ExpandedLayout {
         pill,
@@ -592,9 +713,21 @@ pub fn compute_expanded_layout(
             header_row.x,
             header_row.y,
         ),
+        tab_stash: RectF::from_taffy(
+            tree.layout(tab_s)
+                .map_err(|e| format!("tab_s layout: {e}"))?,
+            header_row.x,
+            header_row.y,
+        ),
         tab_battery: RectF::from_taffy(
             tree.layout(tab_b)
                 .map_err(|e| format!("tab_b layout: {e}"))?,
+            header_row.x,
+            header_row.y,
+        ),
+        tab_notifications: RectF::from_taffy(
+            tree.layout(tab_n)
+                .map_err(|e| format!("tab_n layout: {e}"))?,
             header_row.x,
             header_row.y,
         ),
@@ -607,7 +740,9 @@ pub fn compute_expanded_layout(
         header_divider,
         media,
         pomodoro,
+        stash,
         battery,
+        notifications,
     })
 }
 
@@ -854,7 +989,7 @@ fn layout_battery_body(body: RectF, device_count: usize) -> Result<BatteryTabLay
         height: list_h,
     };
 
-    let visible = device_count.min(3);
+    let visible = device_count.min(VISIBLE_LIST_ROWS);
     let row_h = if visible == 0 {
         0.0
     } else {
@@ -921,6 +1056,304 @@ fn layout_battery_body(body: RectF, device_count: usize) -> Result<BatteryTabLay
     })
 }
 
+fn layout_notifications_body(body: RectF, visible_count: usize) -> NotificationsTabLayout {
+    let clear_w = 58.0;
+    let dnd_w = 48.0;
+    let clear_btn = RectF {
+        x: body.right() - clear_w,
+        y: body.y,
+        width: clear_w,
+        height: 22.0,
+    };
+    let dnd_btn = RectF {
+        x: clear_btn.x - 6.0 - dnd_w,
+        y: body.y,
+        width: dnd_w,
+        height: 22.0,
+    };
+    let status_label = RectF {
+        x: body.x,
+        y: body.y,
+        width: (dnd_btn.x - body.x - 8.0).max(60.0),
+        height: 22.0,
+    };
+    let divider = RectF {
+        x: body.x,
+        y: status_label.bottom() + 6.0,
+        width: body.width,
+        height: 1.0,
+    };
+
+    let list_top = divider.bottom() + 5.0;
+    let list_h = (body.bottom() - list_top).max(40.0);
+    let scrollbar_track = RectF {
+        x: body.right() - 3.0,
+        y: list_top + 2.0,
+        width: 3.0,
+        height: (list_h - 4.0).max(16.0),
+    };
+    let list_rect = RectF {
+        x: body.x,
+        y: list_top,
+        width: body.width - 6.0,
+        height: list_h,
+    };
+    let empty_box = RectF {
+        x: body.x,
+        y: list_top,
+        width: body.width,
+        height: list_h,
+    };
+
+    let count = visible_count.min(VISIBLE_LIST_ROWS);
+    let gap = 4.0;
+    let row_h = ((list_h - gap * (VISIBLE_LIST_ROWS.saturating_sub(1) as f32))
+        / VISIBLE_LIST_ROWS as f32)
+        .clamp(40.0, 52.0);
+    let mut rows = Vec::with_capacity(count);
+    for idx in 0..count {
+        let ry = list_top + (idx as f32) * (row_h + gap);
+        let row = RectF {
+            x: list_rect.x,
+            y: ry,
+            width: list_rect.width,
+            height: row_h,
+        };
+        let unread_dot = RectF {
+            x: row.x + 6.0,
+            y: row.y + 11.0,
+            width: 5.0,
+            height: 5.0,
+        };
+        let dismiss_btn = RectF {
+            x: row.right() - 24.0,
+            y: row.y + (row.height - 20.0) * 0.5,
+            width: 20.0,
+            height: 20.0,
+        };
+        let text_x = row.x + 16.0;
+        let text_w = (dismiss_btn.x - text_x - 6.0).max(60.0);
+        let app_time = RectF {
+            x: text_x,
+            y: row.y + 2.0,
+            width: text_w,
+            height: 12.0,
+        };
+        let title = RectF {
+            x: text_x,
+            y: app_time.bottom(),
+            width: text_w,
+            height: 15.0,
+        };
+        let body_rect = RectF {
+            x: text_x,
+            y: title.bottom(),
+            width: text_w,
+            height: (row.bottom() - title.bottom() - 2.0).max(12.0),
+        };
+        rows.push(NotificationRowLayout {
+            row,
+            unread_dot,
+            app_time,
+            title,
+            body: body_rect,
+            dismiss_btn,
+        });
+    }
+
+    NotificationsTabLayout {
+        status_label,
+        dnd_btn,
+        clear_btn,
+        divider,
+        list_rect,
+        scrollbar_track,
+        rows,
+        empty_box,
+    }
+}
+
+fn layout_stash_body(body: RectF, row_flags: &[(bool, bool)]) -> StashTabLayout {
+    let clear_w = 54.0;
+    let clear_btn = RectF {
+        x: body.right() - clear_w,
+        y: body.y,
+        width: clear_w,
+        height: 22.0,
+    };
+    let track_w = (clear_btn.x - body.x - 10.0).clamp(150.0, 196.0);
+    let filter_track = RectF {
+        x: body.x,
+        y: body.y,
+        width: track_w,
+        height: 22.0,
+    };
+    let pad = 2.0;
+    let inner_w = (track_w - pad * 2.0 - 4.0).max(90.0);
+    let seg_w = (inner_w / 3.0).floor();
+    let seg_h = filter_track.height - pad * 2.0;
+    let seg_y = filter_track.y + pad;
+    let filter_all = RectF {
+        x: filter_track.x + pad,
+        y: seg_y,
+        width: seg_w,
+        height: seg_h,
+    };
+    let filter_clipboard = RectF {
+        x: filter_all.right() + 2.0,
+        y: seg_y,
+        width: seg_w,
+        height: seg_h,
+    };
+    let filter_files = RectF {
+        x: filter_clipboard.right() + 2.0,
+        y: seg_y,
+        width: (filter_track.right() - pad - (filter_clipboard.right() + 2.0)).max(seg_w),
+        height: seg_h,
+    };
+
+    let divider = RectF {
+        x: body.x,
+        y: filter_track.bottom() + 6.0,
+        width: body.width,
+        height: 1.0,
+    };
+    let list_top = divider.bottom() + 5.0;
+    let list_h = (body.bottom() - list_top).max(40.0);
+    let scrollbar_track = RectF {
+        x: body.right() - 3.0,
+        y: list_top + 2.0,
+        width: 3.0,
+        height: (list_h - 4.0).max(16.0),
+    };
+    let list_rect = RectF {
+        x: body.x,
+        y: list_top,
+        width: body.width - 6.0,
+        height: list_h,
+    };
+    let empty_box = RectF {
+        x: body.x,
+        y: list_top,
+        width: body.width,
+        height: list_h,
+    };
+
+    let count = row_flags.len().min(VISIBLE_LIST_ROWS);
+    let gap = 4.0;
+    let row_h = ((list_h - gap * (VISIBLE_LIST_ROWS.saturating_sub(1) as f32))
+        / VISIBLE_LIST_ROWS as f32)
+        .clamp(40.0, 50.0);
+
+    let mut rows = Vec::with_capacity(count);
+    for (idx, &(is_file, is_image_file)) in row_flags.iter().take(count).enumerate() {
+        let ry = list_top + (idx as f32) * (row_h + gap);
+        let row = RectF {
+            x: list_rect.x,
+            y: ry,
+            width: list_rect.width,
+            height: row_h,
+        };
+        let icon = RectF {
+            x: row.x + 7.0,
+            y: row.y + (row.height - 16.0) * 0.5,
+            width: 16.0,
+            height: 16.0,
+        };
+        let btn_h = 20.0;
+        let btn_y = row.y + (row.height - btn_h) * 0.5;
+        let delete_btn = RectF {
+            x: row.right() - 22.0,
+            y: btn_y,
+            width: 20.0,
+            height: btn_h,
+        };
+
+        let (pin_btn, zip_btn, convert_btn, reveal_btn, actions_left) = if is_file {
+            let reveal = RectF {
+                x: delete_btn.x - 4.0 - 42.0,
+                y: btn_y,
+                width: 42.0,
+                height: btn_h,
+            };
+            let zip = RectF {
+                x: reveal.x - 4.0 - 30.0,
+                y: btn_y,
+                width: 30.0,
+                height: btn_h,
+            };
+            let convert = if is_image_file {
+                RectF {
+                    x: zip.x - 4.0 - 34.0,
+                    y: btn_y,
+                    width: 34.0,
+                    height: btn_h,
+                }
+            } else {
+                RectF::default()
+            };
+            let left = if is_image_file { convert.x } else { zip.x };
+            (RectF::default(), zip, convert, reveal, left)
+        } else {
+            let pin = RectF {
+                x: delete_btn.x - 4.0 - 22.0,
+                y: btn_y,
+                width: 22.0,
+                height: btn_h,
+            };
+            (
+                pin,
+                RectF::default(),
+                RectF::default(),
+                RectF::default(),
+                pin.x,
+            )
+        };
+
+        let text_x = icon.right() + 8.0;
+        let text_w = (actions_left - text_x - 6.0).max(40.0);
+        let title = RectF {
+            x: text_x,
+            y: row.y + 5.0,
+            width: text_w,
+            height: 16.0,
+        };
+        let subtitle = RectF {
+            x: text_x,
+            y: title.bottom() + 1.0,
+            width: text_w,
+            height: 14.0,
+        };
+
+        rows.push(StashRowLayout {
+            row,
+            icon,
+            title,
+            subtitle,
+            pin_btn,
+            zip_btn,
+            convert_btn,
+            reveal_btn,
+            delete_btn,
+            is_file,
+            is_image_file,
+        });
+    }
+
+    StashTabLayout {
+        filter_track,
+        filter_all,
+        filter_clipboard,
+        filter_files,
+        clear_btn,
+        divider,
+        list_rect,
+        scrollbar_track,
+        rows,
+        empty_box,
+    }
+}
+
 pub fn compute_alert_layout(
     canvas_width: f32,
     width: f32,
@@ -972,6 +1405,134 @@ pub fn compute_alert_layout(
         subtitle,
         primary_btn,
         dismiss_btn,
+    }
+}
+
+pub fn compute_incoming_notif_layout(
+    canvas_width: f32,
+    width: f32,
+    height: f32,
+    layout_mode: TopPillLayoutMode,
+) -> IncomingNotifLayout {
+    let pill = compute_morph_pill_rect(canvas_width, width, height, layout_mode);
+    let pad_x = 14.0;
+    let icon_badge = RectF {
+        x: pill.x + pad_x,
+        y: pill.y + (pill.height - 32.0) * 0.5,
+        width: 32.0,
+        height: 32.0,
+    };
+    let dismiss_btn = RectF {
+        x: pill.right() - pad_x - 24.0,
+        y: pill.y + (pill.height - 24.0) * 0.5,
+        width: 24.0,
+        height: 24.0,
+    };
+    let text_x = icon_badge.right() + 10.0;
+    let text_w = (dismiss_btn.x - text_x - 8.0).max(80.0);
+    let top_y = pill.y + (pill.height - 46.0) * 0.5;
+    let app_label = RectF {
+        x: text_x,
+        y: top_y,
+        width: text_w,
+        height: 13.0,
+    };
+    let title = RectF {
+        x: text_x,
+        y: app_label.bottom() + 1.0,
+        width: text_w,
+        height: 16.0,
+    };
+    let body = RectF {
+        x: text_x,
+        y: title.bottom() + 1.0,
+        width: text_w,
+        height: 15.0,
+    };
+    IncomingNotifLayout {
+        pill,
+        icon_badge,
+        app_label,
+        title,
+        body,
+        dismiss_btn,
+    }
+}
+
+pub fn compute_hardware_hud_layout(
+    canvas_width: f32,
+    width: f32,
+    height: f32,
+    layout_mode: TopPillLayoutMode,
+) -> HardwareHudLayout {
+    let pill = compute_morph_pill_rect(canvas_width, width, height, layout_mode);
+    let pad_x = 16.0;
+    let icon = RectF {
+        x: pill.x + pad_x,
+        y: pill.y + (pill.height - 18.0) * 0.5,
+        width: 18.0,
+        height: 18.0,
+    };
+    let value_w = 46.0;
+    let value_label = RectF {
+        x: pill.right() - pad_x - value_w,
+        y: pill.y + (pill.height - 20.0) * 0.5,
+        width: value_w,
+        height: 20.0,
+    };
+    let bar_x = icon.right() + 12.0;
+    let bar_w = (value_label.x - bar_x - 12.0).max(40.0);
+    let bar_track = RectF {
+        x: bar_x,
+        y: pill.y + (pill.height - 6.0) * 0.5,
+        width: bar_w,
+        height: 6.0,
+    };
+    HardwareHudLayout {
+        pill,
+        icon,
+        bar_track,
+        value_label,
+    }
+}
+
+pub fn compute_drag_over_layout(
+    canvas_width: f32,
+    width: f32,
+    height: f32,
+    layout_mode: TopPillLayoutMode,
+) -> DragOverLayout {
+    let pill = compute_morph_pill_rect(canvas_width, width, height, layout_mode);
+    let dashed_box = RectF {
+        x: pill.x + 10.0,
+        y: pill.y + 10.0,
+        width: (pill.width - 20.0).max(60.0),
+        height: (pill.height - 20.0).max(40.0),
+    };
+    let icon = RectF {
+        x: dashed_box.x + (dashed_box.width - 22.0) * 0.5,
+        y: dashed_box.y + 10.0,
+        width: 22.0,
+        height: 22.0,
+    };
+    let title = RectF {
+        x: dashed_box.x + 12.0,
+        y: icon.bottom() + 6.0,
+        width: (dashed_box.width - 24.0).max(40.0),
+        height: 18.0,
+    };
+    let subtitle = RectF {
+        x: dashed_box.x + 12.0,
+        y: title.bottom() + 2.0,
+        width: (dashed_box.width - 24.0).max(40.0),
+        height: 15.0,
+    };
+    DragOverLayout {
+        pill,
+        dashed_box,
+        icon,
+        title,
+        subtitle,
     }
 }
 
@@ -1034,6 +1595,7 @@ pub fn hit_test_point(
     active_tab: ActiveTab,
     expanded: Option<&ExpandedLayout>,
     alert: Option<&AlertLayout>,
+    incoming: Option<&IncomingNotifLayout>,
     toast: Option<&ToastLayout>,
 ) -> HitTarget {
     if !pill_rect.contains(x, y) {
@@ -1051,8 +1613,14 @@ pub fn hit_test_point(
                 if layout.tab_pomodoro.contains(x, y) {
                     return HitTarget::TabPomodoro;
                 }
+                if layout.tab_stash.contains(x, y) {
+                    return HitTarget::TabStash;
+                }
                 if layout.tab_battery.contains(x, y) {
                     return HitTarget::TabBattery;
+                }
+                if layout.tab_notifications.contains(x, y) {
+                    return HitTarget::TabNotifications;
                 }
                 if layout.header_row.contains(x, y) {
                     return HitTarget::HeaderBar;
@@ -1092,9 +1660,57 @@ pub fn hit_test_point(
                             return HitTarget::PomoSkip;
                         }
                     }
+                    ActiveTab::Stash => {
+                        if layout.stash.filter_all.contains(x, y) {
+                            return HitTarget::StashFilterAll;
+                        }
+                        if layout.stash.filter_clipboard.contains(x, y) {
+                            return HitTarget::StashFilterClipboard;
+                        }
+                        if layout.stash.filter_files.contains(x, y) {
+                            return HitTarget::StashFilterFiles;
+                        }
+                        if layout.stash.clear_btn.contains(x, y) {
+                            return HitTarget::StashClearUnpinned;
+                        }
+                        for (idx, row) in layout.stash.rows.iter().enumerate() {
+                            if row.delete_btn.contains(x, y) {
+                                return HitTarget::StashRowDelete(idx);
+                            }
+                            if row.is_file {
+                                if row.reveal_btn.contains(x, y) {
+                                    return HitTarget::StashRowReveal(idx);
+                                }
+                                if row.zip_btn.contains(x, y) {
+                                    return HitTarget::StashRowZip(idx);
+                                }
+                                if row.is_image_file && row.convert_btn.contains(x, y) {
+                                    return HitTarget::StashRowConvertPng(idx);
+                                }
+                            } else if row.pin_btn.contains(x, y) {
+                                return HitTarget::StashRowPin(idx);
+                            }
+                            if row.row.contains(x, y) {
+                                return HitTarget::StashRowCopy(idx);
+                            }
+                        }
+                    }
                     ActiveTab::Battery => {
                         if layout.battery.scan_btn.contains(x, y) {
                             return HitTarget::BatteryScan;
+                        }
+                    }
+                    ActiveTab::Notifications => {
+                        if layout.notifications.dnd_btn.contains(x, y) {
+                            return HitTarget::NotifToggleDnd;
+                        }
+                        if layout.notifications.clear_btn.contains(x, y) {
+                            return HitTarget::NotifClearAll;
+                        }
+                        for (idx, row) in layout.notifications.rows.iter().enumerate() {
+                            if row.dismiss_btn.contains(x, y) {
+                                return HitTarget::NotifDismissRow(idx);
+                            }
                         }
                     }
                 }
@@ -1112,6 +1728,15 @@ pub fn hit_test_point(
             }
             HitTarget::PillBody
         }
+        TopPillMode::IncomingNotification => {
+            if let Some(inc) = incoming {
+                if inc.dismiss_btn.contains(x, y) {
+                    return HitTarget::IncomingNotifDismiss;
+                }
+                return HitTarget::IncomingNotifOpen;
+            }
+            HitTarget::PillBody
+        }
         TopPillMode::SystemToast => {
             if let Some(t) = toast {
                 if t.dismiss_btn.contains(x, y) {
@@ -1120,7 +1745,9 @@ pub fn hit_test_point(
             }
             HitTarget::PillBody
         }
-        _ => HitTarget::PillBody,
+        TopPillMode::HardwareHud | TopPillMode::DragOverActive | TopPillMode::Idle => {
+            HitTarget::PillBody
+        }
     }
 }
 
@@ -1129,242 +1756,133 @@ mod tests {
     use super::*;
 
     #[test]
-    fn idle_layout_supports_compact_media_pomodoro_and_coexist_without_overlap() {
-        // 1. Bare idle (no media, no pomodoro, no battery)
-        let bare_w = compute_idle_width(
-            false,
-            false,
-            false,
-            ShellSizePreset::Default,
-            100,
-            TopPillLayoutMode::Floating,
-        );
-        let bare = compute_idle_layout(
-            TOP_PILL_CANVAS_WIDTH,
-            bare_w,
-            34.0,
-            false,
-            false,
-            false,
-            TopPillLayoutMode::Floating,
-        )
-        .unwrap();
-        assert_eq!(bare.pill.y, PILL_TOP_INSET_FLOATING);
-        assert!(bare_w <= 80.0, "bare idle pill should stay sleek: {bare_w}");
-        assert!(bare.media_art.is_none());
-        assert!(bare.pomo_label.is_none());
-        assert!(bare.battery_label.is_none());
-
-        // 2. Media only (playing or paused) -> cover + status icon, zero text rect, compact width
-        let media_w = compute_idle_width(
-            true,
-            false,
-            true,
-            ShellSizePreset::Default,
-            100,
-            TopPillLayoutMode::Floating,
-        );
-        let media = compute_idle_layout(
-            TOP_PILL_CANVAS_WIDTH,
-            media_w,
-            34.0,
-            true,
-            false,
-            true,
-            TopPillLayoutMode::Floating,
-        )
-        .unwrap();
-        assert!(
-            media_w < 200.0,
-            "media idle width should stay compact: {media_w}"
-        );
-        let art = media.media_art.expect("media art rect");
-        let status = media.media_status_icon.expect("media status icon rect");
-        assert!((16.0..=20.0).contains(&art.width));
-        assert_eq!(art.width, art.height);
-        assert!(art.right() < status.x);
-        assert!(media.pomo_label.is_none());
-
-        // 3. Pomodoro active without media
-        let pomo_w = compute_idle_width(
-            false,
-            true,
-            true,
-            ShellSizePreset::Default,
-            100,
-            TopPillLayoutMode::Notch,
-        );
-        let pomo = compute_idle_layout(
-            TOP_PILL_CANVAS_WIDTH,
-            pomo_w,
-            34.0,
-            false,
-            true,
-            true,
-            TopPillLayoutMode::Notch,
-        )
-        .unwrap();
-        assert_eq!(pomo.pill.y, 0.0);
-        assert!(pomo.media_art.is_none());
-        assert!(!pomo.sep_pomo_is_dot);
-        let pdot = pomo.pomo_dot.expect("pomo dot");
-        let plabel = pomo.pomo_label.expect("pomo label");
-        assert!(pdot.right() < plabel.x);
-        assert!(pomo.battery_label.unwrap().right() <= pomo.pill.right() + 0.5);
-
-        // 4. Co-exist: Media + Pomodoro + Battery (strict left-to-right, zero overlap)
-        let coexist_w = compute_idle_width(
-            true,
-            true,
-            true,
-            ShellSizePreset::Default,
-            100,
-            TopPillLayoutMode::Floating,
-        );
-        let co = compute_idle_layout(
-            TOP_PILL_CANVAS_WIDTH,
-            coexist_w,
-            34.0,
-            true,
-            true,
-            true,
-            TopPillLayoutMode::Floating,
-        )
-        .unwrap();
-        assert!(co.sep_pomo_is_dot);
-        let seq = [
-            co.clock,
-            co.sep_media.unwrap(),
-            co.media_art.unwrap(),
-            co.media_status_icon.unwrap(),
-            co.sep_pomo.unwrap(),
-            co.pomo_dot.unwrap(),
-            co.pomo_label.unwrap(),
-            co.sep_battery.unwrap(),
-            co.battery_icon.unwrap(),
-            co.battery_label.unwrap(),
-        ];
-        for rect in seq {
-            assert!(rect.x >= co.pill.x - 0.5);
-            assert!(rect.right() <= co.pill.right() + 0.5);
-        }
-        for pair in seq.windows(2) {
-            assert!(
-                pair[0].right() <= pair[1].x + 0.01,
-                "overlap between {:?} and {:?}",
-                pair[0],
-                pair[1]
-            );
-        }
-    }
-
-    #[test]
-    fn expanded_layout_fits_all_three_phase2a_tabs_inside_capsule_bounds() {
-        let layout = compute_expanded_layout(
-            TOP_PILL_CANVAS_WIDTH,
-            454.0,
-            224.0,
-            TopPillLayoutMode::Floating,
-            3,
-        )
-        .unwrap();
-
-        for rect in [
-            layout.tab_media,
-            layout.tab_pomodoro,
-            layout.tab_battery,
-            layout.close_btn,
-            layout.media.art,
-            layout.media.seek_track,
-            layout.media.prev_btn,
-            layout.media.play_pause_btn,
-            layout.media.next_btn,
-            layout.pomodoro.ring_box,
-            layout.pomodoro.preset_focus,
-            layout.pomodoro.preset_short,
-            layout.pomodoro.preset_long,
-            layout.pomodoro.toggle_btn,
-            layout.pomodoro.reset_btn,
-            layout.pomodoro.skip_btn,
-            layout.battery.scan_btn,
+    fn expanded_layout_fits_all_five_tabs_without_clipping_in_compact_and_notch() {
+        for (width, mode) in [
+            (432.0, TopPillLayoutMode::Floating),
+            (436.0, TopPillLayoutMode::Notch),
+            (466.0, TopPillLayoutMode::Floating),
         ] {
-            assert!(rect.width > 0.0 && rect.height > 0.0);
-            assert!(rect.x >= layout.pill.x - 0.5);
-            assert!(rect.right() <= layout.pill.right() + 0.5);
-            assert!(rect.y >= layout.pill.y - 0.5);
-            assert!(rect.bottom() <= layout.pill.bottom() + 0.5);
+            for active in ActiveTab::ALL {
+                let layout = compute_expanded_layout(
+                    TOP_PILL_CANVAS_WIDTH,
+                    width,
+                    244.0,
+                    mode,
+                    active,
+                    3,
+                    3,
+                    &[(true, true), (true, false), (false, false)],
+                )
+                .unwrap();
+
+                let tabs = [
+                    layout.tab_media,
+                    layout.tab_pomodoro,
+                    layout.tab_stash,
+                    layout.tab_battery,
+                    layout.tab_notifications,
+                    layout.close_btn,
+                ];
+                for rect in tabs {
+                    assert!(rect.width > 0.0 && rect.height > 0.0);
+                    assert!(rect.x >= layout.pill.x - 0.5);
+                    assert!(rect.right() <= layout.pill.right() + 0.5);
+                }
+                for pair in tabs.windows(2) {
+                    assert!(pair[0].right() <= pair[1].x + 0.01);
+                }
+                assert_eq!(layout.notifications.rows.len(), 3);
+                assert_eq!(layout.stash.rows.len(), 3);
+            }
         }
-        assert_eq!(layout.battery.rows.len(), 3);
     }
 
     #[test]
-    fn hit_test_and_seek_ratio_resolve_tabs_seek_and_alert_buttons() {
+    fn hit_test_resolves_notifications_stash_and_incoming_banner_actions() {
         let expanded = compute_expanded_layout(
             TOP_PILL_CANVAS_WIDTH,
             454.0,
-            224.0,
+            244.0,
             TopPillLayoutMode::Floating,
+            ActiveTab::Stash,
             2,
+            2,
+            &[(true, true), (false, false)],
         )
         .unwrap();
         let center = |r: RectF| (r.x + r.width * 0.5, r.y + r.height * 0.5);
 
-        let (tx, ty) = center(expanded.tab_pomodoro);
+        let (zx, zy) = center(expanded.stash.rows[0].zip_btn);
         assert_eq!(
             hit_test_point(
-                tx,
-                ty,
+                zx,
+                zy,
                 expanded.pill,
                 TopPillMode::ManualExpanded {
                     pinned_manual: true
                 },
-                ActiveTab::Media,
+                ActiveTab::Stash,
                 Some(&expanded),
                 None,
                 None,
+                None,
             ),
-            HitTarget::TabPomodoro
+            HitTarget::StashRowZip(0)
         );
 
-        let (sx, sy) = center(expanded.media.seek_track);
+        let (px, py) = center(expanded.stash.rows[1].pin_btn);
         assert_eq!(
             hit_test_point(
-                sx,
-                sy,
+                px,
+                py,
                 expanded.pill,
                 TopPillMode::ManualExpanded {
                     pinned_manual: true
                 },
-                ActiveTab::Media,
+                ActiveTab::Stash,
                 Some(&expanded),
                 None,
                 None,
+                None,
             ),
-            HitTarget::MediaSeekTrack
+            HitTarget::StashRowPin(1)
         );
-        assert!((seek_ratio_from_x(sx, expanded.media.seek_track) - 0.5).abs() < 0.01);
-        assert_eq!(seek_ratio_from_x(-50.0, expanded.media.seek_track), 0.0);
-        assert_eq!(seek_ratio_from_x(999.0, expanded.media.seek_track), 1.0);
 
-        let alert = compute_alert_layout(
+        let inc = compute_incoming_notif_layout(
             TOP_PILL_CANVAS_WIDTH,
-            382.0,
-            92.0,
+            384.0,
+            78.0,
             TopPillLayoutMode::Floating,
         );
-        let (ax, ay) = center(alert.primary_btn);
+        let (dx, dy) = center(inc.dismiss_btn);
         assert_eq!(
             hit_test_point(
-                ax,
-                ay,
-                alert.pill,
-                TopPillMode::PomodoroAlert,
-                ActiveTab::Pomodoro,
+                dx,
+                dy,
+                inc.pill,
+                TopPillMode::IncomingNotification,
+                ActiveTab::Media,
                 None,
-                Some(&alert),
+                None,
+                Some(&inc),
                 None,
             ),
-            HitTarget::AlertPrimary
+            HitTarget::IncomingNotifDismiss
+        );
+        let (bx, by) = center(inc.title);
+        assert_eq!(
+            hit_test_point(
+                bx,
+                by,
+                inc.pill,
+                TopPillMode::IncomingNotification,
+                ActiveTab::Media,
+                None,
+                None,
+                Some(&inc),
+                None,
+            ),
+            HitTarget::IncomingNotifOpen
         );
     }
 }

@@ -2,6 +2,7 @@
 #![cfg_attr(not(test), deny(clippy::unwrap_used))]
 
 mod bridge;
+mod drop_target;
 mod graphics;
 mod layout;
 mod pomodoro;

@@ -1,13 +1,15 @@
 use std::ffi::c_void;
 use std::mem::size_of;
+use std::path::Path;
 use std::ptr::null_mut;
 use std::sync::atomic::{AtomicI32, AtomicIsize, Ordering};
-use std::time::Instant;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use limzshell_core::models::{
-    BatteryDevice, BatterySourceKind, MediaState, PomodoroPhase, ShellCustomizationConfig,
-    TopPillLayoutMode,
+    BatteryDevice, BatterySourceKind, ClipboardItem, MediaState, NotificationsState, PomodoroPhase,
+    ShellCustomizationConfig, StashItem, TopPillLayoutMode,
 };
+use limzshell_core::services::dropzone::is_supported_dropzone_image_ext;
 use limzshell_core::services::media::{format_mm_ss, progress_ratio, MediaAction};
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{BOOL, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -39,12 +41,21 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
-use crate::bridge::{CoreBridge, CORE_EVENT_BATTERY, CORE_EVENT_MEDIA, WM_APP_CORE_EVENT};
-use crate::graphics::{GraphicsEngine, RenderState};
+use crate::bridge::{
+    CoreBridge, CORE_EVENT_BATTERY, CORE_EVENT_CLIPBOARD, CORE_EVENT_DROPZONE_FEEDBACK,
+    CORE_EVENT_HARDWARE_HUD, CORE_EVENT_INCOMING_NOTIFICATION, CORE_EVENT_MEDIA,
+    CORE_EVENT_NOTIFICATIONS, CORE_EVENT_STASH, WM_APP_CORE_EVENT,
+};
+use crate::drop_target::{
+    DropTargetGuard, DROP_EVENT_DROPPED, DROP_EVENT_ENTER, DROP_EVENT_LEAVE, WM_APP_DROP_EVENT,
+};
+use crate::graphics::{GraphicsEngine, RenderState, StashListEntry};
 use crate::layout::{
-    compute_alert_layout, compute_expanded_layout, compute_idle_layout, compute_idle_width,
-    compute_morph_pill_rect, compute_toast_layout, hit_test_point, seek_ratio_from_x, AlertLayout,
-    ExpandedLayout, HitTarget, IdleLayout, RectF, ToastLayout,
+    compute_alert_layout, compute_drag_over_layout, compute_expanded_layout,
+    compute_hardware_hud_layout, compute_idle_layout, compute_idle_width,
+    compute_incoming_notif_layout, compute_morph_pill_rect, compute_toast_layout, hit_test_point,
+    seek_ratio_from_x, AlertLayout, DragOverLayout, ExpandedLayout, HardwareHudLayout, HitTarget,
+    IdleLayout, IncomingNotifLayout, RectF, ToastLayout, VISIBLE_LIST_ROWS,
 };
 use crate::pomodoro::{
     play_completion_chime, stop_completion_chime, PomodoroEngine, FOCUS_PRESET_MINUTES,
@@ -52,8 +63,9 @@ use crate::pomodoro::{
 };
 use crate::spring::PillAnimator;
 use crate::state_machine::{
-    compute_morph_target, detect_battery_toast_event, ActiveTab, PomodoroAlertPayload, TimerAction,
-    TopPillMode, TopPillStateMachine, TOP_PILL_CANVAS_HEIGHT, TOP_PILL_CANVAS_WIDTH,
+    compute_morph_target, detect_battery_toast_event, ActiveTab, PillToastKind, PillToastPayload,
+    PomodoroAlertPayload, StashFilter, TimerAction, TopPillMode, TopPillStateMachine,
+    TOP_PILL_CANVAS_HEIGHT, TOP_PILL_CANVAS_WIDTH,
 };
 use crate::theme::{cycle_surface_theme, toggle_layout_mode, ThemePalette, TOP_MARGIN_FLOATING};
 
@@ -65,6 +77,8 @@ const TIMER_HOVER_EXPAND_ID: usize = 2;
 const TIMER_HOVER_COLLAPSE_ID: usize = 3;
 const TIMER_TOAST_EXPIRE_ID: usize = 4;
 const TIMER_POMODORO_TICK_ID: usize = 5;
+const TIMER_NOTIF_EXPIRE_ID: usize = 6;
+const TIMER_HUD_EXPIRE_ID: usize = 7;
 
 const HOTKEY_QUIT_ID: i32 = 1;
 const HOTKEY_TOGGLE_ID: i32 = 2;
@@ -163,17 +177,55 @@ struct TopPillState {
     media: MediaState,
     batteries: Vec<BatteryDevice>,
     had_initial_battery: bool,
+    notifications: NotificationsState,
+    notif_scroll_offset: usize,
+    stash_items: Vec<StashItem>,
+    clipboard_items: Vec<ClipboardItem>,
+    stash_scroll_offset: usize,
     pomodoro: PomodoroEngine,
     machine: TopPillStateMachine,
     idle_width: f32,
     idle_layout: IdleLayout,
     expanded_layout: ExpandedLayout,
     alert_layout: AlertLayout,
+    incoming_layout: IncomingNotifLayout,
+    hud_layout: HardwareHudLayout,
+    drag_over_layout: DragOverLayout,
     toast_layout: ToastLayout,
     animator: PillAnimator,
     graphics: GraphicsEngine,
     core: CoreBridge,
+    drop_target: DropTargetGuard,
     outside_hook: Option<HHOOK>,
+}
+
+fn collect_filtered_stash_entries<'a>(
+    filter: StashFilter,
+    stash: &'a [StashItem],
+    clipboard: &'a [ClipboardItem],
+) -> Vec<StashListEntry<'a>> {
+    let mut out = Vec::new();
+    match filter {
+        StashFilter::All => {
+            for f in stash {
+                out.push(StashListEntry::File(f));
+            }
+            for c in clipboard {
+                out.push(StashListEntry::Clipboard(c));
+            }
+        }
+        StashFilter::Files => {
+            for f in stash {
+                out.push(StashListEntry::File(f));
+            }
+        }
+        StashFilter::Clipboard => {
+            for c in clipboard {
+                out.push(StashListEntry::Clipboard(c));
+            }
+        }
+    }
+    out
 }
 
 impl TopPillState {
@@ -199,16 +251,26 @@ impl TopPillState {
         self.laptop_battery().map(|b| (b.percentage, b.is_charging))
     }
 
+    fn filtered_stash_entries(&self) -> Vec<StashListEntry<'_>> {
+        collect_filtered_stash_entries(
+            self.machine.stash_filter,
+            &self.stash_items,
+            &self.clipboard_items,
+        )
+    }
+
     fn recompute_layouts_and_targets(&mut self, snap: bool) {
         let mode = self.machine.mode();
         let has_media = self.media.has_session;
         let show_pomo = self.pomodoro.is_active_in_idle();
         let show_bat = self.idle_battery_info().is_some();
+        let show_notif = self.notifications.dnd_enabled || self.notifications.unread_count > 0;
 
         self.idle_width = compute_idle_width(
             has_media,
             show_pomo,
             show_bat,
+            show_notif,
             self.config.top_pill_size,
             self.config.top_pill_scale_percent,
             self.config.top_pill_layout_mode,
@@ -229,10 +291,43 @@ impl TopPillState {
             has_media,
             show_pomo,
             show_bat,
+            show_notif,
             self.config.top_pill_layout_mode,
         ) {
             self.idle_layout = layout;
         }
+
+        let notif_total = self.notifications.items.len();
+        self.notif_scroll_offset = self
+            .notif_scroll_offset
+            .min(notif_total.saturating_sub(VISIBLE_LIST_ROWS));
+        let notif_visible = notif_total
+            .saturating_sub(self.notif_scroll_offset)
+            .min(VISIBLE_LIST_ROWS);
+
+        let stash_flags: Vec<(bool, bool)> = {
+            let entries = self.filtered_stash_entries();
+            let total = entries.len();
+            let clamped = self
+                .stash_scroll_offset
+                .min(total.saturating_sub(VISIBLE_LIST_ROWS));
+            entries
+                .into_iter()
+                .skip(clamped)
+                .take(VISIBLE_LIST_ROWS)
+                .map(|entry| match entry {
+                    StashListEntry::File(f) => (
+                        true,
+                        !f.is_dir && is_supported_dropzone_image_ext(Path::new(&f.path)),
+                    ),
+                    StashListEntry::Clipboard(_) => (false, false),
+                })
+                .collect()
+        };
+        let stash_total = self.filtered_stash_entries().len();
+        self.stash_scroll_offset = self
+            .stash_scroll_offset
+            .min(stash_total.saturating_sub(VISIBLE_LIST_ROWS));
 
         let exp_target = compute_morph_target(
             TopPillMode::ManualExpanded {
@@ -249,7 +344,10 @@ impl TopPillState {
             exp_target.width,
             exp_target.height,
             self.config.top_pill_layout_mode,
+            self.machine.active_tab,
             self.batteries.len(),
+            notif_visible,
+            &stash_flags,
         ) {
             self.expanded_layout = layout;
         }
@@ -266,6 +364,51 @@ impl TopPillState {
             TOP_PILL_CANVAS_WIDTH,
             alert_target.width,
             alert_target.height,
+            self.config.top_pill_layout_mode,
+        );
+
+        let inc_target = compute_morph_target(
+            TopPillMode::IncomingNotification,
+            self.idle_width,
+            self.config.top_pill_size,
+            self.config.top_pill_scale_percent,
+            self.config.shape_profile,
+            self.config.top_pill_layout_mode,
+        );
+        self.incoming_layout = compute_incoming_notif_layout(
+            TOP_PILL_CANVAS_WIDTH,
+            inc_target.width,
+            inc_target.height,
+            self.config.top_pill_layout_mode,
+        );
+
+        let hud_target = compute_morph_target(
+            TopPillMode::HardwareHud,
+            self.idle_width,
+            self.config.top_pill_size,
+            self.config.top_pill_scale_percent,
+            self.config.shape_profile,
+            self.config.top_pill_layout_mode,
+        );
+        self.hud_layout = compute_hardware_hud_layout(
+            TOP_PILL_CANVAS_WIDTH,
+            hud_target.width,
+            hud_target.height,
+            self.config.top_pill_layout_mode,
+        );
+
+        let drag_target = compute_morph_target(
+            TopPillMode::DragOverActive,
+            self.idle_width,
+            self.config.top_pill_size,
+            self.config.top_pill_scale_percent,
+            self.config.shape_profile,
+            self.config.top_pill_layout_mode,
+        );
+        self.drag_over_layout = compute_drag_over_layout(
+            TOP_PILL_CANVAS_WIDTH,
+            drag_target.width,
+            drag_target.height,
             self.config.top_pill_layout_mode,
         );
 
@@ -319,6 +462,18 @@ impl TopPillState {
                 }
                 TimerAction::CancelAutoCollapse => {
                     let _ = KillTimer(self.hwnd, TIMER_HOVER_COLLAPSE_ID);
+                }
+                TimerAction::ArmNotificationExpire(ms) => {
+                    let _ = SetTimer(self.hwnd, TIMER_NOTIF_EXPIRE_ID, ms, None);
+                }
+                TimerAction::CancelNotificationExpire => {
+                    let _ = KillTimer(self.hwnd, TIMER_NOTIF_EXPIRE_ID);
+                }
+                TimerAction::ArmHudExpire(ms) => {
+                    let _ = SetTimer(self.hwnd, TIMER_HUD_EXPIRE_ID, ms, None);
+                }
+                TimerAction::CancelHudExpire => {
+                    let _ = KillTimer(self.hwnd, TIMER_HUD_EXPIRE_ID);
                 }
                 TimerAction::ArmToastExpire(ms) => {
                     let _ = SetTimer(self.hwnd, TIMER_TOAST_EXPIRE_ID, ms, None);
@@ -460,6 +615,70 @@ impl TopPillState {
         self.recompute_layouts_and_targets(false);
     }
 
+    fn sync_notifications_from_bridge(&mut self) {
+        self.notifications = self.core.notifications_snapshot();
+        self.recompute_layouts_and_targets(false);
+    }
+
+    fn handle_incoming_notification_from_bridge(&mut self) {
+        let Some(notif) = self.core.take_incoming_notification() else {
+            return;
+        };
+        if !self.config.notification_expand_enabled {
+            return;
+        }
+        let duration_ms = self.config.notification_banner_duration_ms as u32;
+        let action = self.machine.receive_incoming_notification(
+            notif,
+            self.notifications.dnd_enabled,
+            duration_ms,
+        );
+        if action != TimerAction::None {
+            self.apply_timer_action(action);
+            self.recompute_layouts_and_targets(false);
+        }
+    }
+
+    fn sync_stash_from_bridge(&mut self) {
+        self.stash_items = self.core.stash_snapshot();
+        self.recompute_layouts_and_targets(false);
+    }
+
+    fn sync_clipboard_from_bridge(&mut self) {
+        self.clipboard_items = self.core.clipboard_snapshot();
+        self.recompute_layouts_and_targets(false);
+    }
+
+    fn handle_hardware_hud_from_bridge(&mut self) {
+        let Some(hud) = self.core.take_hardware_hud() else {
+            return;
+        };
+        if !self.config.hardware_hud_enabled {
+            return;
+        }
+        let action = self.machine.receive_hardware_hud(hud);
+        if action != TimerAction::None {
+            self.apply_timer_action(action);
+            self.recompute_layouts_and_targets(false);
+        }
+    }
+
+    fn handle_dropzone_feedback_from_bridge(&mut self) {
+        let Some((title, subtitle)) = self.core.take_dropzone_feedback() else {
+            return;
+        };
+        let action = self.machine.receive_system_toast(PillToastPayload {
+            kind: PillToastKind::DropzoneAction,
+            title,
+            subtitle,
+            percentage: None,
+        });
+        if action != TimerAction::None {
+            self.apply_timer_action(action);
+            self.recompute_layouts_and_targets(false);
+        }
+    }
+
     fn handle_pomodoro_tick(&mut self) {
         if let Some(done) = self.pomodoro.tick_one_sec() {
             self.sync_pomodoro_timer();
@@ -552,17 +771,29 @@ impl TopPillState {
             None
         };
 
+        let now_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+        let stash_entries = collect_filtered_stash_entries(
+            self.machine.stash_filter,
+            &self.stash_items,
+            &self.clipboard_items,
+        );
+
         let state = RenderState {
             palette: self.palette,
             shape: self.config.shape_profile,
             is_notch: self.config.top_pill_layout_mode == TopPillLayoutMode::Notch,
             mode: self.machine.mode(),
             active_tab: self.machine.active_tab,
+            stash_filter: self.machine.stash_filter,
             pill_rect: self.current_pill_rect(),
             bottom_radius: self.animator.bottom_radius.position,
             expand_progress: self.animator.expand_progress.position,
             clock_text: &self.clock_text,
             date_time_text: &self.date_time_text,
+            now_ms,
             idle_battery: self.idle_battery_info(),
             media_title: &self.media.title,
             media_artist: &self.media.artist,
@@ -576,13 +807,23 @@ impl TopPillState {
             time_dur_text: &time_dur_text,
             pomodoro: self.pomodoro,
             batteries: &self.batteries,
+            notifications: &self.notifications,
+            notification_access: self.core.notification_access_status(),
+            notif_scroll_offset: self.notif_scroll_offset,
+            stash_entries: &stash_entries,
+            stash_scroll_offset: self.stash_scroll_offset,
             pomodoro_alert: self.machine.pomodoro_alert,
+            incoming_notification: self.machine.incoming_notification.as_ref(),
+            hardware_hud: self.machine.hardware_hud,
             system_toast: self.machine.system_toast.as_ref(),
             hovered: self.hovered,
             pressed: self.pressed,
             idle_layout: &self.idle_layout,
             expanded_layout: &self.expanded_layout,
             alert_layout: &self.alert_layout,
+            incoming_layout: &self.incoming_layout,
+            hud_layout: &self.hud_layout,
+            drag_over_layout: &self.drag_over_layout,
             toast_layout: &self.toast_layout,
         };
         if self.graphics.render(&state, thumb.as_deref()).is_ok() {
@@ -606,6 +847,7 @@ impl TopPillState {
             self.machine.active_tab,
             Some(&self.expanded_layout),
             Some(&self.alert_layout),
+            Some(&self.incoming_layout),
             Some(&self.toast_layout),
         )
     }
@@ -727,6 +969,7 @@ impl TopPillHost {
             false,
             false,
             false,
+            false,
             config.top_pill_size,
             config.top_pill_scale_percent,
             config.top_pill_layout_mode,
@@ -743,6 +986,7 @@ impl TopPillHost {
             TOP_PILL_CANVAS_WIDTH,
             initial_target.width,
             initial_target.height,
+            false,
             false,
             false,
             false,
@@ -763,12 +1007,33 @@ impl TopPillHost {
             exp_target.width,
             exp_target.height,
             config.top_pill_layout_mode,
+            ActiveTab::Media,
             0,
+            0,
+            &[],
         )?;
         let alert_layout = compute_alert_layout(
             TOP_PILL_CANVAS_WIDTH,
             382.0,
             92.0,
+            config.top_pill_layout_mode,
+        );
+        let incoming_layout = compute_incoming_notif_layout(
+            TOP_PILL_CANVAS_WIDTH,
+            384.0,
+            78.0,
+            config.top_pill_layout_mode,
+        );
+        let hud_layout = compute_hardware_hud_layout(
+            TOP_PILL_CANVAS_WIDTH,
+            304.0,
+            48.0,
+            config.top_pill_layout_mode,
+        );
+        let drag_over_layout = compute_drag_over_layout(
+            TOP_PILL_CANVAS_WIDTH,
+            368.0,
+            104.0,
             config.top_pill_layout_mode,
         );
         let toast_layout = compute_toast_layout(
@@ -779,7 +1044,8 @@ impl TopPillHost {
         );
 
         let graphics = GraphicsEngine::new(hwnd, w, h, scale)?;
-        let core = CoreBridge::start(hwnd);
+        let core = CoreBridge::start(hwnd, &config);
+        let drop_target = DropTargetGuard::register(hwnd);
         let anim_style = config.animation_style;
 
         let mut boxed = Box::new(TopPillState {
@@ -802,16 +1068,25 @@ impl TopPillHost {
             media: MediaState::default(),
             batteries: Vec::new(),
             had_initial_battery: false,
+            notifications: NotificationsState::default(),
+            notif_scroll_offset: 0,
+            stash_items: Vec::new(),
+            clipboard_items: Vec::new(),
+            stash_scroll_offset: 0,
             pomodoro: PomodoroEngine::default(),
             machine: TopPillStateMachine::default(),
             idle_width,
             idle_layout,
             expanded_layout,
             alert_layout,
+            incoming_layout,
+            hud_layout,
+            drag_over_layout,
             toast_layout,
             animator: PillAnimator::new(initial_target, anim_style),
             graphics,
             core,
+            drop_target,
             outside_hook: None,
         });
 
@@ -864,6 +1139,8 @@ impl Drop for TopPillHost {
                 TIMER_HOVER_COLLAPSE_ID,
                 TIMER_TOAST_EXPIRE_ID,
                 TIMER_POMODORO_TICK_ID,
+                TIMER_NOTIF_EXPIRE_ID,
+                TIMER_HUD_EXPIRE_ID,
             ] {
                 let _ = KillTimer(self.hwnd, timer_id);
             }
@@ -879,6 +1156,7 @@ impl Drop for TopPillHost {
             if !self.state.is_null() {
                 let mut boxed = Box::from_raw(self.state);
                 boxed.uninstall_click_outside_hook();
+                boxed.drop_target.unregister();
                 boxed.core.shutdown();
                 self.state = null_mut();
             }
@@ -1071,10 +1349,65 @@ unsafe extern "system" fn wnd_proc(
         WM_MOUSEWHEEL => {
             if state.machine.is_expanded() {
                 let wheel_delta = ((wparam.0 >> 16) & 0xFFFF) as u16 as i16;
-                let step = if wheel_delta > 0 { -1 } else { 1 };
-                state.machine.active_tab = state.machine.active_tab.step(step);
-                state.dirty = true;
-                state.schedule_clock_timer();
+                let (sx, sy) = decode_lparam_coords(lparam);
+                let mut pt = POINT { x: sx, y: sy };
+                let _ = ScreenToClient(hwnd, &mut pt);
+                let lx = pt.x as f32 / state.scale;
+                let ly = pt.y as f32 / state.scale;
+
+                let on_notif_list = state.machine.active_tab == ActiveTab::Notifications
+                    && state
+                        .expanded_layout
+                        .notifications
+                        .list_rect
+                        .contains(lx, ly);
+                let on_stash_list = state.machine.active_tab == ActiveTab::Stash
+                    && state.expanded_layout.stash.list_rect.contains(lx, ly);
+
+                if on_notif_list {
+                    let max_off = state
+                        .notifications
+                        .items
+                        .len()
+                        .saturating_sub(VISIBLE_LIST_ROWS);
+                    let next = if wheel_delta > 0 {
+                        state.notif_scroll_offset.saturating_sub(1)
+                    } else {
+                        (state.notif_scroll_offset + 1).min(max_off)
+                    };
+                    if next != state.notif_scroll_offset {
+                        state.notif_scroll_offset = next;
+                        state.recompute_layouts_and_targets(true);
+                    }
+                } else if on_stash_list {
+                    let max_off = state
+                        .filtered_stash_entries()
+                        .len()
+                        .saturating_sub(VISIBLE_LIST_ROWS);
+                    let next = if wheel_delta > 0 {
+                        state.stash_scroll_offset.saturating_sub(1)
+                    } else {
+                        (state.stash_scroll_offset + 1).min(max_off)
+                    };
+                    if next != state.stash_scroll_offset {
+                        state.stash_scroll_offset = next;
+                        state.recompute_layouts_and_targets(true);
+                    }
+                } else if state.expanded_layout.header_row.contains(lx, ly)
+                    || !matches!(
+                        state.machine.active_tab,
+                        ActiveTab::Notifications | ActiveTab::Stash
+                    )
+                {
+                    let step = if wheel_delta > 0 { -1 } else { 1 };
+                    state.machine.active_tab = state.machine.active_tab.step(step);
+                    if state.machine.active_tab == ActiveTab::Notifications
+                        && state.notifications.unread_count > 0
+                    {
+                        state.notifications = state.core.mark_notifications_read();
+                    }
+                    state.recompute_layouts_and_targets(true);
+                }
             }
             LRESULT(0)
         }
@@ -1086,18 +1419,32 @@ unsafe extern "system" fn wnd_proc(
                 } else if state.machine.resolve_pomodoro_alert() {
                     stop_completion_chime();
                     state.recompute_layouts_and_targets(false);
+                } else if state.machine.dismiss_incoming_notification() {
+                    state.apply_timer_action(TimerAction::CancelNotificationExpire);
+                    state.recompute_layouts_and_targets(false);
+                } else if state.machine.expire_hardware_hud() {
+                    state.apply_timer_action(TimerAction::CancelHudExpire);
+                    state.recompute_layouts_and_targets(false);
                 } else if state.machine.expire_system_toast() {
                     state.apply_timer_action(TimerAction::CancelToastExpire);
                     state.recompute_layouts_and_targets(false);
                 }
             } else if state.machine.is_expanded() && vk == VK_LEFT.0 {
                 state.machine.active_tab = state.machine.active_tab.step(-1);
-                state.dirty = true;
-                state.schedule_clock_timer();
+                if state.machine.active_tab == ActiveTab::Notifications
+                    && state.notifications.unread_count > 0
+                {
+                    state.notifications = state.core.mark_notifications_read();
+                }
+                state.recompute_layouts_and_targets(true);
             } else if state.machine.is_expanded() && vk == VK_RIGHT.0 {
                 state.machine.active_tab = state.machine.active_tab.step(1);
-                state.dirty = true;
-                state.schedule_clock_timer();
+                if state.machine.active_tab == ActiveTab::Notifications
+                    && state.notifications.unread_count > 0
+                {
+                    state.notifications = state.core.mark_notifications_read();
+                }
+                state.recompute_layouts_and_targets(true);
             }
             LRESULT(0)
         }
@@ -1180,6 +1527,18 @@ unsafe extern "system" fn wnd_proc(
                 TIMER_POMODORO_TICK_ID => {
                     state.handle_pomodoro_tick();
                 }
+                TIMER_NOTIF_EXPIRE_ID => {
+                    let _ = KillTimer(hwnd, TIMER_NOTIF_EXPIRE_ID);
+                    if state.machine.dismiss_incoming_notification() {
+                        state.recompute_layouts_and_targets(false);
+                    }
+                }
+                TIMER_HUD_EXPIRE_ID => {
+                    let _ = KillTimer(hwnd, TIMER_HUD_EXPIRE_ID);
+                    if state.machine.expire_hardware_hud() {
+                        state.recompute_layouts_and_targets(false);
+                    }
+                }
                 _ => {}
             }
             LRESULT(0)
@@ -1188,6 +1547,39 @@ unsafe extern "system" fn wnd_proc(
             match wparam.0 {
                 CORE_EVENT_MEDIA => state.sync_media_from_bridge(),
                 CORE_EVENT_BATTERY => state.sync_batteries_from_bridge(),
+                CORE_EVENT_NOTIFICATIONS => state.sync_notifications_from_bridge(),
+                CORE_EVENT_INCOMING_NOTIFICATION => {
+                    state.handle_incoming_notification_from_bridge()
+                }
+                CORE_EVENT_STASH => state.sync_stash_from_bridge(),
+                CORE_EVENT_CLIPBOARD => state.sync_clipboard_from_bridge(),
+                CORE_EVENT_HARDWARE_HUD => state.handle_hardware_hud_from_bridge(),
+                CORE_EVENT_DROPZONE_FEEDBACK => state.handle_dropzone_feedback_from_bridge(),
+                _ => {}
+            }
+            LRESULT(0)
+        }
+        WM_APP_DROP_EVENT => {
+            match wparam.0 {
+                DROP_EVENT_ENTER => {
+                    if state.machine.on_drag_enter() {
+                        state.recompute_layouts_and_targets(false);
+                    }
+                }
+                DROP_EVENT_LEAVE => {
+                    if state.machine.on_drag_leave() {
+                        state.recompute_layouts_and_targets(false);
+                    }
+                }
+                DROP_EVENT_DROPPED => {
+                    let paths = state.drop_target.take_dropped_paths();
+                    if !paths.is_empty() {
+                        state.core.add_dropped_files_async(paths);
+                    }
+                    let action = state.machine.on_drag_drop_files();
+                    state.apply_timer_action(action);
+                    state.recompute_layouts_and_targets(false);
+                }
                 _ => {}
             }
             LRESULT(0)
@@ -1225,9 +1617,7 @@ fn handle_click_target(state: &mut TopPillState, target: HitTarget) {
             );
             state.apply_timer_action(action);
             state.machine.active_tab = ActiveTab::Media;
-            state.sync_click_outside_hook();
-            state.schedule_clock_timer();
-            state.dirty = true;
+            state.recompute_layouts_and_targets(true);
         }
         HitTarget::TabPomodoro => {
             let action = state.machine.on_pill_click(
@@ -1237,9 +1627,17 @@ fn handle_click_target(state: &mut TopPillState, target: HitTarget) {
             );
             state.apply_timer_action(action);
             state.machine.active_tab = ActiveTab::Pomodoro;
-            state.sync_click_outside_hook();
-            state.schedule_clock_timer();
-            state.dirty = true;
+            state.recompute_layouts_and_targets(true);
+        }
+        HitTarget::TabStash => {
+            let action = state.machine.on_pill_click(
+                state.media.has_session,
+                state.pomodoro.phase,
+                state.pomodoro.is_running,
+            );
+            state.apply_timer_action(action);
+            state.machine.active_tab = ActiveTab::Stash;
+            state.recompute_layouts_and_targets(true);
         }
         HitTarget::TabBattery => {
             let action = state.machine.on_pill_click(
@@ -1249,9 +1647,20 @@ fn handle_click_target(state: &mut TopPillState, target: HitTarget) {
             );
             state.apply_timer_action(action);
             state.machine.active_tab = ActiveTab::Battery;
-            state.sync_click_outside_hook();
-            state.schedule_clock_timer();
-            state.dirty = true;
+            state.recompute_layouts_and_targets(true);
+        }
+        HitTarget::TabNotifications => {
+            let action = state.machine.on_pill_click(
+                state.media.has_session,
+                state.pomodoro.phase,
+                state.pomodoro.is_running,
+            );
+            state.apply_timer_action(action);
+            state.machine.active_tab = ActiveTab::Notifications;
+            if state.notifications.unread_count > 0 {
+                state.notifications = state.core.mark_notifications_read();
+            }
+            state.recompute_layouts_and_targets(true);
         }
         HitTarget::MediaPrev => {
             if state.media.has_session {
@@ -1306,6 +1715,148 @@ fn handle_click_target(state: &mut TopPillState, target: HitTarget) {
         }
         HitTarget::BatteryScan => {
             state.core.refresh_batteries_async();
+        }
+        HitTarget::NotifToggleDnd => {
+            state.notifications = state.core.toggle_dnd();
+            state.recompute_layouts_and_targets(true);
+        }
+        HitTarget::NotifClearAll => {
+            state.notifications = state.core.clear_all_notifications();
+            state.notif_scroll_offset = 0;
+            state.recompute_layouts_and_targets(true);
+        }
+        HitTarget::NotifDismissRow(row_idx) => {
+            let idx = state.notif_scroll_offset + row_idx;
+            if let Some(id) = state.notifications.items.get(idx).map(|n| n.id.clone()) {
+                state.notifications = state.core.dismiss_notification(&id);
+                state.recompute_layouts_and_targets(true);
+            }
+        }
+        HitTarget::StashFilterAll => {
+            state.machine.stash_filter = StashFilter::All;
+            state.stash_scroll_offset = 0;
+            state.recompute_layouts_and_targets(true);
+        }
+        HitTarget::StashFilterClipboard => {
+            state.machine.stash_filter = StashFilter::Clipboard;
+            state.stash_scroll_offset = 0;
+            state.recompute_layouts_and_targets(true);
+        }
+        HitTarget::StashFilterFiles => {
+            state.machine.stash_filter = StashFilter::Files;
+            state.stash_scroll_offset = 0;
+            state.recompute_layouts_and_targets(true);
+        }
+        HitTarget::StashClearUnpinned => {
+            let (stash_items, clip_items) = state.core.clear_unpinned_stash_and_clipboard();
+            state.stash_items = stash_items;
+            state.clipboard_items = clip_items;
+            state.stash_scroll_offset = 0;
+            state.recompute_layouts_and_targets(true);
+        }
+        HitTarget::StashRowCopy(row_idx) => {
+            let idx = state.stash_scroll_offset + row_idx;
+            let action = state
+                .filtered_stash_entries()
+                .get(idx)
+                .map(|entry| match *entry {
+                    StashListEntry::File(f) => (true, f.path.clone()),
+                    StashListEntry::Clipboard(c) => (false, c.id.clone()),
+                });
+            if let Some((is_file, key)) = action {
+                if is_file {
+                    state.core.copy_stash_file_async(key);
+                } else {
+                    state.core.copy_clipboard_item_async(key);
+                }
+            }
+        }
+        HitTarget::StashRowPin(row_idx) => {
+            let idx = state.stash_scroll_offset + row_idx;
+            let clip_id = state
+                .filtered_stash_entries()
+                .get(idx)
+                .and_then(|entry| match *entry {
+                    StashListEntry::Clipboard(c) => Some(c.id.clone()),
+                    StashListEntry::File(_) => None,
+                });
+            if let Some(id) = clip_id {
+                state.clipboard_items = state.core.toggle_pin_clipboard_item(&id);
+                state.recompute_layouts_and_targets(true);
+            }
+        }
+        HitTarget::StashRowZip(row_idx) => {
+            let idx = state.stash_scroll_offset + row_idx;
+            let file_path =
+                state
+                    .filtered_stash_entries()
+                    .get(idx)
+                    .and_then(|entry| match *entry {
+                        StashListEntry::File(f) => Some(f.path.clone()),
+                        StashListEntry::Clipboard(_) => None,
+                    });
+            if let Some(path) = file_path {
+                state.core.dropzone_zip_async(path);
+            }
+        }
+        HitTarget::StashRowConvertPng(row_idx) => {
+            let idx = state.stash_scroll_offset + row_idx;
+            let file_path =
+                state
+                    .filtered_stash_entries()
+                    .get(idx)
+                    .and_then(|entry| match *entry {
+                        StashListEntry::File(f) => Some(f.path.clone()),
+                        StashListEntry::Clipboard(_) => None,
+                    });
+            if let Some(path) = file_path {
+                state.core.dropzone_convert_png_async(path);
+            }
+        }
+        HitTarget::StashRowReveal(row_idx) => {
+            let idx = state.stash_scroll_offset + row_idx;
+            let file_path =
+                state
+                    .filtered_stash_entries()
+                    .get(idx)
+                    .and_then(|entry| match *entry {
+                        StashListEntry::File(f) => Some(f.path.clone()),
+                        StashListEntry::Clipboard(_) => None,
+                    });
+            if let Some(path) = file_path {
+                state.core.dropzone_reveal_async(path);
+            }
+        }
+        HitTarget::StashRowDelete(row_idx) => {
+            let idx = state.stash_scroll_offset + row_idx;
+            let target = state
+                .filtered_stash_entries()
+                .get(idx)
+                .map(|entry| match *entry {
+                    StashListEntry::File(f) => (true, f.id.clone()),
+                    StashListEntry::Clipboard(c) => (false, c.id.clone()),
+                });
+            if let Some((is_file, id)) = target {
+                if is_file {
+                    state.stash_items = state.core.remove_stash_item(&id);
+                } else {
+                    state.clipboard_items = state.core.delete_clipboard_item(&id);
+                }
+                state.recompute_layouts_and_targets(true);
+            }
+        }
+        HitTarget::IncomingNotifOpen => {
+            let action = state.machine.open_incoming_notification();
+            state.apply_timer_action(action);
+            if state.notifications.unread_count > 0 {
+                state.notifications = state.core.mark_notifications_read();
+            }
+            state.recompute_layouts_and_targets(false);
+        }
+        HitTarget::IncomingNotifDismiss => {
+            state.machine.dismiss_incoming_notification();
+            state.apply_timer_action(TimerAction::CancelNotificationExpire);
+            state.recompute_layouts_and_targets(false);
         }
         HitTarget::AlertPrimary => {
             stop_completion_chime();

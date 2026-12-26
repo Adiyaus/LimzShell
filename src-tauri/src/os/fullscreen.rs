@@ -30,24 +30,7 @@ pub struct FullscreenSharedState {
     last_event: Mutex<FullscreenEvent>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct RectBounds {
-    pub left: i32,
-    pub top: i32,
-    pub right: i32,
-    pub bottom: i32,
-}
-
-impl From<RECT> for RectBounds {
-    fn from(rect: RECT) -> Self {
-        Self {
-            left: rect.left,
-            top: rect.top,
-            right: rect.right,
-            bottom: rect.bottom,
-        }
-    }
-}
+pub use limzshell_core::os::flyout_cloak::RectBounds;
 
 pub fn is_ignored_shell_class(class_name: &str) -> bool {
     matches!(

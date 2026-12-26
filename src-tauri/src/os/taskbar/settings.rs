@@ -1,4 +1,3 @@
-use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -97,80 +96,23 @@ impl TaskbarSharedState {
     }
 }
 
-pub fn resolve_effective_taskbar_settings(
-    persisted: &TaskbarSettings,
-    session_emergency_restored: bool,
-) -> TaskbarSettings {
-    TaskbarSettings {
-        hide_taskbar: persisted.hide_taskbar && !session_emergency_restored,
-        maximized_behavior: persisted.maximized_behavior,
-        enable_custom_hooks: persisted.enable_custom_hooks,
-        suppress_native_toasts: persisted.suppress_native_toasts && !session_emergency_restored,
-    }
-}
-
-pub fn apply_ui_taskbar_settings_update(
-    persisted: &TaskbarSettings,
-    session_emergency_restored: bool,
-    requested_hide_taskbar: bool,
-    requested_maximized_behavior: MaximizedDockBehavior,
-    requested_enable_custom_hooks: Option<bool>,
-    requested_suppress_native_toasts: Option<bool>,
-) -> (TaskbarSettings, bool, TaskbarSettings) {
-    // Only an explicit UI toggle resets the in-memory emergency override or changes persisted hide_taskbar.
-    let next_emergency_restored = if requested_hide_taskbar {
-        false
-    } else {
-        session_emergency_restored
-    };
-    let next_persisted = TaskbarSettings {
-        hide_taskbar: if requested_hide_taskbar {
-            true
-        } else if session_emergency_restored {
-            persisted.hide_taskbar
-        } else {
-            false
-        },
-        maximized_behavior: requested_maximized_behavior,
-        enable_custom_hooks: requested_enable_custom_hooks.unwrap_or(persisted.enable_custom_hooks),
-        suppress_native_toasts: requested_suppress_native_toasts
-            .unwrap_or(persisted.suppress_native_toasts),
-    };
-    let effective = resolve_effective_taskbar_settings(&next_persisted, next_emergency_restored);
-    (next_persisted, next_emergency_restored, effective)
-}
+pub use limzshell_core::os::taskbar::{
+    apply_ui_taskbar_settings_update, resolve_effective_taskbar_settings,
+};
 
 pub(super) fn resolve_settings_path(app: &AppHandle) -> Option<PathBuf> {
     if let Ok(config_dir) = app.path().app_config_dir() {
         return Some(config_dir.join("taskbar-settings.json"));
     }
-    std::env::var_os("APPDATA").map(|dir| {
-        PathBuf::from(dir)
-            .join("LimzShell")
-            .join("taskbar-settings.json")
-    })
+    limzshell_core::os::taskbar::resolve_default_taskbar_settings_path()
 }
 
 pub(super) fn load_settings_from_disk(path: Option<&PathBuf>) -> TaskbarSettings {
-    let Some(file_path) = path else {
-        return TaskbarSettings::default();
-    };
-    fs::read_to_string(file_path)
-        .ok()
-        .and_then(|raw| serde_json::from_str::<TaskbarSettings>(&raw).ok())
-        .unwrap_or_default()
+    limzshell_core::os::taskbar::load_taskbar_settings_from_disk(path.map(|p| p.as_path()))
 }
 
 fn save_settings_to_disk(path: Option<&PathBuf>, settings: &TaskbarSettings) {
-    let Some(file_path) = path else {
-        return;
-    };
-    if let Some(parent) = file_path.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
-    if let Ok(json) = serde_json::to_string_pretty(settings) {
-        let _ = fs::write(file_path, json);
-    }
+    limzshell_core::os::taskbar::save_taskbar_settings_to_disk(path.map(|p| p.as_path()), settings);
 }
 
 pub(super) fn apply_settings_to_os(app: &AppHandle, settings: &TaskbarSettings) {

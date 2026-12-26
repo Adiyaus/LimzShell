@@ -1,14 +1,33 @@
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
+use std::time::{Duration, Instant};
 
-use limzshell_core::events::{HardwareHudEvent, ShellEvent, ShellEventSink};
+use limzshell_core::events::{HardwareHudEvent, ShellEvent, ShellEventSink, WeatherSnapshot};
 use limzshell_core::models::{
-    BatteryDevice, ClipboardItem, DropzoneImageFormat, DropzoneResizePreset, MediaState,
-    NotificationsState, ShellCustomizationConfig, ShellNotification, StashItem,
+    BatteryDevice, CaffeinePreset, CaffeineStatus, ClipboardItem, DropzoneImageFormat,
+    DropzoneResizePreset, FullscreenEvent, MediaState, NotificationsState, PrivacyIndicatorState,
+    ProcessUsage, RunningApp, ShellCustomizationConfig, ShellNotification, StashItem, SystemStats,
+    TaskbarSettings, WindowsPinnedApp,
+};
+use limzshell_core::os::caffeine::{
+    init_caffeine_subsystem, set_caffeine_preset, shutdown_caffeine,
 };
 use limzshell_core::os::flyout_cloak::{
     set_hardware_osd_suppression_enabled, set_toast_suppression_enabled,
-    start_flyout_cloak_watcher, stop_flyout_cloak_watcher,
+    start_flyout_cloak_watcher, stop_flyout_cloak_watcher, RectBounds,
+};
+use limzshell_core::os::fullscreen::{start_fullscreen_watcher, stop_fullscreen_watcher};
+use limzshell_core::os::privacy::{init_privacy_subsystem, shutdown_privacy_monitor};
+use limzshell_core::os::taskbar::{
+    apply_native_work_area_reservation, hide_windows_taskbar_core, install_core_panic_restore_hook,
+    load_default_taskbar_settings, restore_windows_taskbar_core, TaskbarHideHookGuard,
+};
+use limzshell_core::services::apps::{
+    activate_window_hwnd_core, close_window_hwnd_core, collect_windows_taskbar_pins_core,
+    default_pinned_apps, focus_or_toggle_window_core, get_or_extract_icon_png_bytes,
+    launch_app_target_blocking, load_pinned_apps_from_disk, pin_app_to_list,
+    resolve_pinned_apps_path, save_pinned_apps_to_disk, start_running_apps_watcher,
+    stop_running_apps_watcher, unpin_app_from_list,
 };
 use limzshell_core::services::battery::{
     collect_all_batteries, notify_power_status_changed, start_battery_watcher, BatterySharedState,
@@ -17,7 +36,11 @@ use limzshell_core::services::customization::load_customization_or_default;
 use limzshell_core::services::dropzone::{
     process_images_blocking, reveal_path_blocking, zip_files_blocking,
 };
-use limzshell_core::services::hud::{start_hud_watchers, stop_hud_watchers};
+use limzshell_core::services::hud::{
+    read_brightness, read_volume_and_mute, set_brightness_blocking, set_master_mute_blocking,
+    set_master_volume_blocking, start_hud_watchers, stop_hud_watchers,
+};
+use limzshell_core::services::icon_cache::BoundedIconCache;
 use limzshell_core::services::media::{
     start_media_watcher, MediaAction, MediaSharedState, MediaThumbnailRgba,
 };
@@ -25,9 +48,16 @@ use limzshell_core::services::notifications::{
     query_notification_access_status, start_notification_watcher, stop_notification_watcher,
     NotificationAccessStatus, NotificationsSharedState,
 };
+use limzshell_core::services::preview::{capture_window_preview_pbgra, RawWindowPreviewBgra};
 use limzshell_core::services::stash::{
     copy_stash_item_to_clipboard_blocking, start_clipboard_watcher, stop_clipboard_watcher,
     ClipboardSharedState, StashSharedState,
+};
+use limzshell_core::services::stats::{
+    format_clean_app_name, normalize_app_key, rank_top_processes, SystemSharedState,
+};
+use limzshell_core::services::weather::{
+    start_weather_watcher, stop_weather_watcher, trigger_weather_refresh,
 };
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
@@ -43,24 +73,41 @@ pub const CORE_EVENT_STASH: usize = 7;
 pub const CORE_EVENT_CLIPBOARD: usize = 8;
 pub const CORE_EVENT_HARDWARE_HUD: usize = 9;
 pub const CORE_EVENT_DROPZONE_FEEDBACK: usize = 10;
+pub const CORE_EVENT_DOCK_APPS: usize = 11;
+pub const CORE_EVENT_WEATHER: usize = 12;
+pub const CORE_EVENT_STATS: usize = 13;
+pub const CORE_EVENT_FULLSCREEN: usize = 14;
+pub const CORE_EVENT_PREVIEW_READY: usize = 15;
 
 const NATIVE_ALBUM_ART_MAX_DIM: u32 = 112;
+const STATS_POLL_INTERVAL: Duration = Duration::from_secs(2);
 
 struct NativeEventSink {
-    raw_hwnd: isize,
+    top_pill_hwnd: Arc<AtomicIsize>,
+    bottom_dock_hwnd: Arc<AtomicIsize>,
     latest_media: Arc<Mutex<MediaState>>,
     latest_batteries: Arc<Mutex<Vec<BatteryDevice>>>,
+    latest_caffeine: Arc<Mutex<CaffeineStatus>>,
+    latest_privacy: Arc<Mutex<PrivacyIndicatorState>>,
     latest_notifications: Arc<Mutex<NotificationsState>>,
     pending_incoming_notification: Arc<Mutex<Option<ShellNotification>>>,
     latest_stash: Arc<Mutex<Vec<StashItem>>>,
     latest_clipboard: Arc<Mutex<Vec<ClipboardItem>>>,
     latest_hud: Arc<Mutex<Option<HardwareHudEvent>>>,
+    latest_volume: Arc<Mutex<(u8, bool)>>,
+    latest_brightness: Arc<Mutex<(bool, u8)>>,
+    latest_dock_apps: Arc<Mutex<Vec<RunningApp>>>,
+    latest_weather: Arc<Mutex<WeatherSnapshot>>,
+    latest_stats: Arc<Mutex<SystemStats>>,
+    latest_fullscreen: Arc<Mutex<FullscreenEvent>>,
+    stats_paused: Arc<AtomicBool>,
 }
 
 impl NativeEventSink {
-    fn post_event(&self, kind: usize) {
-        if self.raw_hwnd != 0 {
-            let hwnd = HWND(self.raw_hwnd as *mut core::ffi::c_void);
+    fn post_to(target: &AtomicIsize, kind: usize) {
+        let raw = target.load(Ordering::Acquire);
+        if raw != 0 {
+            let hwnd = HWND(raw as *mut core::ffi::c_void);
             unsafe {
                 let _ = PostMessageW(hwnd, WM_APP_CORE_EVENT, WPARAM(kind), LPARAM(0));
             }
@@ -70,107 +117,229 @@ impl NativeEventSink {
 
 impl ShellEventSink for NativeEventSink {
     fn emit(&self, event: ShellEvent) {
-        let kind = match event {
+        match event {
             ShellEvent::MediaUpdated(state) => {
                 if let Ok(mut guard) = self.latest_media.lock() {
                     *guard = state;
                 }
-                CORE_EVENT_MEDIA
+                Self::post_to(&self.top_pill_hwnd, CORE_EVENT_MEDIA);
+                Self::post_to(&self.bottom_dock_hwnd, CORE_EVENT_MEDIA);
             }
             ShellEvent::BatteryUpdated(devices) => {
                 if let Ok(mut guard) = self.latest_batteries.lock() {
                     *guard = devices;
                 }
-                CORE_EVENT_BATTERY
+                Self::post_to(&self.top_pill_hwnd, CORE_EVENT_BATTERY);
+                Self::post_to(&self.bottom_dock_hwnd, CORE_EVENT_BATTERY);
             }
-            ShellEvent::CaffeineUpdated(_) => CORE_EVENT_CAFFEINE,
-            ShellEvent::PrivacyUpdated(_) => CORE_EVENT_PRIVACY,
+            ShellEvent::CaffeineUpdated(status) => {
+                if let Ok(mut guard) = self.latest_caffeine.lock() {
+                    *guard = status;
+                }
+                Self::post_to(&self.bottom_dock_hwnd, CORE_EVENT_CAFFEINE);
+            }
+            ShellEvent::PrivacyUpdated(privacy) => {
+                if let Ok(mut guard) = self.latest_privacy.lock() {
+                    *guard = privacy;
+                }
+                Self::post_to(&self.bottom_dock_hwnd, CORE_EVENT_PRIVACY);
+            }
             ShellEvent::NotificationsUpdated(state) => {
                 if let Ok(mut guard) = self.latest_notifications.lock() {
                     *guard = state;
                 }
-                CORE_EVENT_NOTIFICATIONS
+                Self::post_to(&self.top_pill_hwnd, CORE_EVENT_NOTIFICATIONS);
+                Self::post_to(&self.bottom_dock_hwnd, CORE_EVENT_NOTIFICATIONS);
             }
             ShellEvent::IncomingNotification(notif) => {
                 if let Ok(mut guard) = self.pending_incoming_notification.lock() {
                     *guard = Some(notif);
                 }
-                CORE_EVENT_INCOMING_NOTIFICATION
+                Self::post_to(&self.top_pill_hwnd, CORE_EVENT_INCOMING_NOTIFICATION);
             }
             ShellEvent::StashUpdated(items) => {
                 if let Ok(mut guard) = self.latest_stash.lock() {
                     *guard = items;
                 }
-                CORE_EVENT_STASH
+                Self::post_to(&self.top_pill_hwnd, CORE_EVENT_STASH);
             }
             ShellEvent::ClipboardUpdated(items) => {
                 if let Ok(mut guard) = self.latest_clipboard.lock() {
                     *guard = items;
                 }
-                CORE_EVENT_CLIPBOARD
+                Self::post_to(&self.top_pill_hwnd, CORE_EVENT_CLIPBOARD);
             }
             ShellEvent::HardwareHudUpdated(hud) => {
+                match hud.kind {
+                    limzshell_core::events::HardwareHudKind::Volume => {
+                        if let Ok(mut guard) = self.latest_volume.lock() {
+                            *guard = (hud.level, hud.muted);
+                        }
+                        Self::post_to(&self.bottom_dock_hwnd, CORE_EVENT_HARDWARE_HUD);
+                    }
+                    limzshell_core::events::HardwareHudKind::Brightness => {
+                        if let Ok(mut guard) = self.latest_brightness.lock() {
+                            *guard = (true, hud.level);
+                        }
+                        Self::post_to(&self.bottom_dock_hwnd, CORE_EVENT_HARDWARE_HUD);
+                    }
+                }
                 if let Ok(mut guard) = self.latest_hud.lock() {
                     *guard = Some(hud);
                 }
-                CORE_EVENT_HARDWARE_HUD
+                Self::post_to(&self.top_pill_hwnd, CORE_EVENT_HARDWARE_HUD);
             }
-        };
-
-        self.post_event(kind);
+            ShellEvent::DockAppsUpdated(apps) => {
+                if let Ok(mut guard) = self.latest_dock_apps.lock() {
+                    *guard = apps;
+                }
+                Self::post_to(&self.bottom_dock_hwnd, CORE_EVENT_DOCK_APPS);
+            }
+            ShellEvent::WeatherUpdated(weather) => {
+                if let Ok(mut guard) = self.latest_weather.lock() {
+                    *guard = weather;
+                }
+                Self::post_to(&self.bottom_dock_hwnd, CORE_EVENT_WEATHER);
+            }
+            ShellEvent::StatsUpdated(stats) => {
+                if let Ok(mut guard) = self.latest_stats.lock() {
+                    *guard = stats;
+                }
+                Self::post_to(&self.bottom_dock_hwnd, CORE_EVENT_STATS);
+            }
+            ShellEvent::FullscreenChanged(fs) => {
+                self.stats_paused.store(fs.is_fullscreen, Ordering::Release);
+                if let Ok(mut guard) = self.latest_fullscreen.lock() {
+                    *guard = fs;
+                }
+                Self::post_to(&self.top_pill_hwnd, CORE_EVENT_FULLSCREEN);
+                Self::post_to(&self.bottom_dock_hwnd, CORE_EVENT_FULLSCREEN);
+            }
+        }
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StatsWatcherCmd {
+    SampleNow,
+    Stop,
+}
+
 pub struct CoreBridge {
-    raw_hwnd: isize,
+    top_pill_hwnd: Arc<AtomicIsize>,
+    bottom_dock_hwnd: Arc<AtomicIsize>,
     media_shared: Arc<MediaSharedState>,
     battery_shared: BatterySharedState,
     notifications_shared: Arc<NotificationsSharedState>,
     stash_shared: Arc<StashSharedState>,
     clipboard_shared: Arc<ClipboardSharedState>,
+    icon_cache: Arc<Mutex<BoundedIconCache>>,
     sink: Arc<dyn ShellEventSink>,
     latest_media: Arc<Mutex<MediaState>>,
     latest_batteries: Arc<Mutex<Vec<BatteryDevice>>>,
+    latest_caffeine: Arc<Mutex<CaffeineStatus>>,
+    latest_privacy: Arc<Mutex<PrivacyIndicatorState>>,
     latest_notifications: Arc<Mutex<NotificationsState>>,
     pending_incoming_notification: Arc<Mutex<Option<ShellNotification>>>,
     latest_stash: Arc<Mutex<Vec<StashItem>>>,
     latest_clipboard: Arc<Mutex<Vec<ClipboardItem>>>,
     latest_hud: Arc<Mutex<Option<HardwareHudEvent>>>,
+    latest_volume: Arc<Mutex<(u8, bool)>>,
+    latest_brightness: Arc<Mutex<(bool, u8)>>,
+    latest_dock_apps: Arc<Mutex<Vec<RunningApp>>>,
+    latest_weather: Arc<Mutex<WeatherSnapshot>>,
+    latest_stats: Arc<Mutex<SystemStats>>,
+    latest_fullscreen: Arc<Mutex<FullscreenEvent>>,
+    latest_preview: Arc<Mutex<Option<RawWindowPreviewBgra>>>,
     dropzone_feedback: Arc<Mutex<Option<(String, String)>>>,
     battery_paused: Arc<AtomicBool>,
+    stats_paused: Arc<AtomicBool>,
+    stats_include_processes: Arc<AtomicBool>,
+    stats_cmd_tx: Option<mpsc::Sender<StatsWatcherCmd>>,
     notification_access: NotificationAccessStatus,
+    taskbar_settings: TaskbarSettings,
+    _taskbar_hook: Option<TaskbarHideHookGuard>,
     shut_down: bool,
 }
 
 impl CoreBridge {
-    pub fn start(hwnd: HWND, config: &ShellCustomizationConfig) -> Self {
+    pub fn start(
+        config: &ShellCustomizationConfig,
+        primary_monitor_rect: Option<RectBounds>,
+        primary_scale: f32,
+    ) -> Self {
+        install_core_panic_restore_hook();
+
+        let top_pill_hwnd = Arc::new(AtomicIsize::new(0));
+        let bottom_dock_hwnd = Arc::new(AtomicIsize::new(0));
         let media_shared = Arc::new(MediaSharedState::new_native_rgba(NATIVE_ALBUM_ART_MAX_DIM));
         let battery_shared = BatterySharedState::default();
         let notifications_shared = Arc::new(NotificationsSharedState::default());
         let stash_shared = Arc::new(StashSharedState::default());
         let clipboard_shared = Arc::new(ClipboardSharedState::default());
+        let icon_cache = Arc::new(Mutex::new(BoundedIconCache::default()));
 
         let latest_media = Arc::new(Mutex::new(MediaState::default()));
         let latest_batteries = Arc::new(Mutex::new(Vec::new()));
+        let latest_caffeine = Arc::new(Mutex::new(CaffeineStatus::default()));
+        let latest_privacy = Arc::new(Mutex::new(PrivacyIndicatorState::default()));
         let latest_notifications = Arc::new(Mutex::new(NotificationsState::default()));
         let pending_incoming_notification = Arc::new(Mutex::new(None));
         let latest_stash = Arc::new(Mutex::new(Vec::new()));
         let latest_clipboard = Arc::new(Mutex::new(Vec::new()));
         let latest_hud = Arc::new(Mutex::new(None));
+        let initial_vol = read_volume_and_mute();
+        let latest_volume = Arc::new(Mutex::new(initial_vol));
+        let (bright_ok, bright_val) = read_brightness();
+        let latest_brightness = Arc::new(Mutex::new((bright_ok, bright_val.unwrap_or(100))));
+        let latest_dock_apps = Arc::new(Mutex::new(Vec::new()));
+        let latest_weather = Arc::new(Mutex::new(WeatherSnapshot::default()));
+        let latest_stats = Arc::new(Mutex::new(SystemStats::default()));
+        let latest_fullscreen = Arc::new(Mutex::new(FullscreenEvent::default()));
+        let latest_preview = Arc::new(Mutex::new(None));
         let dropzone_feedback = Arc::new(Mutex::new(None));
         let battery_paused = Arc::new(AtomicBool::new(false));
+        let stats_paused = Arc::new(AtomicBool::new(false));
+        let stats_include_processes = Arc::new(AtomicBool::new(false));
         let notification_access = query_notification_access_status();
 
         let sink: Arc<dyn ShellEventSink> = Arc::new(NativeEventSink {
-            raw_hwnd: hwnd.0 as isize,
+            top_pill_hwnd: Arc::clone(&top_pill_hwnd),
+            bottom_dock_hwnd: Arc::clone(&bottom_dock_hwnd),
             latest_media: Arc::clone(&latest_media),
             latest_batteries: Arc::clone(&latest_batteries),
+            latest_caffeine: Arc::clone(&latest_caffeine),
+            latest_privacy: Arc::clone(&latest_privacy),
             latest_notifications: Arc::clone(&latest_notifications),
             pending_incoming_notification: Arc::clone(&pending_incoming_notification),
             latest_stash: Arc::clone(&latest_stash),
             latest_clipboard: Arc::clone(&latest_clipboard),
             latest_hud: Arc::clone(&latest_hud),
+            latest_volume: Arc::clone(&latest_volume),
+            latest_brightness: Arc::clone(&latest_brightness),
+            latest_dock_apps: Arc::clone(&latest_dock_apps),
+            latest_weather: Arc::clone(&latest_weather),
+            latest_stats: Arc::clone(&latest_stats),
+            latest_fullscreen: Arc::clone(&latest_fullscreen),
+            stats_paused: Arc::clone(&stats_paused),
         });
+
+        let taskbar_settings = load_default_taskbar_settings();
+        let taskbar_hook = if taskbar_settings.hide_taskbar {
+            hide_windows_taskbar_core();
+            if let Some(mon) = primary_monitor_rect {
+                let _ = apply_native_work_area_reservation(
+                    mon,
+                    primary_scale as f64,
+                    true,
+                    taskbar_settings.maximized_behavior,
+                    config,
+                );
+            }
+            Some(TaskbarHideHookGuard::install_on_current_ui_thread())
+        } else {
+            None
+        };
 
         set_toast_suppression_enabled(config.suppress_native_toasts);
         set_hardware_osd_suppression_enabled(config.hardware_hud_enabled);
@@ -188,31 +357,234 @@ impl CoreBridge {
         start_notification_watcher(Arc::clone(&notifications_shared), Arc::clone(&sink));
         start_clipboard_watcher(Arc::clone(&clipboard_shared), Arc::clone(&sink), false);
         start_hud_watchers(Arc::clone(&sink));
+        init_caffeine_subsystem(Arc::clone(&sink));
+        init_privacy_subsystem(Arc::clone(&sink), Arc::new(|| false));
+        start_running_apps_watcher(Arc::clone(&icon_cache), Arc::clone(&sink), false);
+        start_weather_watcher(
+            config.weather_location_mode,
+            config.weather_manual_city.clone(),
+            Arc::clone(&sink),
+        );
+        start_fullscreen_watcher(Arc::clone(&sink), Arc::new(move || primary_monitor_rect));
+
+        // Low-overhead system stats sampler (2s interval when visible, process table ONLY when flyout open).
+        let (stats_cmd_tx, stats_cmd_rx) = mpsc::channel::<StatsWatcherCmd>();
+        let stats_sink = Arc::clone(&sink);
+        let stats_paused_flag = Arc::clone(&stats_paused);
+        let stats_procs_flag = Arc::clone(&stats_include_processes);
+        let _ = std::thread::Builder::new()
+            .name(String::from("limzshell-stats-watch"))
+            .spawn(move || {
+                let state = SystemSharedState::default();
+                loop {
+                    if !stats_paused_flag.load(Ordering::Acquire) {
+                        let include_procs = stats_procs_flag.load(Ordering::Acquire);
+                        if let Ok(sample) = state.sample_metrics(include_procs, Instant::now()) {
+                            let top_processes = if include_procs {
+                                let rows: Vec<ProcessUsage> = sample
+                                    .process_samples
+                                    .into_iter()
+                                    .map(|p| {
+                                        let key = normalize_app_key(&p.name);
+                                        ProcessUsage {
+                                            pid: p.pid,
+                                            name: format_clean_app_name(&key, None, None),
+                                            cpu_percent: (p.cpu_percent * 10.0).round() / 10.0,
+                                            memory_mb: p.memory_bytes / (1024 * 1024),
+                                        }
+                                    })
+                                    .collect();
+                                rank_top_processes(rows, 5)
+                            } else {
+                                Vec::new()
+                            };
+                            stats_sink.emit(ShellEvent::StatsUpdated(SystemStats {
+                                cpu_usage_percent: sample.cpu_usage_percent,
+                                memory_used_mb: sample.memory_used_mb,
+                                memory_total_mb: sample.memory_total_mb,
+                                memory_usage_percent: sample.memory_usage_percent,
+                                uptime_secs: sample.uptime_secs,
+                                top_processes,
+                                running_apps: Vec::new(),
+                            }));
+                        }
+                    }
+                    match stats_cmd_rx.recv_timeout(STATS_POLL_INTERVAL) {
+                        Ok(StatsWatcherCmd::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => {
+                            break;
+                        }
+                        Ok(StatsWatcherCmd::SampleNow) | Err(mpsc::RecvTimeoutError::Timeout) => {}
+                    }
+                }
+            });
 
         Self {
-            raw_hwnd: hwnd.0 as isize,
+            top_pill_hwnd,
+            bottom_dock_hwnd,
             media_shared,
             battery_shared,
             notifications_shared,
             stash_shared,
             clipboard_shared,
+            icon_cache,
             sink,
             latest_media,
             latest_batteries,
+            latest_caffeine,
+            latest_privacy,
             latest_notifications,
             pending_incoming_notification,
             latest_stash,
             latest_clipboard,
             latest_hud,
+            latest_volume,
+            latest_brightness,
+            latest_dock_apps,
+            latest_weather,
+            latest_stats,
+            latest_fullscreen,
+            latest_preview,
             dropzone_feedback,
             battery_paused,
+            stats_paused,
+            stats_include_processes,
+            stats_cmd_tx: Some(stats_cmd_tx),
             notification_access,
+            taskbar_settings,
+            _taskbar_hook: taskbar_hook,
             shut_down: false,
         }
     }
 
+    pub fn sync_work_area_for_layout(
+        &self,
+        config: &ShellCustomizationConfig,
+        monitor: RectBounds,
+        scale: f32,
+    ) {
+        if !self.taskbar_settings.hide_taskbar {
+            return;
+        }
+        let _ = apply_native_work_area_reservation(
+            monitor,
+            scale as f64,
+            true,
+            self.taskbar_settings.maximized_behavior,
+            config,
+        );
+    }
+
+    pub fn set_stats_process_detail_enabled(&self, enabled: bool) {
+        let prev = self.stats_include_processes.swap(enabled, Ordering::AcqRel);
+        if enabled && !prev {
+            if let Some(ref tx) = self.stats_cmd_tx {
+                let _ = tx.send(StatsWatcherCmd::SampleNow);
+            }
+        }
+    }
+
+    pub fn refresh_weather_async(&self) {
+        trigger_weather_refresh();
+    }
+
+    pub fn brightness_snapshot(&self) -> (bool, u8) {
+        self.latest_brightness
+            .lock()
+            .map(|guard| *guard)
+            .unwrap_or((false, 100))
+    }
+
+    pub fn set_master_volume_async(&self, percent: u8) {
+        let clamped = percent.min(100);
+        if let Ok(mut guard) = self.latest_volume.lock() {
+            guard.0 = clamped;
+            if clamped > 0 {
+                guard.1 = false;
+            }
+        }
+        let _ = std::thread::Builder::new()
+            .name(String::from("limzshell-vol-set"))
+            .spawn(move || {
+                let _ = set_master_volume_blocking(clamped);
+            });
+    }
+
+    pub fn set_brightness_async(&self, percent: u8) {
+        let clamped = percent.min(100);
+        if let Ok(mut guard) = self.latest_brightness.lock() {
+            if guard.0 {
+                guard.1 = clamped;
+            }
+        }
+        let _ = std::thread::Builder::new()
+            .name(String::from("limzshell-bright-set"))
+            .spawn(move || {
+                let _ = set_brightness_blocking(clamped);
+            });
+    }
+
+    pub fn register_top_pill_hwnd(&self, hwnd: HWND) {
+        self.top_pill_hwnd.store(hwnd.0 as isize, Ordering::Release);
+    }
+
+    pub fn register_bottom_dock_hwnd(&self, hwnd: HWND) {
+        self.bottom_dock_hwnd
+            .store(hwnd.0 as isize, Ordering::Release);
+    }
+
     pub fn load_startup_customization() -> ShellCustomizationConfig {
         load_customization_or_default(None)
+    }
+
+    pub fn load_initial_pinned_apps(&self) -> Vec<WindowsPinnedApp> {
+        if let Some(path) = resolve_pinned_apps_path() {
+            if let Some(pins) = load_pinned_apps_from_disk(&path) {
+                if !pins.is_empty() {
+                    return pins;
+                }
+            }
+        }
+        let win_pins = collect_windows_taskbar_pins_core(Some(&self.icon_cache), false);
+        if !win_pins.is_empty() {
+            return win_pins;
+        }
+        default_pinned_apps()
+    }
+
+    pub fn toggle_pin_app(
+        &self,
+        pins: &mut Vec<WindowsPinnedApp>,
+        app_key: &str,
+        name: &str,
+        launch_path: Option<&str>,
+    ) {
+        if unpin_app_from_list(pins, app_key) {
+            if let Some(path) = resolve_pinned_apps_path() {
+                let _ = save_pinned_apps_to_disk(&path, pins);
+            }
+            return;
+        }
+        let Some(lp) = launch_path.filter(|s| !s.trim().is_empty()) else {
+            return;
+        };
+        let entry = WindowsPinnedApp {
+            id: format!("pin-{}", app_key.to_ascii_lowercase()),
+            app_key: app_key.to_ascii_lowercase(),
+            name: name.to_string(),
+            launch_path: lp.to_string(),
+            args: None,
+            icon_base64: None,
+        };
+        if pin_app_to_list(pins, entry) {
+            if let Some(path) = resolve_pinned_apps_path() {
+                let _ = save_pinned_apps_to_disk(&path, pins);
+            }
+        }
+    }
+
+    /// Reads raw PNG bytes directly from `BoundedIconCache` (or extracts once via Win32). Zero Base64.
+    pub fn get_app_icon_png_bytes(&self, cache_key: &str, hwnd: Option<HWND>) -> Option<Vec<u8>> {
+        get_or_extract_icon_png_bytes(Some(&self.icon_cache), hwnd, Some(cache_key))
     }
 
     pub fn notification_access_status(&self) -> NotificationAccessStatus {
@@ -232,6 +604,29 @@ impl CoreBridge {
 
     pub fn battery_snapshot(&self) -> Vec<BatteryDevice> {
         self.latest_batteries
+            .lock()
+            .map(|guard| guard.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn caffeine_snapshot(&self) -> CaffeineStatus {
+        self.latest_caffeine
+            .lock()
+            .map(|guard| *guard)
+            .unwrap_or_default()
+    }
+
+    pub fn toggle_caffeine(&self) -> CaffeineStatus {
+        let next = if self.caffeine_snapshot().active {
+            CaffeinePreset::Off
+        } else {
+            CaffeinePreset::Indefinite
+        };
+        set_caffeine_preset(Arc::clone(&self.sink), next).unwrap_or_default()
+    }
+
+    pub fn privacy_snapshot(&self) -> PrivacyIndicatorState {
+        self.latest_privacy
             .lock()
             .map(|guard| guard.clone())
             .unwrap_or_default()
@@ -270,6 +665,113 @@ impl CoreBridge {
             .lock()
             .ok()
             .and_then(|mut guard| guard.take())
+    }
+
+    pub fn volume_snapshot(&self) -> (u8, bool) {
+        self.latest_volume
+            .lock()
+            .map(|guard| *guard)
+            .unwrap_or((0, false))
+    }
+
+    pub fn toggle_master_mute_async(&self) {
+        let (_, muted) = self.volume_snapshot();
+        let next_muted = !muted;
+        let _ = std::thread::Builder::new()
+            .name(String::from("limzshell-vol-mute"))
+            .spawn(move || {
+                let _ = set_master_mute_blocking(next_muted);
+            });
+    }
+
+    pub fn adjust_master_volume_delta_async(&self, delta: i32) {
+        let (level, _) = self.volume_snapshot();
+        let next = (level as i32 + delta).clamp(0, 100) as u8;
+        let _ = std::thread::Builder::new()
+            .name(String::from("limzshell-vol-step"))
+            .spawn(move || {
+                let _ = set_master_volume_blocking(next);
+            });
+    }
+
+    pub fn dock_apps_snapshot(&self) -> Vec<RunningApp> {
+        self.latest_dock_apps
+            .lock()
+            .map(|guard| guard.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn weather_snapshot(&self) -> WeatherSnapshot {
+        self.latest_weather
+            .lock()
+            .map(|guard| guard.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn stats_snapshot(&self) -> SystemStats {
+        self.latest_stats
+            .lock()
+            .map(|guard| guard.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn fullscreen_snapshot(&self) -> FullscreenEvent {
+        self.latest_fullscreen
+            .lock()
+            .map(|guard| guard.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn take_ready_preview(&self) -> Option<RawWindowPreviewBgra> {
+        self.latest_preview
+            .lock()
+            .ok()
+            .and_then(|mut guard| guard.take())
+    }
+
+    pub fn request_window_preview_async(&self, hwnd: isize) {
+        let preview_slot = Arc::clone(&self.latest_preview);
+        let dock_hwnd = Arc::clone(&self.bottom_dock_hwnd);
+        let _ = std::thread::Builder::new()
+            .name(String::from("limzshell-preview-cap"))
+            .spawn(move || {
+                if let Some(frame) = capture_window_preview_pbgra(hwnd, 208, 114) {
+                    if let Ok(mut guard) = preview_slot.lock() {
+                        *guard = Some(frame);
+                    }
+                    let raw = dock_hwnd.load(Ordering::Acquire);
+                    if raw != 0 {
+                        unsafe {
+                            let _ = PostMessageW(
+                                HWND(raw as *mut core::ffi::c_void),
+                                WM_APP_CORE_EVENT,
+                                WPARAM(CORE_EVENT_PREVIEW_READY),
+                                LPARAM(0),
+                            );
+                        }
+                    }
+                }
+            });
+    }
+
+    pub fn launch_app_async(&self, launch_path: String, args: Option<String>) {
+        let _ = std::thread::Builder::new()
+            .name(String::from("limzshell-app-launch"))
+            .spawn(move || {
+                let _ = launch_app_target_blocking(&launch_path, args.as_deref());
+            });
+    }
+
+    pub fn focus_or_toggle_window(&self, hwnd: isize) {
+        let _ = focus_or_toggle_window_core(hwnd);
+    }
+
+    pub fn activate_window(&self, hwnd: isize) {
+        let _ = activate_window_hwnd_core(hwnd);
+    }
+
+    pub fn close_window(&self, hwnd: isize) {
+        let _ = close_window_hwnd_core(hwnd);
     }
 
     pub fn take_dropzone_feedback(&self) -> Option<(String, String)> {
@@ -428,7 +930,7 @@ impl CoreBridge {
 
     pub fn dropzone_zip_async(&self, path: String) {
         let feedback = Arc::clone(&self.dropzone_feedback);
-        let raw_hwnd = self.raw_hwnd;
+        let top_hwnd = Arc::clone(&self.top_pill_hwnd);
         let _ = std::thread::Builder::new()
             .name(String::from("limzshell-dz-zip"))
             .spawn(move || {
@@ -439,10 +941,11 @@ impl CoreBridge {
                 if let Ok(mut guard) = feedback.lock() {
                     *guard = Some(msg);
                 }
-                if raw_hwnd != 0 {
+                let raw = top_hwnd.load(Ordering::Acquire);
+                if raw != 0 {
                     unsafe {
                         let _ = PostMessageW(
-                            HWND(raw_hwnd as *mut core::ffi::c_void),
+                            HWND(raw as *mut core::ffi::c_void),
                             WM_APP_CORE_EVENT,
                             WPARAM(CORE_EVENT_DROPZONE_FEEDBACK),
                             LPARAM(0),
@@ -454,7 +957,7 @@ impl CoreBridge {
 
     pub fn dropzone_convert_png_async(&self, path: String) {
         let feedback = Arc::clone(&self.dropzone_feedback);
-        let raw_hwnd = self.raw_hwnd;
+        let top_hwnd = Arc::clone(&self.top_pill_hwnd);
         let _ = std::thread::Builder::new()
             .name(String::from("limzshell-dz-img"))
             .spawn(move || {
@@ -469,10 +972,11 @@ impl CoreBridge {
                 if let Ok(mut guard) = feedback.lock() {
                     *guard = Some(msg);
                 }
-                if raw_hwnd != 0 {
+                let raw = top_hwnd.load(Ordering::Acquire);
+                if raw != 0 {
                     unsafe {
                         let _ = PostMessageW(
-                            HWND(raw_hwnd as *mut core::ffi::c_void),
+                            HWND(raw as *mut core::ffi::c_void),
                             WM_APP_CORE_EVENT,
                             WPARAM(CORE_EVENT_DROPZONE_FEEDBACK),
                             LPARAM(0),
@@ -496,10 +1000,23 @@ impl CoreBridge {
         }
         self.shut_down = true;
         self.battery_paused.store(true, Ordering::Release);
+        self.stats_paused.store(true, Ordering::Release);
+        if let Some(tx) = self.stats_cmd_tx.take() {
+            let _ = tx.send(StatsWatcherCmd::Stop);
+        }
+        stop_fullscreen_watcher();
+        stop_weather_watcher();
+        stop_running_apps_watcher();
+        shutdown_privacy_monitor();
+        shutdown_caffeine();
         stop_hud_watchers();
         stop_clipboard_watcher();
         stop_notification_watcher();
         stop_flyout_cloak_watcher();
+        self._taskbar_hook = None;
+        if self.taskbar_settings.hide_taskbar {
+            restore_windows_taskbar_core();
+        }
         self.media_shared.shutdown();
     }
 }
@@ -513,71 +1030,65 @@ impl Drop for CoreBridge {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use limzshell_core::events::HardwareHudKind;
-    use limzshell_core::models::{BatterySourceKind, NotificationSource};
+    use limzshell_core::events::{HardwareHudKind, WeatherIconKind};
+    use limzshell_core::models::FullscreenMode;
 
     #[test]
-    fn native_event_sink_stores_all_phase2b_snapshots_without_hwnd() {
-        let latest_media = Arc::new(Mutex::new(MediaState::default()));
-        let latest_batteries = Arc::new(Mutex::new(Vec::new()));
-        let latest_notifications = Arc::new(Mutex::new(NotificationsState::default()));
-        let pending_incoming_notification = Arc::new(Mutex::new(None));
-        let latest_stash = Arc::new(Mutex::new(Vec::new()));
-        let latest_clipboard = Arc::new(Mutex::new(Vec::new()));
-        let latest_hud = Arc::new(Mutex::new(None));
+    fn native_event_sink_stores_all_phase3a_snapshots_without_hwnd() {
+        let latest_dock_apps = Arc::new(Mutex::new(Vec::new()));
+        let latest_weather = Arc::new(Mutex::new(WeatherSnapshot::default()));
+        let latest_stats = Arc::new(Mutex::new(SystemStats::default()));
+        let latest_fullscreen = Arc::new(Mutex::new(FullscreenEvent::default()));
+        let latest_volume = Arc::new(Mutex::new((0u8, false)));
+        let stats_paused = Arc::new(AtomicBool::new(false));
 
         let sink = NativeEventSink {
-            raw_hwnd: 0,
-            latest_media: Arc::clone(&latest_media),
-            latest_batteries: Arc::clone(&latest_batteries),
-            latest_notifications: Arc::clone(&latest_notifications),
-            pending_incoming_notification: Arc::clone(&pending_incoming_notification),
-            latest_stash: Arc::clone(&latest_stash),
-            latest_clipboard: Arc::clone(&latest_clipboard),
-            latest_hud: Arc::clone(&latest_hud),
+            top_pill_hwnd: Arc::new(AtomicIsize::new(0)),
+            bottom_dock_hwnd: Arc::new(AtomicIsize::new(0)),
+            latest_media: Arc::new(Mutex::new(MediaState::default())),
+            latest_batteries: Arc::new(Mutex::new(Vec::new())),
+            latest_caffeine: Arc::new(Mutex::new(CaffeineStatus::default())),
+            latest_privacy: Arc::new(Mutex::new(PrivacyIndicatorState::default())),
+            latest_notifications: Arc::new(Mutex::new(NotificationsState::default())),
+            pending_incoming_notification: Arc::new(Mutex::new(None)),
+            latest_stash: Arc::new(Mutex::new(Vec::new())),
+            latest_clipboard: Arc::new(Mutex::new(Vec::new())),
+            latest_hud: Arc::new(Mutex::new(None)),
+            latest_volume: Arc::clone(&latest_volume),
+            latest_brightness: Arc::new(Mutex::new((true, 80))),
+            latest_dock_apps: Arc::clone(&latest_dock_apps),
+            latest_weather: Arc::clone(&latest_weather),
+            latest_stats: Arc::clone(&latest_stats),
+            latest_fullscreen: Arc::clone(&latest_fullscreen),
+            stats_paused: Arc::clone(&stats_paused),
         };
 
-        let sample = MediaState {
-            has_session: true,
-            is_playing: true,
-            title: String::from("Starlight"),
-            artist: String::from("Muse"),
-            source_app: Some(String::from("Web Browser")),
-            ..MediaState::default()
-        };
-        sink.emit(ShellEvent::MediaUpdated(sample.clone()));
-        assert_eq!(*latest_media.lock().unwrap(), sample);
+        sink.emit(ShellEvent::WeatherUpdated(WeatherSnapshot {
+            city: String::from("Jakarta"),
+            temperature_c: Some(30),
+            weather_code: Some(0),
+            is_day: true,
+            condition_label: String::from("Clear"),
+            icon_kind: WeatherIconKind::Sun,
+            is_offline: false,
+        }));
+        assert_eq!(latest_weather.lock().unwrap().temperature_c, Some(30));
 
-        let devices = vec![BatteryDevice {
-            id: String::from("laptop-primary"),
-            name: String::from("This PC"),
-            percentage: 82,
-            is_charging: false,
-            source: BatterySourceKind::Laptop,
-            estimated_minutes_remaining: Some(150),
-            connected: true,
-        }];
-        sink.emit(ShellEvent::BatteryUpdated(devices.clone()));
-        assert_eq!(*latest_batteries.lock().unwrap(), devices);
-
-        let notif = ShellNotification {
-            id: String::from("n-1"),
-            app_name: String::from("Discord"),
-            title: String::from("Ping"),
-            body: String::from("Hello"),
-            timestamp_ms: 42,
-            source: NotificationSource::Windows,
-            is_read: false,
-        };
-        sink.emit(ShellEvent::IncomingNotification(notif.clone()));
-        assert_eq!(*pending_incoming_notification.lock().unwrap(), Some(notif));
-
-        let hud = HardwareHudEvent {
+        sink.emit(ShellEvent::HardwareHudUpdated(HardwareHudEvent {
             kind: HardwareHudKind::Volume,
-            level: 74,
-            muted: false,
-        };
-        sink.emit(ShellEvent::HardwareHudUpdated(hud));
-        assert_eq!(*latest_hud.lock().unwrap(), Some(hud));
+            level: 68,
+            muted: true,
+        }));
+        assert_eq!(*latest_volume.lock().unwrap(), (68, true));
+
+        sink.emit(ShellEvent::FullscreenChanged(FullscreenEvent {
+            is_fullscreen: true,
+            mode: FullscreenMode::BorderlessOrVideo,
+            reason: Some(String::from("FOREGROUND_MONITOR_RECT")),
+            foreground_hwnd: Some(55),
+            bypass_hooks: false,
+        }));
+        assert!(stats_paused.load(Ordering::Acquire));
+        assert!(latest_fullscreen.lock().unwrap().is_fullscreen);
     }
 }

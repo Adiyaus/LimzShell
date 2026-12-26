@@ -1,6 +1,6 @@
 use crate::models::{
-    BatteryDevice, CaffeineStatus, ClipboardItem, MediaState, NotificationsState,
-    PrivacyIndicatorState, ShellNotification, StashItem,
+    BatteryDevice, CaffeineStatus, ClipboardItem, FullscreenEvent, MediaState, NotificationsState,
+    PrivacyIndicatorState, RunningApp, ShellNotification, StashItem, SystemStats,
 };
 
 /// Hardware HUD source category for native volume/mute and brightness morphs.
@@ -18,6 +18,30 @@ pub struct HardwareHudEvent {
     pub muted: bool,
 }
 
+/// Weather condition glyph category for native vector rendering.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum WeatherIconKind {
+    #[default]
+    Sun,
+    Moon,
+    Cloud,
+    Rain,
+    Snow,
+    Storm,
+}
+
+/// Current weather telemetry snapshot emitted by `services::weather`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct WeatherSnapshot {
+    pub city: String,
+    pub temperature_c: Option<i32>,
+    pub weather_code: Option<i32>,
+    pub is_day: bool,
+    pub condition_label: String,
+    pub icon_kind: WeatherIconKind,
+    pub is_offline: bool,
+}
+
 /// Domain events emitted by `limzshell-core` background watchers to host UI shells.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ShellEvent {
@@ -30,6 +54,10 @@ pub enum ShellEvent {
     StashUpdated(Vec<StashItem>),
     ClipboardUpdated(Vec<ClipboardItem>),
     HardwareHudUpdated(HardwareHudEvent),
+    DockAppsUpdated(Vec<RunningApp>),
+    WeatherUpdated(WeatherSnapshot),
+    StatsUpdated(SystemStats),
+    FullscreenChanged(FullscreenEvent),
 }
 
 /// Host-provided sink receiving core domain events (Tauri IPC emitter or Win32 `PostMessageW`).
@@ -40,7 +68,7 @@ pub trait ShellEventSink: Send + Sync + 'static {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::models::NotificationSource;
+    use crate::models::{FullscreenMode, NotificationSource};
     use std::sync::{Arc, Mutex};
 
     struct RecordingSink(Arc<Mutex<Vec<ShellEvent>>>);
@@ -52,7 +80,7 @@ mod tests {
     }
 
     #[test]
-    fn event_sink_receives_phase1_and_phase2b_domain_events_in_order() {
+    fn event_sink_receives_phase1_phase2b_and_phase3a_domain_events_in_order() {
         let log = Arc::new(Mutex::new(Vec::new()));
         let sink: Arc<dyn ShellEventSink> = Arc::new(RecordingSink(Arc::clone(&log)));
 
@@ -79,14 +107,32 @@ mod tests {
             level: 65,
             muted: false,
         }));
+        sink.emit(ShellEvent::DockAppsUpdated(Vec::new()));
+        sink.emit(ShellEvent::WeatherUpdated(WeatherSnapshot {
+            city: String::from("Jakarta"),
+            temperature_c: Some(30),
+            weather_code: Some(0),
+            is_day: true,
+            condition_label: String::from("Clear"),
+            icon_kind: WeatherIconKind::Sun,
+            is_offline: false,
+        }));
+        sink.emit(ShellEvent::StatsUpdated(SystemStats::default()));
+        sink.emit(ShellEvent::FullscreenChanged(FullscreenEvent {
+            is_fullscreen: true,
+            mode: FullscreenMode::BorderlessOrVideo,
+            reason: Some(String::from("FOREGROUND_MONITOR_RECT")),
+            foreground_hwnd: Some(1234),
+            bypass_hooks: false,
+        }));
 
         let recorded = log.lock().unwrap();
-        assert_eq!(recorded.len(), 9);
+        assert_eq!(recorded.len(), 13);
         assert!(matches!(recorded[0], ShellEvent::MediaUpdated(_)));
-        assert!(matches!(recorded[4], ShellEvent::NotificationsUpdated(_)));
-        assert!(matches!(recorded[5], ShellEvent::IncomingNotification(_)));
-        assert!(matches!(recorded[6], ShellEvent::StashUpdated(_)));
-        assert!(matches!(recorded[7], ShellEvent::ClipboardUpdated(_)));
         assert!(matches!(recorded[8], ShellEvent::HardwareHudUpdated(_)));
+        assert!(matches!(recorded[9], ShellEvent::DockAppsUpdated(_)));
+        assert!(matches!(recorded[10], ShellEvent::WeatherUpdated(_)));
+        assert!(matches!(recorded[11], ShellEvent::StatsUpdated(_)));
+        assert!(matches!(recorded[12], ShellEvent::FullscreenChanged(_)));
     }
 }

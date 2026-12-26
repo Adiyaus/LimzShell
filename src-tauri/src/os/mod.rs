@@ -56,6 +56,13 @@ impl ShellEventSink for TauriEventSink {
                     );
                 }
             },
+            ShellEvent::DockAppsUpdated(apps) => {
+                let _ = self.0.emit(system::RUNNING_APPS_CHANGED_EVENT, &apps);
+            }
+            ShellEvent::FullscreenChanged(ev) => {
+                let _ = self.0.emit(fullscreen::FULLSCREEN_CHANGED_EVENT, &ev);
+            }
+            ShellEvent::WeatherUpdated(_) | ShellEvent::StatsUpdated(_) => {}
         }
     }
 }

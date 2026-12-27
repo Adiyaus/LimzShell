@@ -9,10 +9,9 @@ use std::time::{Duration, Instant};
 
 use limzshell_core::events::WeatherSnapshot;
 use limzshell_core::models::{
-    AudioSessionVolume, BatteryDevice, BatterySourceKind, BluetoothDeviceInfo,
-    BottomDockLayoutMode, CaffeineStatus, MicrophoneStatus, PrivacyIndicatorState,
-    QuickControlsState, RunningApp, ShellCustomizationConfig, SurfaceThemePreset, SystemStats,
-    WifiNetwork, WindowsPinnedApp,
+    AudioSessionVolume, BluetoothDeviceInfo, CaffeineStatus, MicrophoneStatus,
+    PrivacyIndicatorState, QuickControlsState, RunningApp, ShellCustomizationConfig,
+    SurfaceThemePreset, SystemStats, WifiNetwork, WindowsPinnedApp,
 };
 use limzshell_core::services::controls::PowerAction;
 use windows::core::{w, PCWSTR};
@@ -23,7 +22,6 @@ use windows::Win32::Graphics::Gdi::{
     MONITORINFO, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_ESCAPE,
@@ -42,10 +40,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::bridge::{
-    CoreBridge, CORE_EVENT_AUDIO_SESSIONS, CORE_EVENT_BATTERY, CORE_EVENT_BT_LIST,
-    CORE_EVENT_CAFFEINE, CORE_EVENT_DOCK_APPS, CORE_EVENT_FULLSCREEN, CORE_EVENT_HARDWARE_HUD,
-    CORE_EVENT_MIC_STATUS, CORE_EVENT_NETWORK_RADIO, CORE_EVENT_PREVIEW_READY, CORE_EVENT_PRIVACY,
-    CORE_EVENT_STATS, CORE_EVENT_WEATHER, CORE_EVENT_WIFI_LIST, WM_APP_CORE_EVENT,
+    CoreBridge, CORE_EVENT_AUDIO_SESSIONS, CORE_EVENT_BT_LIST, CORE_EVENT_CAFFEINE,
+    CORE_EVENT_DOCK_APPS, CORE_EVENT_FULLSCREEN, CORE_EVENT_HARDWARE_HUD, CORE_EVENT_MIC_STATUS,
+    CORE_EVENT_NETWORK_RADIO, CORE_EVENT_PREVIEW_READY, CORE_EVENT_PRIVACY, CORE_EVENT_STATS,
+    CORE_EVENT_WEATHER, CORE_EVENT_WIFI_LIST, WM_APP_CORE_EVENT,
 };
 use crate::dock_graphics::{DockGraphicsEngine, DockRenderState};
 use crate::dock_layout::{
@@ -53,10 +51,9 @@ use crate::dock_layout::{
     hit_test_dock_point, slider_ratio_from_x, DockHitTarget, DockLayout, IslandMorphState,
 };
 use crate::dock_state::{
-    build_dock_slots, cycle_dock_layout_mode, dock_island_radius, dock_resting_height,
-    ControlCenterSubView, DockAnimator, DockAppSlot, DockExpandMode, DockHoverPreviewState,
-    PendingPowerConfirm, PreviewTimerAction, BOTTOM_DOCK_CANVAS_HEIGHT,
-    BOTTOM_DOCK_FLOATING_CANVAS_WIDTH, BOTTOM_DOCK_FLOATING_MARGIN_Y,
+    build_dock_slots, dock_island_radius, dock_resting_height, BarPosition, ControlCenterSubView,
+    DockAnimator, DockAppSlot, DockExpandMode, DockHoverPreviewState, PendingPowerConfirm,
+    PreviewTimerAction, BOTTOM_DOCK_CANVAS_HEIGHT, BOTTOM_DOCK_FLOATING_MARGIN_Y,
 };
 use crate::gpu::SharedGraphicsDevice;
 use crate::layout::RectF;
@@ -67,7 +64,6 @@ use crate::window::{apply_window_region, decode_lparam_coords, RegionRect};
 const DOCK_CLASS_NAME: PCWSTR = w!("LimzShellNativeBottomDock");
 const DOCK_WINDOW_TITLE: PCWSTR = w!("LimzShell Native Bottom Dock");
 
-const TIMER_DOCK_CLOCK_ID: usize = 101;
 const TIMER_PREVIEW_OPEN_ID: usize = 102;
 const TIMER_PREVIEW_CLOSE_ID: usize = 103;
 const TIMER_MIXER_POLL_ID: usize = 104;
@@ -121,7 +117,7 @@ unsafe extern "system" fn dock_click_outside_proc(
 #[derive(Debug, Clone, Copy)]
 pub struct CenterOverlaySyncResult {
     pub center_slot_center_x_px: i32,
-    pub top_split_pill_anchor_x_dip: Option<f32>,
+    pub pill_anchor_x_dip: f32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -135,7 +131,7 @@ enum ActiveSliderDrag {
 pub fn compute_dock_window_bounds(
     mon_rect: RECT,
     scale: f32,
-    layout_mode: BottomDockLayoutMode,
+    bar_position: BarPosition,
 ) -> (i32, i32, u32, u32, f32) {
     let safe_scale = if scale.is_finite() && scale > 0.25 {
         scale
@@ -144,32 +140,15 @@ pub fn compute_dock_window_bounds(
     };
     let mon_w = (mon_rect.right - mon_rect.left).max(320);
     let mon_h = (mon_rect.bottom - mon_rect.top).max(240);
-    let full_width = matches!(
-        layout_mode,
-        BottomDockLayoutMode::FullWidthBar | BottomDockLayoutMode::TopFloatingSplit
-    );
-    let logical_w = if full_width {
-        (mon_w as f32 / safe_scale).max(320.0)
-    } else {
-        BOTTOM_DOCK_FLOATING_CANVAS_WIDTH.min((mon_w as f32 / safe_scale).max(320.0))
-    };
-    let w_px = if full_width {
-        mon_w as u32
-    } else {
-        (logical_w * safe_scale).round().max(1.0) as u32
-    };
+    let logical_w = (mon_w as f32 / safe_scale).max(320.0);
+    let w_px = mon_w as u32;
     let h_px = ((BOTTOM_DOCK_CANVAS_HEIGHT * safe_scale).round() as i32)
         .min(mon_h)
         .max(1) as u32;
-    let x = if full_width {
-        mon_rect.left
-    } else {
-        mon_rect.left + (mon_w - w_px as i32) / 2
-    };
-    let y = if layout_mode == BottomDockLayoutMode::TopFloatingSplit {
-        mon_rect.top
-    } else {
-        mon_rect.bottom - h_px as i32
+    let x = mon_rect.left;
+    let y = match bar_position {
+        BarPosition::Top => mon_rect.top,
+        BarPosition::Bottom => mon_rect.bottom - h_px as i32,
     };
     (x, y, w_px, h_px, logical_w)
 }
@@ -191,7 +170,6 @@ struct BottomDockState {
     animation_just_woke: bool,
     nominal_frame_dt: f32,
     last_frame: Instant,
-    clock_text: String,
     pinned_apps: Vec<WindowsPinnedApp>,
     running_apps: Vec<RunningApp>,
     slots: Vec<DockAppSlot>,
@@ -200,7 +178,6 @@ struct BottomDockState {
     weather: WeatherSnapshot,
     privacy: PrivacyIndicatorState,
     caffeine: CaffeineStatus,
-    batteries: Vec<BatteryDevice>,
     volume_percent: u8,
     volume_muted: bool,
     brightness_supported: bool,
@@ -231,26 +208,6 @@ struct BottomDockState {
 }
 
 impl BottomDockState {
-    fn refresh_clock(&mut self) {
-        let st = unsafe { GetLocalTime() };
-        self.clock_text = format!("{:02}:{:02}", st.wHour, st.wMinute);
-        let elapsed_ms = (st.wSecond as u32) * 1000 + (st.wMilliseconds as u32);
-        let next_ms = 60_000_u32
-            .saturating_sub(elapsed_ms)
-            .saturating_add(40)
-            .max(1000);
-        unsafe {
-            let _ = SetTimer(self.hwnd, TIMER_DOCK_CLOCK_ID, next_ms, None);
-        }
-    }
-
-    fn laptop_battery(&self) -> Option<(u8, bool)> {
-        self.batteries
-            .iter()
-            .find(|b| b.source == BatterySourceKind::Laptop)
-            .map(|b| (b.percentage, b.is_charging))
-    }
-
     fn rebuild_slots_and_icons(&mut self) {
         let (slots, sep) = build_dock_slots(&self.pinned_apps, &self.running_apps);
         let mut active_keys = HashSet::new();
@@ -283,7 +240,6 @@ impl BottomDockState {
             self.config.bottom_dock_size,
             self.config.bottom_dock_scale_percent,
             self.config.shape_profile,
-            self.config.bottom_dock_layout_mode,
             has_privacy,
             self.logical_width,
             self.logical_height,
@@ -421,10 +377,10 @@ impl BottomDockState {
     }
 
     fn recompute_layout(&mut self) {
+        let bar_pos = BarPosition::from_config(&self.config);
         let hide_travel = dock_resting_height(
             self.config.bottom_dock_size,
             self.config.bottom_dock_scale_percent,
-            self.config.bottom_dock_layout_mode,
         ) + BOTTOM_DOCK_FLOATING_MARGIN_Y
             + 20.0;
         let hide_offset_y = self.animator.hide_progress.position * hide_travel;
@@ -471,7 +427,7 @@ impl BottomDockState {
             self.config.bottom_dock_size,
             self.config.bottom_dock_scale_percent,
             self.config.shape_profile,
-            self.config.bottom_dock_layout_mode,
+            bar_pos,
             self.slots.len(),
             self.separator_idx,
             has_privacy,
@@ -613,10 +569,6 @@ impl BottomDockState {
                 self.caffeine = self.core.borrow().caffeine_snapshot();
                 self.dirty = true;
             }
-            CORE_EVENT_BATTERY => {
-                self.batteries = self.core.borrow().battery_snapshot();
-                self.dirty = true;
-            }
             CORE_EVENT_HARDWARE_HUD => {
                 if self.slider_drag != ActiveSliderDrag::Volume {
                     let (level, muted) = self.core.borrow().volume_snapshot();
@@ -714,8 +666,9 @@ impl BottomDockState {
 
     fn reposition_and_resize(&mut self) {
         let mon_rect = monitor_rect_for_window(self.hwnd);
+        let bar_pos = BarPosition::from_config(&self.config);
         let (x, y, w_px, h_px, logical_w) =
-            compute_dock_window_bounds(mon_rect, self.scale, self.config.bottom_dock_layout_mode);
+            compute_dock_window_bounds(mon_rect, self.scale, bar_pos);
         self.logical_width = logical_w;
         self.logical_height = (h_px as f32) / self.scale;
         unsafe {
@@ -733,13 +686,14 @@ impl BottomDockState {
         self.core
             .borrow()
             .sync_work_area_for_layout(&self.config, mon_rect.into(), self.scale);
+        self.last_region_sig.clear();
         self.sync_morph_targets(true);
         self.recompute_layout();
     }
 
-    fn cycle_layout_mode_live(&mut self) -> BottomDockLayoutMode {
-        self.config.bottom_dock_layout_mode =
-            cycle_dock_layout_mode(self.config.bottom_dock_layout_mode);
+    fn toggle_bar_position_live(&mut self) -> BarPosition {
+        let next = BarPosition::from_config(&self.config).toggle();
+        next.apply_to_config(&mut self.config);
         self.center_overlay_live_width_dip = None;
         self.set_expand_mode(DockExpandMode::None);
         if self.preview.force_close() {
@@ -748,7 +702,15 @@ impl BottomDockState {
             self.graphics.clear_preview_bitmap();
         }
         self.reposition_and_resize();
-        self.config.bottom_dock_layout_mode
+        let mon_rect = monitor_rect_for_window(self.hwnd);
+        let hide_tb = self.core.borrow().taskbar_settings().hide_taskbar;
+        self.core.borrow_mut().save_and_apply_customization(
+            &self.config,
+            hide_tb,
+            mon_rect.into(),
+            self.scale,
+        );
+        next
     }
 
     fn on_animation_wakeup(&mut self) {
@@ -756,7 +718,7 @@ impl BottomDockState {
         self.last_frame = Instant::now();
     }
 
-    fn step_and_render(&mut self) -> bool {
+    fn step_animation(&mut self) {
         let now = Instant::now();
         let dt = if self.animation_just_woke {
             self.animation_just_woke = false;
@@ -770,7 +732,6 @@ impl BottomDockState {
             self.animator.step(dt, self.reduced_motion);
             self.recompute_layout();
         }
-        self.render_if_dirty()
     }
 
     fn render_if_dirty(&mut self) -> bool {
@@ -799,8 +760,6 @@ impl BottomDockState {
             bt_devices: &self.bt_devices,
             subview_scroll: self.subview_scroll,
             power_confirm: self.power_confirm,
-            clock_text: &self.clock_text,
-            battery_percent: self.laptop_battery(),
             hovered: self.hovered,
             pressed: self.pressed,
             hover_lift: self.animator.hover_lift.position,
@@ -847,9 +806,10 @@ impl BottomDockHost {
             return Err(String::from("RegisterClassExW(BottomDock) failed"));
         }
 
+        let bar_pos = BarPosition::from_config(&config);
         let (mon_rect, initial_scale) = primary_monitor_rect_and_scale();
         let (x, y, w_px, h_px, _logical_w) =
-            compute_dock_window_bounds(mon_rect, initial_scale, config.bottom_dock_layout_mode);
+            compute_dock_window_bounds(mon_rect, initial_scale, bar_pos);
 
         let ex_style =
             WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
@@ -877,8 +837,7 @@ impl BottomDockHost {
         } else {
             initial_scale
         };
-        let (x, y, w_px, h_px, logical_w) =
-            compute_dock_window_bounds(mon_rect, scale, config.bottom_dock_layout_mode);
+        let (x, y, w_px, h_px, logical_w) = compute_dock_window_bounds(mon_rect, scale, bar_pos);
         unsafe {
             let _ = SetWindowPos(
                 hwnd,
@@ -901,7 +860,6 @@ impl BottomDockHost {
             weather,
             privacy,
             caffeine,
-            batteries,
             (vol, muted),
             (bright_ok, bright_val),
         ) = {
@@ -913,7 +871,6 @@ impl BottomDockHost {
                 c.weather_snapshot(),
                 c.privacy_snapshot(),
                 c.caffeine_snapshot(),
-                c.battery_snapshot(),
                 c.volume_snapshot(),
                 c.brightness_snapshot(),
             )
@@ -937,7 +894,6 @@ impl BottomDockHost {
             animation_just_woke: false,
             nominal_frame_dt: query_nominal_frame_dt_secs(),
             last_frame: Instant::now(),
-            clock_text: String::new(),
             pinned_apps,
             running_apps,
             slots: Vec::new(),
@@ -946,7 +902,6 @@ impl BottomDockHost {
             weather,
             privacy,
             caffeine,
-            batteries,
             volume_percent: vol,
             volume_muted: muted,
             brightness_supported: bright_ok,
@@ -976,7 +931,6 @@ impl BottomDockHost {
             pending_open_settings: false,
         });
 
-        boxed.refresh_clock();
         boxed.sync_morph_targets(true);
         boxed.rebuild_slots_and_icons();
 
@@ -994,32 +948,14 @@ impl BottomDockHost {
         Ok(host)
     }
 
-    pub fn layout_mode(&self) -> BottomDockLayoutMode {
-        unsafe { (*self.state).config.bottom_dock_layout_mode }
-    }
-
-    pub fn top_split_resting_height_dip(&self) -> f32 {
-        unsafe {
-            let st = &*self.state;
-            dock_resting_height(
-                st.config.bottom_dock_size,
-                st.config.bottom_dock_scale_percent,
-                BottomDockLayoutMode::TopFloatingSplit,
-            )
-        }
-    }
-
-    pub fn sync_top_split_pill_width(&self, pill_width_dip: f32) -> Option<f32> {
+    pub fn sync_pill_width(&self, pill_width_dip: f32) -> f32 {
         unsafe {
             let st = &mut *self.state;
-            if st.config.bottom_dock_layout_mode != BottomDockLayoutMode::TopFloatingSplit {
-                return None;
-            }
             if (st.live_pill_width_dip - pill_width_dip).abs() > 0.25 {
                 st.live_pill_width_dip = pill_width_dip;
                 st.recompute_layout();
             }
-            st.layout.top_split_pill_center_x()
+            st.layout.pill_center_x()
         }
     }
 
@@ -1049,17 +985,7 @@ impl BottomDockHost {
             };
             let _ = ClientToScreen(st.hwnd, &mut top_pt);
             let _ = ClientToScreen(st.hwnd, &mut bot_pt);
-            let (top_r, bot_r) = dock_island_radius(
-                st.layout.row_height,
-                st.config.shape_profile,
-                st.config.bottom_dock_layout_mode,
-            );
-            let dock_radius_dip =
-                if st.config.bottom_dock_layout_mode == BottomDockLayoutMode::AttachedIsland {
-                    top_r
-                } else {
-                    top_r.min(bot_r)
-                };
+            let dock_radius_dip = dock_island_radius(st.layout.row_height, st.config.shape_profile);
             DockCenterAnchorSnapshot {
                 monitor_rect: mon_rect,
                 scale: st.scale,
@@ -1069,10 +995,7 @@ impl BottomDockHost {
                 dock_w_dip: center.width,
                 dock_h_dip: center.height,
                 dock_radius_dip,
-                unfold_downward: st.config.bottom_dock_layout_mode
-                    == BottomDockLayoutMode::TopFloatingSplit,
-                attached_bottom: st.config.bottom_dock_layout_mode
-                    == BottomDockLayoutMode::AttachedIsland,
+                unfold_downward: BarPosition::from_config(&st.config).unfolds_downward(),
                 animation_style: st.config.animation_style,
             }
         }
@@ -1125,7 +1048,7 @@ impl BottomDockHost {
             let _ = ClientToScreen(st.hwnd, &mut pt);
             CenterOverlaySyncResult {
                 center_slot_center_x_px: pt.x,
-                top_split_pill_anchor_x_dip: st.layout.top_split_pill_center_x(),
+                pill_anchor_x_dip: st.layout.pill_center_x(),
             }
         }
     }
@@ -1194,8 +1117,8 @@ impl BottomDockHost {
         unsafe { (*self.state).on_animation_wakeup() };
     }
 
-    pub fn step_and_render(&self) -> bool {
-        unsafe { (*self.state).step_and_render() }
+    pub fn step_animation(&self) {
+        unsafe { (*self.state).step_animation() };
     }
 
     pub fn render_if_dirty(&self) -> bool {
@@ -1206,8 +1129,8 @@ impl BottomDockHost {
         unsafe { (*self.state).apply_theme_live(theme) };
     }
 
-    pub fn cycle_layout_mode_live(&self) -> BottomDockLayoutMode {
-        unsafe { (*self.state).cycle_layout_mode_live() }
+    pub fn toggle_bar_position_live(&self) -> BarPosition {
+        unsafe { (*self.state).toggle_bar_position_live() }
     }
 }
 
@@ -1215,7 +1138,6 @@ impl Drop for BottomDockHost {
     fn drop(&mut self) {
         unsafe {
             for id in [
-                TIMER_DOCK_CLOCK_ID,
                 TIMER_PREVIEW_OPEN_ID,
                 TIMER_PREVIEW_CLOSE_ID,
                 TIMER_MIXER_POLL_ID,
@@ -1732,10 +1654,6 @@ unsafe extern "system" fn dock_wnd_proc(
         }
         WM_TIMER => {
             match wparam.0 {
-                TIMER_DOCK_CLOCK_ID => {
-                    state.refresh_clock();
-                    state.dirty = true;
-                }
                 TIMER_MIXER_POLL_ID => {
                     if state.expand_mode == DockExpandMode::RightControls
                         && state.cc_subview == ControlCenterSubView::Main
@@ -1892,4 +1810,266 @@ fn query_reduced_motion() -> bool {
     }
     .is_ok();
     ok && !animations_enabled.as_bool()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dock_layout::dock_target_island_metrics;
+    use crate::dock_state::dock_island_gap;
+    use crate::layout::compute_morph_pill_rect;
+    use crate::window::compute_pill_window_bounds;
+    use limzshell_core::models::{ShellAnimationStyle, ShellShapeProfile, ShellSizePreset};
+
+    #[test]
+    fn bottom_position_aligns_all_four_islands_within_1px_and_keeps_hrgn_in_bounds() {
+        let mon = RECT {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1080,
+        };
+        for scale in [1.0_f32, 1.25, 1.5, 1.75] {
+            let (dock_x, dock_y, dock_w_px, dock_h_px, logical_w) =
+                compute_dock_window_bounds(mon, scale, BarPosition::Bottom);
+            let logical_h = (dock_h_px as f32) / scale;
+            assert_eq!(dock_x, mon.left);
+            assert!(dock_y >= mon.top);
+            assert_eq!(dock_y + dock_h_px as i32, mon.bottom);
+
+            let resting_h = dock_resting_height(ShellSizePreset::Default, 100);
+            let ((lw, lh, lr), (rw, rh, rr)) = dock_target_island_metrics(
+                DockExpandMode::None,
+                ControlCenterSubView::Main,
+                0,
+                ShellSizePreset::Default,
+                100,
+                ShellShapeProfile::Pill,
+                false,
+                logical_w,
+                logical_h,
+            );
+            let layout = compute_dock_layout(
+                logical_w,
+                logical_h,
+                ShellSizePreset::Default,
+                100,
+                ShellShapeProfile::Pill,
+                BarPosition::Bottom,
+                6,
+                Some(3),
+                false,
+                188.0,
+                None,
+                DockExpandMode::None,
+                ControlCenterSubView::Main,
+                PendingPowerConfirm::None,
+                0,
+                0,
+                IslandMorphState {
+                    left_expand: 0.0,
+                    left_width: lw,
+                    left_height: lh,
+                    left_radius: lr,
+                    right_expand: 0.0,
+                    right_width: rw,
+                    right_height: rh,
+                    right_radius: rr,
+                },
+                0.0,
+                None,
+            );
+
+            let (_, pill_y, _, pill_h_px) = compute_pill_window_bounds(
+                mon,
+                Some(layout.pill_center_x()),
+                scale,
+                BarPosition::Bottom,
+            );
+            assert_eq!(pill_y + pill_h_px as i32, mon.bottom);
+
+            let pill_rect = compute_morph_pill_rect(
+                crate::state_machine::TOP_PILL_CANVAS_WIDTH,
+                188.0,
+                resting_h,
+                BarPosition::Bottom,
+            );
+
+            let expected_bottom_px = mon.bottom as f32 - BOTTOM_DOCK_FLOATING_MARGIN_Y * scale;
+            let expected_top_px = expected_bottom_px - resting_h * scale;
+
+            let left_top_px = dock_y as f32 + layout.left_island.y * scale;
+            let left_bot_px = dock_y as f32 + layout.left_island.bottom() * scale;
+            let center_top_px = dock_y as f32 + layout.center_island.y * scale;
+            let center_bot_px = dock_y as f32 + layout.center_island.bottom() * scale;
+            let right_top_px = dock_y as f32 + layout.right_island.y * scale;
+            let right_bot_px = dock_y as f32 + layout.right_island.bottom() * scale;
+            let pill_top_px = pill_y as f32 + pill_rect.y * scale;
+            let pill_bot_px = pill_y as f32 + pill_rect.bottom() * scale;
+
+            for (name, top, bot) in [
+                ("LeftIsland", left_top_px, left_bot_px),
+                ("TopPillHost", pill_top_px, pill_bot_px),
+                ("CenterAppsDock", center_top_px, center_bot_px),
+                ("RightIsland", right_top_px, right_bot_px),
+            ] {
+                assert!(
+                    (top - expected_top_px).abs() <= 1.0,
+                    "{name} top misaligned at scale {scale}: got {top}, expected {expected_top_px}"
+                );
+                assert!(
+                    (bot - expected_bottom_px).abs() <= 1.0,
+                    "{name} bottom misaligned at scale {scale}: got {bot}, expected {expected_bottom_px}"
+                );
+                assert!(top >= mon.top as f32 && bot <= mon.bottom as f32);
+            }
+
+            let rects = compute_dock_region_rects(
+                &layout,
+                ShellShapeProfile::Pill,
+                false,
+                false,
+                false,
+                scale,
+            );
+            assert_eq!(rects.len(), 3);
+            for r in &rects {
+                assert!(r.left >= 0 && r.top >= 0, "negative HRGN rect: {r:?}");
+                assert!(
+                    r.right <= dock_w_px as i32 && r.bottom <= dock_h_px as i32,
+                    "HRGN rect exceeds HWND bounds ({dock_w_px}x{dock_h_px}): {r:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn top_bottom_top_cycle_and_left_right_expand_keeps_pill_and_center_in_lockstep() {
+        let mut config = ShellCustomizationConfig::default();
+        BarPosition::Top.apply_to_config(&mut config);
+        assert_eq!(BarPosition::from_config(&config), BarPosition::Top);
+        BarPosition::Bottom.apply_to_config(&mut config);
+        assert_eq!(BarPosition::from_config(&config), BarPosition::Bottom);
+        BarPosition::Top.apply_to_config(&mut config);
+        assert_eq!(BarPosition::from_config(&config), BarPosition::Top);
+
+        let gap = dock_island_gap(ShellSizePreset::Default);
+        let mut anim = DockAnimator::new(ShellAnimationStyle::Smooth);
+        let ((rest_lw, rest_lh, rest_lr), (rest_rw, rest_rh, rest_rr)) = dock_target_island_metrics(
+            DockExpandMode::None,
+            ControlCenterSubView::Main,
+            0,
+            ShellSizePreset::Default,
+            100,
+            ShellShapeProfile::Pill,
+            false,
+            1920.0,
+            BOTTOM_DOCK_CANVAS_HEIGHT,
+        );
+        anim.sync_left_morph(false, rest_lw, rest_lh, rest_lr, true);
+        anim.sync_right_morph(false, rest_rw, rest_rh, rest_rr, true);
+        assert!(!anim.is_active());
+
+        for mode in [
+            DockExpandMode::LeftSystem,
+            DockExpandMode::LeftWeather,
+            DockExpandMode::RightControls,
+        ] {
+            let ((tw_l, th_l, tr_l), (tw_r, th_r, tr_r)) = dock_target_island_metrics(
+                mode,
+                ControlCenterSubView::Main,
+                2,
+                ShellSizePreset::Default,
+                100,
+                ShellShapeProfile::Pill,
+                false,
+                1920.0,
+                BOTTOM_DOCK_CANVAS_HEIGHT,
+            );
+            anim.sync_left_morph(mode.is_left(), tw_l, th_l, tr_l, false);
+            anim.sync_right_morph(mode.is_right(), tw_r, th_r, tr_r, false);
+            assert!(
+                anim.is_active(),
+                "animator must activate when expanding {mode:?}"
+            );
+
+            let mut max_region_h = 0i32;
+            for _ in 0..180 {
+                anim.step(1.0 / 120.0, false);
+                let morph = IslandMorphState {
+                    left_expand: anim.left_expand.position,
+                    left_width: anim.left_width.position,
+                    left_height: anim.left_height.position,
+                    left_radius: anim.left_radius.position,
+                    right_expand: anim.right_expand.position,
+                    right_width: anim.right_width.position,
+                    right_height: anim.right_height.position,
+                    right_radius: anim.right_radius.position,
+                };
+                let lay = compute_dock_layout(
+                    1920.0,
+                    BOTTOM_DOCK_CANVAS_HEIGHT,
+                    ShellSizePreset::Default,
+                    100,
+                    ShellShapeProfile::Pill,
+                    BarPosition::Top,
+                    6,
+                    None,
+                    false,
+                    188.0,
+                    None,
+                    mode,
+                    ControlCenterSubView::Main,
+                    PendingPowerConfirm::None,
+                    2,
+                    0,
+                    morph,
+                    0.0,
+                    None,
+                );
+                assert!(
+                    ((lay.pill_slot.x - lay.left_island.right()) - gap).abs() < 0.5,
+                    "left-to-pill gap drifted during {mode:?}"
+                );
+                assert!(
+                    ((lay.center_island.x - lay.pill_slot.right()) - gap).abs() < 0.5,
+                    "pill-to-center gap drifted during {mode:?}"
+                );
+                assert!(
+                    ((lay.right_island.x - lay.center_island.right()) - gap).abs() < 0.5,
+                    "center-to-right gap drifted during {mode:?}"
+                );
+                let rects = compute_dock_region_rects(
+                    &lay,
+                    ShellShapeProfile::Pill,
+                    false,
+                    false,
+                    false,
+                    1.0,
+                );
+                for r in &rects {
+                    max_region_h = max_region_h.max(r.bottom - r.top);
+                }
+                if !anim.is_active() {
+                    break;
+                }
+            }
+            assert!(!anim.is_active(), "animator must settle for {mode:?}");
+            assert!(
+                max_region_h > 150,
+                "HRGN must expand vertically for {mode:?}, got {max_region_h}px"
+            );
+
+            // Collapse back to resting.
+            anim.sync_left_morph(false, rest_lw, rest_lh, rest_lr, false);
+            anim.sync_right_morph(false, rest_rw, rest_rh, rest_rr, false);
+            for _ in 0..180 {
+                anim.step(1.0 / 120.0, false);
+                if !anim.is_active() {
+                    break;
+                }
+            }
+            assert!(!anim.is_active());
+        }
+    }
 }

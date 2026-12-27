@@ -4,9 +4,8 @@ use std::ptr::null_mut;
 use std::rc::Rc;
 
 use limzshell_core::models::{
-    AccentColorPreset, BottomDockLayoutMode, PomodoroChimeVolume, ShellAnimationStyle,
-    ShellBorderStyle, ShellCustomizationConfig, ShellShapeProfile, ShellSizePreset,
-    SurfaceThemePreset, TopPillLayoutMode,
+    AccentColorPreset, PomodoroChimeVolume, ShellAnimationStyle, ShellBorderStyle,
+    ShellCustomizationConfig, ShellShapeProfile, ShellSizePreset, SurfaceThemePreset,
 };
 use windows::core::{w, HSTRING, PCWSTR};
 use windows::Foundation::Numerics::Matrix3x2;
@@ -26,12 +25,14 @@ use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetWindowLongPtrW, LoadCursorW,
     RegisterClassExW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow,
-    GWLP_USERDATA, HTCAPTION, HTCLIENT, HWND_TOPMOST, IDC_ARROW, SWP_SHOWWINDOW, SW_HIDE, SW_SHOW,
-    WM_DESTROY, WM_KEYDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCHITTEST, WNDCLASSEXW,
-    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    GWLP_USERDATA, HTCAPTION, HTCLIENT, HWND_TOPMOST, IDC_ARROW, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_SHOWWINDOW, SW_HIDE, SW_SHOW, WM_DESTROY, WM_KEYDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+    WM_NCHITTEST, WNDCLASSEXW, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_POPUP,
 };
 
 use crate::bridge::CoreBridge;
+use crate::dock_state::BarPosition;
 use crate::dock_window::primary_monitor_rect_and_scale;
 use crate::gpu::{is_device_lost, SharedGraphicsDevice, WindowRenderSurface};
 use crate::icons::{draw_lucide_centered, LucideIcon};
@@ -42,7 +43,8 @@ use crate::window::decode_lparam_coords;
 const SETTINGS_CLASS_NAME: PCWSTR = w!("LimzShellNativeSettings");
 const SETTINGS_WINDOW_TITLE: PCWSTR = w!("LimzShell Settings");
 const SETTINGS_W: f32 = 540.0;
-const SETTINGS_H: f32 = 468.0;
+const SETTINGS_BOTTOM_PAD: f32 = 20.0;
+const LAYOUT_SCALE_ROW_Y: f32 = 240.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SettingsTab {
@@ -60,11 +62,9 @@ enum SettingsAction {
     Shape(ShellShapeProfile),
     Border(ShellBorderStyle),
     Anim(ShellAnimationStyle),
-    DockLayout(BottomDockLayoutMode),
-    PillLayout(TopPillLayoutMode),
+    BarPos(BarPosition),
     SizePreset(ShellSizePreset),
-    TopScaleDelta(i16),
-    DockScaleDelta(i16),
+    ScaleDelta(i16),
     ToggleHideTaskbar,
     ToggleFullscreenAutoHide,
     ToggleSuppressToasts,
@@ -147,6 +147,7 @@ struct SettingsFormats {
 struct SettingsState {
     hwnd: HWND,
     scale: f32,
+    window_height_dip: f32,
     visible: bool,
     tab: SettingsTab,
     config: ShellCustomizationConfig,
@@ -165,423 +166,457 @@ struct SettingsState {
     dirty: bool,
 }
 
+fn push_pill_row_into(
+    controls: &mut Vec<SettingsControl>,
+    row_labels: &mut Vec<(RectF, &'static str)>,
+    y: f32,
+    title: &'static str,
+    items: &[(&'static str, bool, SettingsAction)],
+) {
+    row_labels.push((
+        RectF {
+            x: 18.0,
+            y,
+            width: SETTINGS_W - 36.0,
+            height: 18.0,
+        },
+        title,
+    ));
+    let count = items.len().max(1);
+    let gap = 6.0;
+    let w = (SETTINGS_W - 36.0 - gap * ((count - 1) as f32)) / (count as f32);
+    for (i, (lbl, active, action)) in items.iter().enumerate() {
+        controls.push(SettingsControl {
+            rect: RectF {
+                x: 18.0 + (i as f32) * (w + gap),
+                y: y + 22.0,
+                width: w,
+                height: 30.0,
+            },
+            label: lbl,
+            active: *active,
+            action: *action,
+        });
+    }
+}
+
+fn push_stepper_row_into(
+    controls: &mut Vec<SettingsControl>,
+    row_labels: &mut Vec<(RectF, &'static str)>,
+    y: f32,
+    title: &'static str,
+    dec: SettingsAction,
+    inc: SettingsAction,
+) {
+    row_labels.push((
+        RectF {
+            x: 18.0,
+            y,
+            width: SETTINGS_W - 180.0,
+            height: 28.0,
+        },
+        title,
+    ));
+    controls.push(SettingsControl {
+        rect: RectF {
+            x: SETTINGS_W - 146.0,
+            y,
+            width: 34.0,
+            height: 28.0,
+        },
+        label: "-",
+        active: false,
+        action: dec,
+    });
+    controls.push(SettingsControl {
+        rect: RectF {
+            x: SETTINGS_W - 52.0,
+            y,
+            width: 34.0,
+            height: 28.0,
+        },
+        label: "+",
+        active: false,
+        action: inc,
+    });
+}
+
+fn build_tab_controls(
+    tab: SettingsTab,
+    config: &ShellCustomizationConfig,
+    hide_taskbar: bool,
+    intercept_win: bool,
+    intercept_alt_tab: bool,
+) -> (Vec<SettingsControl>, Vec<(RectF, &'static str)>, f32) {
+    let mut controls = Vec::with_capacity(24);
+    let mut row_labels = Vec::with_capacity(12);
+
+    // Close button in top-right header.
+    controls.push(SettingsControl {
+        rect: RectF {
+            x: SETTINGS_W - 38.0,
+            y: 10.0,
+            width: 24.0,
+            height: 24.0,
+        },
+        label: "x",
+        active: false,
+        action: SettingsAction::Close,
+    });
+
+    // 3 Navigation tabs (`y = 48`).
+    let tab_w = (SETTINGS_W - 36.0 - 12.0) / 3.0;
+    for (i, (lbl, t)) in [
+        ("Appearance", SettingsTab::Appearance),
+        ("Layout & Scaling", SettingsTab::Layout),
+        ("Behavior & Shell", SettingsTab::Behavior),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        controls.push(SettingsControl {
+            rect: RectF {
+                x: 18.0 + (i as f32) * (tab_w + 6.0),
+                y: 48.0,
+                width: tab_w,
+                height: 30.0,
+            },
+            label: lbl,
+            active: tab == t,
+            action: SettingsAction::Tab(t),
+        });
+    }
+
+    let mut y = 96.0;
+    match tab {
+        SettingsTab::Appearance => {
+            push_pill_row_into(
+                &mut controls,
+                &mut row_labels,
+                y,
+                "Surface Theme",
+                &[
+                    (
+                        "Obsidian",
+                        config.surface_theme == SurfaceThemePreset::Obsidian,
+                        SettingsAction::Theme(SurfaceThemePreset::Obsidian),
+                    ),
+                    (
+                        "Liquid",
+                        config.surface_theme == SurfaceThemePreset::LiquidGlass,
+                        SettingsAction::Theme(SurfaceThemePreset::LiquidGlass),
+                    ),
+                    (
+                        "Daylight",
+                        config.surface_theme == SurfaceThemePreset::DaylightGlass,
+                        SettingsAction::Theme(SurfaceThemePreset::DaylightGlass),
+                    ),
+                    (
+                        "Cyber",
+                        config.surface_theme == SurfaceThemePreset::CyberHud,
+                        SettingsAction::Theme(SurfaceThemePreset::CyberHud),
+                    ),
+                    (
+                        "Warm",
+                        config.surface_theme == SurfaceThemePreset::WarmStudio,
+                        SettingsAction::Theme(SurfaceThemePreset::WarmStudio),
+                    ),
+                ],
+            );
+            y += 68.0;
+            push_pill_row_into(
+                &mut controls,
+                &mut row_labels,
+                y,
+                "Accent Color",
+                &[
+                    (
+                        "Indigo",
+                        config.accent_color == AccentColorPreset::Indigo,
+                        SettingsAction::Accent(AccentColorPreset::Indigo),
+                    ),
+                    (
+                        "Emerald",
+                        config.accent_color == AccentColorPreset::Emerald,
+                        SettingsAction::Accent(AccentColorPreset::Emerald),
+                    ),
+                    (
+                        "Amber",
+                        config.accent_color == AccentColorPreset::Amber,
+                        SettingsAction::Accent(AccentColorPreset::Amber),
+                    ),
+                    (
+                        "Rose",
+                        config.accent_color == AccentColorPreset::Rose,
+                        SettingsAction::Accent(AccentColorPreset::Rose),
+                    ),
+                    (
+                        "Ice",
+                        config.accent_color == AccentColorPreset::Ice,
+                        SettingsAction::Accent(AccentColorPreset::Ice),
+                    ),
+                ],
+            );
+            y += 68.0;
+            push_pill_row_into(
+                &mut controls,
+                &mut row_labels,
+                y,
+                "Shape Profile",
+                &[
+                    (
+                        "Pill",
+                        config.shape_profile == ShellShapeProfile::Pill,
+                        SettingsAction::Shape(ShellShapeProfile::Pill),
+                    ),
+                    (
+                        "Squircle",
+                        config.shape_profile == ShellShapeProfile::Squircle,
+                        SettingsAction::Shape(ShellShapeProfile::Squircle),
+                    ),
+                    (
+                        "Sharp",
+                        config.shape_profile == ShellShapeProfile::Sharp,
+                        SettingsAction::Shape(ShellShapeProfile::Sharp),
+                    ),
+                ],
+            );
+            y += 68.0;
+            push_pill_row_into(
+                &mut controls,
+                &mut row_labels,
+                y,
+                "Border Style",
+                &[
+                    (
+                        "Subtle",
+                        config.border_style == ShellBorderStyle::Subtle,
+                        SettingsAction::Border(ShellBorderStyle::Subtle),
+                    ),
+                    (
+                        "Crisp",
+                        config.border_style == ShellBorderStyle::Crisp,
+                        SettingsAction::Border(ShellBorderStyle::Crisp),
+                    ),
+                ],
+            );
+            y += 68.0;
+            push_pill_row_into(
+                &mut controls,
+                &mut row_labels,
+                y,
+                "Animation Style",
+                &[
+                    (
+                        "Smooth",
+                        config.animation_style == ShellAnimationStyle::Smooth,
+                        SettingsAction::Anim(ShellAnimationStyle::Smooth),
+                    ),
+                    (
+                        "Snappy",
+                        config.animation_style == ShellAnimationStyle::Snappy,
+                        SettingsAction::Anim(ShellAnimationStyle::Snappy),
+                    ),
+                    (
+                        "Reduced",
+                        config.animation_style == ShellAnimationStyle::Reduced,
+                        SettingsAction::Anim(ShellAnimationStyle::Reduced),
+                    ),
+                ],
+            );
+        }
+        SettingsTab::Layout => {
+            let pos = BarPosition::from_config(config);
+            push_pill_row_into(
+                &mut controls,
+                &mut row_labels,
+                y,
+                "Bar Position",
+                &[
+                    (
+                        "Top",
+                        pos == BarPosition::Top,
+                        SettingsAction::BarPos(BarPosition::Top),
+                    ),
+                    (
+                        "Bottom",
+                        pos == BarPosition::Bottom,
+                        SettingsAction::BarPos(BarPosition::Bottom),
+                    ),
+                ],
+            );
+            y += 70.0;
+            push_pill_row_into(
+                &mut controls,
+                &mut row_labels,
+                y,
+                "Size Preset",
+                &[
+                    (
+                        "Compact",
+                        config.bottom_dock_size == ShellSizePreset::Compact,
+                        SettingsAction::SizePreset(ShellSizePreset::Compact),
+                    ),
+                    (
+                        "Default",
+                        config.bottom_dock_size == ShellSizePreset::Default,
+                        SettingsAction::SizePreset(ShellSizePreset::Default),
+                    ),
+                    (
+                        "Large",
+                        config.bottom_dock_size == ShellSizePreset::Large,
+                        SettingsAction::SizePreset(ShellSizePreset::Large),
+                    ),
+                ],
+            );
+            push_stepper_row_into(
+                &mut controls,
+                &mut row_labels,
+                LAYOUT_SCALE_ROW_Y,
+                "Manual Scale (75% - 115%)",
+                SettingsAction::ScaleDelta(-5),
+                SettingsAction::ScaleDelta(5),
+            );
+        }
+        SettingsTab::Behavior => {
+            let toggles: [(&'static str, bool, SettingsAction); 8] = [
+                (
+                    "Hide Windows Taskbar",
+                    hide_taskbar,
+                    SettingsAction::ToggleHideTaskbar,
+                ),
+                (
+                    "Fullscreen Auto-Hide",
+                    config.auto_hide_pill_in_fullscreen,
+                    SettingsAction::ToggleFullscreenAutoHide,
+                ),
+                (
+                    "Suppress Native Toasts",
+                    config.suppress_native_toasts,
+                    SettingsAction::ToggleSuppressToasts,
+                ),
+                (
+                    "Hardware Volume/Brightness HUD",
+                    config.hardware_hud_enabled,
+                    SettingsAction::ToggleHardwareHud,
+                ),
+                (
+                    "Show Idle Battery",
+                    config.show_idle_battery,
+                    SettingsAction::ToggleIdleBattery,
+                ),
+                (
+                    "Pomodoro Chime",
+                    config.pomodoro_chime_enabled,
+                    SettingsAction::TogglePomodoroChime,
+                ),
+                (
+                    "Intercept Win Key (WinSearch)",
+                    intercept_win,
+                    SettingsAction::ToggleWinKeyHook,
+                ),
+                (
+                    "Intercept Alt+Tab (Window Switcher)",
+                    intercept_alt_tab,
+                    SettingsAction::ToggleAltTabHook,
+                ),
+            ];
+            for (lbl, on, act) in toggles {
+                row_labels.push((
+                    RectF {
+                        x: 18.0,
+                        y,
+                        width: SETTINGS_W - 110.0,
+                        height: 28.0,
+                    },
+                    lbl,
+                ));
+                controls.push(SettingsControl {
+                    rect: RectF {
+                        x: SETTINGS_W - 84.0,
+                        y,
+                        width: 66.0,
+                        height: 26.0,
+                    },
+                    label: if on { "On" } else { "Off" },
+                    active: on,
+                    action: act,
+                });
+                y += 35.0;
+            }
+            y += 6.0;
+            push_pill_row_into(
+                &mut controls,
+                &mut row_labels,
+                y,
+                "Pomodoro Chime Volume",
+                &[
+                    (
+                        "Low",
+                        config.pomodoro_chime_volume == PomodoroChimeVolume::Low,
+                        SettingsAction::ChimeVolume(PomodoroChimeVolume::Low),
+                    ),
+                    (
+                        "Medium",
+                        config.pomodoro_chime_volume == PomodoroChimeVolume::Medium,
+                        SettingsAction::ChimeVolume(PomodoroChimeVolume::Medium),
+                    ),
+                    (
+                        "High",
+                        config.pomodoro_chime_volume == PomodoroChimeVolume::High,
+                        SettingsAction::ChimeVolume(PomodoroChimeVolume::High),
+                    ),
+                ],
+            );
+        }
+    }
+
+    let max_bottom = controls
+        .iter()
+        .map(|c| c.rect.bottom())
+        .fold(0.0_f32, f32::max);
+    let height_dip = (max_bottom + SETTINGS_BOTTOM_PAD).ceil();
+    (controls, row_labels, height_dip)
+}
+
 impl SettingsState {
     fn rebuild_controls(&mut self) {
-        self.controls.clear();
-        self.row_labels.clear();
-
-        // Close button in top-right header.
-        self.controls.push(SettingsControl {
-            rect: RectF {
-                x: SETTINGS_W - 38.0,
-                y: 10.0,
-                width: 24.0,
-                height: 24.0,
-            },
-            label: "x",
-            active: false,
-            action: SettingsAction::Close,
-        });
-
-        // 3 Navigation tabs (`y = 48`).
-        let tab_w = (SETTINGS_W - 36.0 - 12.0) / 3.0;
-        for (i, (lbl, tab)) in [
-            ("Appearance", SettingsTab::Appearance),
-            ("Layout & Scaling", SettingsTab::Layout),
-            ("Behavior & Shell", SettingsTab::Behavior),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            self.controls.push(SettingsControl {
-                rect: RectF {
-                    x: 18.0 + (i as f32) * (tab_w + 6.0),
-                    y: 48.0,
-                    width: tab_w,
-                    height: 30.0,
-                },
-                label: lbl,
-                active: self.tab == tab,
-                action: SettingsAction::Tab(tab),
-            });
-        }
-
-        let mut y = 96.0;
-        match self.tab {
-            SettingsTab::Appearance => {
-                self.push_pill_row(
-                    y,
-                    "Surface Theme",
-                    &[
-                        (
-                            "Obsidian",
-                            self.config.surface_theme == SurfaceThemePreset::Obsidian,
-                            SettingsAction::Theme(SurfaceThemePreset::Obsidian),
-                        ),
-                        (
-                            "Liquid",
-                            self.config.surface_theme == SurfaceThemePreset::LiquidGlass,
-                            SettingsAction::Theme(SurfaceThemePreset::LiquidGlass),
-                        ),
-                        (
-                            "Daylight",
-                            self.config.surface_theme == SurfaceThemePreset::DaylightGlass,
-                            SettingsAction::Theme(SurfaceThemePreset::DaylightGlass),
-                        ),
-                        (
-                            "Cyber",
-                            self.config.surface_theme == SurfaceThemePreset::CyberHud,
-                            SettingsAction::Theme(SurfaceThemePreset::CyberHud),
-                        ),
-                        (
-                            "Warm",
-                            self.config.surface_theme == SurfaceThemePreset::WarmStudio,
-                            SettingsAction::Theme(SurfaceThemePreset::WarmStudio),
-                        ),
-                    ],
-                );
-                y += 68.0;
-                self.push_pill_row(
-                    y,
-                    "Accent Color",
-                    &[
-                        (
-                            "Indigo",
-                            self.config.accent_color == AccentColorPreset::Indigo,
-                            SettingsAction::Accent(AccentColorPreset::Indigo),
-                        ),
-                        (
-                            "Emerald",
-                            self.config.accent_color == AccentColorPreset::Emerald,
-                            SettingsAction::Accent(AccentColorPreset::Emerald),
-                        ),
-                        (
-                            "Amber",
-                            self.config.accent_color == AccentColorPreset::Amber,
-                            SettingsAction::Accent(AccentColorPreset::Amber),
-                        ),
-                        (
-                            "Rose",
-                            self.config.accent_color == AccentColorPreset::Rose,
-                            SettingsAction::Accent(AccentColorPreset::Rose),
-                        ),
-                        (
-                            "Ice",
-                            self.config.accent_color == AccentColorPreset::Ice,
-                            SettingsAction::Accent(AccentColorPreset::Ice),
-                        ),
-                    ],
-                );
-                y += 68.0;
-                self.push_pill_row(
-                    y,
-                    "Shape Profile",
-                    &[
-                        (
-                            "Pill",
-                            self.config.shape_profile == ShellShapeProfile::Pill,
-                            SettingsAction::Shape(ShellShapeProfile::Pill),
-                        ),
-                        (
-                            "Squircle",
-                            self.config.shape_profile == ShellShapeProfile::Squircle,
-                            SettingsAction::Shape(ShellShapeProfile::Squircle),
-                        ),
-                        (
-                            "Sharp",
-                            self.config.shape_profile == ShellShapeProfile::Sharp,
-                            SettingsAction::Shape(ShellShapeProfile::Sharp),
-                        ),
-                    ],
-                );
-                y += 68.0;
-                self.push_pill_row(
-                    y,
-                    "Border Style",
-                    &[
-                        (
-                            "Subtle",
-                            self.config.border_style == ShellBorderStyle::Subtle,
-                            SettingsAction::Border(ShellBorderStyle::Subtle),
-                        ),
-                        (
-                            "Crisp",
-                            self.config.border_style == ShellBorderStyle::Crisp,
-                            SettingsAction::Border(ShellBorderStyle::Crisp),
-                        ),
-                    ],
-                );
-                y += 68.0;
-                self.push_pill_row(
-                    y,
-                    "Animation Style",
-                    &[
-                        (
-                            "Smooth",
-                            self.config.animation_style == ShellAnimationStyle::Smooth,
-                            SettingsAction::Anim(ShellAnimationStyle::Smooth),
-                        ),
-                        (
-                            "Snappy",
-                            self.config.animation_style == ShellAnimationStyle::Snappy,
-                            SettingsAction::Anim(ShellAnimationStyle::Snappy),
-                        ),
-                        (
-                            "Reduced",
-                            self.config.animation_style == ShellAnimationStyle::Reduced,
-                            SettingsAction::Anim(ShellAnimationStyle::Reduced),
-                        ),
-                    ],
-                );
-            }
-            SettingsTab::Layout => {
-                self.push_pill_row(
-                    y,
-                    "Bottom Dock Layout Mode",
-                    &[
-                        (
-                            "Floating",
-                            self.config.bottom_dock_layout_mode == BottomDockLayoutMode::Floating,
-                            SettingsAction::DockLayout(BottomDockLayoutMode::Floating),
-                        ),
-                        (
-                            "Attached",
-                            self.config.bottom_dock_layout_mode
-                                == BottomDockLayoutMode::AttachedIsland,
-                            SettingsAction::DockLayout(BottomDockLayoutMode::AttachedIsland),
-                        ),
-                        (
-                            "Full Bar",
-                            self.config.bottom_dock_layout_mode
-                                == BottomDockLayoutMode::FullWidthBar,
-                            SettingsAction::DockLayout(BottomDockLayoutMode::FullWidthBar),
-                        ),
-                        (
-                            "Top Split",
-                            self.config.bottom_dock_layout_mode
-                                == BottomDockLayoutMode::TopFloatingSplit,
-                            SettingsAction::DockLayout(BottomDockLayoutMode::TopFloatingSplit),
-                        ),
-                    ],
-                );
-                y += 68.0;
-                self.push_pill_row(
-                    y,
-                    "Top Pill Layout Mode",
-                    &[
-                        (
-                            "Floating",
-                            self.config.top_pill_layout_mode == TopPillLayoutMode::Floating,
-                            SettingsAction::PillLayout(TopPillLayoutMode::Floating),
-                        ),
-                        (
-                            "Notch",
-                            self.config.top_pill_layout_mode == TopPillLayoutMode::Notch,
-                            SettingsAction::PillLayout(TopPillLayoutMode::Notch),
-                        ),
-                    ],
-                );
-                y += 68.0;
-                self.push_pill_row(
-                    y,
-                    "Size Preset",
-                    &[
-                        (
-                            "Compact",
-                            self.config.bottom_dock_size == ShellSizePreset::Compact,
-                            SettingsAction::SizePreset(ShellSizePreset::Compact),
-                        ),
-                        (
-                            "Default",
-                            self.config.bottom_dock_size == ShellSizePreset::Default,
-                            SettingsAction::SizePreset(ShellSizePreset::Default),
-                        ),
-                        (
-                            "Large",
-                            self.config.bottom_dock_size == ShellSizePreset::Large,
-                            SettingsAction::SizePreset(ShellSizePreset::Large),
-                        ),
-                    ],
-                );
-                y += 74.0;
-                self.push_stepper_row(
-                    y,
-                    "Top Pill Scale (75% - 115%)",
-                    SettingsAction::TopScaleDelta(-5),
-                    SettingsAction::TopScaleDelta(5),
-                );
-                y += 56.0;
-                self.push_stepper_row(
-                    y,
-                    "Bottom Dock Scale (75% - 115%)",
-                    SettingsAction::DockScaleDelta(-5),
-                    SettingsAction::DockScaleDelta(5),
-                );
-            }
-            SettingsTab::Behavior => {
-                let toggles: [(&'static str, bool, SettingsAction); 8] = [
-                    (
-                        "Hide Windows Taskbar",
-                        self.hide_taskbar,
-                        SettingsAction::ToggleHideTaskbar,
-                    ),
-                    (
-                        "Fullscreen Auto-Hide",
-                        self.config.auto_hide_pill_in_fullscreen,
-                        SettingsAction::ToggleFullscreenAutoHide,
-                    ),
-                    (
-                        "Suppress Native Toasts",
-                        self.config.suppress_native_toasts,
-                        SettingsAction::ToggleSuppressToasts,
-                    ),
-                    (
-                        "Hardware Volume/Brightness HUD",
-                        self.config.hardware_hud_enabled,
-                        SettingsAction::ToggleHardwareHud,
-                    ),
-                    (
-                        "Show Idle Battery",
-                        self.config.show_idle_battery,
-                        SettingsAction::ToggleIdleBattery,
-                    ),
-                    (
-                        "Pomodoro Chime",
-                        self.config.pomodoro_chime_enabled,
-                        SettingsAction::TogglePomodoroChime,
-                    ),
-                    (
-                        "Intercept Win Key (WinSearch)",
-                        self.intercept_win,
-                        SettingsAction::ToggleWinKeyHook,
-                    ),
-                    (
-                        "Intercept Alt+Tab (Window Switcher)",
-                        self.intercept_alt_tab,
-                        SettingsAction::ToggleAltTabHook,
-                    ),
-                ];
-                for (lbl, on, act) in toggles {
-                    self.row_labels.push((
-                        RectF {
-                            x: 18.0,
-                            y,
-                            width: SETTINGS_W - 110.0,
-                            height: 28.0,
-                        },
-                        lbl,
-                    ));
-                    self.controls.push(SettingsControl {
-                        rect: RectF {
-                            x: SETTINGS_W - 84.0,
-                            y,
-                            width: 66.0,
-                            height: 26.0,
-                        },
-                        label: if on { "On" } else { "Off" },
-                        active: on,
-                        action: act,
-                    });
-                    y += 35.0;
-                }
-                y += 6.0;
-                self.push_pill_row(
-                    y,
-                    "Pomodoro Chime Volume",
-                    &[
-                        (
-                            "Low",
-                            self.config.pomodoro_chime_volume == PomodoroChimeVolume::Low,
-                            SettingsAction::ChimeVolume(PomodoroChimeVolume::Low),
-                        ),
-                        (
-                            "Medium",
-                            self.config.pomodoro_chime_volume == PomodoroChimeVolume::Medium,
-                            SettingsAction::ChimeVolume(PomodoroChimeVolume::Medium),
-                        ),
-                        (
-                            "High",
-                            self.config.pomodoro_chime_volume == PomodoroChimeVolume::High,
-                            SettingsAction::ChimeVolume(PomodoroChimeVolume::High),
-                        ),
-                    ],
-                );
-            }
+        let (controls, row_labels, next_h) = build_tab_controls(
+            self.tab,
+            &self.config,
+            self.hide_taskbar,
+            self.intercept_win,
+            self.intercept_alt_tab,
+        );
+        self.controls = controls;
+        self.row_labels = row_labels;
+        let height_changed = (self.window_height_dip - next_h).abs() > 0.5;
+        self.window_height_dip = next_h;
+        if height_changed {
+            self.resize_surface_to_current_height();
         }
         self.dirty = true;
     }
 
-    fn push_pill_row(
-        &mut self,
-        y: f32,
-        title: &'static str,
-        items: &[(&'static str, bool, SettingsAction)],
-    ) {
-        self.row_labels.push((
-            RectF {
-                x: 18.0,
-                y,
-                width: SETTINGS_W - 36.0,
-                height: 18.0,
-            },
-            title,
-        ));
-        let count = items.len().max(1);
-        let gap = 6.0;
-        let w = (SETTINGS_W - 36.0 - gap * ((count - 1) as f32)) / (count as f32);
-        for (i, (lbl, active, action)) in items.iter().enumerate() {
-            self.controls.push(SettingsControl {
-                rect: RectF {
-                    x: 18.0 + (i as f32) * (w + gap),
-                    y: y + 22.0,
-                    width: w,
-                    height: 30.0,
-                },
-                label: lbl,
-                active: *active,
-                action: *action,
-            });
+    fn resize_surface_to_current_height(&mut self) {
+        let w_px = (SETTINGS_W * self.scale).round().max(1.0) as u32;
+        let h_px = (self.window_height_dip * self.scale).round().max(1.0) as u32;
+        if self.surface.width_px != w_px || self.surface.height_px != h_px {
+            let mut dev = self.gpu.borrow_mut();
+            let _ = self.surface.resize(&mut dev, w_px, h_px, self.scale);
+            drop(dev);
+            unsafe {
+                let _ = SetWindowPos(
+                    self.hwnd,
+                    HWND_TOPMOST,
+                    0,
+                    0,
+                    w_px as i32,
+                    h_px as i32,
+                    SWP_NOMOVE | SWP_NOACTIVATE,
+                );
+            }
         }
-    }
-
-    fn push_stepper_row(
-        &mut self,
-        y: f32,
-        title: &'static str,
-        dec: SettingsAction,
-        inc: SettingsAction,
-    ) {
-        self.row_labels.push((
-            RectF {
-                x: 18.0,
-                y,
-                width: SETTINGS_W - 180.0,
-                height: 28.0,
-            },
-            title,
-        ));
-        self.controls.push(SettingsControl {
-            rect: RectF {
-                x: SETTINGS_W - 146.0,
-                y,
-                width: 34.0,
-                height: 28.0,
-            },
-            label: "-",
-            active: false,
-            action: dec,
-        });
-        self.controls.push(SettingsControl {
-            rect: RectF {
-                x: SETTINGS_W - 52.0,
-                y,
-                width: 34.0,
-                height: 28.0,
-            },
-            label: "+",
-            active: false,
-            action: inc,
-        });
     }
 
     fn apply_action(&mut self, action: SettingsAction) {
@@ -592,6 +627,7 @@ impl SettingsState {
             }
             SettingsAction::Tab(t) => {
                 self.tab = t;
+                self.hovered_idx = None;
                 self.rebuild_controls();
                 return;
             }
@@ -600,19 +636,15 @@ impl SettingsState {
             SettingsAction::Shape(v) => self.config.shape_profile = v,
             SettingsAction::Border(v) => self.config.border_style = v,
             SettingsAction::Anim(v) => self.config.animation_style = v,
-            SettingsAction::DockLayout(v) => self.config.bottom_dock_layout_mode = v,
-            SettingsAction::PillLayout(v) => self.config.top_pill_layout_mode = v,
+            SettingsAction::BarPos(pos) => pos.apply_to_config(&mut self.config),
             SettingsAction::SizePreset(v) => {
                 self.config.top_pill_size = v;
                 self.config.bottom_dock_size = v;
             }
-            SettingsAction::TopScaleDelta(d) => {
-                self.config.top_pill_scale_percent =
-                    (self.config.top_pill_scale_percent as i16 + d).clamp(75, 115) as u16;
-            }
-            SettingsAction::DockScaleDelta(d) => {
-                self.config.bottom_dock_scale_percent =
-                    (self.config.bottom_dock_scale_percent as i16 + d).clamp(75, 115) as u16;
+            SettingsAction::ScaleDelta(d) => {
+                let next = (self.config.bottom_dock_scale_percent as i16 + d).clamp(75, 115) as u16;
+                self.config.top_pill_scale_percent = next;
+                self.config.bottom_dock_scale_percent = next;
             }
             SettingsAction::ToggleHideTaskbar => self.hide_taskbar = !self.hide_taskbar,
             SettingsAction::ToggleFullscreenAutoHide => {
@@ -674,9 +706,10 @@ impl SettingsState {
         self.intercept_alt_tab = ia;
         self.hide_taskbar = self.core.borrow().taskbar_settings().hide_taskbar;
         self.rebuild_controls();
+        self.resize_surface_to_current_height();
 
         let w_px = (SETTINGS_W * scale).round() as i32;
-        let h_px = (SETTINGS_H * scale).round() as i32;
+        let h_px = (self.window_height_dip * scale).round() as i32;
         let x = mon_rect.left + ((mon_rect.right - mon_rect.left) - w_px) / 2;
         let y = mon_rect.top + ((mon_rect.bottom - mon_rect.top) - h_px) / 2;
 
@@ -754,7 +787,7 @@ impl SettingsState {
                 x: 2.0,
                 y: 2.0,
                 width: SETTINGS_W - 4.0,
-                height: SETTINGS_H - 4.0,
+                height: self.window_height_dip - 4.0,
             };
             self.surface.solid_brush.SetColor(&p.surface_mid.to_d2d());
             ctx.FillRoundedRectangle(&rr(shell, 18.0), &self.surface.solid_brush);
@@ -815,27 +848,15 @@ impl SettingsState {
                 self.draw_text(text, &self.formats.section, *r, p.text_secondary);
             }
 
-            // Live scale readouts on Layout tab.
+            // Live unified scale readout on Layout tab.
             if self.tab == SettingsTab::Layout {
-                let top_s = format!("{}%", self.config.top_pill_scale_percent);
+                let scale_s = format!("{}%", self.config.bottom_dock_scale_percent);
                 self.draw_text(
-                    &top_s,
+                    &scale_s,
                     &self.formats.pill,
                     RectF {
                         x: SETTINGS_W - 110.0,
-                        y: 306.0,
-                        width: 56.0,
-                        height: 28.0,
-                    },
-                    p.text_primary,
-                );
-                let dock_s = format!("{}%", self.config.bottom_dock_scale_percent);
-                self.draw_text(
-                    &dock_s,
-                    &self.formats.pill,
-                    RectF {
-                        x: SETTINGS_W - 110.0,
-                        y: 362.0,
+                        y: LAYOUT_SCALE_ROW_Y,
                         width: 56.0,
                         height: 28.0,
                     },
@@ -1048,6 +1069,39 @@ impl SettingsState {
                             fg,
                         );
                     }
+                    SettingsAction::BarPos(pos) => {
+                        let icon = match pos {
+                            BarPosition::Top => LucideIcon::ChevronUp,
+                            BarPosition::Bottom => LucideIcon::ChevronDown,
+                        };
+                        let icon_col = if ctrl.active { p.accent } else { fg };
+                        let cx = ctrl.rect.x + ctrl.rect.width * 0.5 - 28.0;
+                        let cy = ctrl.rect.y + ctrl.rect.height * 0.5;
+                        {
+                            let gpu = self.gpu.borrow();
+                            draw_lucide_centered(
+                                ctx,
+                                &gpu,
+                                &self.surface.solid_brush,
+                                icon,
+                                cx,
+                                cy,
+                                13.0,
+                                icon_col,
+                            );
+                        }
+                        self.draw_text(
+                            ctrl.label,
+                            &self.formats.pill,
+                            RectF {
+                                x: ctrl.rect.x + 12.0,
+                                y: ctrl.rect.y,
+                                width: ctrl.rect.width - 12.0,
+                                height: ctrl.rect.height,
+                            },
+                            fg,
+                        );
+                    }
                     _ => {
                         self.draw_text(ctrl.label, &self.formats.pill, ctrl.rect, fg);
                     }
@@ -1106,9 +1160,19 @@ impl SettingsHost {
             return Err(String::from("RegisterClassExW(Settings) failed"));
         }
 
+        let hide_taskbar = core.borrow().taskbar_settings().hide_taskbar;
+        let (intercept_win, intercept_alt_tab) = core.borrow().hook_flags();
+        let (_, _, initial_h_dip) = build_tab_controls(
+            SettingsTab::Appearance,
+            &config,
+            hide_taskbar,
+            intercept_win,
+            intercept_alt_tab,
+        );
+
         let (_, scale) = primary_monitor_rect_and_scale();
         let w_px = (SETTINGS_W * scale).round().max(1.0) as u32;
-        let h_px = (SETTINGS_H * scale).round().max(1.0) as u32;
+        let h_px = (initial_h_dip * scale).round().max(1.0) as u32;
 
         let hwnd = unsafe {
             CreateWindowExW(
@@ -1151,8 +1215,6 @@ impl SettingsHost {
             (surf, fmts)
         };
 
-        let hide_taskbar = core.borrow().taskbar_settings().hide_taskbar;
-        let (intercept_win, intercept_alt_tab) = core.borrow().hook_flags();
         let palette = ThemePalette::resolve(
             config.surface_theme,
             config.accent_color,
@@ -1162,6 +1224,7 @@ impl SettingsHost {
         let mut boxed = Box::new(SettingsState {
             hwnd,
             scale,
+            window_height_dip: initial_h_dip,
             visible: false,
             tab: SettingsTab::Appearance,
             config,
@@ -1325,5 +1388,54 @@ fn rr(r: RectF, radius: f32) -> D2D1_ROUNDED_RECT {
         rect: to_d2d_rect(r),
         radiusX: radius,
         radiusY: radius,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn layout_tab_only_exposes_bar_position_size_and_scale_with_zero_dead_space() {
+        let cfg = ShellCustomizationConfig::default();
+        let (controls, labels, h_dip) =
+            build_tab_controls(SettingsTab::Layout, &cfg, true, true, true);
+
+        let all_labels: Vec<&str> = controls
+            .iter()
+            .map(|c| c.label)
+            .chain(labels.iter().map(|(_, l)| *l))
+            .collect();
+
+        assert!(all_labels.contains(&"Bar Position"));
+        assert!(all_labels.contains(&"Top"));
+        assert!(all_labels.contains(&"Bottom"));
+        assert!(all_labels.contains(&"Size Preset"));
+        assert!(all_labels.contains(&"Manual Scale (75% - 115%)"));
+
+        for legacy in ["Notch", "Attached", "Full Bar", "Full Width", "Top Split"] {
+            assert!(
+                !all_labels.contains(&legacy),
+                "Legacy layout control should not exist: {legacy}"
+            );
+        }
+
+        for tab in [
+            SettingsTab::Appearance,
+            SettingsTab::Layout,
+            SettingsTab::Behavior,
+        ] {
+            let (ctrls, _, tab_h) = build_tab_controls(tab, &cfg, true, true, true);
+            let max_bottom = ctrls
+                .iter()
+                .map(|c| c.rect.bottom())
+                .fold(0.0_f32, f32::max);
+            let dead_space = tab_h - max_bottom;
+            assert!(
+                (16.0..=24.0).contains(&dead_space),
+                "{tab:?} dead space out of bounds: {dead_space}"
+            );
+        }
+        assert!(h_dip < 320.0, "Layout tab should stay compact: {h_dip}");
     }
 }

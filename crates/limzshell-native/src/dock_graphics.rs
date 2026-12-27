@@ -5,9 +5,8 @@ use std::rc::Rc;
 
 use limzshell_core::events::{WeatherIconKind, WeatherSnapshot};
 use limzshell_core::models::{
-    AudioSessionVolume, BluetoothDeviceInfo, BottomDockLayoutMode, CaffeineStatus,
-    MicrophoneStatus, PrivacyIndicatorState, QuickControlsState, ShellShapeProfile, SystemStats,
-    WifiNetwork,
+    AudioSessionVolume, BluetoothDeviceInfo, CaffeineStatus, MicrophoneStatus,
+    PrivacyIndicatorState, QuickControlsState, ShellShapeProfile, SystemStats, WifiNetwork,
 };
 use limzshell_core::os::wic::image_bytes_to_rgba;
 use limzshell_core::services::preview::RawWindowPreviewBgra;
@@ -15,16 +14,15 @@ use windows::core::HSTRING;
 use windows::Foundation::Numerics::Matrix3x2;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Direct2D::Common::{
-    D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_BEZIER_SEGMENT, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED,
-    D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_CLOSED, D2D1_FIGURE_END_OPEN, D2D1_GRADIENT_STOP,
-    D2D1_PIXEL_FORMAT, D2D_POINT_2F, D2D_RECT_F, D2D_SIZE_U,
+    D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_GRADIENT_STOP, D2D1_PIXEL_FORMAT,
+    D2D_POINT_2F, D2D_RECT_F, D2D_SIZE_U,
 };
 use windows::Win32::Graphics::Direct2D::{
-    ID2D1Bitmap1, ID2D1Factory1, ID2D1LinearGradientBrush, ID2D1PathGeometry1,
-    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_BITMAP_OPTIONS_NONE, D2D1_BITMAP_PROPERTIES1,
-    D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE, D2D1_EXTEND_MODE_CLAMP, D2D1_GAMMA_2_2,
-    D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, D2D1_LAYER_OPTIONS1_NONE, D2D1_LAYER_PARAMETERS1,
-    D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_ROUNDED_RECT,
+    ID2D1Bitmap1, ID2D1LinearGradientBrush, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+    D2D1_BITMAP_OPTIONS_NONE, D2D1_BITMAP_PROPERTIES1, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE,
+    D2D1_EXTEND_MODE_CLAMP, D2D1_GAMMA_2_2, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
+    D2D1_LAYER_OPTIONS1_NONE, D2D1_LAYER_PARAMETERS1, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES,
+    D2D1_ROUNDED_RECT,
 };
 use windows::Win32::Graphics::DirectWrite::{
     IDWriteTextFormat, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_FONT_WEIGHT_NORMAL,
@@ -40,7 +38,6 @@ use crate::dock_layout::{
 };
 use crate::dock_state::{
     dock_island_radius, ControlCenterSubView, DockAppSlot, PendingPowerConfirm,
-    ATTACHED_WING_HEIGHT, ATTACHED_WING_WIDTH,
 };
 use crate::gpu::{is_device_lost, SharedGraphicsDevice, WindowRenderSurface};
 use crate::icons::{draw_lucide_centered, LucideIcon};
@@ -70,8 +67,6 @@ pub struct DockRenderState<'a> {
     pub bt_devices: &'a [BluetoothDeviceInfo],
     pub subview_scroll: usize,
     pub power_confirm: PendingPowerConfirm,
-    pub clock_text: &'a str,
-    pub battery_percent: Option<(u8, bool)>,
     pub hovered: DockHitTarget,
     pub pressed: DockHitTarget,
     pub hover_lift: f32,
@@ -255,57 +250,12 @@ impl DockGraphicsEngine {
         let layout = state.layout;
         let palette = state.palette;
 
-        if layout.layout_mode == BottomDockLayoutMode::FullWidthBar {
-            let bar = RectF {
-                x: 0.0,
-                y: layout.row_y,
-                width: layout.canvas_width,
-                height: layout.row_height,
-            };
-            self.paint_full_width_bar(bar, palette)?;
-            if layout.left_expand_progress > 0.01 {
-                self.paint_island_shell(
-                    layout.left_island,
-                    layout.left_radius,
-                    layout.left_radius,
-                    false,
-                    palette,
-                )?;
-            }
-            if layout.right_expand_progress > 0.01 {
-                self.paint_island_shell(
-                    layout.right_island,
-                    layout.right_radius,
-                    layout.right_radius,
-                    false,
-                    palette,
-                )?;
-            }
-        } else {
-            let (top_r, bot_r) =
-                dock_island_radius(layout.row_height, state.shape, layout.layout_mode);
-            let attached = layout.layout_mode == BottomDockLayoutMode::AttachedIsland;
-            let left_bot_r = if attached { 0.0 } else { layout.left_radius };
-            let right_bot_r = if attached { 0.0 } else { layout.right_radius };
-
-            self.paint_island_shell(
-                layout.left_island,
-                layout.left_radius,
-                left_bot_r,
-                attached,
-                palette,
-            )?;
-            if !state.center_dock_suspended {
-                self.paint_island_shell(layout.center_island, top_r, bot_r, attached, palette)?;
-            }
-            self.paint_island_shell(
-                layout.right_island,
-                layout.right_radius,
-                right_bot_r,
-                attached,
-                palette,
-            )?;
+        let center_r = dock_island_radius(layout.row_height, state.shape);
+        self.paint_island_shell(layout.left_island, layout.left_radius, palette)?;
+        if !state.center_dock_suspended {
+            self.paint_island_shell(layout.center_island, center_r, palette)?;
         }
+        self.paint_island_shell(layout.right_island, layout.right_radius, palette)?;
 
         // Left Island: clipped cross-fade between resting metrics and expanded System or Weather.
         let left_rest_alpha = (1.0 - layout.left_expand_progress * 2.8).clamp(0.0, 1.0);
@@ -412,71 +362,14 @@ impl DockGraphicsEngine {
         res
     }
 
-    fn paint_full_width_bar(
-        &mut self,
-        bar: RectF,
-        palette: ThemePalette,
-    ) -> windows::core::Result<()> {
-        let brush = self.surface_gradient(bar, palette)?;
-        let ctx = &self.surface.d2d_ctx;
-        unsafe {
-            ctx.FillRectangle(&to_d2d_rect(bar), &brush);
-            self.surface.solid_brush.SetColor(&palette.border.to_d2d());
-            ctx.DrawLine(
-                D2D_POINT_2F {
-                    x: bar.x,
-                    y: bar.y + 0.5,
-                },
-                D2D_POINT_2F {
-                    x: bar.right(),
-                    y: bar.y + 0.5,
-                },
-                &self.surface.solid_brush,
-                1.0,
-                None,
-            );
-            self.surface
-                .solid_brush
-                .SetColor(&palette.specular_top.to_d2d());
-            ctx.DrawLine(
-                D2D_POINT_2F {
-                    x: bar.x,
-                    y: bar.y + 1.5,
-                },
-                D2D_POINT_2F {
-                    x: bar.right(),
-                    y: bar.y + 1.5,
-                },
-                &self.surface.solid_brush,
-                1.0,
-                None,
-            );
-        }
-        Ok(())
-    }
-
     fn paint_island_shell(
         &mut self,
         rect: RectF,
-        top_r: f32,
-        bot_r: f32,
-        attached_wings: bool,
+        radius: f32,
         palette: ThemePalette,
     ) -> windows::core::Result<()> {
         let grad = self.surface_gradient(rect, palette)?;
-
-        if attached_wings {
-            let (fill_geom, stroke_geom) = self.build_attached_island_geometries(rect, top_r)?;
-            let ctx = &self.surface.d2d_ctx;
-            unsafe {
-                ctx.FillGeometry(&fill_geom, &grad, None);
-                self.surface.solid_brush.SetColor(&palette.border.to_d2d());
-                ctx.DrawGeometry(&stroke_geom, &self.surface.solid_brush, 1.0, None);
-            }
-            return Ok(());
-        }
-
-        let r = top_r.min(bot_r).min(rect.height * 0.5).max(1.0);
+        let r = radius.min(rect.height * 0.5).max(1.0);
         let shadow_rr = to_rounded_rect(
             RectF {
                 x: rect.x - 1.0,
@@ -517,15 +410,6 @@ impl DockGraphicsEngine {
             ctx.DrawRoundedRectangle(&rr, &self.surface.solid_brush, 1.0, None);
         }
         Ok(())
-    }
-
-    fn build_attached_island_geometries(
-        &self,
-        rect: RectF,
-        top_r: f32,
-    ) -> windows::core::Result<(ID2D1PathGeometry1, ID2D1PathGeometry1)> {
-        let factory = &self.gpu.borrow().d2d_factory;
-        build_attached_island_geometries_with_factory(factory, rect, top_r)
     }
 
     fn paint_left_island_content(&self, state: &DockRenderState<'_>) -> windows::core::Result<()> {
@@ -992,28 +876,6 @@ impl DockGraphicsEngine {
             },
         );
 
-        if let Some(status_rect) = layout.fullwidth_status_rect {
-            self.draw_vertical_divider(
-                status_rect.x - 4.0,
-                layout.row_y,
-                layout.row_height,
-                p.divider_zone,
-            );
-            let status_text = match state.battery_percent {
-                Some((pct, charging)) => {
-                    let chg = if charging { "+" } else { "" };
-                    format!("{pct}%{chg}  {}", state.clock_text)
-                }
-                None => state.clock_text.to_string(),
-            };
-            self.draw_tabular_text(
-                &status_text,
-                &self.formats.status_trailing,
-                status_rect,
-                p.text_primary,
-            )?;
-        }
-
         Ok(())
     }
 
@@ -1039,7 +901,7 @@ impl DockGraphicsEngine {
         let p = state.palette;
         let ctx = &self.surface.d2d_ctx;
         let bounds = sys.bounds;
-        let unfold_down = state.layout.layout_mode == BottomDockLayoutMode::TopFloatingSplit;
+        let unfold_down = state.layout.bar_position.unfolds_downward();
 
         // Unified Header Bar: CPU icon + "System Monitor" | Weather switch pill + Collapse button.
         let hdr_cy = sys.header_title.y + sys.header_title.height * 0.5;
@@ -1418,7 +1280,7 @@ impl DockGraphicsEngine {
     ) -> windows::core::Result<()> {
         let p = state.palette;
         let ctx = &self.surface.d2d_ctx;
-        let unfold_down = state.layout.layout_mode == BottomDockLayoutMode::TopFloatingSplit;
+        let unfold_down = state.layout.bar_position.unfolds_downward();
 
         // Unified Header Bar: map-pin + city | System pill + Refresh icon + Collapse button.
         let hdr_cy = wx.header_city.y + wx.header_city.height * 0.5;
@@ -1601,7 +1463,7 @@ impl DockGraphicsEngine {
     ) -> windows::core::Result<()> {
         let p = state.palette;
         let ctx = &self.surface.d2d_ctx;
-        let unfold_down = state.layout.layout_mode == BottomDockLayoutMode::TopFloatingSplit;
+        let unfold_down = state.layout.bar_position.unfolds_downward();
 
         if ctrl.subview != ControlCenterSubView::Main {
             return self.paint_right_controls_subview(ctrl, state);
@@ -2084,7 +1946,7 @@ impl DockGraphicsEngine {
     ) -> windows::core::Result<()> {
         let p = state.palette;
         let ctx = &self.surface.d2d_ctx;
-        let unfold_down = state.layout.layout_mode == BottomDockLayoutMode::TopFloatingSplit;
+        let unfold_down = state.layout.bar_position.unfolds_downward();
 
         // Back button with crisp left arrow vector glyph.
         let back_hov = state.hovered == DockHitTarget::CcSubViewBack;
@@ -3217,170 +3079,4 @@ fn to_rounded_rect(r: RectF, radius: f32) -> D2D1_ROUNDED_RECT {
         radiusX: radius,
         radiusY: radius,
     }
-}
-
-/// Builds a single unified path for an `AttachedIsland` with seamless concave bottom wings.
-pub fn build_attached_island_geometries_with_factory(
-    factory: &ID2D1Factory1,
-    rect: RectF,
-    top_r: f32,
-) -> windows::core::Result<(ID2D1PathGeometry1, ID2D1PathGeometry1)> {
-    let r = top_r
-        .min(rect.height - ATTACHED_WING_HEIGHT)
-        .min(rect.width * 0.5)
-        .max(2.0);
-    let w = ATTACHED_WING_WIDTH;
-    let h = ATTACHED_WING_HEIGHT;
-    let cx = w * 0.62;
-    let cy = h * 0.68;
-
-    let x0 = rect.x;
-    let x1 = rect.right();
-    let y0 = rect.y;
-    let y1 = rect.bottom();
-    let wing_top_y = y1 - h;
-
-    let fill_geom: ID2D1PathGeometry1 = unsafe { factory.CreatePathGeometry()? };
-    let stroke_geom: ID2D1PathGeometry1 = unsafe { factory.CreatePathGeometry()? };
-
-    unsafe {
-        let sink = fill_geom.Open()?;
-        sink.BeginFigure(D2D_POINT_2F { x: x0 - w, y: y1 }, D2D1_FIGURE_BEGIN_FILLED);
-        sink.AddBezier(&D2D1_BEZIER_SEGMENT {
-            point1: D2D_POINT_2F {
-                x: x0 - w + cx,
-                y: y1,
-            },
-            point2: D2D_POINT_2F {
-                x: x0,
-                y: wing_top_y + cy,
-            },
-            point3: D2D_POINT_2F {
-                x: x0,
-                y: wing_top_y,
-            },
-        });
-        sink.AddLine(D2D_POINT_2F { x: x0, y: y0 + r });
-        sink.AddBezier(&D2D1_BEZIER_SEGMENT {
-            point1: D2D_POINT_2F {
-                x: x0,
-                y: y0 + r * 0.45,
-            },
-            point2: D2D_POINT_2F {
-                x: x0 + r * 0.45,
-                y: y0,
-            },
-            point3: D2D_POINT_2F { x: x0 + r, y: y0 },
-        });
-        sink.AddLine(D2D_POINT_2F { x: x1 - r, y: y0 });
-        sink.AddBezier(&D2D1_BEZIER_SEGMENT {
-            point1: D2D_POINT_2F {
-                x: x1 - r * 0.45,
-                y: y0,
-            },
-            point2: D2D_POINT_2F {
-                x: x1,
-                y: y0 + r * 0.45,
-            },
-            point3: D2D_POINT_2F { x: x1, y: y0 + r },
-        });
-        sink.AddLine(D2D_POINT_2F {
-            x: x1,
-            y: wing_top_y,
-        });
-        sink.AddBezier(&D2D1_BEZIER_SEGMENT {
-            point1: D2D_POINT_2F {
-                x: x1,
-                y: wing_top_y + cy,
-            },
-            point2: D2D_POINT_2F {
-                x: x1 + w - cx,
-                y: y1,
-            },
-            point3: D2D_POINT_2F { x: x1 + w, y: y1 },
-        });
-        sink.EndFigure(D2D1_FIGURE_END_CLOSED);
-        sink.Close()?;
-
-        let s = stroke_geom.Open()?;
-        s.BeginFigure(
-            D2D_POINT_2F {
-                x: x0 - w,
-                y: y1 - 0.5,
-            },
-            D2D1_FIGURE_BEGIN_HOLLOW,
-        );
-        s.AddBezier(&D2D1_BEZIER_SEGMENT {
-            point1: D2D_POINT_2F {
-                x: x0 - w + cx,
-                y: y1 - 0.5,
-            },
-            point2: D2D_POINT_2F {
-                x: x0 + 0.5,
-                y: wing_top_y + cy,
-            },
-            point3: D2D_POINT_2F {
-                x: x0 + 0.5,
-                y: wing_top_y,
-            },
-        });
-        s.AddLine(D2D_POINT_2F {
-            x: x0 + 0.5,
-            y: y0 + r,
-        });
-        s.AddBezier(&D2D1_BEZIER_SEGMENT {
-            point1: D2D_POINT_2F {
-                x: x0 + 0.5,
-                y: y0 + r * 0.45,
-            },
-            point2: D2D_POINT_2F {
-                x: x0 + r * 0.45,
-                y: y0 + 0.5,
-            },
-            point3: D2D_POINT_2F {
-                x: x0 + r,
-                y: y0 + 0.5,
-            },
-        });
-        s.AddLine(D2D_POINT_2F {
-            x: x1 - r,
-            y: y0 + 0.5,
-        });
-        s.AddBezier(&D2D1_BEZIER_SEGMENT {
-            point1: D2D_POINT_2F {
-                x: x1 - r * 0.45,
-                y: y0 + 0.5,
-            },
-            point2: D2D_POINT_2F {
-                x: x1 - 0.5,
-                y: y0 + r * 0.45,
-            },
-            point3: D2D_POINT_2F {
-                x: x1 - 0.5,
-                y: y0 + r,
-            },
-        });
-        s.AddLine(D2D_POINT_2F {
-            x: x1 - 0.5,
-            y: wing_top_y,
-        });
-        s.AddBezier(&D2D1_BEZIER_SEGMENT {
-            point1: D2D_POINT_2F {
-                x: x1 - 0.5,
-                y: wing_top_y + cy,
-            },
-            point2: D2D_POINT_2F {
-                x: x1 + w - cx,
-                y: y1 - 0.5,
-            },
-            point3: D2D_POINT_2F {
-                x: x1 + w,
-                y: y1 - 0.5,
-            },
-        });
-        s.EndFigure(D2D1_FIGURE_END_OPEN);
-        s.Close()?;
-    }
-
-    Ok((fill_geom, stroke_geom))
 }

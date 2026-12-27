@@ -1,10 +1,7 @@
 use limzshell_core::models::{
-    AccentColorPreset, ShellBorderStyle, ShellShapeProfile, SurfaceThemePreset, TopPillLayoutMode,
+    AccentColorPreset, ShellBorderStyle, ShellShapeProfile, SurfaceThemePreset,
 };
 use windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F;
-
-pub const TOP_MARGIN_FLOATING: f32 = 4.0;
-pub const PILL_TOP_INSET_FLOATING: f32 = 2.0;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Rgba {
@@ -512,13 +509,6 @@ pub fn cycle_surface_theme(current: SurfaceThemePreset) -> SurfaceThemePreset {
     }
 }
 
-pub fn toggle_layout_mode(current: TopPillLayoutMode) -> TopPillLayoutMode {
-    match current {
-        TopPillLayoutMode::Floating => TopPillLayoutMode::Notch,
-        TopPillLayoutMode::Notch => TopPillLayoutMode::Floating,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -633,7 +623,7 @@ mod tests {
     }
 
     #[test]
-    fn cycle_theme_and_toggle_layout_cover_all_variants() {
+    fn cycle_theme_covers_all_variants() {
         let mut t = SurfaceThemePreset::Obsidian;
         let mut seen = Vec::new();
         for _ in 0..5 {
@@ -642,14 +632,5 @@ mod tests {
         }
         assert_eq!(t, SurfaceThemePreset::Obsidian);
         assert_eq!(seen.len(), 5);
-
-        assert_eq!(
-            toggle_layout_mode(TopPillLayoutMode::Floating),
-            TopPillLayoutMode::Notch
-        );
-        assert_eq!(
-            toggle_layout_mode(TopPillLayoutMode::Notch),
-            TopPillLayoutMode::Floating
-        );
     }
 }

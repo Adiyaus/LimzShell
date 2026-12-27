@@ -1,11 +1,10 @@
-use limzshell_core::models::{ShellSizePreset, TopPillLayoutMode};
+use limzshell_core::models::ShellSizePreset;
 use taffy::prelude::*;
 
+use crate::dock_state::{BarPosition, BOTTOM_DOCK_FLOATING_MARGIN_Y};
 use crate::state_machine::{
-    get_top_pill_size_metrics, ActiveTab, TopPillMode, TOP_PILL_CANVAS_WIDTH,
-    TOP_PILL_NOTCH_WING_WIDTH,
+    get_top_pill_size_metrics, ActiveTab, TopPillMode, TOP_PILL_CANVAS_HEIGHT,
 };
-use crate::theme::PILL_TOP_INSET_FLOATING;
 
 #[inline]
 fn px<T: FromLength>(v: f32) -> T {
@@ -328,19 +327,11 @@ pub fn compute_idle_width(
     show_notif_indicator: bool,
     size_preset: ShellSizePreset,
     scale_percent: u16,
-    layout_mode: TopPillLayoutMode,
 ) -> f32 {
     let metrics = get_top_pill_size_metrics(size_preset, scale_percent);
-    let is_notch = layout_mode == TopPillLayoutMode::Notch;
-    let max_w = if is_notch {
-        metrics
-            .max_idle_width
-            .min(TOP_PILL_CANVAS_WIDTH - TOP_PILL_NOTCH_WING_WIDTH * 2.0)
-    } else {
-        metrics.max_idle_width
-    };
+    let max_w = metrics.max_idle_width;
 
-    let pad_x = if is_notch { 16.0 } else { 13.0 };
+    let pad_x = 13.0;
     let clock_w = 38.0;
     let art_dim = (metrics.idle_height - 14.0).clamp(16.0, 20.0);
     let media_w = if has_media {
@@ -372,19 +363,15 @@ pub fn compute_morph_pill_rect(
     canvas_width: f32,
     width: f32,
     height: f32,
-    layout_mode: TopPillLayoutMode,
+    bar_position: BarPosition,
 ) -> RectF {
-    let max_w = if layout_mode == TopPillLayoutMode::Notch {
-        canvas_width - TOP_PILL_NOTCH_WING_WIDTH * 2.0
-    } else {
-        canvas_width
-    };
-    let clamped_w = width.clamp(72.0, max_w);
+    let clamped_w = width.clamp(72.0, canvas_width);
     let x = ((canvas_width - clamped_w) * 0.5).max(0.0);
-    let y = if layout_mode == TopPillLayoutMode::Notch {
-        0.0
-    } else {
-        PILL_TOP_INSET_FLOATING
+    let y = match bar_position {
+        BarPosition::Top => BOTTOM_DOCK_FLOATING_MARGIN_Y,
+        BarPosition::Bottom => {
+            (TOP_PILL_CANVAS_HEIGHT - BOTTOM_DOCK_FLOATING_MARGIN_Y - height).max(2.0)
+        }
     };
     RectF {
         x,
@@ -403,9 +390,9 @@ pub fn compute_idle_layout(
     show_pomodoro: bool,
     show_battery: bool,
     show_notif_indicator: bool,
-    layout_mode: TopPillLayoutMode,
+    bar_position: BarPosition,
 ) -> Result<IdleLayout, String> {
-    let pill = compute_morph_pill_rect(canvas_width, pill_width, pill_height, layout_mode);
+    let pill = compute_morph_pill_rect(canvas_width, pill_width, pill_height, bar_position);
     let mut tree: TaffyTree<()> = TaffyTree::new();
 
     let mut leaf = |w: f32, h: f32, ml: f32| -> Result<NodeId, String> {
@@ -474,11 +461,7 @@ pub fn compute_idle_layout(
         None
     };
 
-    let pad_x = if layout_mode == TopPillLayoutMode::Notch {
-        16.0
-    } else {
-        13.0
-    };
+    let pad_x = 13.0;
     let root = tree
         .new_with_children(
             Style {
@@ -559,13 +542,13 @@ pub fn compute_expanded_layout(
     canvas_width: f32,
     pill_width: f32,
     pill_height: f32,
-    layout_mode: TopPillLayoutMode,
+    bar_position: BarPosition,
     active_tab: ActiveTab,
     battery_count: usize,
     notif_visible_count: usize,
     stash_row_flags: &[(bool, bool)],
 ) -> Result<ExpandedLayout, String> {
-    let pill = compute_morph_pill_rect(canvas_width, pill_width, pill_height, layout_mode);
+    let pill = compute_morph_pill_rect(canvas_width, pill_width, pill_height, bar_position);
     let mut tree: TaffyTree<()> = TaffyTree::new();
 
     let dt_node = tree
@@ -1392,9 +1375,9 @@ pub fn compute_alert_layout(
     canvas_width: f32,
     width: f32,
     height: f32,
-    layout_mode: TopPillLayoutMode,
+    bar_position: BarPosition,
 ) -> AlertLayout {
-    let pill = compute_morph_pill_rect(canvas_width, width, height, layout_mode);
+    let pill = compute_morph_pill_rect(canvas_width, width, height, bar_position);
     let pad_x = 14.0;
     let icon_badge = RectF {
         x: pill.x + pad_x,
@@ -1446,9 +1429,9 @@ pub fn compute_incoming_notif_layout(
     canvas_width: f32,
     width: f32,
     height: f32,
-    layout_mode: TopPillLayoutMode,
+    bar_position: BarPosition,
 ) -> IncomingNotifLayout {
-    let pill = compute_morph_pill_rect(canvas_width, width, height, layout_mode);
+    let pill = compute_morph_pill_rect(canvas_width, width, height, bar_position);
     let pad_x = 14.0;
     let icon_badge = RectF {
         x: pill.x + pad_x,
@@ -1497,9 +1480,9 @@ pub fn compute_hardware_hud_layout(
     canvas_width: f32,
     width: f32,
     height: f32,
-    layout_mode: TopPillLayoutMode,
+    bar_position: BarPosition,
 ) -> HardwareHudLayout {
-    let pill = compute_morph_pill_rect(canvas_width, width, height, layout_mode);
+    let pill = compute_morph_pill_rect(canvas_width, width, height, bar_position);
     let pad_x = 16.0;
     let icon = RectF {
         x: pill.x + pad_x,
@@ -1534,9 +1517,9 @@ pub fn compute_drag_over_layout(
     canvas_width: f32,
     width: f32,
     height: f32,
-    layout_mode: TopPillLayoutMode,
+    bar_position: BarPosition,
 ) -> DragOverLayout {
-    let pill = compute_morph_pill_rect(canvas_width, width, height, layout_mode);
+    let pill = compute_morph_pill_rect(canvas_width, width, height, bar_position);
     let dashed_box = RectF {
         x: pill.x + 10.0,
         y: pill.y + 10.0,
@@ -1574,9 +1557,9 @@ pub fn compute_toast_layout(
     canvas_width: f32,
     width: f32,
     height: f32,
-    layout_mode: TopPillLayoutMode,
+    bar_position: BarPosition,
 ) -> ToastLayout {
-    let pill = compute_morph_pill_rect(canvas_width, width, height, layout_mode);
+    let pill = compute_morph_pill_rect(canvas_width, width, height, bar_position);
     let pad_x = 14.0;
     let icon_badge = RectF {
         x: pill.x + pad_x,
@@ -1796,20 +1779,49 @@ pub fn hit_test_point(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::state_machine::TOP_PILL_CANVAS_WIDTH;
 
     #[test]
-    fn expanded_layout_fits_all_five_tabs_without_clipping_in_compact_and_notch() {
-        for (width, mode) in [
-            (432.0, TopPillLayoutMode::Floating),
-            (436.0, TopPillLayoutMode::Notch),
-            (466.0, TopPillLayoutMode::Floating),
+    fn morph_pill_rect_locks_top_at_top_bar_and_locks_bottom_at_bottom_bar() {
+        let top_idle =
+            compute_morph_pill_rect(TOP_PILL_CANVAS_WIDTH, 188.0, 38.0, BarPosition::Top);
+        let top_exp =
+            compute_morph_pill_rect(TOP_PILL_CANVAS_WIDTH, 454.0, 244.0, BarPosition::Top);
+        assert_eq!(top_idle.y, BOTTOM_DOCK_FLOATING_MARGIN_Y);
+        assert_eq!(top_exp.y, BOTTOM_DOCK_FLOATING_MARGIN_Y);
+        assert!(top_exp.bottom() > top_idle.bottom());
+        assert!(top_exp.bottom() + 6.0 <= TOP_PILL_CANVAS_HEIGHT);
+
+        let bot_idle =
+            compute_morph_pill_rect(TOP_PILL_CANVAS_WIDTH, 188.0, 38.0, BarPosition::Bottom);
+        let bot_exp =
+            compute_morph_pill_rect(TOP_PILL_CANVAS_WIDTH, 454.0, 256.0, BarPosition::Bottom);
+        assert_eq!(
+            bot_idle.bottom(),
+            TOP_PILL_CANVAS_HEIGHT - BOTTOM_DOCK_FLOATING_MARGIN_Y
+        );
+        assert_eq!(
+            bot_exp.bottom(),
+            TOP_PILL_CANVAS_HEIGHT - BOTTOM_DOCK_FLOATING_MARGIN_Y
+        );
+        assert!(bot_exp.y < bot_idle.y);
+        assert!(bot_exp.y >= 2.0);
+        assert!(bot_exp.bottom() + 6.0 <= TOP_PILL_CANVAS_HEIGHT);
+    }
+
+    #[test]
+    fn expanded_layout_fits_all_five_tabs_without_clipping_in_top_and_bottom() {
+        for (width, pos) in [
+            (432.0, BarPosition::Top),
+            (454.0, BarPosition::Bottom),
+            (466.0, BarPosition::Bottom),
         ] {
             for active in ActiveTab::ALL {
                 let layout = compute_expanded_layout(
                     TOP_PILL_CANVAS_WIDTH,
                     width,
                     244.0,
-                    mode,
+                    pos,
                     active,
                     3,
                     3,
@@ -1829,6 +1841,8 @@ mod tests {
                     assert!(rect.width > 0.0 && rect.height > 0.0);
                     assert!(rect.x >= layout.pill.x - 0.5);
                     assert!(rect.right() <= layout.pill.right() + 0.5);
+                    assert!(rect.y >= layout.pill.y - 0.5);
+                    assert!(rect.bottom() <= layout.pill.bottom() + 0.5);
                 }
                 for pair in tabs.windows(2) {
                     assert!(pair[0].right() <= pair[1].x + 0.01);
@@ -1841,99 +1855,96 @@ mod tests {
 
     #[test]
     fn hit_test_resolves_notifications_stash_and_incoming_banner_actions() {
-        let expanded = compute_expanded_layout(
-            TOP_PILL_CANVAS_WIDTH,
-            454.0,
-            244.0,
-            TopPillLayoutMode::Floating,
-            ActiveTab::Stash,
-            2,
-            2,
-            &[(true, true), (false, false)],
-        )
-        .unwrap();
-        let center = |r: RectF| (r.x + r.width * 0.5, r.y + r.height * 0.5);
-
-        let (zx, zy) = center(expanded.stash.rows[0].zip_btn);
-        assert_eq!(
-            hit_test_point(
-                zx,
-                zy,
-                expanded.pill,
-                TopPillMode::ManualExpanded {
-                    pinned_manual: true
-                },
+        for pos in [BarPosition::Top, BarPosition::Bottom] {
+            let expanded = compute_expanded_layout(
+                TOP_PILL_CANVAS_WIDTH,
+                454.0,
+                244.0,
+                pos,
                 ActiveTab::Stash,
-                Some(&expanded),
-                None,
-                None,
-                None,
-                0.0,
-                0.0,
-            ),
-            HitTarget::StashRowZip(0)
-        );
+                2,
+                2,
+                &[(true, true), (false, false)],
+            )
+            .unwrap();
+            let center = |r: RectF| (r.x + r.width * 0.5, r.y + r.height * 0.5);
 
-        let (px, py) = center(expanded.stash.rows[1].pin_btn);
-        assert_eq!(
-            hit_test_point(
-                px,
-                py,
-                expanded.pill,
-                TopPillMode::ManualExpanded {
-                    pinned_manual: true
-                },
-                ActiveTab::Stash,
-                Some(&expanded),
-                None,
-                None,
-                None,
-                0.0,
-                0.0,
-            ),
-            HitTarget::StashRowPin(1)
-        );
+            let (zx, zy) = center(expanded.stash.rows[0].zip_btn);
+            assert_eq!(
+                hit_test_point(
+                    zx,
+                    zy,
+                    expanded.pill,
+                    TopPillMode::ManualExpanded {
+                        pinned_manual: true
+                    },
+                    ActiveTab::Stash,
+                    Some(&expanded),
+                    None,
+                    None,
+                    None,
+                    0.0,
+                    0.0,
+                ),
+                HitTarget::StashRowZip(0)
+            );
 
-        let inc = compute_incoming_notif_layout(
-            TOP_PILL_CANVAS_WIDTH,
-            384.0,
-            78.0,
-            TopPillLayoutMode::Floating,
-        );
-        let (dx, dy) = center(inc.dismiss_btn);
-        assert_eq!(
-            hit_test_point(
-                dx,
-                dy,
-                inc.pill,
-                TopPillMode::IncomingNotification,
-                ActiveTab::Media,
-                None,
-                None,
-                Some(&inc),
-                None,
-                0.0,
-                0.0,
-            ),
-            HitTarget::IncomingNotifDismiss
-        );
-        let (bx, by) = center(inc.title);
-        assert_eq!(
-            hit_test_point(
-                bx,
-                by,
-                inc.pill,
-                TopPillMode::IncomingNotification,
-                ActiveTab::Media,
-                None,
-                None,
-                Some(&inc),
-                None,
-                0.0,
-                0.0,
-            ),
-            HitTarget::IncomingNotifOpen
-        );
+            let (px, py) = center(expanded.stash.rows[1].pin_btn);
+            assert_eq!(
+                hit_test_point(
+                    px,
+                    py,
+                    expanded.pill,
+                    TopPillMode::ManualExpanded {
+                        pinned_manual: true
+                    },
+                    ActiveTab::Stash,
+                    Some(&expanded),
+                    None,
+                    None,
+                    None,
+                    0.0,
+                    0.0,
+                ),
+                HitTarget::StashRowPin(1)
+            );
+
+            let inc = compute_incoming_notif_layout(TOP_PILL_CANVAS_WIDTH, 384.0, 78.0, pos);
+            let (dx, dy) = center(inc.dismiss_btn);
+            assert_eq!(
+                hit_test_point(
+                    dx,
+                    dy,
+                    inc.pill,
+                    TopPillMode::IncomingNotification,
+                    ActiveTab::Media,
+                    None,
+                    None,
+                    Some(&inc),
+                    None,
+                    0.0,
+                    0.0,
+                ),
+                HitTarget::IncomingNotifDismiss
+            );
+            let (bx, by) = center(inc.title);
+            assert_eq!(
+                hit_test_point(
+                    bx,
+                    by,
+                    inc.pill,
+                    TopPillMode::IncomingNotification,
+                    ActiveTab::Media,
+                    None,
+                    None,
+                    Some(&inc),
+                    None,
+                    0.0,
+                    0.0,
+                ),
+                HitTarget::IncomingNotifOpen
+            );
+        }
     }
 
     #[test]
@@ -1945,50 +1956,52 @@ mod tests {
             (false, false),
             (true, false),
         ];
-        let expanded = compute_expanded_layout(
-            TOP_PILL_CANVAS_WIDTH,
-            454.0,
-            244.0,
-            TopPillLayoutMode::Floating,
-            ActiveTab::Stash,
-            0,
-            5,
-            &flags,
-        )
-        .unwrap();
-
-        assert_eq!(expanded.notifications.rows.len(), 5);
-        assert_eq!(expanded.stash.rows.len(), 5);
-
-        let stride = expanded.stash.row_height + expanded.stash.row_gap;
-        let max_scroll = max_list_scroll_y(
-            5,
-            expanded.stash.row_height,
-            expanded.stash.row_gap,
-            expanded.stash.list_rect.height,
-        );
-        assert!(max_scroll > stride);
-
-        // With scroll_y == stride, item 1 sits visually where item 0 originally sat.
-        let visual_row0_center_x = expanded.stash.rows[0].title.x + 10.0;
-        let visual_row0_center_y = expanded.stash.rows[0].row.y + expanded.stash.row_height * 0.5;
-        assert_eq!(
-            hit_test_point(
-                visual_row0_center_x,
-                visual_row0_center_y,
-                expanded.pill,
-                TopPillMode::ManualExpanded {
-                    pinned_manual: true
-                },
+        for pos in [BarPosition::Top, BarPosition::Bottom] {
+            let expanded = compute_expanded_layout(
+                TOP_PILL_CANVAS_WIDTH,
+                454.0,
+                244.0,
+                pos,
                 ActiveTab::Stash,
-                Some(&expanded),
-                None,
-                None,
-                None,
-                0.0,
-                stride,
-            ),
-            HitTarget::StashRowCopy(1)
-        );
+                0,
+                5,
+                &flags,
+            )
+            .unwrap();
+
+            assert_eq!(expanded.notifications.rows.len(), 5);
+            assert_eq!(expanded.stash.rows.len(), 5);
+
+            let stride = expanded.stash.row_height + expanded.stash.row_gap;
+            let max_scroll = max_list_scroll_y(
+                5,
+                expanded.stash.row_height,
+                expanded.stash.row_gap,
+                expanded.stash.list_rect.height,
+            );
+            assert!(max_scroll > stride);
+
+            let visual_row0_center_x = expanded.stash.rows[0].title.x + 10.0;
+            let visual_row0_center_y =
+                expanded.stash.rows[0].row.y + expanded.stash.row_height * 0.5;
+            assert_eq!(
+                hit_test_point(
+                    visual_row0_center_x,
+                    visual_row0_center_y,
+                    expanded.pill,
+                    TopPillMode::ManualExpanded {
+                        pinned_manual: true
+                    },
+                    ActiveTab::Stash,
+                    Some(&expanded),
+                    None,
+                    None,
+                    None,
+                    0.0,
+                    stride,
+                ),
+                HitTarget::StashRowCopy(1)
+            );
+        }
     }
 }

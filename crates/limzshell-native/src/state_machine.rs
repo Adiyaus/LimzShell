@@ -3,13 +3,11 @@ use std::collections::HashSet;
 use limzshell_core::events::HardwareHudEvent;
 use limzshell_core::models::{
     BatteryDevice, BatterySourceKind, PomodoroPhase, ShellNotification, ShellShapeProfile,
-    ShellSizePreset, TopPillLayoutMode,
+    ShellSizePreset,
 };
 
 pub const TOP_PILL_CANVAS_WIDTH: f32 = 476.0;
 pub const TOP_PILL_CANVAS_HEIGHT: f32 = 276.0;
-pub const TOP_PILL_NOTCH_WING_WIDTH: f32 = 20.0;
-pub const TOP_PILL_NOTCH_WING_HEIGHT: f32 = 16.0;
 
 pub const HOVER_EXPAND_DELAY_MS: u32 = 200;
 pub const HOVER_COLLAPSE_DELAY_MS: u32 = 360;
@@ -552,28 +550,18 @@ pub fn compute_morph_target(
     size_preset: ShellSizePreset,
     scale_percent: u16,
     shape: ShellShapeProfile,
-    layout_mode: TopPillLayoutMode,
 ) -> TopPillMorphTarget {
     let metrics = get_top_pill_size_metrics(size_preset, scale_percent);
-    let is_notch = layout_mode == TopPillLayoutMode::Notch;
-    let max_width = if is_notch {
-        TOP_PILL_CANVAS_WIDTH - TOP_PILL_NOTCH_WING_WIDTH * 2.0
-    } else {
-        TOP_PILL_CANVAS_WIDTH
-    };
+    let max_width = TOP_PILL_CANVAS_WIDTH;
 
     let finish = |raw_w: f32, height: f32, raw_radius: f32| -> TopPillMorphTarget {
         let width = raw_w.min(max_width).max(72.0);
-        let bottom_radius = if is_notch {
-            raw_radius.min((height - TOP_PILL_NOTCH_WING_HEIGHT).max(0.0))
-        } else {
-            raw_radius.min(height * 0.5)
-        };
+        let radius = raw_radius.min(height * 0.5);
         TopPillMorphTarget {
             width,
             height,
-            top_radius: if is_notch { 0.0 } else { bottom_radius },
-            bottom_radius,
+            top_radius: radius,
+            bottom_radius: radius,
         }
     };
 
@@ -951,10 +939,10 @@ mod tests {
             ShellSizePreset::Default,
             100,
             ShellShapeProfile::Pill,
-            TopPillLayoutMode::Floating,
         );
         assert_eq!(hud.width, 304.0);
         assert_eq!(hud.height, 48.0);
+        assert_eq!(hud.top_radius, hud.bottom_radius);
 
         let notif = compute_morph_target(
             TopPillMode::IncomingNotification,
@@ -962,10 +950,9 @@ mod tests {
             ShellSizePreset::Default,
             100,
             ShellShapeProfile::Pill,
-            TopPillLayoutMode::Notch,
         );
-        assert_eq!(notif.top_radius, 0.0);
-        assert!(notif.width <= TOP_PILL_CANVAS_WIDTH - TOP_PILL_NOTCH_WING_WIDTH * 2.0);
+        assert_eq!(notif.top_radius, notif.bottom_radius);
+        assert!(notif.width <= TOP_PILL_CANVAS_WIDTH);
 
         assert_eq!(format_relative_time(1000, 1000), "now");
         assert_eq!(format_relative_time(1000, 121_000), "2m");

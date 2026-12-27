@@ -483,8 +483,9 @@ pub fn compute_target_work_area_with_idle_hide(
     }
 }
 
-/// Computes the target monitor work area for `limzshell-native`, reserving the top edge in
-/// `TopFloatingSplit` and the bottom edge in bottom dock modes whenever taskbar hiding is active.
+/// Computes the target monitor work area for `limzshell-native`, symmetrically reserving the top
+/// edge in `TopFloatingSplit` (`BarPosition::Top`) and the bottom edge in bottom dock modes
+/// (`BarPosition::Bottom`) whenever taskbar hiding is active.
 pub fn compute_native_target_work_area(
     monitor: RectBounds,
     original_work: RectBounds,
@@ -496,14 +497,8 @@ pub fn compute_native_target_work_area(
     if !hide_taskbar || behavior == MaximizedDockBehavior::Float {
         return original_work;
     }
-    let reserved_logical_px =
-        if config.bottom_dock_layout_mode == BottomDockLayoutMode::TopFloatingSplit {
-            compute_top_split_reserved_logical_px(config)
-        } else {
-            DOCK_RESERVED_BOTTOM_LOGICAL
-        };
-    // Native Phase 3A keeps the dock visible (no maximized auto-hide yet), so reserve work area
-    // for both WorkArea and AutoHide so maximized apps never sit behind the top/bottom bar.
+    let reserved_logical_px = compute_top_split_reserved_logical_px(config);
+    // Reserve the unified bar height for both WorkArea and AutoHide so maximized apps never sit behind the bar.
     compute_target_work_area_with_idle_hide(
         monitor,
         original_work,
@@ -696,32 +691,34 @@ mod tests {
             }
         );
 
-        let mut top_cfg = ShellCustomizationConfig {
+        let mut cfg = ShellCustomizationConfig {
             bottom_dock_layout_mode: BottomDockLayoutMode::TopFloatingSplit,
             ..ShellCustomizationConfig::default()
         };
+        let expected_reserved_px =
+            (compute_top_split_reserved_logical_px(&cfg) * 1.25).round() as i32;
         let top_work = compute_native_target_work_area(
             MON_1080,
             ORIG_WORK_1080,
             1.25,
             true,
             MaximizedDockBehavior::AutoHide,
-            &top_cfg,
+            &cfg,
         );
-        assert!(top_work.top > MON_1080.top);
+        assert_eq!(top_work.top, MON_1080.top + expected_reserved_px);
         assert_eq!(top_work.bottom, MON_1080.bottom);
 
-        top_cfg.bottom_dock_layout_mode = BottomDockLayoutMode::Floating;
+        cfg.bottom_dock_layout_mode = BottomDockLayoutMode::Floating;
         let bottom_work = compute_native_target_work_area(
             MON_1080,
             ORIG_WORK_1080,
             1.25,
             true,
             MaximizedDockBehavior::WorkArea,
-            &top_cfg,
+            &cfg,
         );
         assert_eq!(bottom_work.top, ORIG_WORK_1080.top);
-        assert!(bottom_work.bottom < MON_1080.bottom);
+        assert_eq!(bottom_work.bottom, MON_1080.bottom - expected_reserved_px);
     }
 
     #[test]

@@ -24,7 +24,7 @@ use std::cell::RefCell;
 use std::ptr::null_mut;
 use std::rc::Rc;
 
-use limzshell_core::models::{BottomDockLayoutMode, ShellCustomizationConfig};
+use limzshell_core::models::ShellCustomizationConfig;
 use limzshell_core::os::flyout_cloak::RectBounds;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Dwm::DwmFlush;
@@ -35,7 +35,6 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use crate::alt_tab::AltTabSwitcherHost;
 use crate::bridge::CoreBridge;
-use crate::dock_state::BOTTOM_DOCK_FLOATING_MARGIN_Y;
 use crate::dock_window::{primary_monitor_rect_and_scale, BottomDockHost};
 use crate::gpu::SharedGraphicsDevice;
 use crate::settings_window::SettingsHost;
@@ -91,8 +90,7 @@ fn run() -> Result<(), String> {
     let alt_tab = AltTabSwitcherHost::create(Rc::clone(&gpu), Rc::clone(&core), &live_config)?;
     let settings = SettingsHost::create(Rc::clone(&gpu), Rc::clone(&core), live_config.clone())?;
 
-    sync_top_split_host_mode(&top_pill, &bottom_dock);
-    sync_overlay_and_top_split_lockstep(&top_pill, &bottom_dock, &win_search, &alt_tab);
+    sync_overlay_and_pill_lockstep(&top_pill, &bottom_dock, &win_search, &alt_tab);
     let _ = gpu.borrow().commit();
 
     let mut msg = MSG::default();
@@ -136,11 +134,12 @@ fn run() -> Result<(), String> {
                 &settings,
             );
             let top_rendered = top_pill.step_and_render();
+            bottom_dock.step_animation();
             win_search.step_animation();
             alt_tab.step_animation();
             restore_center_dock_if_overlays_settled(&bottom_dock, &win_search, &alt_tab);
-            sync_overlay_and_top_split_lockstep(&top_pill, &bottom_dock, &win_search, &alt_tab);
-            let dock_rendered = bottom_dock.step_and_render();
+            sync_overlay_and_pill_lockstep(&top_pill, &bottom_dock, &win_search, &alt_tab);
+            let dock_rendered = bottom_dock.render_if_dirty();
             let search_rendered = win_search.render_if_dirty();
             let alttab_rendered = alt_tab.render_if_dirty();
             let settings_rendered = settings.render_if_dirty();
@@ -159,7 +158,7 @@ fn run() -> Result<(), String> {
         } else {
             was_animating = false;
             restore_center_dock_if_overlays_settled(&bottom_dock, &win_search, &alt_tab);
-            sync_overlay_and_top_split_lockstep(&top_pill, &bottom_dock, &win_search, &alt_tab);
+            sync_overlay_and_pill_lockstep(&top_pill, &bottom_dock, &win_search, &alt_tab);
             let top_rendered = top_pill.render_if_dirty();
             let dock_rendered = bottom_dock.render_if_dirty();
             let search_rendered = win_search.render_if_dirty();
@@ -208,32 +207,18 @@ fn restore_center_dock_if_overlays_settled(
     }
 }
 
-fn sync_top_split_host_mode(top_pill: &TopPillHost, bottom_dock: &BottomDockHost) {
-    if bottom_dock.layout_mode() == BottomDockLayoutMode::TopFloatingSplit {
-        top_pill.set_top_split_mode(Some(bottom_dock.top_split_resting_height_dip()));
-    } else {
-        top_pill.set_top_split_mode(None);
-    }
-}
-
-fn sync_overlay_and_top_split_lockstep(
+fn sync_overlay_and_pill_lockstep(
     top_pill: &TopPillHost,
     bottom_dock: &BottomDockHost,
     win_search: &WinSearchHost,
     alt_tab: &AltTabSwitcherHost,
 ) {
-    let is_top_split = bottom_dock.layout_mode() == BottomDockLayoutMode::TopFloatingSplit;
-    let pill_expanded = if is_top_split {
-        let pill_w = top_pill.current_live_width_dip();
-        let expanded = top_pill.is_expanded_or_banner();
-        if expanded {
-            bottom_dock.close_active_flyout();
-        }
-        let _ = bottom_dock.sync_top_split_pill_width(pill_w);
-        expanded
-    } else {
-        false
-    };
+    let pill_w = top_pill.current_live_width_dip();
+    let pill_expanded = top_pill.is_expanded_or_banner();
+    if pill_expanded {
+        bottom_dock.close_active_flyout();
+    }
+    let _ = bottom_dock.sync_pill_width(pill_w);
 
     let active_overlay_w = if win_search.is_visible() {
         Some(win_search.live_width_dip())
@@ -244,16 +229,10 @@ fn sync_overlay_and_top_split_lockstep(
     };
 
     let sync = bottom_dock.sync_center_overlay_live_width(active_overlay_w);
-    if is_top_split {
-        if let Some(pill_x_dip) = sync.top_split_pill_anchor_x_dip {
-            // Keep TopPill below an active Center overlay so narrow-screen clamping never occludes it.
-            top_pill.sync_top_split_anchor_x(
-                pill_x_dip,
-                BOTTOM_DOCK_FLOATING_MARGIN_Y,
-                pill_expanded && active_overlay_w.is_none(),
-            );
-        }
-    }
+    top_pill.sync_pill_anchor_x(
+        sync.pill_anchor_x_dip,
+        pill_expanded && active_overlay_w.is_none(),
+    );
     if win_search.is_visible() {
         win_search.sync_anchor_center_x_px(sync.center_slot_center_x_px);
     } else if alt_tab.is_visible() {
@@ -276,19 +255,16 @@ fn sync_cross_window_commands(
         alt_tab.apply_theme_live(theme, live_config);
         settings.sync_external_config(live_config);
     }
-    if let Some(pill_layout) = top_pill.take_pending_pill_layout_sync() {
-        live_config.top_pill_layout_mode = pill_layout;
-        settings.sync_external_config(live_config);
-    }
     if top_pill.take_pending_dock_layout_cycle() {
         win_search.force_hide_immediate();
         alt_tab.force_hide_immediate();
         let _ = win_search.take_ready_to_restore_dock();
         let _ = alt_tab.take_ready_to_restore_dock();
         bottom_dock.restore_center_dock_from_overlay();
-        live_config.bottom_dock_layout_mode = bottom_dock.cycle_layout_mode_live();
-        sync_top_split_host_mode(top_pill, bottom_dock);
-        sync_overlay_and_top_split_lockstep(top_pill, bottom_dock, win_search, alt_tab);
+        let next_pos = bottom_dock.toggle_bar_position_live();
+        next_pos.apply_to_config(live_config);
+        top_pill.set_bar_position(next_pos);
+        sync_overlay_and_pill_lockstep(top_pill, bottom_dock, win_search, alt_tab);
         settings.sync_external_config(live_config);
     }
     if top_pill.take_pending_toggle_search() || win_search.take_pending_toggle_request() {
@@ -303,7 +279,7 @@ fn sync_cross_window_commands(
             let anchor = bottom_dock.center_dock_anchor_snapshot();
             win_search.open_from_dock(anchor);
             bottom_dock.suspend_center_dock_for_overlay();
-            sync_overlay_and_top_split_lockstep(top_pill, bottom_dock, win_search, alt_tab);
+            sync_overlay_and_pill_lockstep(top_pill, bottom_dock, win_search, alt_tab);
         }
     }
     if let Some(reverse) = alt_tab.take_pending_open_request() {
@@ -315,7 +291,7 @@ fn sync_cross_window_commands(
         let anchor = bottom_dock.center_dock_anchor_snapshot();
         if alt_tab.open_from_dock(anchor, reverse) {
             bottom_dock.suspend_center_dock_for_overlay();
-            sync_overlay_and_top_split_lockstep(top_pill, bottom_dock, win_search, alt_tab);
+            sync_overlay_and_pill_lockstep(top_pill, bottom_dock, win_search, alt_tab);
         } else if !win_search.is_visible() {
             bottom_dock.restore_center_dock_from_overlay();
         }
@@ -344,7 +320,6 @@ fn sync_cross_window_commands(
         bottom_dock.apply_customization_live(&updated);
         win_search.apply_customization_live(&updated);
         alt_tab.apply_customization_live(&updated);
-        sync_top_split_host_mode(top_pill, bottom_dock);
-        sync_overlay_and_top_split_lockstep(top_pill, bottom_dock, win_search, alt_tab);
+        sync_overlay_and_pill_lockstep(top_pill, bottom_dock, win_search, alt_tab);
     }
 }

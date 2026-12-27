@@ -68,7 +68,7 @@ pub struct WindowRenderSurface {
     pub scale: f32,
     pub swap_chain: IDXGISwapChain1,
     pub d2d_ctx: ID2D1DeviceContext,
-    pub target_bitmap: ID2D1Bitmap1,
+    pub target_bitmap: Option<ID2D1Bitmap1>,
     pub _dcomp_target: IDCompositionTarget,
     pub _dcomp_visual: IDCompositionVisual,
     pub solid_brush: ID2D1SolidColorBrush,
@@ -255,7 +255,7 @@ impl SharedGraphicsDevice {
             scale: safe_scale,
             swap_chain,
             d2d_ctx,
-            target_bitmap,
+            target_bitmap: Some(target_bitmap),
             _dcomp_target: dcomp_target,
             _dcomp_visual: dcomp_visual,
             solid_brush,
@@ -329,13 +329,22 @@ impl WindowRenderSurface {
         } else {
             self.scale
         };
+        if self.width_px == w
+            && self.height_px == h
+            && (self.scale - safe_scale).abs() < 1e-4
+            && self.target_bitmap.is_some()
+        {
+            return Ok(());
+        }
         self.width_px = w;
         self.height_px = h;
         self.scale = safe_scale;
 
+        // Release both D2D target binding and owned bitmap COM ref before DXGI ResizeBuffers.
         unsafe {
             self.d2d_ctx.SetTarget(None);
         }
+        self.target_bitmap = None;
         let res = unsafe {
             self.swap_chain
                 .ResizeBuffers(0, w, h, DXGI_FORMAT_UNKNOWN, DXGI_SWAP_CHAIN_FLAG(0))
@@ -343,13 +352,16 @@ impl WindowRenderSurface {
         if let Err(err) = res {
             if is_device_lost(err.code()) {
                 shared.recreate()?;
-                *self = shared.create_window_surface(self.hwnd, w, h, safe_scale)?;
-                return Ok(());
             }
-            return Err(format!("ResizeBuffers failed: {err}"));
+            *self = shared.create_window_surface(self.hwnd, w, h, safe_scale)?;
+            return Ok(());
         }
 
-        self.target_bitmap = bind_swapchain_target(&self.d2d_ctx, &self.swap_chain, safe_scale)?;
+        self.target_bitmap = Some(bind_swapchain_target(
+            &self.d2d_ctx,
+            &self.swap_chain,
+            safe_scale,
+        )?);
         let _ = shared.commit();
         Ok(())
     }
@@ -463,4 +475,92 @@ fn resolve_ui_font_family(dwrite: &IDWriteFactory) -> HSTRING {
         }
     }
     HSTRING::from("Segoe UI")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::mem::size_of;
+    use windows::core::w;
+    use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
+    use windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F;
+    use windows::Win32::Graphics::Dxgi::DXGI_PRESENT;
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DefWindowProcW, DestroyWindow, RegisterClassExW, WNDCLASSEXW,
+        WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_POPUP,
+    };
+
+    unsafe extern "system" fn test_wnd_proc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        DefWindowProcW(hwnd, msg, wparam, lparam)
+    }
+
+    #[test]
+    fn window_render_surface_resize_preserves_valid_d2d_target_and_presents() {
+        let mut gpu = SharedGraphicsDevice::new().expect("SharedGraphicsDevice::new");
+        let hinstance = unsafe { GetModuleHandleW(None) }.expect("GetModuleHandleW");
+        let class_name = w!("LimzShellGpuResizeTestWnd");
+        let wc = WNDCLASSEXW {
+            cbSize: size_of::<WNDCLASSEXW>() as u32,
+            lpfnWndProc: Some(test_wnd_proc),
+            hInstance: hinstance.into(),
+            lpszClassName: class_name,
+            ..Default::default()
+        };
+        unsafe {
+            let _ = RegisterClassExW(&wc);
+        }
+        let hwnd = unsafe {
+            CreateWindowExW(
+                WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW,
+                class_name,
+                w!("GPU Resize Test"),
+                WS_POPUP,
+                0,
+                0,
+                320,
+                160,
+                None,
+                None,
+                hinstance,
+                None,
+            )
+        }
+        .expect("CreateWindowExW");
+
+        let mut surface = gpu
+            .create_window_surface(hwnd, 320, 160, 1.0)
+            .expect("create_window_surface");
+
+        // Resize to same dimensions (Top <-> Bottom flip) and to new dimensions/DPI.
+        surface
+            .resize(&mut gpu, 320, 160, 1.0)
+            .expect("same-size resize must succeed without DXGI_ERROR_INVALID_CALL");
+        surface
+            .resize(&mut gpu, 400, 200, 1.25)
+            .expect("new-size DPI resize must release backbuffer before ResizeBuffers");
+
+        // Rendering + Present after resize MUST succeed (d2d_ctx target must be valid).
+        unsafe {
+            surface.d2d_ctx.BeginDraw();
+            surface.d2d_ctx.Clear(Some(&D2D1_COLOR_F {
+                r: 0.0,
+                g: 0.0,
+                b: 0.0,
+                a: 0.0,
+            }));
+            surface
+                .d2d_ctx
+                .EndDraw(None, None)
+                .expect("EndDraw after resize must succeed");
+            let hr = surface.swap_chain.Present(0, DXGI_PRESENT(0));
+            assert!(hr.is_ok(), "Present after resize failed: {hr:?}");
+            let _ = DestroyWindow(hwnd);
+        }
+    }
 }

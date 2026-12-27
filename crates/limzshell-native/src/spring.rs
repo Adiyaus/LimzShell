@@ -320,7 +320,6 @@ pub struct DockCenterAnchorSnapshot {
     pub dock_h_dip: f32,
     pub dock_radius_dip: f32,
     pub unfold_downward: bool,
-    pub attached_bottom: bool,
     pub animation_style: ShellAnimationStyle,
 }
 
@@ -348,7 +347,6 @@ pub struct OverlayMorphState {
     pub target_h: f32,
     pub target_r: f32,
     pub unfold_downward: bool,
-    pub attached_bottom: bool,
     pub style: ShellAnimationStyle,
     pub ready_to_restore_dock: bool,
 }
@@ -369,7 +367,6 @@ impl Default for OverlayMorphState {
             target_h: 556.0,
             target_r: 20.0,
             unfold_downward: false,
-            attached_bottom: false,
             style: ShellAnimationStyle::Smooth,
             ready_to_restore_dock: false,
         }
@@ -387,7 +384,6 @@ impl OverlayMorphState {
     ) {
         self.style = anchor.animation_style;
         self.unfold_downward = anchor.unfold_downward;
-        self.attached_bottom = anchor.attached_bottom;
         self.idle_w = anchor.dock_w_dip.max(64.0);
         self.idle_h = anchor.dock_h_dip.max(24.0);
         self.idle_r = anchor.dock_radius_dip.max(0.0);
@@ -531,8 +527,6 @@ impl OverlayMorphState {
         let x = (center_x - w * 0.5).clamp(0.0, (canvas_w - w).max(0.0));
         let y = if self.unfold_downward {
             edge_inset
-        } else if self.attached_bottom {
-            (canvas_h - h).max(0.0)
         } else {
             (canvas_h - edge_inset - h).max(0.0)
         };
@@ -591,8 +585,6 @@ pub fn compute_dock_overlay_window_pos(
     let inset_px = (edge_inset_dip * s).round() as i32;
     let win_y = if anchor.unfold_downward {
         anchor.dock_top_y_px - inset_px
-    } else if anchor.attached_bottom {
-        anchor.dock_bottom_y_px - h_px
     } else {
         anchor.dock_bottom_y_px - h_px + inset_px
     };
@@ -783,7 +775,6 @@ mod tests {
             dock_h_dip: 50.0,
             dock_radius_dip: 25.0,
             unfold_downward: false,
-            attached_bottom: false,
             animation_style: ShellAnimationStyle::Smooth,
         };
         let canvas_w = 632.0;
@@ -832,19 +823,6 @@ mod tests {
         assert_eq!(morph.width.position, 320.0);
         assert_eq!(morph.height.position, 50.0);
         assert!(morph.ready_to_restore_dock);
-
-        // AttachedIsland locks bottom flush at monitor bottom with attached_bottom = true.
-        let mut attached = floating_anchor;
-        attached.dock_bottom_y_px = 1080;
-        attached.dock_top_y_px = 1030;
-        attached.attached_bottom = true;
-        let (_, awy, acx) =
-            compute_dock_overlay_window_pos(attached, canvas_w, canvas_h, edge_inset);
-        morph.begin_open(attached, 604.0, 556.0, 20.0, true);
-        assert!(morph.attached_bottom);
-        let r_att = morph.live_capsule_rect(canvas_w, canvas_h, edge_inset, acx);
-        assert_eq!(r_att.bottom(), canvas_h);
-        assert_eq!(awy + r_att.bottom().round() as i32, 1080);
     }
 
     #[test]
@@ -864,7 +842,6 @@ mod tests {
             dock_h_dip: 38.0,
             dock_radius_dip: 19.0,
             unfold_downward: true,
-            attached_bottom: false,
             animation_style: ShellAnimationStyle::Smooth,
         };
         let canvas_w = 980.0;

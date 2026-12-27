@@ -1,4 +1,4 @@
-; LimzShell v2.0.2 Native - Per-User NSIS MUI2 Installer (Zero UAC)
+; LimzShell v2.0.3 Native - Per-User NSIS MUI2 Installer (Zero UAC)
 Unicode True
 
 !include "MUI2.nsh"
@@ -6,7 +6,7 @@ Unicode True
 !include "LogicLib.nsh"
 
 !ifndef APP_VERSION
-  !define APP_VERSION "2.0.2"
+  !define APP_VERSION "2.0.3"
 !endif
 !ifndef OUT_FILE
   !define OUT_FILE "..\..\dist-v2\LimzShell_${APP_VERSION}_x64-setup.exe"

@@ -38,7 +38,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use crate::alt_tab::AltTabSwitcherHost;
 use crate::bridge::CoreBridge;
-use crate::dock_state::CenterDockExpandMode;
+use crate::dock_state::{CenterDockExpandMode, DockExpandMode};
 use crate::dock_window::{primary_monitor_rect_and_scale, BottomDockHost};
 use crate::gpu::SharedGraphicsDevice;
 use crate::settings_window::SettingsHost;
@@ -107,7 +107,7 @@ fn run() -> Result<(), String> {
     let alt_tab = AltTabSwitcherHost::create(Rc::clone(&gpu), Rc::clone(&core), &live_config)?;
     let settings = SettingsHost::create(Rc::clone(&gpu), Rc::clone(&core), live_config.clone())?;
 
-    sync_overlay_and_pill_lockstep(&top_pill, &bottom_dock, &win_search, &alt_tab);
+    sync_overlay_and_pill_lockstep(&top_pill, &bottom_dock, &win_search, &alt_tab, &settings);
     let _ = gpu.borrow().commit();
 
     let mut msg = MSG::default();
@@ -156,7 +156,13 @@ fn run() -> Result<(), String> {
             bottom_dock.step_animation();
             win_search.step_animation();
             alt_tab.step_animation();
-            sync_overlay_and_pill_lockstep(&top_pill, &bottom_dock, &win_search, &alt_tab);
+            sync_overlay_and_pill_lockstep(
+                &top_pill,
+                &bottom_dock,
+                &win_search,
+                &alt_tab,
+                &settings,
+            );
             let dock_rendered = bottom_dock.render_if_dirty();
             let search_rendered = win_search.render_if_dirty();
             let alttab_rendered = alt_tab.render_if_dirty();
@@ -175,7 +181,13 @@ fn run() -> Result<(), String> {
             }
         } else {
             was_animating = false;
-            sync_overlay_and_pill_lockstep(&top_pill, &bottom_dock, &win_search, &alt_tab);
+            sync_overlay_and_pill_lockstep(
+                &top_pill,
+                &bottom_dock,
+                &win_search,
+                &alt_tab,
+                &settings,
+            );
             let top_rendered = top_pill.render_if_dirty();
             let dock_rendered = bottom_dock.render_if_dirty();
             let search_rendered = win_search.render_if_dirty();
@@ -218,6 +230,7 @@ fn sync_overlay_and_pill_lockstep(
     bottom_dock: &BottomDockHost,
     win_search: &WinSearchHost,
     alt_tab: &AltTabSwitcherHost,
+    settings: &SettingsHost,
 ) {
     let pill_w = top_pill.current_live_width_dip();
     let pill_expanded = top_pill.is_expanded_or_banner();
@@ -229,6 +242,13 @@ fn sync_overlay_and_pill_lockstep(
     let sync = bottom_dock.sync_center_anchor();
     let search_open = win_search.is_open_or_opening();
     let alttab_open = alt_tab.is_open_or_opening();
+    let external_keep_visible = pill_expanded
+        || top_pill.is_cursor_inside()
+        || search_open
+        || alttab_open
+        || settings.is_visible();
+    bottom_dock.sync_external_idle_keep_visible(external_keep_visible);
+
     bottom_dock.set_search_open(search_open);
     if search_open {
         bottom_dock.set_center_expand_mode(CenterDockExpandMode::WinSearch, 0.0);
@@ -242,11 +262,66 @@ fn sync_overlay_and_pill_lockstep(
     }
 
     let body = bottom_dock.center_body_snapshot();
-    top_pill.sync_pill_anchor_x(sync.pill_anchor_x_dip, pill_expanded);
+    let (hide_offset_y_dip, hide_settled) = bottom_dock.hide_motion_snapshot();
+    top_pill.sync_pill_anchor_x(
+        sync.pill_anchor_x_dip,
+        hide_offset_y_dip,
+        hide_settled,
+        pill_expanded,
+    );
     if win_search.is_visible() {
         win_search.sync_embedded_body(body);
     } else if alt_tab.is_visible() {
         alt_tab.sync_embedded_body(body);
+    }
+    if settings.take_pending_close_notify()
+        && bottom_dock.expand_mode() == DockExpandMode::RightSettings
+    {
+        bottom_dock.set_expand_mode(DockExpandMode::None);
+    }
+    if settings.is_visible() {
+        settings.sync_embedded_body(bottom_dock.settings_body_snapshot());
+    }
+}
+
+fn open_settings_embedded(
+    top_pill: &TopPillHost,
+    bottom_dock: &BottomDockHost,
+    win_search: &WinSearchHost,
+    alt_tab: &AltTabSwitcherHost,
+    settings: &SettingsHost,
+    check_updates: bool,
+) {
+    if win_search.is_visible() {
+        win_search.force_hide_immediate();
+    }
+    if alt_tab.is_visible() {
+        alt_tab.force_hide_immediate();
+    }
+    top_pill.collapse_if_expanded();
+    bottom_dock.set_expand_mode(DockExpandMode::RightSettings);
+    let body = bottom_dock.settings_body_snapshot();
+    if check_updates {
+        settings.open_embedded_and_check_updates(body);
+    } else {
+        settings.open_embedded(body);
+    }
+}
+
+fn toggle_settings_embedded(
+    top_pill: &TopPillHost,
+    bottom_dock: &BottomDockHost,
+    win_search: &WinSearchHost,
+    alt_tab: &AltTabSwitcherHost,
+    settings: &SettingsHost,
+) {
+    if settings.is_visible() || bottom_dock.expand_mode() == DockExpandMode::RightSettings {
+        settings.close_embedded();
+        if bottom_dock.expand_mode() == DockExpandMode::RightSettings {
+            bottom_dock.set_expand_mode(DockExpandMode::None);
+        }
+    } else {
+        open_settings_embedded(top_pill, bottom_dock, win_search, alt_tab, settings, false);
     }
 }
 
@@ -263,10 +338,16 @@ fn sync_cross_window_commands(
     let mut toggle_bar_pos = top_pill.take_pending_dock_layout_cycle();
     while let Some(cmd) = tray.poll_command() {
         match cmd {
-            TrayCommand::ToggleSettings => settings.toggle(),
-            TrayCommand::OpenSettings => settings.open(),
+            TrayCommand::ToggleSettings => {
+                toggle_settings_embedded(top_pill, bottom_dock, win_search, alt_tab, settings);
+            }
+            TrayCommand::OpenSettings => {
+                open_settings_embedded(top_pill, bottom_dock, win_search, alt_tab, settings, false);
+            }
             TrayCommand::ToggleBarPosition => toggle_bar_pos = true,
-            TrayCommand::CheckForUpdates => settings.open_and_check_updates(),
+            TrayCommand::CheckForUpdates => {
+                open_settings_embedded(top_pill, bottom_dock, win_search, alt_tab, settings, true);
+            }
             TrayCommand::Quit => {}
         }
     }
@@ -280,10 +361,11 @@ fn sync_cross_window_commands(
     if toggle_bar_pos {
         win_search.force_hide_immediate();
         alt_tab.force_hide_immediate();
+        settings.close_embedded();
         let next_pos = bottom_dock.toggle_bar_position_live();
         next_pos.apply_to_config(live_config);
         top_pill.set_bar_position(next_pos);
-        sync_overlay_and_pill_lockstep(top_pill, bottom_dock, win_search, alt_tab);
+        sync_overlay_and_pill_lockstep(top_pill, bottom_dock, win_search, alt_tab, settings);
         settings.sync_external_config(live_config);
     }
     if top_pill.take_pending_toggle_search()
@@ -299,7 +381,7 @@ fn sync_cross_window_commands(
             bottom_dock.close_active_flyout();
             let anchor = bottom_dock.center_dock_anchor_snapshot();
             win_search.open_from_dock(anchor);
-            sync_overlay_and_pill_lockstep(top_pill, bottom_dock, win_search, alt_tab);
+            sync_overlay_and_pill_lockstep(top_pill, bottom_dock, win_search, alt_tab, settings);
         }
     }
     if let Some(reverse) = alt_tab.take_pending_open_request() {
@@ -309,17 +391,14 @@ fn sync_cross_window_commands(
         bottom_dock.close_active_flyout();
         let anchor = bottom_dock.center_dock_anchor_snapshot();
         if alt_tab.open_from_dock(anchor, reverse) {
-            sync_overlay_and_pill_lockstep(top_pill, bottom_dock, win_search, alt_tab);
+            sync_overlay_and_pill_lockstep(top_pill, bottom_dock, win_search, alt_tab, settings);
         }
     }
-    if top_pill.take_pending_toggle_settings() {
-        settings.toggle();
+    if top_pill.take_pending_toggle_settings() || bottom_dock.take_pending_open_settings() {
+        toggle_settings_embedded(top_pill, bottom_dock, win_search, alt_tab, settings);
     }
     if bottom_dock.take_pending_collapse_top_pill() {
         top_pill.collapse_if_expanded();
-    }
-    if bottom_dock.take_pending_open_settings() {
-        settings.open();
     }
     if let Some(updated) = settings.take_pending_broadcast() {
         let dock_mode_changed =
@@ -327,12 +406,13 @@ fn sync_cross_window_commands(
         if dock_mode_changed {
             win_search.force_hide_immediate();
             alt_tab.force_hide_immediate();
+            settings.close_embedded();
         }
         *live_config = updated.clone();
         top_pill.apply_customization_live(&updated);
         bottom_dock.apply_customization_live(&updated);
         win_search.apply_customization_live(&updated);
         alt_tab.apply_customization_live(&updated);
-        sync_overlay_and_pill_lockstep(top_pill, bottom_dock, win_search, alt_tab);
+        sync_overlay_and_pill_lockstep(top_pill, bottom_dock, win_search, alt_tab, settings);
     }
 }

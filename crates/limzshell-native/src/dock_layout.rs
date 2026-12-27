@@ -5,9 +5,11 @@ use crate::dock_state::{
     right_controls_target_height, BarPosition, CenterDockExpandMode, ControlCenterSubView,
     DockExpandMode, PendingPowerConfirm, BOTTOM_DOCK_FLOATING_MARGIN_Y, CENTER_ALTTAB_BODY_HEIGHT,
     CENTER_ALTTAB_MAX_BODY_WIDTH, CENTER_WINSEARCH_BODY_HEIGHT, CENTER_WINSEARCH_BODY_WIDTH,
-    FLYOUT_GAP_Y, HOVER_PREVIEW_CARD_HEIGHT, HOVER_PREVIEW_CARD_WIDTH, LEFT_SYSTEM_EXPAND_HEIGHT,
-    LEFT_SYSTEM_EXPAND_WIDTH, LEFT_WEATHER_EXPAND_HEIGHT, LEFT_WEATHER_EXPAND_WIDTH,
-    MORPH_CONTENT_SETTLE_DIP, RIGHT_CONTROLS_EXPAND_WIDTH, RIGHT_CONTROLS_MIXER_ROW_HEIGHT,
+    FLYOUT_GAP_Y, HOVER_PREVIEW_CARD_HEIGHT, HOVER_PREVIEW_CARD_WIDTH, IDLE_INDICATOR_HEIGHT_DIP,
+    IDLE_INDICATOR_WIDTH_DIP, IDLE_REVEAL_STRIP_HEIGHT_DIP, IDLE_REVEAL_STRIP_WIDTH_DIP,
+    LEFT_SYSTEM_EXPAND_HEIGHT, LEFT_SYSTEM_EXPAND_WIDTH, LEFT_WEATHER_EXPAND_HEIGHT,
+    LEFT_WEATHER_EXPAND_WIDTH, MORPH_CONTENT_SETTLE_DIP, RIGHT_CONTROLS_EXPAND_WIDTH,
+    RIGHT_CONTROLS_MIXER_ROW_HEIGHT, RIGHT_SETTINGS_EXPAND_HEIGHT, RIGHT_SETTINGS_EXPAND_WIDTH,
 };
 use crate::layout::RectF;
 use crate::window::{RegionRect, WINDOW_REGION_MARGIN_PX};
@@ -36,6 +38,10 @@ pub enum DockHitTarget {
     LeftTabWeather,
     LeftSystemCaffeineButton,
     LeftWeatherRefreshButton,
+    CalendarPrevMonth,
+    CalendarNextMonth,
+    CalendarToday,
+    CalendarDay(usize),
     RightControlsMuteButton,
     RightControlsVolumeSlider,
     RightControlsBrightnessSlider,
@@ -56,6 +62,7 @@ pub enum DockHitTarget {
     CcSubViewBack,
     CcSubViewScan,
     CcSubViewRow(usize),
+    IdleEdgeReveal,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -94,6 +101,14 @@ pub struct LeftWeatherPanelLayout {
     pub temp_rect: RectF,
     pub condition_rect: RectF,
     pub detail_rect: RectF,
+    pub calendar_divider_y: f32,
+    pub calendar_today_header: RectF,
+    pub calendar_month_label: RectF,
+    pub calendar_prev_btn: RectF,
+    pub calendar_today_btn: Option<RectF>,
+    pub calendar_next_btn: RectF,
+    pub calendar_weekday_rects: [RectF; 7],
+    pub calendar_day_rects: Vec<RectF>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -166,6 +181,10 @@ pub struct IslandMorphState {
     pub right_controls_width: f32,
     pub right_controls_height: f32,
     pub right_controls_radius: f32,
+    pub right_settings_expand: f32,
+    pub right_settings_width: f32,
+    pub right_settings_height: f32,
+    pub right_settings_radius: f32,
     pub center_expand: f32,
     pub center_width: f32,
     pub center_height: f32,
@@ -206,11 +225,16 @@ pub struct DockLayout {
     pub right_controls_expand_progress: f32,
     pub right_settings_island: RectF,
     pub right_settings_radius: f32,
+    pub right_settings_expand_progress: f32,
     pub volume_btn: RectF,
     pub brightness_btn: RectF,
     pub right_status_btn: RectF,
     /// Transparent slot reserved for `TopPillHost` (excluded from Dock HRGN in both Top and Bottom).
     pub pill_slot: RectF,
+    /// Subtle centered edge pill shown only while idle-hidden (never in fullscreen).
+    pub idle_indicator_rect: RectF,
+    /// Edge hover hit-strip active only while idle-hidden so touching the monitor edge reveals the bar.
+    pub idle_reveal_strip: RectF,
     pub preview_card: Option<PreviewCardLayout>,
     pub left_system_panel: Option<LeftSystemPanelLayout>,
     pub left_weather_panel: Option<LeftWeatherPanelLayout>,
@@ -223,6 +247,7 @@ impl DockLayout {
             DockExpandMode::LeftSystem => Some(self.left_stats_island),
             DockExpandMode::LeftWeather => Some(self.left_weather_island),
             DockExpandMode::RightControls => Some(self.right_controls_island),
+            DockExpandMode::RightSettings => Some(self.right_settings_island),
             DockExpandMode::None => None,
         }
     }
@@ -259,7 +284,7 @@ pub fn dock_resting_island_widths(
     let caff_w = 26.0;
     let stats_w = pad_x * 2.0 + cpu_w + 4.0 + ram_w + privacy_w + 6.0 + caff_w;
 
-    let weather_w = pad_x * 2.0 + 58.0;
+    let weather_w = pad_x * 2.0 + 108.0;
 
     let vol_w = 58.0;
     let bright_w = 56.0;
@@ -333,6 +358,31 @@ pub fn dock_target_island_metrics(
         left_weather_target,
         right_controls_target,
     )
+}
+
+pub fn right_settings_target_metrics(
+    expand_mode: DockExpandMode,
+    size: ShellSizePreset,
+    scale_percent: u16,
+    shape: ShellShapeProfile,
+    canvas_width: f32,
+    canvas_height: f32,
+) -> CapsuleTargetMetrics {
+    let row_h = dock_resting_height(size, scale_percent);
+    let rest_w = row_h.max(38.0);
+    let rest_r = dock_island_radius(row_h, shape);
+    let exp_r = dock_expanded_capsule_radius(shape);
+    let max_w = (canvas_width - 16.0).max(460.0);
+    let max_h = (canvas_height - BOTTOM_DOCK_FLOATING_MARGIN_Y - 8.0).max(360.0);
+
+    match expand_mode {
+        DockExpandMode::RightSettings => (
+            RIGHT_SETTINGS_EXPAND_WIDTH.min(max_w),
+            RIGHT_SETTINGS_EXPAND_HEIGHT.min(max_h),
+            exp_r,
+        ),
+        _ => (rest_w, row_h, rest_r),
+    }
 }
 
 pub fn center_dock_resting_width(
@@ -414,6 +464,7 @@ pub fn compute_dock_layout(
     cc_power_confirm: PendingPowerConfirm,
     mixer_visible_count: usize,
     subview_visible_count: usize,
+    calendar_show_today: bool,
     morph: IslandMorphState,
     hide_offset_y: f32,
 ) -> DockLayout {
@@ -443,6 +494,7 @@ pub fn compute_dock_layout(
     let left_stats_expand = morph.left_stats_expand.clamp(0.0, 1.0);
     let left_weather_expand = morph.left_weather_expand.clamp(0.0, 1.0);
     let right_controls_expand = morph.right_controls_expand.clamp(0.0, 1.0);
+    let right_settings_expand = morph.right_settings_expand.clamp(0.0, 1.0);
 
     let cur_stats_w = if morph.left_stats_width > 1.0 {
         morph.left_stats_width
@@ -492,6 +544,22 @@ pub fn compute_dock_layout(
         rest_r
     };
 
+    let cur_settings_w = if morph.right_settings_width > 1.0 {
+        morph.right_settings_width
+    } else {
+        rest.settings_w
+    };
+    let cur_settings_h = if morph.right_settings_height > 1.0 {
+        morph.right_settings_height.max(row_height)
+    } else {
+        row_height
+    };
+    let cur_settings_r = if morph.right_settings_radius > 0.0 {
+        morph.right_settings_radius
+    } else {
+        rest_r
+    };
+
     // Anchor Y: Top locks top edge at `row_y` (grows downward); Bottom locks bottom edge (grows upward).
     let stats_y = if unfold_down {
         row_y
@@ -507,6 +575,11 @@ pub fn compute_dock_layout(
         row_y
     } else {
         (row_y + row_height - cur_controls_h).max(4.0)
+    };
+    let settings_y = if unfold_down {
+        row_y
+    } else {
+        (row_y + row_height - cur_settings_h).max(4.0)
     };
 
     let visible_slots = app_count.min(18);
@@ -540,7 +613,7 @@ pub fn compute_dock_layout(
         188.0
     };
     let avail = (canvas_width - edge_pad * 2.0).max(320.0);
-    let settings_w = rest.settings_w;
+    let settings_w = cur_settings_w.min(avail);
     let stats_w = cur_stats_w.min((avail - pill_w - 220.0).max(120.0));
     let weather_w = cur_weather_w.min((avail - pill_w - 220.0).max(64.0));
     let controls_w = cur_controls_w.min((avail - pill_w - 220.0).max(140.0));
@@ -581,11 +654,12 @@ pub fn compute_dock_layout(
         width: controls_w,
         height: cur_controls_h,
     };
+    let max_settings_x = (canvas_width - edge_pad - settings_w).max(edge_pad);
     let right_settings_island = RectF {
-        x: right_controls_island.right() + gap,
-        y: row_y,
+        x: (right_controls_island.right() + gap).min(max_settings_x),
+        y: settings_y,
         width: settings_w,
-        height: row_height,
+        height: cur_settings_h,
     };
 
     // Resting sub-rects inside Left Stats capsule (`CPU + RAM + Privacy + Caffeine`).
@@ -942,7 +1016,7 @@ pub fn compute_dock_layout(
         None
     };
 
-    // In-place expanded LeftWeather panel inside `left_weather_island`.
+    // In-place expanded LeftWeather panel (Weather Compact Hero + Interactive Mini Calendar).
     let left_weather_panel =
         if expand_mode == DockExpandMode::LeftWeather && left_weather_expand > 0.05 {
             let bounds = left_weather_island;
@@ -950,7 +1024,7 @@ pub fn compute_dock_layout(
             let iw = (bounds.width - 28.0).max(160.0);
             let mut cy = bounds.y + 14.0 + weather_settle;
 
-            // Unified header bar: map-pin + city | System pill + Refresh + Collapse.
+            // Header bar: map-pin + city | System pill + Refresh + Collapse.
             let collapse_btn = RectF {
                 x: ix + iw - 24.0,
                 y: cy,
@@ -975,36 +1049,108 @@ pub fn compute_dock_layout(
                 width: (tab_system_btn.x - 6.0 - (ix + 18.0)).max(60.0),
                 height: 24.0,
             };
-            cy += 36.0;
+            cy += 32.0;
 
-            // Hero temperature + condition on left, recessed weather vector icon on right (height 64).
+            // Compact weather hero (temperature + condition + weather icon + compact detail strip).
             let icon_rect = RectF {
-                x: ix + iw - 52.0,
-                y: cy + 6.0,
-                width: 52.0,
-                height: 52.0,
+                x: ix + iw - 44.0,
+                y: cy + 2.0,
+                width: 44.0,
+                height: 44.0,
             };
             let temp_rect = RectF {
                 x: ix,
-                y: cy + 2.0,
+                y: cy,
                 width: (icon_rect.x - 10.0 - ix).max(80.0),
-                height: 36.0,
+                height: 30.0,
             };
             let condition_rect = RectF {
                 x: ix,
-                y: cy + 40.0,
+                y: cy + 31.0,
                 width: (icon_rect.x - 10.0 - ix).max(80.0),
-                height: 18.0,
+                height: 16.0,
             };
-            cy += 76.0;
-
-            // Footer detail row (height 26 -> ends at y + 152, bottom pad = 14).
             let detail_rect = RectF {
+                x: ix,
+                y: cy + 52.0,
+                width: iw,
+                height: 20.0,
+            };
+            cy += 78.0;
+
+            let calendar_divider_y = cy + 4.0;
+            cy += 12.0;
+
+            // Today full date header (e.g. "Sunday, 27 December 2026").
+            let calendar_today_header = RectF {
                 x: ix,
                 y: cy,
                 width: iw,
-                height: 26.0,
+                height: 18.0,
             };
+            cy += 22.0;
+
+            // Month navigation row: "December 2026" on left, [Today] [<] [>] on right.
+            let calendar_next_btn = RectF {
+                x: ix + iw - 24.0,
+                y: cy,
+                width: 24.0,
+                height: 24.0,
+            };
+            let calendar_prev_btn = RectF {
+                x: calendar_next_btn.x - 4.0 - 24.0,
+                y: cy,
+                width: 24.0,
+                height: 24.0,
+            };
+            let calendar_today_btn = if calendar_show_today {
+                Some(RectF {
+                    x: calendar_prev_btn.x - 6.0 - 46.0,
+                    y: cy + 1.0,
+                    width: 46.0,
+                    height: 22.0,
+                })
+            } else {
+                None
+            };
+            let nav_left_limit = calendar_today_btn
+                .map(|r| r.x - 6.0)
+                .unwrap_or(calendar_prev_btn.x - 6.0);
+            let calendar_month_label = RectF {
+                x: ix,
+                y: cy,
+                width: (nav_left_limit - ix).max(80.0),
+                height: 24.0,
+            };
+            cy += 28.0;
+
+            // 7 weekday header columns ("Mo Tu We Th Fr Sa Su").
+            let col_w = iw / 7.0;
+            let mut calendar_weekday_rects = [RectF::default(); 7];
+            for (c, slot) in calendar_weekday_rects.iter_mut().enumerate() {
+                *slot = RectF {
+                    x: ix + (c as f32) * col_w,
+                    y: cy,
+                    width: col_w,
+                    height: 16.0,
+                };
+            }
+            cy += 18.0;
+
+            // 6 x 7 day cells (ends at y + 360 -> 16 DIP bottom padding inside 376 DIP panel).
+            let cell_h = 26.0;
+            let mut calendar_day_rects = Vec::with_capacity(42);
+            for row in 0..6 {
+                let ry = cy + (row as f32) * cell_h;
+                for col in 0..7 {
+                    calendar_day_rects.push(RectF {
+                        x: ix + (col as f32) * col_w,
+                        y: ry,
+                        width: col_w,
+                        height: cell_h,
+                    });
+                }
+            }
 
             Some(LeftWeatherPanelLayout {
                 bounds,
@@ -1016,6 +1162,14 @@ pub fn compute_dock_layout(
                 temp_rect,
                 condition_rect,
                 detail_rect,
+                calendar_divider_y,
+                calendar_today_header,
+                calendar_month_label,
+                calendar_prev_btn,
+                calendar_today_btn,
+                calendar_next_btn,
+                calendar_weekday_rects,
+                calendar_day_rects,
             })
         } else {
             None
@@ -1365,6 +1519,27 @@ pub fn compute_dock_layout(
             None
         };
 
+    let idle_indicator_rect = RectF {
+        x: ((canvas_width - IDLE_INDICATOR_WIDTH_DIP) * 0.5).max(8.0),
+        y: if unfold_down {
+            3.0
+        } else {
+            (canvas_height - 3.0 - IDLE_INDICATOR_HEIGHT_DIP).max(0.0)
+        },
+        width: IDLE_INDICATOR_WIDTH_DIP,
+        height: IDLE_INDICATOR_HEIGHT_DIP,
+    };
+    let idle_reveal_strip = RectF {
+        x: ((canvas_width - IDLE_REVEAL_STRIP_WIDTH_DIP) * 0.5).max(0.0),
+        y: if unfold_down {
+            0.0
+        } else {
+            (canvas_height - IDLE_REVEAL_STRIP_HEIGHT_DIP).max(0.0)
+        },
+        width: IDLE_REVEAL_STRIP_WIDTH_DIP.min(canvas_width),
+        height: IDLE_REVEAL_STRIP_HEIGHT_DIP,
+    };
+
     DockLayout {
         bar_position,
         row_y,
@@ -1395,11 +1570,14 @@ pub fn compute_dock_layout(
         right_controls_radius: cur_controls_r,
         right_controls_expand_progress: right_controls_expand,
         right_settings_island,
-        right_settings_radius: rest_r,
+        right_settings_radius: cur_settings_r,
+        right_settings_expand_progress: right_settings_expand,
         volume_btn,
         brightness_btn,
         right_status_btn,
         pill_slot,
+        idle_indicator_rect,
+        idle_reveal_strip,
         preview_card,
         left_system_panel,
         left_weather_panel,
@@ -1413,11 +1591,19 @@ pub fn compute_dock_region_rects(
     layout: &DockLayout,
     shape: ShellShapeProfile,
     fullscreen_hidden: bool,
+    idle_hidden: bool,
     preview_open: bool,
     scale: f32,
 ) -> Vec<RegionRect> {
     if fullscreen_hidden {
         return Vec::new();
+    }
+    if idle_hidden {
+        let mut out = Vec::with_capacity(1);
+        if let Some(r) = RegionRect::from_logical(layout.idle_reveal_strip, 0, 0.0, scale) {
+            out.push(r);
+        }
+        return out;
     }
     let mut rects = Vec::with_capacity(7);
     let _ = shape;
@@ -1499,6 +1685,22 @@ pub fn hit_test_dock_point(layout: &DockLayout, lx: f32, ly: f32) -> DockHitTarg
         }
         if wx.refresh_btn.contains(lx, ly) {
             return DockHitTarget::LeftWeatherRefreshButton;
+        }
+        if wx.calendar_prev_btn.contains(lx, ly) {
+            return DockHitTarget::CalendarPrevMonth;
+        }
+        if wx.calendar_next_btn.contains(lx, ly) {
+            return DockHitTarget::CalendarNextMonth;
+        }
+        if let Some(today_btn) = wx.calendar_today_btn {
+            if today_btn.contains(lx, ly) {
+                return DockHitTarget::CalendarToday;
+            }
+        }
+        for (idx, cell) in wx.calendar_day_rects.iter().enumerate() {
+            if cell.contains(lx, ly) {
+                return DockHitTarget::CalendarDay(idx);
+            }
         }
         if wx.bounds.contains(lx, ly) {
             return DockHitTarget::LeftWeatherIslandBody;
@@ -1703,6 +1905,7 @@ mod tests {
                 PendingPowerConfirm::None,
                 0,
                 0,
+                false,
                 morph,
                 0.0,
             );
@@ -1726,8 +1929,14 @@ mod tests {
             }
 
             // HRGN must contain all 5 BottomDockHost capsules and exclude all gaps + pill_slot.
-            let rects =
-                compute_dock_region_rects(&layout, ShellShapeProfile::Pill, false, false, 1.0);
+            let rects = compute_dock_region_rects(
+                &layout,
+                ShellShapeProfile::Pill,
+                false,
+                false,
+                false,
+                1.0,
+            );
             assert_eq!(rects.len(), 5);
             for capsule in [
                 layout.left_stats_island,
@@ -1849,6 +2058,7 @@ mod tests {
             PendingPowerConfirm::None,
             0,
             0,
+            false,
             IslandMorphState {
                 left_stats_expand: 1.0,
                 left_stats_width: sw,
@@ -1902,6 +2112,7 @@ mod tests {
             PendingPowerConfirm::None,
             0,
             0,
+            false,
             IslandMorphState {
                 left_stats_expand: 0.0,
                 left_stats_width: sw2,
@@ -1927,7 +2138,8 @@ mod tests {
         assert!(top.left_weather_panel.is_some());
         assert!(top.left_system_panel.is_none());
 
-        let rects = compute_dock_region_rects(&top, ShellShapeProfile::Pill, false, false, 1.0);
+        let rects =
+            compute_dock_region_rects(&top, ShellShapeProfile::Pill, false, false, false, 1.0);
         assert_eq!(rects.len(), 5);
         assert!(!rects.iter().any(|r| r.contains_px(20, 20)));
         assert!(!rects.iter().any(|r| r.contains_px(1890, 20)));
@@ -1975,6 +2187,7 @@ mod tests {
             PendingPowerConfirm::None,
             mixer_count,
             4,
+            false,
             IslandMorphState {
                 left_stats_expand: if mode == DockExpandMode::LeftSystem {
                     1.0
@@ -2063,7 +2276,11 @@ mod tests {
                 ),
                 DockHitTarget::LeftTabSystem
             );
-            let wx_pad = wx.bounds.bottom() - wx.detail_rect.bottom();
+            let wx_pad = wx.bounds.bottom()
+                - wx.calendar_day_rects
+                    .last()
+                    .map(|r| r.bottom())
+                    .unwrap_or(wx.detail_rect.bottom());
             assert!(
                 (10.0..=18.0).contains(&wx_pad),
                 "LeftWeather bottom dead space out of range: {wx_pad}"
@@ -2197,6 +2414,7 @@ mod tests {
                 PendingPowerConfirm::None,
                 0,
                 0,
+                false,
                 morph,
                 0.0,
             );
@@ -2218,6 +2436,7 @@ mod tests {
                 PendingPowerConfirm::None,
                 0,
                 0,
+                false,
                 morph,
                 0.0,
             );
@@ -2292,6 +2511,7 @@ mod tests {
                     PendingPowerConfirm::None,
                     0,
                     0,
+                    false,
                     morph,
                     0.0,
                 );
@@ -2373,5 +2593,217 @@ mod tests {
             BOTTOM_DOCK_CANVAS_HEIGHT,
         );
         assert!(w_large > w_small + 300.0);
+    }
+
+    #[test]
+    fn left_weather_panel_calendar_controls_have_non_overlapping_bounds_and_hit_targets() {
+        let ((sw, sh, sr), (ww, wh, wr), (rw, rh, rr)) = dock_target_island_metrics(
+            DockExpandMode::LeftWeather,
+            ControlCenterSubView::Main,
+            0,
+            ShellSizePreset::Default,
+            100,
+            ShellShapeProfile::Pill,
+            false,
+            1920.0,
+            BOTTOM_DOCK_CANVAS_HEIGHT,
+        );
+        let lay = compute_dock_layout(
+            1920.0,
+            BOTTOM_DOCK_CANVAS_HEIGHT,
+            ShellSizePreset::Default,
+            100,
+            ShellShapeProfile::Pill,
+            BarPosition::Bottom,
+            5,
+            None,
+            false,
+            188.0,
+            None,
+            DockExpandMode::LeftWeather,
+            CenterDockExpandMode::None,
+            ControlCenterSubView::Main,
+            PendingPowerConfirm::None,
+            0,
+            0,
+            true,
+            IslandMorphState {
+                left_stats_width: sw,
+                left_stats_height: sh,
+                left_stats_radius: sr,
+                left_weather_expand: 1.0,
+                left_weather_width: ww,
+                left_weather_height: wh,
+                left_weather_radius: wr,
+                right_controls_width: rw,
+                right_controls_height: rh,
+                right_controls_radius: rr,
+                ..Default::default()
+            },
+            0.0,
+        );
+        let wx = lay.left_weather_panel.as_ref().expect("left weather");
+        let today_btn = wx.calendar_today_btn.expect("today button visible");
+        assert_eq!(wx.calendar_day_rects.len(), 42);
+        assert!(wx.calendar_month_label.right() < today_btn.x);
+        assert!(today_btn.right() < wx.calendar_prev_btn.x);
+        assert!(wx.calendar_prev_btn.right() < wx.calendar_next_btn.x);
+        assert!(wx.calendar_next_btn.right() <= wx.bounds.right() - 13.5);
+        assert!(wx.detail_rect.bottom() < wx.calendar_divider_y);
+        assert!(wx.calendar_divider_y < wx.calendar_today_header.y);
+
+        assert_eq!(
+            hit_test_dock_point(
+                &lay,
+                wx.calendar_prev_btn.x + wx.calendar_prev_btn.width * 0.5,
+                wx.calendar_prev_btn.y + wx.calendar_prev_btn.height * 0.5
+            ),
+            DockHitTarget::CalendarPrevMonth
+        );
+        assert_eq!(
+            hit_test_dock_point(
+                &lay,
+                wx.calendar_next_btn.x + wx.calendar_next_btn.width * 0.5,
+                wx.calendar_next_btn.y + wx.calendar_next_btn.height * 0.5
+            ),
+            DockHitTarget::CalendarNextMonth
+        );
+        assert_eq!(
+            hit_test_dock_point(
+                &lay,
+                today_btn.x + today_btn.width * 0.5,
+                today_btn.y + today_btn.height * 0.5
+            ),
+            DockHitTarget::CalendarToday
+        );
+        assert_eq!(
+            hit_test_dock_point(
+                &lay,
+                wx.calendar_day_rects[10].x + 8.0,
+                wx.calendar_day_rects[10].y + 8.0
+            ),
+            DockHitTarget::CalendarDay(10)
+        );
+    }
+
+    #[test]
+    fn idle_auto_hide_region_includes_edge_strip_and_fullscreen_returns_empty() {
+        let morph = resting_morph(false);
+        for pos in [BarPosition::Top, BarPosition::Bottom] {
+            let lay = compute_dock_layout(
+                1920.0,
+                BOTTOM_DOCK_CANVAS_HEIGHT,
+                ShellSizePreset::Default,
+                100,
+                ShellShapeProfile::Pill,
+                pos,
+                5,
+                None,
+                false,
+                188.0,
+                None,
+                DockExpandMode::None,
+                CenterDockExpandMode::None,
+                ControlCenterSubView::Main,
+                PendingPowerConfirm::None,
+                0,
+                0,
+                false,
+                morph,
+                0.0,
+            );
+            // Idle hidden outside fullscreen exposes only the centered edge reveal strip.
+            let idle_rects =
+                compute_dock_region_rects(&lay, ShellShapeProfile::Pill, false, true, false, 1.0);
+            assert_eq!(idle_rects.len(), 1);
+            let ind_cx = (lay.idle_indicator_rect.x + lay.idle_indicator_rect.width * 0.5) as i32;
+            let ind_cy = (lay.idle_indicator_rect.y + lay.idle_indicator_rect.height * 0.5) as i32;
+            assert!(idle_rects[0].contains_px(ind_cx, ind_cy));
+            assert!(!idle_rects[0].contains_px(20, ind_cy));
+
+            // Fullscreen hidden always returns empty (zero edge indicator).
+            let fs_rects =
+                compute_dock_region_rects(&lay, ShellShapeProfile::Pill, true, true, false, 1.0);
+            assert!(fs_rects.is_empty());
+        }
+    }
+
+    #[test]
+    fn right_settings_in_place_morph_clamps_to_screen_and_updates_hrgn() {
+        for pos in [BarPosition::Top, BarPosition::Bottom] {
+            for canvas_w in [1920.0_f32, 1280.0_f32] {
+                let (sw, sh, sr) = right_settings_target_metrics(
+                    DockExpandMode::RightSettings,
+                    ShellSizePreset::Default,
+                    100,
+                    ShellShapeProfile::Pill,
+                    canvas_w,
+                    BOTTOM_DOCK_CANVAS_HEIGHT,
+                );
+                assert!((sw - RIGHT_SETTINGS_EXPAND_WIDTH).abs() < 0.5);
+                assert!((sh - RIGHT_SETTINGS_EXPAND_HEIGHT).abs() < 0.5);
+
+                let mut morph = resting_morph(false);
+                morph.right_settings_expand = 1.0;
+                morph.right_settings_width = sw;
+                morph.right_settings_height = sh;
+                morph.right_settings_radius = sr;
+
+                let lay = compute_dock_layout(
+                    canvas_w,
+                    BOTTOM_DOCK_CANVAS_HEIGHT,
+                    ShellSizePreset::Default,
+                    100,
+                    ShellShapeProfile::Pill,
+                    pos,
+                    5,
+                    None,
+                    false,
+                    188.0,
+                    None,
+                    DockExpandMode::RightSettings,
+                    CenterDockExpandMode::None,
+                    ControlCenterSubView::Main,
+                    PendingPowerConfirm::None,
+                    0,
+                    0,
+                    false,
+                    morph,
+                    0.0,
+                );
+
+                assert!(lay.right_settings_island.x >= 8.0);
+                assert!(lay.right_settings_island.right() <= canvas_w - 7.5);
+                if pos == BarPosition::Top {
+                    assert!((lay.right_settings_island.y - lay.row_y).abs() < 0.5);
+                    assert!(lay.right_settings_island.bottom() <= BOTTOM_DOCK_CANVAS_HEIGHT);
+                } else {
+                    assert!(
+                        (lay.right_settings_island.bottom() - (lay.row_y + lay.row_height)).abs()
+                            < 0.5
+                    );
+                    assert!(lay.right_settings_island.y >= 4.0);
+                }
+                assert_eq!(
+                    lay.active_expanded_rect(DockExpandMode::RightSettings),
+                    Some(lay.right_settings_island)
+                );
+
+                let rects = compute_dock_region_rects(
+                    &lay,
+                    ShellShapeProfile::Pill,
+                    false,
+                    false,
+                    false,
+                    1.0,
+                );
+                assert_eq!(rects.len(), 5);
+                let cx =
+                    (lay.right_settings_island.x + lay.right_settings_island.width * 0.5) as i32;
+                let cy =
+                    (lay.right_settings_island.y + lay.right_settings_island.height * 0.5) as i32;
+                assert!(rects.iter().any(|r| r.contains_px(cx, cy)));
+            }
+        }
     }
 }

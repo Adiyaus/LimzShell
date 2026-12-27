@@ -5,6 +5,7 @@ use limzshell_core::models::{
     ShellShapeProfile, ShellSizePreset, TopPillLayoutMode, WindowsPinnedApp,
 };
 use limzshell_core::services::stats::format_clean_app_name;
+use windows::Win32::System::SystemInformation::GetLocalTime;
 
 use crate::spring::SpringValue;
 
@@ -67,14 +68,105 @@ pub const HOVER_PREVIEW_CLOSE_MS: u32 = 240;
 pub const HOVER_PREVIEW_CARD_WIDTH: f32 = 224.0;
 pub const HOVER_PREVIEW_CARD_HEIGHT: f32 = 152.0;
 
+pub const IDLE_AUTO_HIDE_DELAY_MS: u32 = 650;
+pub const IDLE_INDICATOR_WIDTH_DIP: f32 = 68.0;
+pub const IDLE_INDICATOR_HEIGHT_DIP: f32 = 4.5;
+pub const IDLE_REVEAL_STRIP_WIDTH_DIP: f32 = 220.0;
+pub const IDLE_REVEAL_STRIP_HEIGHT_DIP: f32 = 10.0;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IdleHideTimerAction {
+    None,
+    ArmHide(u32),
+    CancelHide,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct IdleAutoHideState {
+    pub enabled: bool,
+    pub hidden: bool,
+    pub timer_armed: bool,
+}
+
+impl IdleAutoHideState {
+    pub fn new(enabled: bool) -> Self {
+        Self {
+            enabled,
+            hidden: false,
+            timer_armed: false,
+        }
+    }
+
+    pub fn set_enabled(&mut self, enabled: bool) -> IdleHideTimerAction {
+        self.enabled = enabled;
+        if !enabled {
+            self.hidden = false;
+            if self.timer_armed {
+                self.timer_armed = false;
+                return IdleHideTimerAction::CancelHide;
+            }
+        }
+        IdleHideTimerAction::None
+    }
+
+    pub fn sync_activity(&mut self, keep_visible: bool) -> IdleHideTimerAction {
+        if !self.enabled {
+            self.hidden = false;
+            if self.timer_armed {
+                self.timer_armed = false;
+                return IdleHideTimerAction::CancelHide;
+            }
+            return IdleHideTimerAction::None;
+        }
+        if keep_visible {
+            self.hidden = false;
+            if self.timer_armed {
+                self.timer_armed = false;
+                IdleHideTimerAction::CancelHide
+            } else {
+                IdleHideTimerAction::None
+            }
+        } else if self.hidden || self.timer_armed {
+            IdleHideTimerAction::None
+        } else {
+            self.timer_armed = true;
+            IdleHideTimerAction::ArmHide(IDLE_AUTO_HIDE_DELAY_MS)
+        }
+    }
+
+    pub fn on_hide_timer_fired(&mut self, keep_visible: bool) -> bool {
+        self.timer_armed = false;
+        if !self.enabled || keep_visible {
+            let changed = self.hidden;
+            self.hidden = false;
+            return changed;
+        }
+        let changed = !self.hidden;
+        self.hidden = true;
+        changed
+    }
+
+    pub fn force_reveal(&mut self) -> IdleHideTimerAction {
+        self.hidden = false;
+        if self.timer_armed {
+            self.timer_armed = false;
+            IdleHideTimerAction::CancelHide
+        } else {
+            IdleHideTimerAction::None
+        }
+    }
+}
+
 pub const LEFT_SYSTEM_EXPAND_WIDTH: f32 = 340.0;
 pub const LEFT_SYSTEM_EXPAND_HEIGHT: f32 = 290.0;
-pub const LEFT_WEATHER_EXPAND_WIDTH: f32 = 312.0;
-pub const LEFT_WEATHER_EXPAND_HEIGHT: f32 = 166.0;
+pub const LEFT_WEATHER_EXPAND_WIDTH: f32 = 320.0;
+pub const LEFT_WEATHER_EXPAND_HEIGHT: f32 = 376.0;
 pub const RIGHT_CONTROLS_EXPAND_WIDTH: f32 = 372.0;
 pub const RIGHT_CONTROLS_MAIN_BASE_HEIGHT: f32 = 264.0;
 pub const RIGHT_CONTROLS_MIXER_ROW_HEIGHT: f32 = 30.0;
 pub const RIGHT_CONTROLS_SUBVIEW_HEIGHT: f32 = 300.0;
+pub const RIGHT_SETTINGS_EXPAND_WIDTH: f32 = 700.0;
+pub const RIGHT_SETTINGS_EXPAND_HEIGHT: f32 = 540.0;
 pub const FLYOUT_GAP_Y: f32 = 10.0;
 pub const MORPH_CONTENT_SETTLE_DIP: f32 = 5.0;
 
@@ -127,6 +219,7 @@ pub enum DockExpandMode {
     LeftSystem,
     LeftWeather,
     RightControls,
+    RightSettings,
 }
 
 impl DockExpandMode {
@@ -413,6 +506,10 @@ pub struct DockAnimator {
     pub right_controls_width: SpringValue,
     pub right_controls_height: SpringValue,
     pub right_controls_radius: SpringValue,
+    pub right_settings_expand: SpringValue,
+    pub right_settings_width: SpringValue,
+    pub right_settings_height: SpringValue,
+    pub right_settings_radius: SpringValue,
     pub center_expand: SpringValue,
     pub center_width: SpringValue,
     pub center_height: SpringValue,
@@ -444,6 +541,10 @@ impl DockAnimator {
             right_controls_width: SpringValue::new(0.0, k, d, m),
             right_controls_height: SpringValue::new(0.0, k, d, m),
             right_controls_radius: SpringValue::new(0.0, k, d, m),
+            right_settings_expand: SpringValue::new(0.0, k, d, m),
+            right_settings_width: SpringValue::new(0.0, k, d, m),
+            right_settings_height: SpringValue::new(0.0, k, d, m),
+            right_settings_radius: SpringValue::new(0.0, k, d, m),
             center_expand: SpringValue::new(0.0, k, d, m),
             center_width: SpringValue::new(0.0, k, d, m),
             center_height: SpringValue::new(0.0, k, d, m),
@@ -473,6 +574,10 @@ impl DockAnimator {
             &mut self.right_controls_width,
             &mut self.right_controls_height,
             &mut self.right_controls_radius,
+            &mut self.right_settings_expand,
+            &mut self.right_settings_width,
+            &mut self.right_settings_height,
+            &mut self.right_settings_radius,
             &mut self.center_expand,
             &mut self.center_width,
             &mut self.center_height,
@@ -555,6 +660,28 @@ impl DockAnimator {
         }
     }
 
+    pub fn sync_right_settings_morph(
+        &mut self,
+        expanded: bool,
+        w: f32,
+        h: f32,
+        r: f32,
+        snap: bool,
+    ) {
+        let exp = if expanded { 1.0 } else { 0.0 };
+        if snap || self.right_settings_width.position <= 1.0 {
+            self.right_settings_expand.snap_to(exp);
+            self.right_settings_width.snap_to(w);
+            self.right_settings_height.snap_to(h);
+            self.right_settings_radius.snap_to(r);
+        } else {
+            self.right_settings_expand.set_target(exp);
+            self.right_settings_width.set_target(w);
+            self.right_settings_height.set_target(h);
+            self.right_settings_radius.set_target(r);
+        }
+    }
+
     pub fn sync_center_morph(&mut self, expanded: bool, w: f32, h: f32, r: f32, snap: bool) {
         let exp = if expanded { 1.0 } else { 0.0 };
         if snap || self.center_width.position <= 1.0 {
@@ -588,6 +715,10 @@ impl DockAnimator {
         self.right_controls_width.step(dt_secs, instant);
         self.right_controls_height.step(dt_secs, instant);
         self.right_controls_radius.step(dt_secs, instant);
+        self.right_settings_expand.step(dt_secs, instant);
+        self.right_settings_width.step(dt_secs, instant);
+        self.right_settings_height.step(dt_secs, instant);
+        self.right_settings_radius.step(dt_secs, instant);
         self.center_expand.step(dt_secs, instant);
         self.center_width.step(dt_secs, instant);
         self.center_height.step(dt_secs, instant);
@@ -609,6 +740,7 @@ impl DockAnimator {
             &mut self.left_stats_expand,
             &mut self.left_weather_expand,
             &mut self.right_controls_expand,
+            &mut self.right_settings_expand,
             &mut self.center_expand,
         ] {
             if s.is_settled(0.005, 0.02) {
@@ -625,6 +757,9 @@ impl DockAnimator {
             &mut self.right_controls_width,
             &mut self.right_controls_height,
             &mut self.right_controls_radius,
+            &mut self.right_settings_width,
+            &mut self.right_settings_height,
+            &mut self.right_settings_radius,
             &mut self.center_width,
             &mut self.center_height,
             &mut self.center_radius,
@@ -652,6 +787,10 @@ impl DockAnimator {
             && self.right_controls_width.is_settled(0.25, 0.8)
             && self.right_controls_height.is_settled(0.25, 0.8)
             && self.right_controls_radius.is_settled(0.25, 0.8)
+            && self.right_settings_expand.is_settled(0.005, 0.02)
+            && self.right_settings_width.is_settled(0.25, 0.8)
+            && self.right_settings_height.is_settled(0.25, 0.8)
+            && self.right_settings_radius.is_settled(0.25, 0.8)
             && self.center_expand.is_settled(0.005, 0.02)
             && self.center_width.is_settled(0.25, 0.8)
             && self.center_height.is_settled(0.25, 0.8)
@@ -659,9 +798,247 @@ impl DockAnimator {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LocalDate {
+    pub year: i32,
+    pub month: u32,
+    pub day: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CalendarCell {
+    pub year: i32,
+    pub month: u32,
+    pub day: u32,
+    pub in_current_month: bool,
+}
+
+const SHORT_MONTH_NAMES: [&str; 12] = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
+
+const FULL_MONTH_NAMES: [&str; 12] = [
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+];
+
+const FULL_WEEKDAY_NAMES_MON0: [&str; 7] = [
+    "Monday",
+    "Tuesday",
+    "Wednesday",
+    "Thursday",
+    "Friday",
+    "Saturday",
+    "Sunday",
+];
+
+pub const CALENDAR_WEEKDAY_SHORT: [&str; 7] = ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"];
+
+pub fn local_today() -> LocalDate {
+    let st = unsafe { GetLocalTime() };
+    LocalDate {
+        year: i32::from(st.wYear),
+        month: u32::from(st.wMonth).clamp(1, 12),
+        day: u32::from(st.wDay).clamp(1, 31),
+    }
+}
+
+pub fn is_leap_year(year: i32) -> bool {
+    (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0)
+}
+
+pub fn days_in_month(year: i32, month: u32) -> u32 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            if is_leap_year(year) {
+                29
+            } else {
+                28
+            }
+        }
+        _ => 30,
+    }
+}
+
+/// Returns Monday-first weekday index (`0 = Monday .. 6 = Sunday`) via Sakamoto's algorithm.
+pub fn weekday_of_date(year: i32, month: u32, day: u32) -> u32 {
+    const OFFSETS: [i32; 12] = [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4];
+    let m = month.clamp(1, 12) as usize;
+    let y = if m < 3 { year - 1 } else { year };
+    let sun0 =
+        (y + y.div_euclid(4) - y.div_euclid(100) + y.div_euclid(400) + OFFSETS[m - 1] + day as i32)
+            .rem_euclid(7) as u32;
+    (sun0 + 6) % 7
+}
+
+pub fn step_calendar_month(year: i32, month: u32, delta: i32) -> (i32, u32) {
+    let total = year * 12 + (month.clamp(1, 12) as i32 - 1) + delta;
+    let next_year = total.div_euclid(12);
+    let next_month = (total.rem_euclid(12) + 1) as u32;
+    (next_year, next_month)
+}
+
+/// Builds a fixed 42-cell (6x7, Monday-first) Gregorian month grid with muted leading/trailing days.
+pub fn build_month_grid(year: i32, month: u32) -> Vec<CalendarCell> {
+    let m = month.clamp(1, 12);
+    let first_wd = weekday_of_date(year, m, 1);
+    let cur_days = days_in_month(year, m);
+    let (prev_y, prev_m) = step_calendar_month(year, m, -1);
+    let prev_days = days_in_month(prev_y, prev_m);
+    let (next_y, next_m) = step_calendar_month(year, m, 1);
+
+    let mut cells = Vec::with_capacity(42);
+    for i in 0..first_wd {
+        let day = prev_days - (first_wd - 1 - i);
+        cells.push(CalendarCell {
+            year: prev_y,
+            month: prev_m,
+            day,
+            in_current_month: false,
+        });
+    }
+    for day in 1..=cur_days {
+        cells.push(CalendarCell {
+            year,
+            month: m,
+            day,
+            in_current_month: true,
+        });
+    }
+    let mut next_day = 1u32;
+    while cells.len() < 42 {
+        cells.push(CalendarCell {
+            year: next_y,
+            month: next_m,
+            day: next_day,
+            in_current_month: false,
+        });
+        next_day += 1;
+    }
+    cells
+}
+
+pub fn format_short_date(date: LocalDate) -> String {
+    let month_name = SHORT_MONTH_NAMES[(date.month.clamp(1, 12) - 1) as usize];
+    format!("{} {}", date.day, month_name)
+}
+
+pub fn format_full_date(date: LocalDate) -> String {
+    let wd = weekday_of_date(date.year, date.month, date.day) as usize;
+    let month_name = FULL_MONTH_NAMES[(date.month.clamp(1, 12) - 1) as usize];
+    format!(
+        "{}, {} {} {}",
+        FULL_WEEKDAY_NAMES_MON0[wd], date.day, month_name, date.year
+    )
+}
+
+pub fn format_month_year(year: i32, month: u32) -> String {
+    let month_name = FULL_MONTH_NAMES[(month.clamp(1, 12) - 1) as usize];
+    format!("{month_name} {year}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gregorian_calendar_helpers_handle_leap_years_month_grids_and_formatting() {
+        assert!(is_leap_year(2024));
+        assert!(is_leap_year(2000));
+        assert!(!is_leap_year(1900));
+        assert!(!is_leap_year(2026));
+
+        assert_eq!(days_in_month(2024, 2), 29);
+        assert_eq!(days_in_month(2026, 2), 28);
+        assert_eq!(days_in_month(2026, 12), 31);
+        assert_eq!(days_in_month(2027, 1), 31);
+
+        // 2024-02-29 is Thursday (3), 2026-12-27 is Sunday (6), 2027-01-01 is Friday (4).
+        assert_eq!(weekday_of_date(2024, 2, 29), 3);
+        assert_eq!(weekday_of_date(2026, 12, 27), 6);
+        assert_eq!(weekday_of_date(2027, 1, 1), 4);
+
+        assert_eq!(step_calendar_month(2026, 12, 1), (2027, 1));
+        assert_eq!(step_calendar_month(2027, 1, -1), (2026, 12));
+
+        let feb24 = build_month_grid(2024, 2);
+        assert_eq!(feb24.len(), 42);
+        assert!(feb24
+            .iter()
+            .any(|c| c.in_current_month && c.year == 2024 && c.month == 2 && c.day == 29));
+
+        let dec26 = build_month_grid(2026, 12);
+        assert_eq!(dec26.len(), 42);
+        // Dec 1, 2026 is Tuesday -> index 1 (leading Nov 30 at index 0).
+        assert!(!dec26[0].in_current_month);
+        assert_eq!(
+            (dec26[0].year, dec26[0].month, dec26[0].day),
+            (2026, 11, 30)
+        );
+        assert!(dec26[1].in_current_month);
+        assert_eq!((dec26[1].year, dec26[1].month, dec26[1].day), (2026, 12, 1));
+
+        let jan27 = build_month_grid(2027, 1);
+        assert_eq!(jan27.len(), 42);
+        // Jan 1, 2027 is Friday -> index 4.
+        assert!(jan27[4].in_current_month);
+        assert_eq!((jan27[4].year, jan27[4].month, jan27[4].day), (2027, 1, 1));
+
+        let d = LocalDate {
+            year: 2026,
+            month: 12,
+            day: 27,
+        };
+        assert_eq!(format_short_date(d), "27 Dec");
+        assert_eq!(format_full_date(d), "Sunday, 27 December 2026");
+        assert_eq!(format_month_year(2026, 12), "December 2026");
+    }
+
+    #[test]
+    fn idle_auto_hide_state_machine_arms_hides_reveals_and_respects_disable() {
+        let mut st = IdleAutoHideState::new(true);
+        assert_eq!(
+            st.sync_activity(false),
+            IdleHideTimerAction::ArmHide(IDLE_AUTO_HIDE_DELAY_MS)
+        );
+        assert!(st.timer_armed && !st.hidden);
+
+        // Activity while timer is armed cancels hide and keeps bar visible.
+        assert_eq!(st.sync_activity(true), IdleHideTimerAction::CancelHide);
+        assert!(!st.timer_armed && !st.hidden);
+
+        // Re-arm and let timer expire while idle.
+        assert_eq!(
+            st.sync_activity(false),
+            IdleHideTimerAction::ArmHide(IDLE_AUTO_HIDE_DELAY_MS)
+        );
+        assert!(st.on_hide_timer_fired(false));
+        assert!(st.hidden && !st.timer_armed);
+
+        // Edge touch or overlay open reveals immediately.
+        assert_eq!(st.force_reveal(), IdleHideTimerAction::None);
+        assert!(!st.hidden);
+
+        // Disabling clears hidden & cancels any pending timer.
+        assert_eq!(
+            st.sync_activity(false),
+            IdleHideTimerAction::ArmHide(IDLE_AUTO_HIDE_DELAY_MS)
+        );
+        assert_eq!(st.set_enabled(false), IdleHideTimerAction::CancelHide);
+        assert!(!st.enabled && !st.hidden && !st.timer_armed);
+    }
 
     #[test]
     fn dock_resting_heights_and_gaps_match_unified_floating_split_spec() {

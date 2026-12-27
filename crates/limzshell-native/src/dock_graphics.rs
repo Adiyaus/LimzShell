@@ -36,7 +36,10 @@ use crate::dock_layout::{
     DockHitTarget, DockLayout, LeftSystemPanelLayout, LeftWeatherPanelLayout, PreviewCardLayout,
     RightControlsPanelLayout,
 };
-use crate::dock_state::{ControlCenterSubView, DockAppSlot, PendingPowerConfirm};
+use crate::dock_state::{
+    build_month_grid, format_full_date, format_month_year, format_short_date, ControlCenterSubView,
+    DockAppSlot, LocalDate, PendingPowerConfirm, CALENDAR_WEEKDAY_SHORT,
+};
 use crate::gpu::{is_device_lost, SharedGraphicsDevice, WindowRenderSurface};
 use crate::icons::{draw_lucide_centered, LucideIcon};
 use crate::layout::RectF;
@@ -50,6 +53,9 @@ pub struct DockRenderState<'a> {
     pub layout: &'a DockLayout,
     pub stats: &'a SystemStats,
     pub weather: &'a WeatherSnapshot,
+    pub today: LocalDate,
+    pub calendar_view_year: i32,
+    pub calendar_view_month: u32,
     pub privacy: &'a PrivacyIndicatorState,
     pub caffeine: CaffeineStatus,
     pub slots: &'a [DockAppSlot],
@@ -73,6 +79,7 @@ pub struct DockRenderState<'a> {
     pub preview_minimized: bool,
     pub preview_hwnd: Option<isize>,
     pub search_open: bool,
+    pub idle_indicator_opacity: f32,
     /// Active pinned-app drag-reorder visual state: `(from_idx, target_idx, drag_offset_x_dip)`.
     pub pin_drag: Option<(usize, usize, f32)>,
 }
@@ -346,7 +353,42 @@ impl DockGraphicsEngine {
             }
         }
 
+        if state.idle_indicator_opacity > 0.01 {
+            self.paint_idle_hide_indicator(state);
+        }
+
         Ok(())
+    }
+
+    fn paint_idle_hide_indicator(&self, state: &DockRenderState<'_>) {
+        let p = state.palette;
+        let alpha = state.idle_indicator_opacity.clamp(0.0, 1.0);
+        let rect = state.layout.idle_indicator_rect;
+        let r = rect.height * 0.5;
+        let hovered = state.hovered == DockHitTarget::IdleEdgeReveal;
+        let fill = if hovered {
+            p.text_primary.with_alpha(0.72 * alpha)
+        } else if p.is_light {
+            p.text_secondary.with_alpha(0.50 * alpha)
+        } else {
+            p.text_muted.with_alpha(0.62 * alpha)
+        };
+        let border = if hovered {
+            p.accent.with_alpha(0.75 * alpha)
+        } else {
+            p.border.with_alpha(0.85 * alpha)
+        };
+        let rr = to_rounded_rect(rect, r);
+        unsafe {
+            self.surface.solid_brush.SetColor(&fill.to_d2d());
+            self.surface
+                .d2d_ctx
+                .FillRoundedRectangle(&rr, &self.surface.solid_brush);
+            self.surface.solid_brush.SetColor(&border.to_d2d());
+            self.surface
+                .d2d_ctx
+                .DrawRoundedRectangle(&rr, &self.surface.solid_brush, 0.75, None);
+        }
     }
 
     fn with_clipped_layer<F>(
@@ -569,7 +611,7 @@ impl DockGraphicsEngine {
             }
         }
 
-        let icon_cx = layout.weather_rect.x + 12.0;
+        let icon_cx = layout.weather_rect.x + 11.0;
         let icon_cy = layout.weather_rect.y + layout.weather_rect.height * 0.5;
         let weather_tone = if state.weather.is_offline || state.weather.temperature_c.is_none() {
             p.text_muted
@@ -596,9 +638,9 @@ impl DockGraphicsEngine {
             None => String::from("--\u{00B0}"),
         };
         let temp_rect = RectF {
-            x: layout.weather_rect.x + 22.0,
+            x: layout.weather_rect.x + 21.0,
             y: layout.weather_rect.y,
-            width: (layout.weather_rect.width - 24.0).max(20.0),
+            width: 30.0,
             height: layout.weather_rect.height,
         };
         self.draw_tabular_text(
@@ -610,6 +652,28 @@ impl DockGraphicsEngine {
             } else {
                 p.text_primary
             },
+        )?;
+
+        let dot_rect = RectF {
+            x: temp_rect.right(),
+            y: layout.weather_rect.y,
+            width: 10.0,
+            height: layout.weather_rect.height,
+        };
+        self.draw_plain_text("\u{00B7}", &self.formats.monogram, dot_rect, p.text_muted)?;
+
+        let short_date = format_short_date(state.today);
+        let date_rect = RectF {
+            x: dot_rect.right(),
+            y: layout.weather_rect.y,
+            width: (layout.weather_rect.right() - dot_rect.right() - 2.0).max(40.0),
+            height: layout.weather_rect.height,
+        };
+        self.draw_tabular_text(
+            &short_date,
+            &self.formats.weather_temp,
+            date_rect,
+            p.text_secondary,
         )?;
 
         Ok(())
@@ -1017,13 +1081,17 @@ impl DockGraphicsEngine {
         &self,
         state: &DockRenderState<'_>,
     ) -> windows::core::Result<()> {
+        let rest_alpha = (1.0 - state.layout.right_settings_expand_progress * 3.0).clamp(0.0, 1.0);
+        if rest_alpha <= 0.02 {
+            return Ok(());
+        }
         let rect = state.layout.right_settings_island;
         let p = state.palette;
         let hov = state.hovered == DockHitTarget::OpenSettings;
         let prs = state.pressed == DockHitTarget::OpenSettings;
 
         if hov || prs {
-            let bg = if prs { p.pressed_bg } else { p.hover_bg };
+            let bg = if prs { p.pressed_bg } else { p.hover_bg }.with_alpha(rest_alpha);
             let inner = RectF {
                 x: rect.x + 3.0,
                 y: rect.y + 3.0,
@@ -1044,11 +1112,17 @@ impl DockGraphicsEngine {
             p.accent
         } else {
             p.text_secondary
+        }
+        .with_alpha(rest_alpha);
+        let rest_cy = if state.layout.bar_position.unfolds_downward() {
+            rect.y + state.layout.row_height * 0.5
+        } else {
+            rect.bottom() - state.layout.row_height * 0.5
         };
         self.draw_icon(
             LucideIcon::Settings,
             rect.x + rect.width * 0.5,
-            rect.y + rect.height * 0.5,
+            rest_cy,
             15.0,
             icon_color,
         );
@@ -1570,7 +1644,7 @@ impl DockGraphicsEngine {
             p.text_secondary,
         )?;
 
-        let icon_rr = to_rounded_rect(wx.icon_rect, 12.0);
+        let icon_rr = to_rounded_rect(wx.icon_rect, 10.0);
         unsafe {
             self.surface.solid_brush.SetColor(&p.card_bg.to_d2d());
             ctx.FillRoundedRectangle(&icon_rr, &self.surface.solid_brush);
@@ -1581,54 +1655,155 @@ impl DockGraphicsEngine {
             weather_lucide_icon(state.weather.icon_kind),
             wx.icon_rect.x + wx.icon_rect.width * 0.5,
             wx.icon_rect.y + wx.icon_rect.height * 0.5,
-            26.0,
+            22.0,
             wx_tone,
         );
 
-        // Footer detail chips.
-        self.draw_horizontal_divider(
-            wx.bounds.x + 14.0,
-            wx.bounds.right() - 14.0,
-            wx.detail_rect.y - 6.0,
-            p.divider,
-        );
+        // Compact weather metadata line (no redundant nested boxes).
         let phase_text = if state.weather.is_day {
             "Daytime"
         } else {
             "Nighttime"
         };
-        let chip1 = RectF {
-            x: wx.detail_rect.x,
-            y: wx.detail_rect.y + 1.0,
-            width: 82.0,
-            height: 24.0,
-        };
-        let chip2 = RectF {
-            x: chip1.right() + 6.0,
-            y: wx.detail_rect.y + 1.0,
-            width: (wx.detail_rect.width - 88.0).max(80.0),
-            height: 24.0,
-        };
-        for c_rect in [chip1, chip2] {
-            unsafe {
-                self.surface.solid_brush.SetColor(&p.card_bg.to_d2d());
-                ctx.FillRoundedRectangle(&to_rounded_rect(c_rect, 7.0), &self.surface.solid_brush);
-            }
-        }
-        self.draw_plain_text(phase_text, &self.formats.monogram, chip1, p.text_body)?;
         let source_detail = if state.weather.is_offline {
-            String::from("Offline cache")
+            format!("{phase_text}  \u{00B7}  Offline cache")
         } else if let Some(code) = state.weather.weather_code {
-            format!("Open-Meteo  WMO {code}")
+            format!("{phase_text}  \u{00B7}  Open-Meteo WMO {code}")
         } else {
-            String::from("Open-Meteo Live")
+            format!("{phase_text}  \u{00B7}  Open-Meteo Live")
         };
         self.draw_plain_text(
             &source_detail,
-            &self.formats.monogram,
-            chip2,
+            &self.formats.metric_label,
+            wx.detail_rect,
+            p.text_muted,
+        )?;
+
+        // 1px hairline divider separating Weather Compact Hero from Interactive Mini Calendar.
+        self.draw_horizontal_divider(
+            wx.bounds.x + 14.0,
+            wx.bounds.right() - 14.0,
+            wx.calendar_divider_y,
+            p.divider,
+        );
+
+        // Today full date header (e.g. "Sunday, 27 December 2026").
+        let full_today = format_full_date(state.today);
+        self.draw_plain_text(
+            &full_today,
+            &self.formats.panel_title,
+            wx.calendar_today_header,
+            p.text_primary,
+        )?;
+
+        // Month navigation row: "December 2026" on left, optional [Today] + [<] [>] on right.
+        let month_label = format_month_year(state.calendar_view_year, state.calendar_view_month);
+        self.draw_plain_text(
+            &month_label,
+            &self.formats.preview_title,
+            wx.calendar_month_label,
             p.text_secondary,
         )?;
+
+        if let Some(today_btn) = wx.calendar_today_btn {
+            self.draw_flyout_action_button(
+                today_btn,
+                "Today",
+                false,
+                state.hovered == DockHitTarget::CalendarToday,
+                state.pressed == DockHitTarget::CalendarToday,
+                p,
+            )?;
+        }
+
+        for (btn_rect, target, icon) in [
+            (
+                wx.calendar_prev_btn,
+                DockHitTarget::CalendarPrevMonth,
+                LucideIcon::ChevronLeft,
+            ),
+            (
+                wx.calendar_next_btn,
+                DockHitTarget::CalendarNextMonth,
+                LucideIcon::ChevronRight,
+            ),
+        ] {
+            let hov = state.hovered == target;
+            let prs = state.pressed == target;
+            if hov || prs {
+                let bg = if prs { p.pressed_bg } else { p.hover_bg };
+                unsafe {
+                    self.surface.solid_brush.SetColor(&bg.to_d2d());
+                    ctx.FillRoundedRectangle(
+                        &to_rounded_rect(btn_rect, 7.0),
+                        &self.surface.solid_brush,
+                    );
+                }
+            }
+            self.draw_icon(
+                icon,
+                btn_rect.x + btn_rect.width * 0.5,
+                btn_rect.y + btn_rect.height * 0.5,
+                13.5,
+                if hov || prs {
+                    p.text_primary
+                } else {
+                    p.text_secondary
+                },
+            );
+        }
+
+        // Weekday header row ("Mo Tu We Th Fr Sa Su").
+        for (wd_rect, label) in wx
+            .calendar_weekday_rects
+            .iter()
+            .zip(CALENDAR_WEEKDAY_SHORT.iter())
+        {
+            self.draw_plain_text(label, &self.formats.monogram, *wd_rect, p.text_muted)?;
+        }
+
+        // 7 x 6 Gregorian month grid with solid accent pill on today and subtle hover feedback.
+        let cells = build_month_grid(state.calendar_view_year, state.calendar_view_month);
+        for (idx, (cell_rect, cell)) in wx.calendar_day_rects.iter().zip(cells.iter()).enumerate() {
+            let is_today = cell.year == state.today.year
+                && cell.month == state.today.month
+                && cell.day == state.today.day;
+            let is_hov = state.hovered == DockHitTarget::CalendarDay(idx);
+
+            let pill_rect = RectF {
+                x: cell_rect.x + (cell_rect.width - 26.0).max(0.0) * 0.5,
+                y: cell_rect.y + (cell_rect.height - 22.0).max(0.0) * 0.5,
+                width: cell_rect.width.min(26.0),
+                height: cell_rect.height.min(22.0),
+            };
+            if is_today {
+                unsafe {
+                    self.surface.solid_brush.SetColor(&p.accent.to_d2d());
+                    ctx.FillRoundedRectangle(
+                        &to_rounded_rect(pill_rect, 7.0),
+                        &self.surface.solid_brush,
+                    );
+                }
+            } else if is_hov {
+                unsafe {
+                    self.surface.solid_brush.SetColor(&p.hover_bg.to_d2d());
+                    ctx.FillRoundedRectangle(
+                        &to_rounded_rect(pill_rect, 7.0),
+                        &self.surface.solid_brush,
+                    );
+                }
+            }
+
+            let fg = if is_today {
+                p.text_on_accent
+            } else if cell.in_current_month {
+                p.text_primary
+            } else {
+                p.text_muted.with_alpha(0.55)
+            };
+            let day_s = cell.day.to_string();
+            self.draw_tabular_text(&day_s, &self.formats.monogram, *cell_rect, fg)?;
+        }
         Ok(())
     }
 

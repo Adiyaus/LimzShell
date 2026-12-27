@@ -432,6 +432,7 @@ struct TopPillState {
     pill_anchor_x_dip: Option<f32>,
     last_window_pos: Option<(i32, i32)>,
     fullscreen_hidden: bool,
+    idle_hidden: bool,
     pending_theme_sync: Option<SurfaceThemePreset>,
     pending_dock_layout_cycle: bool,
     pending_toggle_search: bool,
@@ -503,7 +504,7 @@ impl TopPillState {
     }
 
     fn sync_window_region(&mut self) {
-        if self.fullscreen_hidden {
+        if self.fullscreen_hidden || self.idle_hidden {
             apply_window_region(self.hwnd, &[], &mut self.last_region_sig);
             return;
         }
@@ -1443,6 +1444,7 @@ impl TopPillHost {
             pill_anchor_x_dip: None,
             last_window_pos: None,
             fullscreen_hidden: false,
+            idle_hidden: false,
             pending_theme_sync: None,
             pending_dock_layout_cycle: false,
             pending_toggle_search: false,
@@ -1584,6 +1586,13 @@ impl TopPillHost {
         unsafe { (*self.state).machine.mode() != TopPillMode::Idle }
     }
 
+    pub fn is_cursor_inside(&self) -> bool {
+        unsafe {
+            let st = &*self.state;
+            st.cursor_inside_pill || st.tracking_mouse
+        }
+    }
+
     pub fn collapse_if_expanded(&self) {
         unsafe {
             let st = &mut *self.state;
@@ -1593,13 +1602,28 @@ impl TopPillHost {
         }
     }
 
-    pub fn sync_pill_anchor_x(&self, center_x_dip: f32, raise_above_dock: bool) {
+    pub fn sync_pill_anchor_x(
+        &self,
+        center_x_dip: f32,
+        hide_offset_y_dip: f32,
+        idle_hidden: bool,
+        raise_above_dock: bool,
+    ) {
         unsafe {
             let st = &mut *self.state;
             st.pill_anchor_x_dip = Some(center_x_dip);
+            if st.idle_hidden != idle_hidden {
+                st.idle_hidden = idle_hidden;
+                st.sync_window_region();
+            }
             let mon_rect = monitor_rect_for_window(st.hwnd);
-            let (x, y, _, _) =
+            let (x, base_y, _, _) =
                 compute_pill_window_bounds(mon_rect, Some(center_x_dip), st.scale, st.bar_position);
+            let offset_px = (hide_offset_y_dip * st.scale).round() as i32;
+            let y = match st.bar_position {
+                BarPosition::Top => base_y - offset_px,
+                BarPosition::Bottom => base_y + offset_px,
+            };
             let moved = st.last_window_pos != Some((x, y));
             if moved || raise_above_dock {
                 st.last_window_pos = Some((x, y));

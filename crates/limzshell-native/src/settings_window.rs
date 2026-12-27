@@ -1,5 +1,5 @@
 use std::cell::RefCell;
-use std::mem::size_of;
+use std::mem::{size_of, ManuallyDrop};
 use std::ptr::null_mut;
 use std::rc::Rc;
 
@@ -13,7 +13,8 @@ use windows::Foundation::Numerics::Matrix3x2;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{D2D1_COLOR_F, D2D_POINT_2F, D2D_RECT_F};
 use windows::Win32::Graphics::Direct2D::{
-    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE, D2D1_ROUNDED_RECT,
+    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE,
+    D2D1_LAYER_OPTIONS1_NONE, D2D1_LAYER_PARAMETERS1, D2D1_ROUNDED_RECT,
 };
 use windows::Win32::Graphics::DirectWrite::{
     IDWriteTextFormat, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_FONT_WEIGHT_NORMAL,
@@ -27,20 +28,22 @@ use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetWindowLongPtrW, LoadCursorW,
     PostQuitMessage, RegisterClassExW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos,
-    ShowWindow, GWLP_USERDATA, HTCAPTION, HTCLIENT, HWND_TOPMOST, IDC_ARROW, SWP_SHOWWINDOW,
-    SW_HIDE, SW_SHOW, WM_DESTROY, WM_KEYDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
-    WM_NCHITTEST, WNDCLASSEXW, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_POPUP,
+    ShowWindow, GWLP_USERDATA, HTCAPTION, HTCLIENT, HWND_TOPMOST, IDC_ARROW, SWP_NOACTIVATE,
+    SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOW, WM_DESTROY, WM_KEYDOWN, WM_LBUTTONUP,
+    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST, WNDCLASSEXW, WS_EX_NOREDIRECTIONBITMAP,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 use crate::bridge::{CoreBridge, CORE_EVENT_UPDATER, WM_APP_CORE_EVENT};
 use crate::dock_state::BarPosition;
-use crate::dock_window::primary_monitor_rect_and_scale;
+use crate::dock_window::{primary_monitor_rect_and_scale, EmbeddedBodySnapshot};
 use crate::gpu::{is_device_lost, SharedGraphicsDevice, WindowRenderSurface};
 use crate::icons::{draw_lucide_centered, LucideIcon};
 use crate::layout::RectF;
 use crate::theme::{Rgba, ThemePalette};
-use crate::window::decode_lparam_coords;
+use crate::window::{
+    apply_window_region, compute_dock_overlay_region_rects, decode_lparam_coords, RegionRect,
+};
 
 const SETTINGS_CLASS_NAME: PCWSTR = w!("LimzShellNativeSettings");
 const SETTINGS_WINDOW_TITLE: PCWSTR = w!("LimzShell Settings");
@@ -101,6 +104,7 @@ enum SettingsAction {
     ScaleBar,
     ToggleHideTaskbar,
     ToggleFullscreenAutoHide,
+    ToggleIdleAutoHide,
     ToggleSuppressToasts,
     ToggleHardwareHud,
     ToggleIdleBattery,
@@ -666,7 +670,7 @@ fn build_settings_layout(
         SettingsTab::Behavior => {
             // Group 1: SYSTEM & TASKBAR (`44 DIP` compact inset grouped rows).
             y += EYEBROW_H + EYEBROW_GAP;
-            let group1: [(&'static str, &'static str, bool, SettingsAction); 3] = [
+            let group1: [(&'static str, &'static str, bool, SettingsAction); 4] = [
                 (
                     "Start with Windows",
                     "Launch LimzShell automatically at sign-in",
@@ -684,6 +688,12 @@ fn build_settings_layout(
                     "Hide overlays during fullscreen games and videos",
                     config.auto_hide_pill_in_fullscreen,
                     SettingsAction::ToggleFullscreenAutoHide,
+                ),
+                (
+                    "Auto-Hide Bar When Idle",
+                    "Slide the bar out when idle and show a subtle edge indicator",
+                    config.bottom_dock_idle_auto_hide,
+                    SettingsAction::ToggleIdleAutoHide,
                 ),
             ];
             let g1_h = (group1.len() as f32) * ROW_H;
@@ -948,6 +958,15 @@ struct SettingsState {
     layout: SettingsLayout,
     hovered_idx: Option<usize>,
     pending_broadcast: Option<ShellCustomizationConfig>,
+    embedded_mode: bool,
+    embedded_w: f32,
+    embedded_h: f32,
+    embedded_alpha: f32,
+    embedded_radius: f32,
+    last_win_x_px: Option<i32>,
+    last_win_y_px: Option<i32>,
+    last_region_sig: Vec<RegionRect>,
+    pending_close_notify: bool,
     dirty: bool,
 }
 
@@ -1024,6 +1043,11 @@ impl SettingsState {
                 self.config.auto_hide_pill_in_fullscreen =
                     !self.config.auto_hide_pill_in_fullscreen;
             }
+            SettingsAction::ToggleIdleAutoHide => {
+                let next = !self.config.bottom_dock_idle_auto_hide;
+                self.config.bottom_dock_idle_auto_hide = next;
+                self.config.top_pill_idle_auto_hide = next;
+            }
             SettingsAction::ToggleSuppressToasts => {
                 self.config.suppress_native_toasts = !self.config.suppress_native_toasts;
             }
@@ -1096,8 +1120,36 @@ impl SettingsState {
         self.rebuild_controls();
     }
 
-    fn show(&mut self) {
-        let (mon_rect, scale) = primary_monitor_rect_and_scale();
+    fn sync_window_region(&mut self) {
+        if !self.visible {
+            apply_window_region(self.hwnd, &[], &mut self.last_region_sig);
+            return;
+        }
+        let (w, h, r) = if self.embedded_mode {
+            if self.embedded_w <= 2.0 || self.embedded_h <= 2.0 {
+                apply_window_region(self.hwnd, &[], &mut self.last_region_sig);
+                return;
+            }
+            (
+                self.embedded_w.clamp(1.0, SETTINGS_W),
+                self.embedded_h.clamp(1.0, SETTINGS_H),
+                self.embedded_radius.max(4.0),
+            )
+        } else {
+            (SETTINGS_W, SETTINGS_H, 16.0)
+        };
+        let rect = RectF {
+            x: 0.0,
+            y: 0.0,
+            width: w,
+            height: h,
+        };
+        let rects = compute_dock_overlay_region_rects(rect, r, self.scale);
+        apply_window_region(self.hwnd, &rects, &mut self.last_region_sig);
+    }
+
+    fn refresh_live_state_before_open(&mut self) {
+        let (_, scale) = primary_monitor_rect_and_scale();
         self.scale = scale;
         let (iw, ia) = self.core.borrow().hook_flags();
         self.intercept_win = iw;
@@ -1107,19 +1159,45 @@ impl SettingsState {
         self.updater_status = self.core.borrow().updater_status_snapshot();
         self.rebuild_controls();
 
-        let w_px = (SETTINGS_W * scale).round() as i32;
-        let h_px = (SETTINGS_H * scale).round() as i32;
-        if self.surface.width_px != w_px as u32 || self.surface.height_px != h_px as u32 {
+        let w_px = (SETTINGS_W * scale).round() as u32;
+        let h_px = (SETTINGS_H * scale).round() as u32;
+        if self.surface.width_px != w_px || self.surface.height_px != h_px {
             let mut dev = self.gpu.borrow_mut();
-            let _ = self
-                .surface
-                .resize(&mut dev, w_px as u32, h_px as u32, scale);
+            let _ = self.surface.resize(&mut dev, w_px, h_px, scale);
         }
-        let x = mon_rect.left + ((mon_rect.right - mon_rect.left) - w_px) / 2;
-        let y = mon_rect.top + ((mon_rect.bottom - mon_rect.top) - h_px) / 2;
+    }
 
+    fn open_embedded(&mut self, body: Option<EmbeddedBodySnapshot>) {
+        self.refresh_live_state_before_open();
+        self.embedded_mode = true;
+        self.pending_close_notify = false;
         self.visible = true;
+        self.last_win_x_px = None;
+        self.last_win_y_px = None;
+
+        let w_px = (SETTINGS_W * self.scale).round() as i32;
+        let h_px = (SETTINGS_H * self.scale).round() as i32;
+        let (x, y) = if let Some(b) = body {
+            self.embedded_w = b.width_dip.clamp(1.0, SETTINGS_W);
+            self.embedded_h = b.height_dip.clamp(1.0, SETTINGS_H);
+            self.embedded_radius = b.radius_dip.max(4.0);
+            self.embedded_alpha = ((b.expand_progress - 0.15) / 0.85).clamp(0.0, 1.0);
+            (b.screen_x_px, b.screen_y_px)
+        } else {
+            let (mon_rect, _) = primary_monitor_rect_and_scale();
+            self.embedded_w = SETTINGS_W;
+            self.embedded_h = SETTINGS_H;
+            self.embedded_radius = 16.0;
+            self.embedded_alpha = 1.0;
+            (
+                mon_rect.left + ((mon_rect.right - mon_rect.left) - w_px) / 2,
+                mon_rect.top + ((mon_rect.bottom - mon_rect.top) - h_px) / 2,
+            )
+        };
+        self.last_win_x_px = Some(x);
+        self.last_win_y_px = Some(y);
         self.dirty = true;
+        self.sync_window_region();
         let _ = self.render_if_dirty();
         let _ = self.gpu.borrow().commit();
         unsafe {
@@ -1129,14 +1207,65 @@ impl SettingsState {
         }
     }
 
-    fn hide(&mut self) {
+    fn sync_embedded_body(&mut self, body: Option<EmbeddedBodySnapshot>) {
+        if !self.visible || !self.embedded_mode {
+            return;
+        }
+        let Some(body) = body else {
+            self.hide_internal(false);
+            return;
+        };
+        if self.last_win_x_px != Some(body.screen_x_px)
+            || self.last_win_y_px != Some(body.screen_y_px)
+        {
+            self.last_win_x_px = Some(body.screen_x_px);
+            self.last_win_y_px = Some(body.screen_y_px);
+            unsafe {
+                let _ = SetWindowPos(
+                    self.hwnd,
+                    HWND_TOPMOST,
+                    body.screen_x_px,
+                    body.screen_y_px,
+                    0,
+                    0,
+                    SWP_NOACTIVATE | SWP_NOSIZE,
+                );
+            }
+        }
+        let next_w = body.width_dip.clamp(1.0, SETTINGS_W);
+        let next_h = body.height_dip.clamp(1.0, SETTINGS_H);
+        let next_r = body.radius_dip.max(4.0);
+        let next_alpha = ((body.expand_progress - 0.15) / 0.85).clamp(0.0, 1.0);
+        if (self.embedded_w - next_w).abs() > 0.25
+            || (self.embedded_h - next_h).abs() > 0.25
+            || (self.embedded_radius - next_r).abs() > 0.25
+            || (self.embedded_alpha - next_alpha).abs() > 0.01
+        {
+            self.embedded_w = next_w;
+            self.embedded_h = next_h;
+            self.embedded_radius = next_r;
+            self.embedded_alpha = next_alpha;
+            self.dirty = true;
+            self.sync_window_region();
+        }
+    }
+
+    fn hide_internal(&mut self, notify_dock: bool) {
         if !self.visible {
             return;
         }
         self.visible = false;
+        if notify_dock && self.embedded_mode {
+            self.pending_close_notify = true;
+        }
+        self.sync_window_region();
         unsafe {
             let _ = ShowWindow(self.hwnd, SW_HIDE);
         }
+    }
+
+    fn hide(&mut self) {
+        self.hide_internal(true);
     }
 
     fn render_if_dirty(&mut self) -> bool {
@@ -1188,29 +1317,76 @@ impl SettingsState {
                 a: 0.0,
             }));
 
-            let shell = RectF {
-                x: 2.0,
-                y: 2.0,
-                width: SETTINGS_W - 4.0,
-                height: SETTINGS_H - 4.0,
+            let inset = if self.embedded_mode { 1.0 } else { 2.0 };
+            let shell_r = if self.embedded_mode {
+                (self.embedded_radius - 1.0).max(4.0)
+            } else {
+                16.0
             };
+            let clip_w = if self.embedded_mode {
+                self.embedded_w.clamp(2.0, SETTINGS_W)
+            } else {
+                SETTINGS_W
+            };
+            let clip_h = if self.embedded_mode {
+                self.embedded_h.clamp(2.0, SETTINGS_H)
+            } else {
+                SETTINGS_H
+            };
+            let shell = RectF {
+                x: inset,
+                y: inset,
+                width: (SETTINGS_W - inset * 2.0).max(2.0),
+                height: (SETTINGS_H - inset * 2.0).max(2.0),
+            };
+            let embedded_layer = if self.embedded_mode {
+                let clip_rect = RectF {
+                    x: inset,
+                    y: inset,
+                    width: (clip_w - inset * 2.0).max(1.0),
+                    height: (clip_h - inset * 2.0).max(1.0),
+                };
+                let clip_r = shell_r
+                    .min(clip_rect.width * 0.5)
+                    .min(clip_rect.height * 0.5)
+                    .max(1.0);
+                let geom = self
+                    .gpu
+                    .borrow()
+                    .d2d_factory
+                    .CreateRoundedRectangleGeometry(&rr(clip_rect, clip_r))?;
+                let params = D2D1_LAYER_PARAMETERS1 {
+                    contentBounds: to_d2d_rect(clip_rect),
+                    geometricMask: ManuallyDrop::new(Some(geom.into())),
+                    maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                    maskTransform: Matrix3x2::identity(),
+                    opacity: self.embedded_alpha.clamp(0.0, 1.0),
+                    opacityBrush: ManuallyDrop::new(None),
+                    layerOptions: D2D1_LAYER_OPTIONS1_NONE,
+                };
+                ctx.PushLayer(&params, None);
+                Some(params)
+            } else {
+                None
+            };
+
             self.surface.solid_brush.SetColor(&p.surface_mid.to_d2d());
-            ctx.FillRoundedRectangle(&rr(shell, 16.0), &self.surface.solid_brush);
+            ctx.FillRoundedRectangle(&rr(shell, shell_r), &self.surface.solid_brush);
 
             // Deeper left sidebar panel clipped to left column.
             ctx.PushAxisAlignedClip(
                 &to_d2d_rect(RectF {
-                    x: 2.0,
-                    y: 2.0,
-                    width: SIDEBAR_W - 2.0,
-                    height: SETTINGS_H - 4.0,
+                    x: inset,
+                    y: inset,
+                    width: SIDEBAR_W - inset,
+                    height: SETTINGS_H - inset * 2.0,
                 }),
                 D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
             );
             self.surface
                 .solid_brush
                 .SetColor(&p.surface_bottom.to_d2d());
-            ctx.FillRoundedRectangle(&rr(shell, 16.0), &self.surface.solid_brush);
+            ctx.FillRoundedRectangle(&rr(shell, shell_r), &self.surface.solid_brush);
             ctx.PopAxisAlignedClip();
 
             // Subtle 6% vertical hairline divider between sidebar and content pane.
@@ -1441,9 +1617,17 @@ impl SettingsState {
                 ctx.FillRoundedRectangle(&rr(thumb, 1.5), &self.surface.solid_brush);
             }
 
-            // Crisp outer border over everything.
-            self.surface.solid_brush.SetColor(&p.border.to_d2d());
-            ctx.DrawRoundedRectangle(&rr(shell, 16.0), &self.surface.solid_brush, 1.0, None);
+            // Crisp outer border only in standalone mode; embedded mode reuses BottomDockHost's shell border.
+            if !self.embedded_mode {
+                self.surface.solid_brush.SetColor(&p.border.to_d2d());
+                ctx.DrawRoundedRectangle(&rr(shell, shell_r), &self.surface.solid_brush, 1.0, None);
+            }
+
+            if let Some(layer_params) = embedded_layer {
+                ctx.PopLayer();
+                let _ = ManuallyDrop::into_inner(layer_params.geometricMask);
+                let _ = ManuallyDrop::into_inner(layer_params.opacityBrush);
+            }
 
             ctx.EndDraw(None, None)?;
             let hr = self.surface.swap_chain.Present(0, DXGI_PRESENT(0));
@@ -2554,6 +2738,15 @@ impl SettingsHost {
             layout: initial_layout,
             hovered_idx: None,
             pending_broadcast: None,
+            embedded_mode: true,
+            embedded_w: SETTINGS_W,
+            embedded_h: SETTINGS_H,
+            embedded_alpha: 0.0,
+            embedded_radius: 16.0,
+            last_win_x_px: None,
+            last_win_y_px: None,
+            last_region_sig: Vec::new(),
+            pending_close_notify: false,
             dirty: false,
         });
         boxed.core.borrow().register_settings_hwnd(hwnd);
@@ -2570,31 +2763,41 @@ impl SettingsHost {
         })
     }
 
-    pub fn toggle(&self) {
+    pub fn open_embedded(&self, body: Option<EmbeddedBodySnapshot>) {
         unsafe {
-            let st = &mut *self.state;
-            if st.visible {
-                st.hide();
-            } else {
-                st.show();
-            }
+            (*self.state).open_embedded(body);
         }
     }
 
-    pub fn open(&self) {
-        unsafe {
-            (*self.state).show();
-        }
-    }
-
-    pub fn open_and_check_updates(&self) {
+    pub fn open_embedded_and_check_updates(&self, body: Option<EmbeddedBodySnapshot>) {
         unsafe {
             let st = &mut *self.state;
             st.tab = SettingsTab::Updates;
             st.scroll_y = 0.0;
             st.hovered_idx = None;
-            st.show();
+            st.open_embedded(body);
             st.core.borrow().check_for_updates_async();
+        }
+    }
+
+    pub fn sync_embedded_body(&self, body: Option<EmbeddedBodySnapshot>) {
+        unsafe {
+            (*self.state).sync_embedded_body(body);
+        }
+    }
+
+    pub fn close_embedded(&self) {
+        unsafe {
+            (*self.state).hide_internal(false);
+        }
+    }
+
+    pub fn take_pending_close_notify(&self) -> bool {
+        unsafe {
+            let st = &mut *self.state;
+            let val = st.pending_close_notify;
+            st.pending_close_notify = false;
+            val
         }
     }
 
@@ -2651,13 +2854,15 @@ unsafe extern "system" fn settings_wnd_proc(
 
     match msg {
         WM_NCHITTEST => {
-            let (sx, sy) = decode_lparam_coords(lparam);
-            let mut pt = POINT { x: sx, y: sy };
-            if ScreenToClient(hwnd, &mut pt).as_bool() {
-                let lx = pt.x as f32 / st.scale;
-                let ly = pt.y as f32 / st.scale;
-                if ly <= HEADER_H && lx < SETTINGS_W - 44.0 {
-                    return LRESULT(HTCAPTION as isize);
+            if !st.embedded_mode {
+                let (sx, sy) = decode_lparam_coords(lparam);
+                let mut pt = POINT { x: sx, y: sy };
+                if ScreenToClient(hwnd, &mut pt).as_bool() {
+                    let lx = pt.x as f32 / st.scale;
+                    let ly = pt.y as f32 / st.scale;
+                    if ly <= HEADER_H && lx < SETTINGS_W - 44.0 {
+                        return LRESULT(HTCAPTION as isize);
+                    }
                 }
             }
             LRESULT(HTCLIENT as isize)
@@ -2900,7 +3105,12 @@ mod tests {
             .iter()
             .filter(|c| c.kind == ControlKind::ToggleRow)
             .count();
-        assert_eq!(toggle_count, 9);
+        assert_eq!(toggle_count, 10);
+        assert!(beh
+            .controls
+            .iter()
+            .any(|c| c.label == "Auto-Hide Bar When Idle"
+                && c.action == SettingsAction::ToggleIdleAutoHide));
 
         let upd = build_settings_layout(
             SettingsTab::Updates,

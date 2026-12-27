@@ -28,13 +28,13 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CallNextHookEx, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu,
-    DestroyWindow, GetWindowLongPtrW, KillTimer, LoadCursorW, PostMessageW, RegisterClassExW,
-    SetCursor, SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos, SetWindowsHookExW,
-    ShowWindow, SystemParametersInfoW, TrackPopupMenu, UnhookWindowsHookEx, GWLP_USERDATA, HHOOK,
-    HTCLIENT, HTTRANSPARENT, HWND_TOPMOST, IDC_ARROW, IDC_HAND, MA_NOACTIVATE, MF_GRAYED,
-    MF_SEPARATOR, MF_STRING, MSLLHOOKSTRUCT, SPI_GETCLIENTAREAANIMATION, SWP_NOACTIVATE,
-    SW_SHOWNOACTIVATE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, TPM_LEFTALIGN, TPM_NONOTIFY,
-    TPM_RETURNCMD, WH_MOUSE_LL, WM_APP, WM_CAPTURECHANGED, WM_DESTROY, WM_DPICHANGED,
+    DestroyWindow, GetCursorPos, GetWindowLongPtrW, KillTimer, LoadCursorW, PostMessageW,
+    RegisterClassExW, SetCursor, SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos,
+    SetWindowsHookExW, ShowWindow, SystemParametersInfoW, TrackPopupMenu, UnhookWindowsHookEx,
+    GWLP_USERDATA, HHOOK, HTCLIENT, HTTRANSPARENT, HWND_TOPMOST, IDC_ARROW, IDC_HAND,
+    MA_NOACTIVATE, MF_GRAYED, MF_SEPARATOR, MF_STRING, MSLLHOOKSTRUCT, SPI_GETCLIENTAREAANIMATION,
+    SWP_NOACTIVATE, SW_SHOWNOACTIVATE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, TPM_LEFTALIGN,
+    TPM_NONOTIFY, TPM_RETURNCMD, WH_MOUSE_LL, WM_APP, WM_CAPTURECHANGED, WM_DESTROY, WM_DPICHANGED,
     WM_ENDSESSION, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP,
     WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_QUERYENDSESSION,
     WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSEXW,
@@ -50,12 +50,13 @@ use crate::bridge::{
 use crate::dock_graphics::{DockGraphicsEngine, DockRenderState};
 use crate::dock_layout::{
     center_dock_target_metrics, compute_dock_layout, compute_dock_region_rects,
-    dock_target_island_metrics, hit_test_dock_point, slider_ratio_from_x, DockHitTarget,
-    DockLayout, IslandMorphState,
+    dock_target_island_metrics, hit_test_dock_point, right_settings_target_metrics,
+    slider_ratio_from_x, DockHitTarget, DockLayout, IslandMorphState,
 };
 use crate::dock_state::{
-    build_dock_slots, dock_island_radius, dock_resting_height, BarPosition, CenterDockExpandMode,
-    ControlCenterSubView, DockAnimator, DockAppSlot, DockExpandMode, DockHoverPreviewState,
+    build_dock_slots, dock_island_radius, dock_resting_height, local_today, step_calendar_month,
+    BarPosition, CenterDockExpandMode, ControlCenterSubView, DockAnimator, DockAppSlot,
+    DockExpandMode, DockHoverPreviewState, IdleAutoHideState, IdleHideTimerAction, LocalDate,
     PendingPowerConfirm, PreviewTimerAction, BOTTOM_DOCK_CANVAS_HEIGHT,
     BOTTOM_DOCK_FLOATING_MARGIN_Y,
 };
@@ -71,6 +72,7 @@ const DOCK_WINDOW_TITLE: PCWSTR = w!("LimzShell Native Bottom Dock");
 const TIMER_PREVIEW_OPEN_ID: usize = 102;
 const TIMER_PREVIEW_CLOSE_ID: usize = 103;
 const TIMER_MIXER_POLL_ID: usize = 104;
+const TIMER_IDLE_HIDE_ID: usize = 105;
 const MIXER_POLL_INTERVAL_MS: u32 = 1500;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const WM_DISPLAYCHANGE: u32 = 0x007E;
@@ -123,13 +125,14 @@ pub struct CenterOverlaySyncResult {
     pub pill_anchor_x_dip: f32,
 }
 
-/// Live screen-space rect of `center_island`'s embedded body sub-rect for zero-gap WinSearch / Alt+Tab.
+/// Live screen-space rect of an embedded body sub-rect for zero-gap WinSearch, Alt+Tab, or Settings.
 #[derive(Debug, Clone, Copy)]
 pub struct EmbeddedBodySnapshot {
     pub screen_x_px: i32,
     pub screen_y_px: i32,
     pub width_dip: f32,
     pub height_dip: f32,
+    pub radius_dip: f32,
     pub expand_progress: f32,
     pub unfold_downward: bool,
 }
@@ -154,6 +157,23 @@ enum ActiveSliderDrag {
     Volume,
     Brightness,
     AppMixer(usize),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DockHoverAction {
+    InspectAppSlot(usize),
+    KeepPreviewOpen,
+    ClosePreview,
+}
+
+fn resolve_dock_hover_action(target: DockHitTarget) -> DockHoverAction {
+    match target {
+        DockHitTarget::AppSlot(idx) => DockHoverAction::InspectAppSlot(idx),
+        DockHitTarget::PreviewCardBody | DockHitTarget::PreviewCloseButton => {
+            DockHoverAction::KeepPreviewOpen
+        }
+        _ => DockHoverAction::ClosePreview,
+    }
 }
 
 pub fn compute_dock_window_bounds(
@@ -204,6 +224,9 @@ struct BottomDockState {
     separator_idx: Option<usize>,
     stats: SystemStats,
     weather: WeatherSnapshot,
+    today: LocalDate,
+    calendar_view_year: i32,
+    calendar_view_month: u32,
     privacy: PrivacyIndicatorState,
     caffeine: CaffeineStatus,
     volume_percent: u8,
@@ -220,6 +243,9 @@ struct BottomDockState {
     cc_subview: ControlCenterSubView,
     power_confirm: PendingPowerConfirm,
     fullscreen_hidden: bool,
+    idle_hide: IdleAutoHideState,
+    external_keep_visible: bool,
+    context_menu_open: bool,
     live_pill_width_dip: f32,
     expand_mode: DockExpandMode,
     center_expand_mode: CenterDockExpandMode,
@@ -277,6 +303,14 @@ impl BottomDockState {
             self.logical_width,
             self.logical_height,
         );
+        let (set_w, set_h, set_r) = right_settings_target_metrics(
+            self.expand_mode,
+            self.config.bottom_dock_size,
+            self.config.bottom_dock_scale_percent,
+            self.config.shape_profile,
+            self.logical_width,
+            self.logical_height,
+        );
         let (cw, ch, cr) = center_dock_target_metrics(
             self.center_expand_mode,
             self.config.bottom_dock_size,
@@ -307,6 +341,13 @@ impl BottomDockState {
             rw,
             rh,
             rr,
+            snap,
+        );
+        self.animator.sync_right_settings_morph(
+            self.expand_mode == DockExpandMode::RightSettings,
+            set_w,
+            set_h,
+            set_r,
             snap,
         );
         self.animator
@@ -352,6 +393,12 @@ impl BottomDockState {
 
         // Mutual exclusion: close Hover Preview and request TopPill collapse when expanding an island.
         if is_open {
+            if next == DockExpandMode::LeftWeather {
+                let now_date = local_today();
+                self.today = now_date;
+                self.calendar_view_year = now_date.year;
+                self.calendar_view_month = now_date.month;
+            }
             self.pending_collapse_top_pill = true;
             if self.preview.force_close() {
                 self.animator
@@ -391,16 +438,108 @@ impl BottomDockState {
         self.last_frame = Instant::now();
         self.recompute_layout();
         self.sync_click_outside_hook();
+        self.sync_idle_auto_hide();
+    }
+
+    fn effective_hidden(&self) -> bool {
+        self.fullscreen_hidden || self.idle_hide.hidden
+    }
+
+    fn current_hide_offset_y_dip(&self) -> f32 {
+        let hide_travel = dock_resting_height(
+            self.config.bottom_dock_size,
+            self.config.bottom_dock_scale_percent,
+        ) + BOTTOM_DOCK_FLOATING_MARGIN_Y
+            + 20.0;
+        self.animator.hide_progress.position * hide_travel
+    }
+
+    fn is_cursor_over_bar_or_reveal_zone(&self) -> bool {
+        let mut pt = POINT::default();
+        if unsafe { GetCursorPos(&mut pt) }.is_err() {
+            return false;
+        }
+        if !unsafe { ScreenToClient(self.hwnd, &mut pt) }.as_bool() {
+            return false;
+        }
+        let lx = pt.x as f32 / self.scale;
+        let ly = pt.y as f32 / self.scale;
+        if self
+            .layout
+            .idle_reveal_strip
+            .inflated(6.0, 4.0)
+            .contains(lx, ly)
+        {
+            return true;
+        }
+        if self.layout.pill_slot.inflated(4.0, 6.0).contains(lx, ly) {
+            return true;
+        }
+        hit_test_dock_point(&self.layout, lx, ly) != DockHitTarget::Outside
+    }
+
+    fn should_keep_visible_for_idle_hide(&self) -> bool {
+        self.external_keep_visible
+            || self.expand_mode.is_open()
+            || self.center_expand_mode.is_open()
+            || self.slider_drag != ActiveSliderDrag::None
+            || self.active_pin_drag.is_some()
+            || self.context_menu_open
+            || self.tracking_mouse
+            || self.is_cursor_over_bar_or_reveal_zone()
+    }
+
+    fn apply_idle_timer_action(&self, action: IdleHideTimerAction) {
+        unsafe {
+            match action {
+                IdleHideTimerAction::None => {}
+                IdleHideTimerAction::ArmHide(ms) => {
+                    let _ = SetTimer(self.hwnd, TIMER_IDLE_HIDE_ID, ms, None);
+                }
+                IdleHideTimerAction::CancelHide => {
+                    let _ = KillTimer(self.hwnd, TIMER_IDLE_HIDE_ID);
+                }
+            }
+        }
+    }
+
+    fn sync_idle_auto_hide(&mut self) {
+        let was_hidden = self.effective_hidden();
+        let keep_visible = self.should_keep_visible_for_idle_hide();
+        let action = self.idle_hide.sync_activity(keep_visible);
+        self.apply_idle_timer_action(action);
+        let next_hidden = self.effective_hidden();
+        if was_hidden != next_hidden {
+            self.animator.set_fullscreen_hidden(next_hidden);
+            self.last_frame = Instant::now();
+            self.recompute_layout();
+        }
+    }
+
+    fn reveal_from_idle(&mut self) {
+        let was_hidden = self.effective_hidden();
+        let action = self.idle_hide.force_reveal();
+        self.apply_idle_timer_action(action);
+        let next_hidden = self.effective_hidden();
+        if was_hidden != next_hidden {
+            self.animator.set_fullscreen_hidden(next_hidden);
+            self.last_frame = Instant::now();
+            self.recompute_layout();
+        }
     }
 
     fn sync_window_region(&mut self) {
-        let hidden = self.fullscreen_hidden && self.animator.hide_progress.position > 0.85;
+        let fs_hidden = self.fullscreen_hidden && self.animator.hide_progress.position > 0.85;
+        let idle_hidden = !self.fullscreen_hidden
+            && self.idle_hide.hidden
+            && self.animator.hide_progress.position > 0.85;
         let preview_open = self.expand_mode == DockExpandMode::None
             && self.animator.preview_opacity.position > 0.01;
         let rects = compute_dock_region_rects(
             &self.layout,
             self.config.shape_profile,
-            hidden,
+            fs_hidden,
+            idle_hidden,
             preview_open,
             self.scale,
         );
@@ -466,12 +605,7 @@ impl BottomDockState {
 
     fn recompute_layout(&mut self) {
         let bar_pos = BarPosition::from_config(&self.config);
-        let hide_travel = dock_resting_height(
-            self.config.bottom_dock_size,
-            self.config.bottom_dock_scale_percent,
-        ) + BOTTOM_DOCK_FLOATING_MARGIN_Y
-            + 20.0;
-        let hide_offset_y = self.animator.hide_progress.position * hide_travel;
+        let hide_offset_y = self.current_hide_offset_y_dip();
         let preview_anchor =
             if self.preview.visible || self.animator.preview_opacity.position > 0.02 {
                 Some(self.animator.preview_x.position)
@@ -492,6 +626,10 @@ impl BottomDockState {
             right_controls_width: self.animator.right_controls_width.position,
             right_controls_height: self.animator.right_controls_height.position,
             right_controls_radius: self.animator.right_controls_radius.position,
+            right_settings_expand: self.animator.right_settings_expand.position,
+            right_settings_width: self.animator.right_settings_width.position,
+            right_settings_height: self.animator.right_settings_height.position,
+            right_settings_radius: self.animator.right_settings_radius.position,
             center_expand: self.animator.center_expand.position,
             center_width: self.animator.center_width.position,
             center_height: self.animator.center_height.position,
@@ -517,6 +655,8 @@ impl BottomDockState {
             ControlCenterSubView::Main => 0,
         };
 
+        let calendar_show_today = self.calendar_view_year != self.today.year
+            || self.calendar_view_month != self.today.month;
         self.layout = compute_dock_layout(
             self.logical_width,
             self.logical_height,
@@ -535,6 +675,7 @@ impl BottomDockState {
             self.power_confirm,
             mixer_vis,
             subview_vis,
+            calendar_show_today,
             morph,
             hide_offset_y,
         );
@@ -650,10 +791,24 @@ impl BottomDockState {
             }
             CORE_EVENT_STATS => {
                 self.stats = self.core.borrow().stats_snapshot();
+                let now_date = local_today();
+                if now_date != self.today {
+                    if self.calendar_view_year == self.today.year
+                        && self.calendar_view_month == self.today.month
+                    {
+                        self.calendar_view_year = now_date.year;
+                        self.calendar_view_month = now_date.month;
+                    }
+                    self.today = now_date;
+                }
                 self.dirty = true;
             }
             CORE_EVENT_WEATHER => {
                 self.weather = self.core.borrow().weather_snapshot();
+                let now_date = local_today();
+                if now_date != self.today {
+                    self.today = now_date;
+                }
                 self.dirty = true;
             }
             CORE_EVENT_PRIVACY => {
@@ -694,7 +849,7 @@ impl BottomDockState {
                             self.graphics.clear_preview_bitmap();
                         }
                     }
-                    self.animator.set_fullscreen_hidden(next_hidden);
+                    self.animator.set_fullscreen_hidden(self.effective_hidden());
                     self.last_frame = Instant::now();
                     self.recompute_layout();
                 }
@@ -840,6 +995,9 @@ impl BottomDockState {
             layout: &self.layout,
             stats: &self.stats,
             weather: &self.weather,
+            today: self.today,
+            calendar_view_year: self.calendar_view_year,
+            calendar_view_month: self.calendar_view_month,
             privacy: &self.privacy,
             caffeine: self.caffeine,
             slots: &self.slots,
@@ -863,6 +1021,11 @@ impl BottomDockState {
             preview_minimized: self.preview.is_minimized,
             preview_hwnd: self.preview.target_hwnd,
             search_open: self.search_open,
+            idle_indicator_opacity: if !self.fullscreen_hidden && self.idle_hide.hidden {
+                ((self.animator.hide_progress.position - 0.55) / 0.45).clamp(0.0, 1.0)
+            } else {
+                0.0
+            },
             pin_drag: self.active_pin_drag.map(|d| {
                 (
                     d.from_idx,
@@ -978,6 +1141,8 @@ impl BottomDockHost {
             )
         };
         let anim_style = config.animation_style;
+        let idle_auto_hide_enabled = config.bottom_dock_idle_auto_hide;
+        let today = local_today();
 
         let mut boxed = Box::new(BottomDockState {
             hwnd,
@@ -1002,6 +1167,9 @@ impl BottomDockHost {
             separator_idx: None,
             stats,
             weather,
+            today,
+            calendar_view_year: today.year,
+            calendar_view_month: today.month,
             privacy,
             caffeine,
             volume_percent: vol,
@@ -1018,6 +1186,9 @@ impl BottomDockHost {
             cc_subview: ControlCenterSubView::Main,
             power_confirm: PendingPowerConfirm::None,
             fullscreen_hidden: false,
+            idle_hide: IdleAutoHideState::new(idle_auto_hide_enabled),
+            external_keep_visible: false,
+            context_menu_open: false,
             live_pill_width_dip: 188.0,
             expand_mode: DockExpandMode::None,
             center_expand_mode: CenterDockExpandMode::None,
@@ -1039,6 +1210,7 @@ impl BottomDockHost {
 
         boxed.sync_morph_targets(true);
         boxed.rebuild_slots_and_icons();
+        boxed.sync_idle_auto_hide();
 
         let state_ptr = Box::into_raw(boxed);
         unsafe {
@@ -1072,6 +1244,16 @@ impl BottomDockHost {
                 st.set_expand_mode(DockExpandMode::None);
             }
         }
+    }
+
+    pub fn set_expand_mode(&self, mode: DockExpandMode) {
+        unsafe {
+            (*self.state).set_expand_mode(mode);
+        }
+    }
+
+    pub fn expand_mode(&self) -> DockExpandMode {
+        unsafe { (*self.state).expand_mode }
     }
 
     /// Captures live screen-space geometry of Center Apps Dock for floating drawers (`WinSearch` & `Alt+Tab`).
@@ -1173,19 +1355,68 @@ impl BottomDockHost {
                 screen_y_px: tl.y,
                 width_dip: body.width,
                 height_dip: body.height,
+                radius_dip: st.layout.center_radius,
                 expand_progress: st.layout.center_expand_progress,
                 unfold_downward: st.layout.bar_position.unfolds_downward(),
             })
         }
     }
 
+    pub fn settings_body_snapshot(&self) -> Option<EmbeddedBodySnapshot> {
+        unsafe {
+            let st = &*self.state;
+            if st.expand_mode != DockExpandMode::RightSettings
+                && st.layout.right_settings_expand_progress <= 0.02
+            {
+                return None;
+            }
+            let rect = st.layout.right_settings_island;
+            let mut tl = POINT {
+                x: (rect.x * st.scale).round() as i32,
+                y: (rect.y * st.scale).round() as i32,
+            };
+            let _ = ClientToScreen(st.hwnd, &mut tl);
+            Some(EmbeddedBodySnapshot {
+                screen_x_px: tl.x,
+                screen_y_px: tl.y,
+                width_dip: rect.width,
+                height_dip: rect.height,
+                radius_dip: st.layout.right_settings_radius,
+                expand_progress: st.layout.right_settings_expand_progress,
+                unfold_downward: st.layout.bar_position.unfolds_downward(),
+            })
+        }
+    }
+
+    pub fn sync_external_idle_keep_visible(&self, keep_visible: bool) {
+        unsafe {
+            let st = &mut *self.state;
+            if st.external_keep_visible != keep_visible {
+                st.external_keep_visible = keep_visible;
+                st.sync_idle_auto_hide();
+            } else if keep_visible && st.idle_hide.hidden {
+                st.reveal_from_idle();
+            }
+        }
+    }
+
+    pub fn hide_motion_snapshot(&self) -> (f32, bool) {
+        unsafe {
+            let st = &*self.state;
+            let settled_hidden = st.effective_hidden() && st.animator.hide_progress.position > 0.85;
+            (st.current_hide_offset_y_dip(), settled_hidden)
+        }
+    }
+
     pub fn apply_customization_live(&self, config: &ShellCustomizationConfig) {
         unsafe {
             let st = &mut *self.state;
-            let layout_changed = st.config.bottom_dock_layout_mode
-                != config.bottom_dock_layout_mode
-                || st.config.bottom_dock_size != config.bottom_dock_size
+            let bar_mode_changed =
+                st.config.bottom_dock_layout_mode != config.bottom_dock_layout_mode;
+            let sizing_changed = st.config.bottom_dock_size != config.bottom_dock_size
                 || st.config.bottom_dock_scale_percent != config.bottom_dock_scale_percent;
+            let idle_hide_changed =
+                st.config.bottom_dock_idle_auto_hide != config.bottom_dock_idle_auto_hide;
             st.config = config.clone();
             st.palette = ThemePalette::resolve(
                 st.config.surface_theme,
@@ -1193,13 +1424,28 @@ impl BottomDockHost {
                 st.config.border_style,
             );
             st.animator.set_animation_style(st.config.animation_style);
-            if layout_changed {
+            if idle_hide_changed {
+                let act = st.idle_hide.set_enabled(config.bottom_dock_idle_auto_hide);
+                st.apply_idle_timer_action(act);
+                st.animator.set_fullscreen_hidden(st.effective_hidden());
+                st.last_frame = Instant::now();
+            }
+            if bar_mode_changed {
                 st.set_expand_mode(DockExpandMode::None);
                 st.reposition_and_resize();
             } else {
+                if sizing_changed || idle_hide_changed {
+                    let mon_rect = monitor_rect_for_window(st.hwnd);
+                    st.core.borrow().sync_work_area_for_layout(
+                        &st.config,
+                        mon_rect.into(),
+                        st.scale,
+                    );
+                }
                 st.sync_morph_targets(false);
                 st.recompute_layout();
             }
+            st.sync_idle_auto_hide();
         }
     }
 
@@ -1235,6 +1481,7 @@ impl Drop for BottomDockHost {
                 TIMER_PREVIEW_OPEN_ID,
                 TIMER_PREVIEW_CLOSE_ID,
                 TIMER_MIXER_POLL_ID,
+                TIMER_IDLE_HIDE_ID,
             ] {
                 let _ = KillTimer(self.hwnd, id);
             }
@@ -1274,6 +1521,13 @@ unsafe extern "system" fn dock_wnd_proc(
             }
             let lx = pt.x as f32 / state.scale;
             let ly = pt.y as f32 / state.scale;
+            if state.idle_hide.hidden && state.animator.hide_progress.position > 0.85 {
+                return if state.layout.idle_reveal_strip.contains(lx, ly) {
+                    LRESULT(HTCLIENT as isize)
+                } else {
+                    LRESULT(HTTRANSPARENT as isize)
+                };
+            }
             let hit = hit_test_dock_point(&state.layout, lx, ly);
             if hit == DockHitTarget::Outside {
                 // Keep hover bridge inside center_island <-> preview_card interactive while preview is open.
@@ -1316,6 +1570,9 @@ unsafe extern "system" fn dock_wnd_proc(
                     | DockHitTarget::LeftTabWeather
                     | DockHitTarget::LeftSystemCaffeineButton
                     | DockHitTarget::LeftWeatherRefreshButton
+                    | DockHitTarget::CalendarPrevMonth
+                    | DockHitTarget::CalendarNextMonth
+                    | DockHitTarget::CalendarToday
                     | DockHitTarget::RightControlsMuteButton
                     | DockHitTarget::RightControlsVolumeSlider
                     | DockHitTarget::RightControlsBrightnessSlider
@@ -1358,6 +1615,13 @@ unsafe extern "system" fn dock_wnd_proc(
             let (cx, cy) = decode_lparam_coords(lparam);
             let lx = cx as f32 / state.scale;
             let ly = cy as f32 / state.scale;
+
+            if state.idle_hide.hidden && !state.fullscreen_hidden {
+                state.hovered = DockHitTarget::IdleEdgeReveal;
+                state.reveal_from_idle();
+                return LRESULT(0);
+            }
+            state.sync_idle_auto_hide();
 
             if state.slider_drag != ActiveSliderDrag::None {
                 state.handle_slider_value_at_x(lx, false);
@@ -1412,12 +1676,8 @@ unsafe extern "system" fn dock_wnd_proc(
                 state.dirty = true;
 
                 if !state.expand_mode.is_open() {
-                    match next_hit {
-                        DockHitTarget::WinSearchButton => {
-                            state.set_expand_mode(DockExpandMode::None);
-                            state.pending_toggle_search = true;
-                        }
-                        DockHitTarget::AppSlot(idx) => {
+                    match resolve_dock_hover_action(next_hit) {
+                        DockHoverAction::InspectAppSlot(idx) => {
                             if let (Some(slot), Some(slot_rect)) =
                                 (state.slots.get(idx), state.layout.app_slots.get(idx))
                             {
@@ -1437,10 +1697,10 @@ unsafe extern "system" fn dock_wnd_proc(
                                 }
                             }
                         }
-                        DockHitTarget::PreviewCardBody | DockHitTarget::PreviewCloseButton => {
+                        DockHoverAction::KeepPreviewOpen => {
                             state.apply_preview_action(PreviewTimerAction::CancelAll);
                         }
-                        _ => {
+                        DockHoverAction::ClosePreview => {
                             let action = state.preview.on_hover_non_running_or_outside();
                             state.apply_preview_action(action);
                         }
@@ -1456,6 +1716,7 @@ unsafe extern "system" fn dock_wnd_proc(
             state.animator.set_hover_slot_active(false);
             let action = state.preview.on_hover_non_running_or_outside();
             state.apply_preview_action(action);
+            state.sync_idle_auto_hide();
             state.dirty = true;
             LRESULT(0)
         }
@@ -1463,6 +1724,13 @@ unsafe extern "system" fn dock_wnd_proc(
             let (cx, cy) = decode_lparam_coords(lparam);
             let lx = cx as f32 / state.scale;
             let ly = cy as f32 / state.scale;
+
+            if state.idle_hide.hidden && !state.fullscreen_hidden {
+                state.hovered = DockHitTarget::IdleEdgeReveal;
+                state.reveal_from_idle();
+                return LRESULT(0);
+            }
+            state.sync_idle_auto_hide();
             let target = hit_test_dock_point(&state.layout, lx, ly);
 
             if target == DockHitTarget::RightControlsVolumeSlider {
@@ -1501,6 +1769,13 @@ unsafe extern "system" fn dock_wnd_proc(
             let (cx, cy) = decode_lparam_coords(lparam);
             let lx = cx as f32 / state.scale;
             let ly = cy as f32 / state.scale;
+
+            if state.idle_hide.hidden && !state.fullscreen_hidden {
+                state.hovered = DockHitTarget::IdleEdgeReveal;
+                state.reveal_from_idle();
+                return LRESULT(0);
+            }
+            state.sync_idle_auto_hide();
 
             if state.slider_drag != ActiveSliderDrag::None {
                 state.handle_slider_value_at_x(lx, true);
@@ -1557,6 +1832,33 @@ unsafe extern "system" fn dock_wnd_proc(
                     DockHitTarget::LeftWeatherRefreshButton => {
                         state.core.borrow().refresh_weather_async();
                     }
+                    DockHitTarget::CalendarPrevMonth => {
+                        let (y, m) = step_calendar_month(
+                            state.calendar_view_year,
+                            state.calendar_view_month,
+                            -1,
+                        );
+                        state.calendar_view_year = y;
+                        state.calendar_view_month = m;
+                        state.recompute_layout();
+                    }
+                    DockHitTarget::CalendarNextMonth => {
+                        let (y, m) = step_calendar_month(
+                            state.calendar_view_year,
+                            state.calendar_view_month,
+                            1,
+                        );
+                        state.calendar_view_year = y;
+                        state.calendar_view_month = m;
+                        state.recompute_layout();
+                    }
+                    DockHitTarget::CalendarToday => {
+                        let now_date = local_today();
+                        state.today = now_date;
+                        state.calendar_view_year = now_date.year;
+                        state.calendar_view_month = now_date.month;
+                        state.recompute_layout();
+                    }
                     DockHitTarget::RightVolumeHit
                     | DockHitTarget::RightBrightnessHit
                     | DockHitTarget::RightStatusHit => {
@@ -1592,7 +1894,6 @@ unsafe extern "system" fn dock_wnd_proc(
                         state.core.borrow().toggle_microphone_mute_async();
                     }
                     DockHitTarget::CcSettingsButton | DockHitTarget::OpenSettings => {
-                        state.set_expand_mode(DockExpandMode::None);
                         state.pending_open_settings = true;
                     }
                     DockHitTarget::CcAppMute(row_idx) => {
@@ -1804,6 +2105,8 @@ unsafe extern "system" fn dock_wnd_proc(
                             );
                         }
                         let _ = SetForegroundWindow(hwnd);
+                        state.context_menu_open = true;
+                        state.sync_idle_auto_hide();
                         let cmd = TrackPopupMenu(
                             hmenu,
                             TPM_LEFTALIGN | TPM_RETURNCMD | TPM_NONOTIFY,
@@ -1813,6 +2116,8 @@ unsafe extern "system" fn dock_wnd_proc(
                             hwnd,
                             None,
                         );
+                        state.context_menu_open = false;
+                        state.sync_idle_auto_hide();
                         let _ = DestroyMenu(hmenu);
                         match cmd.0 as usize {
                             MENU_CMD_MOVE_LEFT if idx > 0 => {
@@ -1948,6 +2253,17 @@ unsafe extern "system" fn dock_wnd_proc(
                         state.recompute_layout();
                     }
                 }
+                TIMER_IDLE_HIDE_ID => {
+                    let _ = KillTimer(hwnd, TIMER_IDLE_HIDE_ID);
+                    let keep_visible = state.should_keep_visible_for_idle_hide();
+                    if state.idle_hide.on_hide_timer_fired(keep_visible) {
+                        state
+                            .animator
+                            .set_fullscreen_hidden(state.effective_hidden());
+                        state.last_frame = Instant::now();
+                        state.recompute_layout();
+                    }
+                }
                 _ => {}
             }
             LRESULT(0)
@@ -2077,6 +2393,26 @@ mod tests {
     use limzshell_core::models::{ShellAnimationStyle, ShellShapeProfile, ShellSizePreset};
 
     #[test]
+    fn winsearch_hover_closes_preview_without_toggling_search() {
+        assert_eq!(
+            resolve_dock_hover_action(DockHitTarget::WinSearchButton),
+            DockHoverAction::ClosePreview
+        );
+        assert_eq!(
+            resolve_dock_hover_action(DockHitTarget::AppSlot(2)),
+            DockHoverAction::InspectAppSlot(2)
+        );
+        assert_eq!(
+            resolve_dock_hover_action(DockHitTarget::PreviewCardBody),
+            DockHoverAction::KeepPreviewOpen
+        );
+        assert_eq!(
+            resolve_dock_hover_action(DockHitTarget::PreviewCloseButton),
+            DockHoverAction::KeepPreviewOpen
+        );
+    }
+
+    #[test]
     fn bottom_position_aligns_all_four_islands_within_1px_and_keeps_hrgn_in_bounds() {
         let mon = RECT {
             left: 0,
@@ -2122,6 +2458,7 @@ mod tests {
                 PendingPowerConfirm::None,
                 0,
                 0,
+                false,
                 IslandMorphState {
                     left_stats_expand: 0.0,
                     left_stats_width: sw,
@@ -2190,8 +2527,14 @@ mod tests {
                 assert!(top >= mon.top as f32 && bot <= mon.bottom as f32);
             }
 
-            let rects =
-                compute_dock_region_rects(&layout, ShellShapeProfile::Pill, false, false, scale);
+            let rects = compute_dock_region_rects(
+                &layout,
+                ShellShapeProfile::Pill,
+                false,
+                false,
+                false,
+                scale,
+            );
             assert_eq!(rects.len(), 5);
             for r in &rects {
                 assert!(r.left >= 0 && r.top >= 0, "negative HRGN rect: {r:?}");
@@ -2298,6 +2641,7 @@ mod tests {
                     PendingPowerConfirm::None,
                     2,
                     0,
+                    false,
                     morph,
                     0.0,
                 );
@@ -2322,8 +2666,14 @@ mod tests {
                         < 0.5,
                     "controls-to-settings gap drifted during {mode:?}"
                 );
-                let rects =
-                    compute_dock_region_rects(&lay, ShellShapeProfile::Pill, false, false, 1.0);
+                let rects = compute_dock_region_rects(
+                    &lay,
+                    ShellShapeProfile::Pill,
+                    false,
+                    false,
+                    false,
+                    1.0,
+                );
                 for r in &rects {
                     max_region_h = max_region_h.max(r.bottom - r.top);
                 }

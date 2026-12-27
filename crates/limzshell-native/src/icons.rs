@@ -32,6 +32,7 @@ pub enum LucideIcon {
     SlidersHorizontal,
     ChevronUp,
     ChevronDown,
+    ChevronLeft,
     ChevronRight,
     ArrowLeft,
     RefreshCw,
@@ -75,7 +76,7 @@ pub enum LucideIcon {
 }
 
 impl LucideIcon {
-    pub const ALL: [LucideIcon; 52] = [
+    pub const ALL: [LucideIcon; 53] = [
         Self::Wifi,
         Self::WifiOff,
         Self::Bluetooth,
@@ -90,6 +91,7 @@ impl LucideIcon {
         Self::SlidersHorizontal,
         Self::ChevronUp,
         Self::ChevronDown,
+        Self::ChevronLeft,
         Self::ChevronRight,
         Self::ArrowLeft,
         Self::RefreshCw,
@@ -286,6 +288,7 @@ pub fn icon_primitives(icon: LucideIcon) -> &'static [SvgPrimitive] {
         ],
         LucideIcon::ChevronUp => &[Path("m18 15-6-6-6 6")],
         LucideIcon::ChevronDown => &[Path("m6 9 6 6 6-6")],
+        LucideIcon::ChevronLeft => &[Path("m15 18-6-6 6-6")],
         LucideIcon::ChevronRight => &[Path("m9 18 6-6-6-6")],
         LucideIcon::ArrowLeft => &[Path("m12 19-7-7 7-7"), Path("M19 12H5")],
         LucideIcon::RefreshCw => &[
@@ -1123,8 +1126,8 @@ mod tests {
     }
 
     #[test]
-    fn all_52_lucide_icons_parse_cleanly_within_24x24_bounds() {
-        assert_eq!(LucideIcon::ALL.len(), 52);
+    fn all_lucide_icons_parse_cleanly_within_24x24_bounds() {
+        assert_eq!(LucideIcon::ALL.len(), 53);
         for (idx, &icon) in LucideIcon::ALL.iter().enumerate() {
             assert_eq!(
                 icon as usize, idx,

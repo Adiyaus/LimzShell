@@ -505,7 +505,7 @@ pub fn compute_native_target_work_area(
         scale_factor,
         hide_taskbar,
         MaximizedDockBehavior::WorkArea,
-        false,
+        config.bottom_dock_idle_auto_hide,
         config.bottom_dock_layout_mode,
         reserved_logical_px,
     )

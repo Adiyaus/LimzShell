@@ -270,8 +270,7 @@ impl DockGraphicsEngine {
 
         // Left Stats capsule: clipped cross-fade between resting metrics and expanded System panel.
         let stats_rest_alpha = (1.0 - layout.left_stats_expand_progress * 2.8).clamp(0.0, 1.0);
-        let stats_exp_alpha =
-            ((layout.left_stats_expand_progress - 0.22) / 0.78).clamp(0.0, 1.0);
+        let stats_exp_alpha = ((layout.left_stats_expand_progress - 0.22) / 0.78).clamp(0.0, 1.0);
         if stats_rest_alpha > 0.02 {
             self.with_clipped_layer(
                 layout.left_stats_island,
@@ -548,10 +547,7 @@ impl DockGraphicsEngine {
         Ok(())
     }
 
-    fn paint_left_weather_capsule(
-        &self,
-        state: &DockRenderState<'_>,
-    ) -> windows::core::Result<()> {
+    fn paint_left_weather_capsule(&self, state: &DockRenderState<'_>) -> windows::core::Result<()> {
         let layout = state.layout;
         let p = state.palette;
         let seg_r = ThemePalette::small_radius(state.shape);
@@ -677,7 +673,9 @@ impl DockGraphicsEngine {
                 Some((from_idx, _, offset_x)) if from_idx == idx => offset_x,
                 _ => 0.0,
             };
-            let is_dragged = state.pin_drag.is_some_and(|(from_idx, _, _)| from_idx == idx);
+            let is_dragged = state
+                .pin_drag
+                .is_some_and(|(from_idx, _, _)| from_idx == idx);
             let shifted_slot = RectF {
                 x: slot_rect.x + drag_offset_x,
                 y: slot_rect.y,

@@ -13,8 +13,7 @@ use windows::Foundation::Numerics::Matrix3x2;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{D2D1_COLOR_F, D2D_POINT_2F, D2D_RECT_F};
 use windows::Win32::Graphics::Direct2D::{
-    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE,
-    D2D1_ROUNDED_RECT,
+    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE, D2D1_ROUNDED_RECT,
 };
 use windows::Win32::Graphics::DirectWrite::{
     IDWriteTextFormat, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_FONT_WEIGHT_NORMAL,
@@ -1012,7 +1011,8 @@ impl SettingsState {
                     .iter()
                     .find(|c| c.action == SettingsAction::ScaleBar)
                 {
-                    let ratio = ((click_x - ctrl.rect.x) / ctrl.rect.width.max(1.0)).clamp(0.0, 1.0);
+                    let ratio =
+                        ((click_x - ctrl.rect.x) / ctrl.rect.width.max(1.0)).clamp(0.0, 1.0);
                     let raw = 75.0 + ratio * 40.0;
                     let snapped = ((raw / 5.0).round() as u16 * 5).clamp(75, 115);
                     self.config.top_pill_scale_percent = snapped;
@@ -1361,7 +1361,12 @@ impl SettingsState {
                 self.surface.solid_brush.SetColor(&p.card_bg.to_d2d());
                 ctx.FillRoundedRectangle(&rr(card.rect, 10.0), &self.surface.solid_brush);
                 self.surface.solid_brush.SetColor(&p.card_border.to_d2d());
-                ctx.DrawRoundedRectangle(&rr(card.rect, 10.0), &self.surface.solid_brush, 1.0, None);
+                ctx.DrawRoundedRectangle(
+                    &rr(card.rect, 10.0),
+                    &self.surface.solid_brush,
+                    1.0,
+                    None,
+                );
                 for &div_y in &card.dividers {
                     self.surface.solid_brush.SetColor(&p.divider.to_d2d());
                     ctx.DrawLine(
@@ -1421,7 +1426,8 @@ impl SettingsState {
             let max_s = self.max_scroll();
             if max_s > 1.0 {
                 let track_h = SETTINGS_H - HEADER_H - 20.0;
-                let ratio = ((SETTINGS_H - HEADER_H) / self.layout.content_height_dip).clamp(0.2, 0.9);
+                let ratio =
+                    ((SETTINGS_H - HEADER_H) / self.layout.content_height_dip).clamp(0.2, 0.9);
                 let thumb_h = (track_h * ratio).max(28.0);
                 let progress = (self.scroll_y / max_s).clamp(0.0, 1.0);
                 let thumb_y = HEADER_H + 10.0 + progress * (track_h - thumb_h);
@@ -1511,13 +1517,20 @@ impl SettingsState {
                 self.surface.solid_brush.SetColor(&p.surface_mid.to_d2d());
                 ctx.FillRoundedRectangle(&rr(cap, cap_r), &self.surface.solid_brush);
                 self.surface.solid_brush.SetColor(&p.border.to_d2d());
-                ctx.DrawRoundedRectangle(&rr(cap, cap_r), &self.surface.solid_brush, border_w, None);
+                ctx.DrawRoundedRectangle(
+                    &rr(cap, cap_r),
+                    &self.surface.solid_brush,
+                    border_w,
+                    None,
+                );
 
                 // Minimal interior cues per capsule.
                 let cy = cap.y + cap.height * 0.5;
                 match i {
                     0 => {
-                        self.surface.solid_brush.SetColor(&p.text_secondary.to_d2d());
+                        self.surface
+                            .solid_brush
+                            .SetColor(&p.text_secondary.to_d2d());
                         ctx.FillRoundedRectangle(
                             &rr(
                                 RectF {
@@ -1544,10 +1557,15 @@ impl SettingsState {
                         );
                     }
                     1 => {
-                        self.surface.solid_brush.SetColor(&p.brightness_fill.to_d2d());
+                        self.surface
+                            .solid_brush
+                            .SetColor(&p.brightness_fill.to_d2d());
                         ctx.FillEllipse(
                             &D2D1_ELLIPSE {
-                                point: D2D_POINT_2F { x: cap.x + 9.0, y: cy },
+                                point: D2D_POINT_2F {
+                                    x: cap.x + 9.0,
+                                    y: cy,
+                                },
                                 radiusX: 2.5,
                                 radiusY: 2.5,
                             },
@@ -1630,7 +1648,9 @@ impl SettingsState {
                         }
                     }
                     4 => {
-                        self.surface.solid_brush.SetColor(&p.text_secondary.to_d2d());
+                        self.surface
+                            .solid_brush
+                            .SetColor(&p.text_secondary.to_d2d());
                         ctx.FillRoundedRectangle(
                             &rr(
                                 RectF {
@@ -1885,11 +1905,7 @@ impl SettingsState {
                     } else {
                         p.well_bg
                     };
-                    let card_bdr = if ctrl.active {
-                        p.accent
-                    } else {
-                        p.card_border
-                    };
+                    let card_bdr = if ctrl.active { p.accent } else { p.card_border };
                     self.surface.solid_brush.SetColor(&card_bg.to_d2d());
                     ctx.FillRoundedRectangle(&rr(ctrl.rect, 10.0), &self.surface.solid_brush);
                     self.surface.solid_brush.SetColor(&card_bdr.to_d2d());
@@ -1910,7 +1926,12 @@ impl SettingsState {
                     self.surface.solid_brush.SetColor(&sw_bg.to_d2d());
                     ctx.FillRoundedRectangle(&rr(swatch, 6.0), &self.surface.solid_brush);
                     self.surface.solid_brush.SetColor(&sw_bdr.to_d2d());
-                    ctx.DrawRoundedRectangle(&rr(swatch, 6.0), &self.surface.solid_brush, 1.0, None);
+                    ctx.DrawRoundedRectangle(
+                        &rr(swatch, 6.0),
+                        &self.surface.solid_brush,
+                        1.0,
+                        None,
+                    );
                     self.surface.solid_brush.SetColor(&sw_ink.to_d2d());
                     ctx.FillRoundedRectangle(
                         &rr(
@@ -2076,11 +2097,7 @@ impl SettingsState {
                     } else {
                         p.well_bg
                     };
-                    let bdr = if ctrl.active {
-                        p.accent
-                    } else {
-                        p.card_border
-                    };
+                    let bdr = if ctrl.active { p.accent } else { p.card_border };
                     self.surface.solid_brush.SetColor(&bg.to_d2d());
                     ctx.FillRoundedRectangle(&rr(ctrl.rect, 10.0), &self.surface.solid_brush);
                     self.surface.solid_brush.SetColor(&bdr.to_d2d());
@@ -2163,7 +2180,12 @@ impl SettingsState {
                     self.surface.solid_brush.SetColor(&bg.to_d2d());
                     ctx.FillRoundedRectangle(&rr(ctrl.rect, 7.0), &self.surface.solid_brush);
                     self.surface.solid_brush.SetColor(&p.card_border.to_d2d());
-                    ctx.DrawRoundedRectangle(&rr(ctrl.rect, 7.0), &self.surface.solid_brush, 1.0, None);
+                    ctx.DrawRoundedRectangle(
+                        &rr(ctrl.rect, 7.0),
+                        &self.surface.solid_brush,
+                        1.0,
+                        None,
+                    );
                     self.draw_text(ctrl.label, &self.formats.pill, ctrl.rect, p.text_primary);
                 }
                 ControlKind::ScaleTrack => {
@@ -2746,15 +2768,8 @@ mod tests {
             SettingsTab::Behavior,
             SettingsTab::Updates,
         ] {
-            let lay = build_settings_layout(
-                tab,
-                &cfg,
-                true,
-                false,
-                true,
-                true,
-                &UpdaterPhase::Idle,
-            );
+            let lay =
+                build_settings_layout(tab, &cfg, true, false, true, true, &UpdaterPhase::Idle);
 
             // Every control stays inside its column bounds.
             for ctrl in &lay.controls {
@@ -2937,6 +2952,9 @@ mod tests {
             Some(last_idx)
         );
         // Clicks inside header area must never hit scrolled content rows.
-        assert_eq!(hit_test_layout_at(&lay, max_scroll, click_x, HEADER_H - 10.0), None);
+        assert_eq!(
+            hit_test_layout_at(&lay, max_scroll, click_x, HEADER_H - 10.0),
+            None
+        );
     }
 }

@@ -34,11 +34,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
     HTCLIENT, HTTRANSPARENT, HWND_TOPMOST, IDC_ARROW, IDC_HAND, MA_NOACTIVATE, MF_GRAYED,
     MF_SEPARATOR, MF_STRING, MSLLHOOKSTRUCT, SPI_GETCLIENTAREAANIMATION, SWP_NOACTIVATE,
     SW_SHOWNOACTIVATE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, TPM_LEFTALIGN, TPM_NONOTIFY,
-    TPM_RETURNCMD, WH_MOUSE_LL, WM_APP, WM_CAPTURECHANGED, WM_DESTROY, WM_DPICHANGED, WM_ENDSESSION,
-    WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEACTIVATE,
-    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_QUERYENDSESSION, WM_RBUTTONDOWN, WM_RBUTTONUP,
-    WM_SETCURSOR, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSEXW, WS_EX_NOACTIVATE,
-    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    TPM_RETURNCMD, WH_MOUSE_LL, WM_APP, WM_CAPTURECHANGED, WM_DESTROY, WM_DPICHANGED,
+    WM_ENDSESSION, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP,
+    WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_QUERYENDSESSION,
+    WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSEXW,
+    WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 use crate::bridge::{
@@ -1414,10 +1414,10 @@ unsafe extern "system" fn dock_wnd_proc(
                 if !state.expand_mode.is_open() {
                     match next_hit {
                         DockHitTarget::WinSearchButton => {
-                        state.set_expand_mode(DockExpandMode::None);
-                        state.pending_toggle_search = true;
-                    }
-                    DockHitTarget::AppSlot(idx) => {
+                            state.set_expand_mode(DockExpandMode::None);
+                            state.pending_toggle_search = true;
+                        }
+                        DockHitTarget::AppSlot(idx) => {
                             if let (Some(slot), Some(slot_rect)) =
                                 (state.slots.get(idx), state.layout.app_slots.get(idx))
                             {
@@ -1771,12 +1771,8 @@ unsafe extern "system" fn dock_wnd_proc(
                             } else {
                                 MF_STRING
                             };
-                            let _ = AppendMenuW(
-                                hmenu,
-                                left_flags,
-                                MENU_CMD_MOVE_LEFT,
-                                w!("Move Left"),
-                            );
+                            let _ =
+                                AppendMenuW(hmenu, left_flags, MENU_CMD_MOVE_LEFT, w!("Move Left"));
                             let _ = AppendMenuW(
                                 hmenu,
                                 right_flags,
@@ -2194,13 +2190,8 @@ mod tests {
                 assert!(top >= mon.top as f32 && bot <= mon.bottom as f32);
             }
 
-            let rects = compute_dock_region_rects(
-                &layout,
-                ShellShapeProfile::Pill,
-                false,
-                false,
-                scale,
-            );
+            let rects =
+                compute_dock_region_rects(&layout, ShellShapeProfile::Pill, false, false, scale);
             assert_eq!(rects.len(), 5);
             for r in &rects {
                 assert!(r.left >= 0 && r.top >= 0, "negative HRGN rect: {r:?}");
@@ -2331,13 +2322,8 @@ mod tests {
                         < 0.5,
                     "controls-to-settings gap drifted during {mode:?}"
                 );
-                let rects = compute_dock_region_rects(
-                    &lay,
-                    ShellShapeProfile::Pill,
-                    false,
-                    false,
-                    1.0,
-                );
+                let rects =
+                    compute_dock_region_rects(&lay, ShellShapeProfile::Pill, false, false, 1.0);
                 for r in &rects {
                     max_region_h = max_region_h.max(r.bottom - r.top);
                 }

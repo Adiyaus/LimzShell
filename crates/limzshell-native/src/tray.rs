@@ -22,7 +22,7 @@ use crate::single_instance::activate_instance_message_id;
 
 const TRAY_CLASS_NAME: PCWSTR = w!("LimzShellNativeTray");
 const TRAY_WINDOW_TITLE: PCWSTR = w!("LimzShell Tray");
-const TRAY_TOOLTIP: &str = "LimzShell 2.0.0";
+const TRAY_TOOLTIP: &str = concat!("LimzShell ", env!("CARGO_PKG_VERSION"));
 const TRAY_ICON_UID: u32 = 1;
 const WM_APP_TRAY_ICON: u32 = WM_APP + 40;
 

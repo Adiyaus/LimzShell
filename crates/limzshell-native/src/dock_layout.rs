@@ -328,7 +328,11 @@ pub fn dock_target_island_metrics(
         _ => (rest.controls_w, row_h, rest_r),
     };
 
-    (left_stats_target, left_weather_target, right_controls_target)
+    (
+        left_stats_target,
+        left_weather_target,
+        right_controls_target,
+    )
 }
 
 pub fn center_dock_resting_width(
@@ -688,8 +692,7 @@ pub fn compute_dock_layout(
         && matches!(
             center_expand_mode,
             CenterDockExpandMode::WinSearch | CenterDockExpandMode::AltTab
-        )
-    {
+        ) {
         let div_y = if unfold_down {
             row_y + row_height
         } else {
@@ -813,9 +816,8 @@ pub fn compute_dock_layout(
         None
     };
 
-    let stats_settle = (1.0 - left_stats_expand)
-        * MORPH_CONTENT_SETTLE_DIP
-        * if unfold_down { -1.0 } else { 1.0 };
+    let stats_settle =
+        (1.0 - left_stats_expand) * MORPH_CONTENT_SETTLE_DIP * if unfold_down { -1.0 } else { 1.0 };
     let weather_settle = (1.0 - left_weather_expand)
         * MORPH_CONTENT_SETTLE_DIP
         * if unfold_down { -1.0 } else { 1.0 };
@@ -948,76 +950,76 @@ pub fn compute_dock_layout(
             let iw = (bounds.width - 28.0).max(160.0);
             let mut cy = bounds.y + 14.0 + weather_settle;
 
-        // Unified header bar: map-pin + city | System pill + Refresh + Collapse.
-        let collapse_btn = RectF {
-            x: ix + iw - 24.0,
-            y: cy,
-            width: 24.0,
-            height: 24.0,
-        };
-        let refresh_btn = RectF {
-            x: collapse_btn.x - 6.0 - 24.0,
-            y: cy,
-            width: 24.0,
-            height: 24.0,
-        };
-        let tab_system_btn = RectF {
-            x: refresh_btn.x - 6.0 - 56.0,
-            y: cy + 1.0,
-            width: 56.0,
-            height: 22.0,
-        };
-        let header_city = RectF {
-            x: ix + 18.0,
-            y: cy,
-            width: (tab_system_btn.x - 6.0 - (ix + 18.0)).max(60.0),
-            height: 24.0,
-        };
-        cy += 36.0;
+            // Unified header bar: map-pin + city | System pill + Refresh + Collapse.
+            let collapse_btn = RectF {
+                x: ix + iw - 24.0,
+                y: cy,
+                width: 24.0,
+                height: 24.0,
+            };
+            let refresh_btn = RectF {
+                x: collapse_btn.x - 6.0 - 24.0,
+                y: cy,
+                width: 24.0,
+                height: 24.0,
+            };
+            let tab_system_btn = RectF {
+                x: refresh_btn.x - 6.0 - 56.0,
+                y: cy + 1.0,
+                width: 56.0,
+                height: 22.0,
+            };
+            let header_city = RectF {
+                x: ix + 18.0,
+                y: cy,
+                width: (tab_system_btn.x - 6.0 - (ix + 18.0)).max(60.0),
+                height: 24.0,
+            };
+            cy += 36.0;
 
-        // Hero temperature + condition on left, recessed weather vector icon on right (height 64).
-        let icon_rect = RectF {
-            x: ix + iw - 52.0,
-            y: cy + 6.0,
-            width: 52.0,
-            height: 52.0,
-        };
-        let temp_rect = RectF {
-            x: ix,
-            y: cy + 2.0,
-            width: (icon_rect.x - 10.0 - ix).max(80.0),
-            height: 36.0,
-        };
-        let condition_rect = RectF {
-            x: ix,
-            y: cy + 40.0,
-            width: (icon_rect.x - 10.0 - ix).max(80.0),
-            height: 18.0,
-        };
-        cy += 76.0;
+            // Hero temperature + condition on left, recessed weather vector icon on right (height 64).
+            let icon_rect = RectF {
+                x: ix + iw - 52.0,
+                y: cy + 6.0,
+                width: 52.0,
+                height: 52.0,
+            };
+            let temp_rect = RectF {
+                x: ix,
+                y: cy + 2.0,
+                width: (icon_rect.x - 10.0 - ix).max(80.0),
+                height: 36.0,
+            };
+            let condition_rect = RectF {
+                x: ix,
+                y: cy + 40.0,
+                width: (icon_rect.x - 10.0 - ix).max(80.0),
+                height: 18.0,
+            };
+            cy += 76.0;
 
-        // Footer detail row (height 26 -> ends at y + 152, bottom pad = 14).
-        let detail_rect = RectF {
-            x: ix,
-            y: cy,
-            width: iw,
-            height: 26.0,
-        };
+            // Footer detail row (height 26 -> ends at y + 152, bottom pad = 14).
+            let detail_rect = RectF {
+                x: ix,
+                y: cy,
+                width: iw,
+                height: 26.0,
+            };
 
-        Some(LeftWeatherPanelLayout {
-            bounds,
-            header_city,
-            tab_system_btn,
-            refresh_btn,
-            collapse_btn,
-            icon_rect,
-            temp_rect,
-            condition_rect,
-            detail_rect,
-        })
-    } else {
-        None
-    };
+            Some(LeftWeatherPanelLayout {
+                bounds,
+                header_city,
+                tab_system_btn,
+                refresh_btn,
+                collapse_btn,
+                icon_rect,
+                temp_rect,
+                condition_rect,
+                detail_rect,
+            })
+        } else {
+            None
+        };
 
     // In-place expanded RightControls panel inside `right_controls_island`.
     let right_controls_panel =
@@ -1724,13 +1726,8 @@ mod tests {
             }
 
             // HRGN must contain all 5 BottomDockHost capsules and exclude all gaps + pill_slot.
-            let rects = compute_dock_region_rects(
-                &layout,
-                ShellShapeProfile::Pill,
-                false,
-                false,
-                1.0,
-            );
+            let rects =
+                compute_dock_region_rects(&layout, ShellShapeProfile::Pill, false, false, 1.0);
             assert_eq!(rects.len(), 5);
             for capsule in [
                 layout.left_stats_island,

@@ -819,8 +819,7 @@ mod tests {
         assert_eq!(r_open.width, 604.0);
         assert_eq!(r_open.height, 556.0);
         assert!(
-            (wy as f32 + r_open.bottom()
-                - (floating_anchor.dock_top_y_px as f32 - DRAWER_GAP_DIP))
+            (wy as f32 + r_open.bottom() - (floating_anchor.dock_top_y_px as f32 - DRAWER_GAP_DIP))
                 .abs()
                 <= 1.0
         );

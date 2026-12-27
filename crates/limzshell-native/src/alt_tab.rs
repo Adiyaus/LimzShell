@@ -475,8 +475,7 @@ impl AltTabState {
     fn is_animating(&self) -> bool {
         self.morph.is_animating()
             || (self.morph.is_visible()
-                && (!self.highlight_x.is_settled(0.4, 1.0)
-                    || !self.scroll_x.is_settled(0.4, 1.0)))
+                && (!self.highlight_x.is_settled(0.4, 1.0) || !self.scroll_x.is_settled(0.4, 1.0)))
     }
 
     fn step_animation(&mut self) {

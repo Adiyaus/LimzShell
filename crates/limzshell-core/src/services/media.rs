@@ -37,6 +37,9 @@ const UNIX_EPOCH_FILETIME_100NS: i64 = 116_444_736_000_000_000;
 const SMTC_DEBOUNCE_MS: u64 = 45;
 const SMTC_RESYNC_FIRST_DELAY_MS: u64 = 300;
 const SMTC_RESYNC_SECOND_DELAY_MS: u64 = 900;
+const SMTC_RECONCILE_INTERVAL: Duration = Duration::from_secs(3);
+const SMTC_INIT_BACKOFF_INITIAL_MS: u64 = 400;
+const SMTC_INIT_BACKOFF_MAX_MS: u64 = 5000;
 const AUMID_LOOKUP_CACHE_LIMIT: usize = 64;
 
 /// `PKEY_ItemNameDisplay`: `{B725F130-47EF-101A-A5F1-02608C9EEBAC}`, pid 10.
@@ -815,33 +818,141 @@ fn session_playback_kind(session: &GlobalSystemMediaTransportControlsSession) ->
         .unwrap_or(SmtcPlaybackKind::Closed)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SmtcSessionCandidate {
+    pub status: SmtcPlaybackKind,
+    pub is_current: bool,
+    pub has_title: bool,
+    pub has_artist: bool,
+    pub has_album: bool,
+}
+
+/// Deterministic multi-session priority: Playing > Changing > live Paused/Opened, with CurrentSession and metadata tie-breakers.
+pub fn select_best_smtc_candidate(candidates: &[SmtcSessionCandidate]) -> Option<usize> {
+    let mut best: Option<(usize, (u8, u8, u8))> = None;
+    for (idx, c) in candidates.iter().enumerate() {
+        let title = if c.has_title { "t" } else { "" };
+        let artist = if c.has_artist { "a" } else { "" };
+        let album = c.has_album.then_some("b");
+        if !is_live_smtc_session(c.status, title, artist, album) {
+            continue;
+        }
+        let tier = match c.status {
+            SmtcPlaybackKind::Playing => 3,
+            SmtcPlaybackKind::Changing => 2,
+            SmtcPlaybackKind::Paused | SmtcPlaybackKind::Opened => 1,
+            SmtcPlaybackKind::Closed | SmtcPlaybackKind::Stopped => 0,
+        };
+        let meta_score = u8::from(c.has_title) + u8::from(c.has_artist) + u8::from(c.has_album);
+        let score = (tier, u8::from(c.is_current), meta_score);
+        if best.is_none_or(|(_, best_score)| score > best_score) {
+            best = Some((idx, score));
+        }
+    }
+    best.map(|(idx, _)| idx)
+}
+
+fn read_session_metadata_presence(
+    session: &GlobalSystemMediaTransportControlsSession,
+) -> (bool, bool, bool) {
+    let Some(props) = session
+        .TryGetMediaPropertiesAsync()
+        .ok()
+        .and_then(|op| op.get().ok())
+    else {
+        return (false, false, false);
+    };
+    let has_title = props
+        .Title()
+        .ok()
+        .is_some_and(|s| !s.to_string().trim().is_empty());
+    let has_artist = props
+        .Artist()
+        .ok()
+        .is_some_and(|s| !s.to_string().trim().is_empty())
+        || props
+            .AlbumArtist()
+            .ok()
+            .is_some_and(|s| !s.to_string().trim().is_empty());
+    let has_album = props
+        .AlbumTitle()
+        .ok()
+        .is_some_and(|s| !s.to_string().trim().is_empty());
+    (has_title, has_artist, has_album)
+}
+
+fn collect_all_smtc_sessions(
+    manager: &GlobalSystemMediaTransportControlsSessionManager,
+) -> Vec<GlobalSystemMediaTransportControlsSession> {
+    let mut out = Vec::new();
+    if let Ok(sessions) = manager.GetSessions() {
+        if let Ok(count) = sessions.Size() {
+            for idx in 0..count {
+                if let Ok(s) = sessions.GetAt(idx) {
+                    if !out.iter().any(|existing| existing == &s) {
+                        out.push(s);
+                    }
+                }
+            }
+        }
+    }
+    if let Ok(current) = manager.GetCurrentSession() {
+        if !out.iter().any(|existing| existing == &current) {
+            out.push(current);
+        }
+    }
+    out
+}
+
 fn resolve_active_session(
     manager: &GlobalSystemMediaTransportControlsSessionManager,
 ) -> Option<GlobalSystemMediaTransportControlsSession> {
-    if let Ok(current) = manager.GetCurrentSession() {
-        let kind = session_playback_kind(&current);
-        if !matches!(kind, SmtcPlaybackKind::Closed | SmtcPlaybackKind::Stopped) {
-            return Some(current);
+    let sessions = collect_all_smtc_sessions(manager);
+    if sessions.is_empty() {
+        return None;
+    }
+    let current = manager.GetCurrentSession().ok();
+    let mut candidates = Vec::with_capacity(sessions.len());
+    for session in &sessions {
+        let status = session_playback_kind(session);
+        let is_current = current.as_ref().is_some_and(|cur| cur == session);
+        let (has_title, has_artist, has_album) =
+            if matches!(status, SmtcPlaybackKind::Closed | SmtcPlaybackKind::Stopped) {
+                (false, false, false)
+            } else {
+                read_session_metadata_presence(session)
+            };
+        candidates.push(SmtcSessionCandidate {
+            status,
+            is_current,
+            has_title,
+            has_artist,
+            has_album,
+        });
+    }
+    select_best_smtc_candidate(&candidates).map(|idx| sessions[idx].clone())
+}
+
+fn sync_tracked_sessions(
+    manager: &GlobalSystemMediaTransportControlsSessionManager,
+    tracked: &mut Vec<TrackedSession>,
+    tx: &Sender<SmtcSignal>,
+) {
+    let current_sessions = collect_all_smtc_sessions(manager);
+    let mut retained = Vec::with_capacity(current_sessions.len());
+    for entry in tracked.drain(..) {
+        if current_sessions.iter().any(|s| s == &entry.session) {
+            retained.push(entry);
+        } else {
+            entry.detach();
         }
     }
-    let sessions = manager.GetSessions().ok()?;
-    let count = sessions.Size().ok()?;
-    let mut fallback: Option<GlobalSystemMediaTransportControlsSession> = None;
-    for idx in 0..count {
-        let Ok(candidate) = sessions.GetAt(idx) else {
-            continue;
-        };
-        let kind = session_playback_kind(&candidate);
-        if kind == SmtcPlaybackKind::Playing {
-            return Some(candidate);
-        }
-        if fallback.is_none()
-            && !matches!(kind, SmtcPlaybackKind::Closed | SmtcPlaybackKind::Stopped)
-        {
-            fallback = Some(candidate);
+    for session in current_sessions {
+        if !retained.iter().any(|entry| entry.session == session) {
+            retained.push(TrackedSession::attach(session, tx));
         }
     }
-    fallback
+    *tracked = retained;
 }
 
 fn read_thumbnail_raw_bytes(
@@ -1192,9 +1303,9 @@ fn detach_all(
     manager: &GlobalSystemMediaTransportControlsSessionManager,
     cur_token: Option<EventRegistrationToken>,
     sessions_token: Option<EventRegistrationToken>,
-    tracked: Option<TrackedSession>,
+    tracked: Vec<TrackedSession>,
 ) {
-    if let Some(t) = tracked {
+    for t in tracked {
         t.detach();
     }
     if let Some(token) = cur_token {
@@ -1226,32 +1337,25 @@ pub fn start_media_watcher(shared: Arc<MediaSharedState>, sink: Arc<dyn ShellEve
         .spawn(move || {
             let _com = ComMtaGuard::init();
 
-            let mut manager: Option<GlobalSystemMediaTransportControlsSessionManager> = None;
-            for attempt in 0..4 {
+            let mut backoff_ms = SMTC_INIT_BACKOFF_INITIAL_MS;
+            let manager = loop {
                 if matches!(rx.try_recv(), Ok(SmtcSignal::Shutdown)) {
                     worker_shared.ready.store(true, Ordering::Release);
                     return;
                 }
                 if let Ok(op) = GlobalSystemMediaTransportControlsSessionManager::RequestAsync() {
                     if let Ok(mgr) = op.get() {
-                        manager = Some(mgr);
-                        break;
+                        break mgr;
                     }
                 }
-                if attempt < 3 {
-                    match rx.recv_timeout(Duration::from_millis(400)) {
-                        Ok(SmtcSignal::Shutdown) | Err(RecvTimeoutError::Disconnected) => {
-                            worker_shared.ready.store(true, Ordering::Release);
-                            return;
-                        }
-                        _ => {}
+                match rx.recv_timeout(Duration::from_millis(backoff_ms)) {
+                    Ok(SmtcSignal::Shutdown) | Err(RecvTimeoutError::Disconnected) => {
+                        worker_shared.ready.store(true, Ordering::Release);
+                        return;
                     }
+                    _ => {}
                 }
-            }
-
-            let Some(manager) = manager else {
-                worker_shared.ready.store(true, Ordering::Release);
-                return;
+                backoff_ms = (backoff_ms * 2).min(SMTC_INIT_BACKOFF_MAX_MS);
             };
 
             let tx_cur = tx.clone();
@@ -1276,11 +1380,13 @@ pub fn start_media_watcher(shared: Arc<MediaSharedState>, sink: Arc<dyn ShellEve
                 }))
                 .ok();
 
-            let mut tracked: Option<TrackedSession> = None;
+            let mut tracked: Vec<TrackedSession> = Vec::new();
+            let mut active_session_ref: Option<GlobalSystemMediaTransportControlsSession> = None;
             let mut pending_resyncs: [Option<(u64, Instant)>; 2] = [None, None];
 
+            sync_tracked_sessions(&manager, &mut tracked, &tx);
             if let Some(session) = resolve_active_session(&manager) {
-                tracked = Some(TrackedSession::attach(session.clone(), &tx));
+                active_session_ref = Some(session.clone());
                 let snap =
                     read_session_snapshot(&session, None, true, worker_shared.thumbnail_mode);
                 update_shared_and_emit(sink.as_ref(), &worker_shared, snap);
@@ -1295,10 +1401,13 @@ pub fn start_media_watcher(shared: Arc<MediaSharedState>, sink: Arc<dyn ShellEve
                     .filter_map(|slot| slot.map(|(_, at)| at))
                     .min();
 
-                let recv_res = match next_deadline {
-                    Some(deadline) => rx.recv_timeout(deadline.saturating_duration_since(now)),
-                    None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
+                let wait_dur = match next_deadline {
+                    Some(deadline) => deadline
+                        .saturating_duration_since(now)
+                        .min(SMTC_RECONCILE_INTERVAL),
+                    None => SMTC_RECONCILE_INTERVAL,
                 };
+                let recv_res = rx.recv_timeout(wait_dur);
 
                 let mut rebind_session = false;
                 let mut refresh_thumb = false;
@@ -1322,6 +1431,11 @@ pub fn start_media_watcher(shared: Arc<MediaSharedState>, sink: Arc<dyn ShellEve
                                     }
                                 }
                             }
+                        }
+                        if !from_delayed_resync {
+                            // Safety-net reconciliation catches missed Windows SMTC notifications.
+                            rebind_session = true;
+                            should_refresh = true;
                         }
                     }
                     Ok(SmtcSignal::ScheduleDelayedResync { generation }) => {
@@ -1455,21 +1569,22 @@ pub fn start_media_watcher(shared: Arc<MediaSharedState>, sink: Arc<dyn ShellEve
                     continue;
                 }
 
+                if rebind_session {
+                    sync_tracked_sessions(&manager, &mut tracked, &tx);
+                }
+
                 let active_session = resolve_active_session(&manager);
-                let session_changed = match (&tracked, &active_session) {
-                    (Some(t), Some(s)) => &t.session != s,
+                let session_changed = match (&active_session_ref, &active_session) {
+                    (Some(prev), Some(next)) => prev != next,
                     (None, None) => false,
                     _ => true,
                 };
-
-                if rebind_session || session_changed {
-                    if let Some(old) = tracked.take() {
-                        old.detach();
+                if session_changed {
+                    active_session_ref = active_session.clone();
+                    if !rebind_session {
+                        sync_tracked_sessions(&manager, &mut tracked, &tx);
                     }
-                    if let Some(ref next_session) = active_session {
-                        tracked = Some(TrackedSession::attach(next_session.clone(), &tx));
-                        refresh_thumb = true;
-                    }
+                    refresh_thumb = true;
                 }
 
                 let prev_snap = worker_shared
@@ -1514,7 +1629,7 @@ pub fn start_media_watcher(shared: Arc<MediaSharedState>, sink: Arc<dyn ShellEve
                 }
             }
 
-            detach_all(&manager, cur_token, sessions_token, tracked.take());
+            detach_all(&manager, cur_token, sessions_token, tracked);
         })
         .ok();
 
@@ -2007,5 +2122,115 @@ mod tests {
             "",
             None
         ));
+    }
+
+    #[test]
+    fn select_best_smtc_candidate_prefers_playing_over_paused_current_session() {
+        let candidates = [
+            SmtcSessionCandidate {
+                status: SmtcPlaybackKind::Paused,
+                is_current: true,
+                has_title: true,
+                has_artist: true,
+                has_album: true,
+            },
+            SmtcSessionCandidate {
+                status: SmtcPlaybackKind::Playing,
+                is_current: false,
+                has_title: true,
+                has_artist: false,
+                has_album: false,
+            },
+        ];
+        assert_eq!(select_best_smtc_candidate(&candidates), Some(1));
+    }
+
+    #[test]
+    fn select_best_smtc_candidate_ranks_playing_changing_live_paused_and_ignores_dead() {
+        // Two playing sessions: prefer current session, else richer metadata.
+        let both_playing = [
+            SmtcSessionCandidate {
+                status: SmtcPlaybackKind::Playing,
+                is_current: false,
+                has_title: true,
+                has_artist: true,
+                has_album: true,
+            },
+            SmtcSessionCandidate {
+                status: SmtcPlaybackKind::Playing,
+                is_current: true,
+                has_title: true,
+                has_artist: false,
+                has_album: false,
+            },
+        ];
+        assert_eq!(select_best_smtc_candidate(&both_playing), Some(1));
+
+        // Changing beats live Paused even if Paused is current.
+        let changing_vs_paused = [
+            SmtcSessionCandidate {
+                status: SmtcPlaybackKind::Paused,
+                is_current: true,
+                has_title: true,
+                has_artist: true,
+                has_album: false,
+            },
+            SmtcSessionCandidate {
+                status: SmtcPlaybackKind::Changing,
+                is_current: false,
+                has_title: false,
+                has_artist: false,
+                has_album: false,
+            },
+        ];
+        assert_eq!(select_best_smtc_candidate(&changing_vs_paused), Some(1));
+
+        // Empty Paused current session must not shadow a live Paused secondary session.
+        let empty_paused_vs_live_paused = [
+            SmtcSessionCandidate {
+                status: SmtcPlaybackKind::Paused,
+                is_current: true,
+                has_title: false,
+                has_artist: false,
+                has_album: false,
+            },
+            SmtcSessionCandidate {
+                status: SmtcPlaybackKind::Paused,
+                is_current: false,
+                has_title: true,
+                has_artist: false,
+                has_album: false,
+            },
+        ];
+        assert_eq!(
+            select_best_smtc_candidate(&empty_paused_vs_live_paused),
+            Some(1)
+        );
+
+        // Stopped/Closed/empty Opened return None.
+        let dead = [
+            SmtcSessionCandidate {
+                status: SmtcPlaybackKind::Stopped,
+                is_current: true,
+                has_title: true,
+                has_artist: true,
+                has_album: true,
+            },
+            SmtcSessionCandidate {
+                status: SmtcPlaybackKind::Closed,
+                is_current: false,
+                has_title: true,
+                has_artist: true,
+                has_album: false,
+            },
+            SmtcSessionCandidate {
+                status: SmtcPlaybackKind::Opened,
+                is_current: false,
+                has_title: false,
+                has_artist: false,
+                has_album: false,
+            },
+        ];
+        assert_eq!(select_best_smtc_candidate(&dead), None);
     }
 }

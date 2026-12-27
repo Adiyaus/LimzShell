@@ -364,18 +364,65 @@ fn cleanup_legacy_scheduled_task() {
         .output();
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AutostartState {
+    Enabled,
+    Disabled,
+    DisabledByWindows,
+    StalePath,
+}
+
+pub fn evaluate_autostart_state(
+    command: Option<&str>,
+    approved: bool,
+    file_exists: impl Fn(&Path) -> bool,
+) -> AutostartState {
+    let Some(raw) = command.map(str::trim).filter(|s| !s.is_empty()) else {
+        return AutostartState::Disabled;
+    };
+    let Some(exe_path) = parse_autostart_exe_path(raw) else {
+        return AutostartState::StalePath;
+    };
+    if !file_exists(&exe_path) {
+        return AutostartState::StalePath;
+    }
+    if !approved {
+        return AutostartState::DisabledByWindows;
+    }
+    AutostartState::Enabled
+}
+
+pub fn autostart_status_note_for_state(state: AutostartState) -> &'static str {
+    match state {
+        AutostartState::Enabled => "Enabled at Windows sign-in with verified path",
+        AutostartState::Disabled => "Launch LimzShell automatically at sign-in",
+        AutostartState::DisabledByWindows => {
+            "Blocked in Windows Startup Apps; toggle on to re-enable"
+        }
+        AutostartState::StalePath => "Startup entry points to a missing path; toggle on to repair",
+    }
+}
+
+pub fn autostart_state() -> Result<AutostartState, String> {
+    let command = read_run_autostart_command()?;
+    let approved = is_autostart_approved_in_registry()?;
+    Ok(evaluate_autostart_state(
+        command.as_deref(),
+        approved,
+        |p| p.is_file(),
+    ))
+}
+
+pub fn autostart_status_note() -> &'static str {
+    match autostart_state() {
+        Ok(state) => autostart_status_note_for_state(state),
+        Err(_) => "Could not read Windows startup status",
+    }
+}
+
 /// Returns true if LimzShell is registered and approved to start with Windows via `HKCU\Run`.
 pub fn is_autostart_enabled() -> Result<bool, String> {
-    let Some(command) = read_run_autostart_command()? else {
-        return Ok(false);
-    };
-    let Some(exe_path) = parse_autostart_exe_path(&command) else {
-        return Ok(false);
-    };
-    if !exe_path.is_file() {
-        return Ok(false);
-    }
-    is_autostart_approved_in_registry()
+    Ok(autostart_state()? == AutostartState::Enabled)
 }
 
 /// Enables or disables zero-UAC Windows sign-in autostart via `HKCU\Run` with a quoted exe path.
@@ -394,7 +441,7 @@ pub fn set_autostart_enabled(enabled: bool) -> Result<bool, String> {
         write_run_autostart_command(&command)?;
         set_startup_approved_enabled(true)?;
         cleanup_legacy_scheduled_task();
-        return Ok(true);
+        return is_autostart_enabled();
     }
 
     delete_run_entry()?;
@@ -407,8 +454,13 @@ pub fn sync_autostart_path_if_enabled() {
     if cfg!(debug_assertions) {
         return;
     }
-    let Ok(Some(existing)) = read_run_autostart_command() else {
-        return;
+    let existing = match read_run_autostart_command() {
+        Ok(Some(cmd)) => cmd,
+        Ok(None) => return,
+        Err(err) => {
+            tracing::warn!("autostart sync skipped: {err}");
+            return;
+        }
     };
     if !is_autostart_approved_in_registry().unwrap_or(false) {
         return;
@@ -422,7 +474,9 @@ pub fn sync_autostart_path_if_enabled() {
     }
     let expected = format_autostart_command(&clean_exe);
     if existing != expected {
-        let _ = write_run_autostart_command(&expected);
+        if let Err(err) = write_run_autostart_command(&expected) {
+            tracing::warn!("failed to repair autostart Run entry: {err}");
+        }
     }
     cleanup_legacy_scheduled_task();
 }
@@ -471,5 +525,54 @@ mod tests {
         assert!(!is_startup_approved_bytes_enabled(&[
             0x03, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
         ]));
+    }
+
+    #[test]
+    fn evaluate_autostart_state_distinguishes_enabled_disabled_blocked_and_stale() {
+        let valid_cmd =
+            r#""C:\Users\Dev\AppData\Local\LimzShell\limzshell-native.exe" --autostart"#;
+
+        assert_eq!(
+            evaluate_autostart_state(None, true, |_| true),
+            AutostartState::Disabled
+        );
+        assert_eq!(
+            evaluate_autostart_state(Some("   "), true, |_| true),
+            AutostartState::Disabled
+        );
+        assert_eq!(
+            evaluate_autostart_state(Some(valid_cmd), true, |_| true),
+            AutostartState::Enabled
+        );
+        assert_eq!(
+            evaluate_autostart_state(Some(valid_cmd), false, |_| true),
+            AutostartState::DisabledByWindows
+        );
+        assert_eq!(
+            evaluate_autostart_state(Some(valid_cmd), true, |_| false),
+            AutostartState::StalePath
+        );
+        assert_eq!(
+            evaluate_autostart_state(Some(r#""C:\Broken\no-closing-quote.exe"#), true, |_| true),
+            AutostartState::StalePath
+        );
+    }
+
+    #[test]
+    fn autostart_status_note_is_clear_and_free_of_em_dashes() {
+        for state in [
+            AutostartState::Enabled,
+            AutostartState::Disabled,
+            AutostartState::DisabledByWindows,
+            AutostartState::StalePath,
+        ] {
+            let note = autostart_status_note_for_state(state);
+            assert!(!note.trim().is_empty());
+            assert!(!note.contains('—'));
+        }
+        assert!(
+            autostart_status_note_for_state(AutostartState::DisabledByWindows)
+                .contains("Windows Startup Apps")
+        );
     }
 }

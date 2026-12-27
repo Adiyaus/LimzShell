@@ -11,6 +11,7 @@ use limzshell_core::models::{
     ShellNotification, StashItem, SystemStats, TaskbarSettings, WifiNetwork, WindowsPinnedApp,
 };
 use limzshell_core::os::autostart::{
+    autostart_status_note as os_autostart_status_note,
     is_autostart_enabled as os_is_autostart_enabled,
     set_autostart_enabled as os_set_autostart_enabled, sync_autostart_path_if_enabled,
 };
@@ -55,8 +56,8 @@ use limzshell_core::services::dropzone::{
     process_images_blocking, reveal_path_blocking, zip_files_blocking,
 };
 use limzshell_core::services::hud::{
-    read_brightness, read_volume_and_mute, set_brightness_blocking, set_master_mute_blocking,
-    set_master_volume_blocking, start_hud_watchers, stop_hud_watchers,
+    drain_latest_brightness, read_brightness, read_volume_and_mute, set_brightness_blocking,
+    set_master_mute_blocking, set_master_volume_blocking, start_hud_watchers, stop_hud_watchers,
 };
 use limzshell_core::services::icon_cache::BoundedIconCache;
 use limzshell_core::services::media::{
@@ -120,6 +121,7 @@ pub const CORE_EVENT_UPDATER: usize = 26;
 
 const NATIVE_ALBUM_ART_MAX_DIM: u32 = 112;
 const STATS_POLL_INTERVAL: Duration = Duration::from_secs(2);
+const BRIGHTNESS_WORKER_THROTTLE: Duration = Duration::from_millis(30);
 
 struct NativeEventSink {
     top_pill_hwnd: Arc<AtomicIsize>,
@@ -358,6 +360,7 @@ pub struct CoreBridge {
     stats_paused: Arc<AtomicBool>,
     stats_include_processes: Arc<AtomicBool>,
     stats_cmd_tx: Option<mpsc::Sender<StatsWatcherCmd>>,
+    brightness_tx: Option<mpsc::Sender<Option<u8>>>,
     notification_access: NotificationAccessStatus,
     taskbar_settings: TaskbarSettings,
     intercept_win_key: bool,
@@ -554,6 +557,28 @@ impl CoreBridge {
                 }
             });
 
+        // Single coalescing brightness worker avoids spawning a thread per drag pixel and resyncs on failure.
+        let (brightness_tx, brightness_rx) = mpsc::channel::<Option<u8>>();
+        let bright_latest = Arc::clone(&latest_brightness);
+        let bright_dock_hwnd = Arc::clone(&bottom_dock_hwnd);
+        let _ = std::thread::Builder::new()
+            .name(String::from("limzshell-bright-worker"))
+            .spawn(move || {
+                while let Ok(Some(first)) = brightness_rx.recv() {
+                    let Some(target) = drain_latest_brightness(first, &brightness_rx) else {
+                        break;
+                    };
+                    if set_brightness_blocking(target).is_err() {
+                        let (actual_ok, actual_val) = read_brightness();
+                        if let Ok(mut guard) = bright_latest.lock() {
+                            *guard = (actual_ok, actual_val.unwrap_or(100));
+                        }
+                        NativeEventSink::post_to(&bright_dock_hwnd, CORE_EVENT_HARDWARE_HUD);
+                    }
+                    std::thread::sleep(BRIGHTNESS_WORKER_THROTTLE);
+                }
+            });
+
         let intercept_win_key = taskbar_settings.enable_custom_hooks;
         let intercept_alt_tab = taskbar_settings.enable_custom_hooks;
         let _ = install_keyboard_hook_core(Arc::clone(&sink), intercept_win_key, intercept_alt_tab);
@@ -602,6 +627,7 @@ impl CoreBridge {
             stats_paused,
             stats_include_processes,
             stats_cmd_tx: Some(stats_cmd_tx),
+            brightness_tx: Some(brightness_tx),
             notification_access,
             taskbar_settings,
             intercept_win_key,
@@ -669,15 +695,14 @@ impl CoreBridge {
     pub fn set_brightness_async(&self, percent: u8) {
         let clamped = percent.min(100);
         if let Ok(mut guard) = self.latest_brightness.lock() {
-            if guard.0 {
-                guard.1 = clamped;
+            if !guard.0 {
+                return;
             }
+            guard.1 = clamped;
         }
-        let _ = std::thread::Builder::new()
-            .name(String::from("limzshell-bright-set"))
-            .spawn(move || {
-                let _ = set_brightness_blocking(clamped);
-            });
+        if let Some(ref tx) = self.brightness_tx {
+            let _ = tx.send(Some(clamped));
+        }
     }
 
     pub fn adjust_brightness_delta_async(&self, delta: i32) {
@@ -713,6 +738,10 @@ impl CoreBridge {
 
     pub fn is_autostart_enabled(&self) -> bool {
         os_is_autostart_enabled().unwrap_or(false)
+    }
+
+    pub fn autostart_status_note(&self) -> &'static str {
+        os_autostart_status_note()
     }
 
     pub fn set_autostart_enabled(&self, enabled: bool) -> bool {
@@ -1742,6 +1771,9 @@ impl CoreBridge {
         self.stats_paused.store(true, Ordering::Release);
         if let Some(tx) = self.stats_cmd_tx.take() {
             let _ = tx.send(StatsWatcherCmd::Stop);
+        }
+        if let Some(tx) = self.brightness_tx.take() {
+            let _ = tx.send(None);
         }
         stop_fullscreen_watcher();
         stop_weather_watcher();

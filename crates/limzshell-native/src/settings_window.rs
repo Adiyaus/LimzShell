@@ -278,11 +278,13 @@ fn hit_test_layout_at(layout: &SettingsLayout, scroll_y: f32, lx: f32, ly: f32) 
     None
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_settings_layout(
     tab: SettingsTab,
     config: &ShellCustomizationConfig,
     hide_taskbar: bool,
     autostart_enabled: bool,
+    autostart_subtitle: &'static str,
     intercept_win: bool,
     intercept_alt_tab: bool,
     updater_phase: &UpdaterPhase,
@@ -673,7 +675,7 @@ fn build_settings_layout(
             let group1: [(&'static str, &'static str, bool, SettingsAction); 4] = [
                 (
                     "Start with Windows",
-                    "Launch LimzShell automatically at sign-in",
+                    autostart_subtitle,
                     autostart_enabled,
                     SettingsAction::ToggleAutostart,
                 ),
@@ -947,6 +949,7 @@ struct SettingsState {
     config: ShellCustomizationConfig,
     hide_taskbar: bool,
     autostart_enabled: bool,
+    autostart_subtitle: &'static str,
     intercept_win: bool,
     intercept_alt_tab: bool,
     updater_status: UpdaterStatus,
@@ -981,6 +984,7 @@ impl SettingsState {
             &self.config,
             self.hide_taskbar,
             self.autostart_enabled,
+            self.autostart_subtitle,
             self.intercept_win,
             self.intercept_alt_tab,
             &self.updater_status.phase,
@@ -1079,7 +1083,10 @@ impl SettingsState {
             }
             SettingsAction::ToggleAutostart => {
                 let target = !self.autostart_enabled;
-                self.autostart_enabled = self.core.borrow().set_autostart_enabled(target);
+                let core = self.core.borrow();
+                self.autostart_enabled = core.set_autostart_enabled(target);
+                self.autostart_subtitle = core.autostart_status_note();
+                drop(core);
                 self.rebuild_controls();
                 return;
             }
@@ -1156,6 +1163,7 @@ impl SettingsState {
         self.intercept_alt_tab = ia;
         self.hide_taskbar = self.core.borrow().taskbar_settings().hide_taskbar;
         self.autostart_enabled = self.core.borrow().is_autostart_enabled();
+        self.autostart_subtitle = self.core.borrow().autostart_status_note();
         self.updater_status = self.core.borrow().updater_status_snapshot();
         self.rebuild_controls();
 
@@ -2630,6 +2638,7 @@ impl SettingsHost {
 
         let hide_taskbar = core.borrow().taskbar_settings().hide_taskbar;
         let autostart_enabled = core.borrow().is_autostart_enabled();
+        let autostart_subtitle = core.borrow().autostart_status_note();
         let updater_status = core.borrow().updater_status_snapshot();
         let (intercept_win, intercept_alt_tab) = core.borrow().hook_flags();
         let initial_layout = build_settings_layout(
@@ -2637,6 +2646,7 @@ impl SettingsHost {
             &config,
             hide_taskbar,
             autostart_enabled,
+            autostart_subtitle,
             intercept_win,
             intercept_alt_tab,
             &updater_status.phase,
@@ -2727,6 +2737,7 @@ impl SettingsHost {
             config,
             hide_taskbar,
             autostart_enabled,
+            autostart_subtitle,
             intercept_win,
             intercept_alt_tab,
             updater_status,
@@ -2973,8 +2984,16 @@ mod tests {
             SettingsTab::Behavior,
             SettingsTab::Updates,
         ] {
-            let lay =
-                build_settings_layout(tab, &cfg, true, false, true, true, &UpdaterPhase::Idle);
+            let lay = build_settings_layout(
+                tab,
+                &cfg,
+                true,
+                false,
+                "Launch LimzShell automatically at sign-in",
+                true,
+                true,
+                &UpdaterPhase::Idle,
+            );
 
             // Every control stays inside its column bounds.
             for ctrl in &lay.controls {
@@ -3046,6 +3065,7 @@ mod tests {
             &cfg,
             true,
             false,
+            "Launch LimzShell automatically at sign-in",
             true,
             true,
             &UpdaterPhase::Idle,
@@ -3083,6 +3103,7 @@ mod tests {
             &cfg,
             true,
             false,
+            "Launch LimzShell automatically at sign-in",
             true,
             true,
             &UpdaterPhase::Idle,
@@ -3095,6 +3116,7 @@ mod tests {
             &cfg,
             true,
             false,
+            "Launch LimzShell automatically at sign-in",
             true,
             true,
             &UpdaterPhase::Idle,
@@ -3117,6 +3139,7 @@ mod tests {
             &cfg,
             true,
             false,
+            "Launch LimzShell automatically at sign-in",
             true,
             true,
             &UpdaterPhase::Downloading {
@@ -3139,6 +3162,7 @@ mod tests {
             &cfg,
             true,
             false,
+            "Launch LimzShell automatically at sign-in",
             true,
             true,
             &UpdaterPhase::Idle,

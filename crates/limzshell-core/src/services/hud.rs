@@ -8,8 +8,10 @@ use windows::Win32::Devices::Display::{
     DestroyPhysicalMonitors, GetMonitorBrightness, GetNumberOfPhysicalMonitorsFromHMONITOR,
     GetPhysicalMonitorsFromHMONITOR, SetMonitorBrightness, PHYSICAL_MONITOR,
 };
-use windows::Win32::Foundation::{POINT, S_FALSE, S_OK};
-use windows::Win32::Graphics::Gdi::{MonitorFromPoint, MONITOR_DEFAULTTOPRIMARY};
+use windows::Win32::Foundation::{BOOL, LPARAM, POINT, RECT, S_FALSE, S_OK};
+use windows::Win32::Graphics::Gdi::{
+    EnumDisplayMonitors, MonitorFromPoint, HDC, HMONITOR, MONITOR_DEFAULTTOPRIMARY,
+};
 use windows::Win32::Media::Audio::Endpoints::{
     IAudioEndpointVolume, IAudioEndpointVolumeCallback, IAudioEndpointVolumeCallback_Impl,
 };
@@ -37,6 +39,15 @@ static HUD_WATCHERS_STOP: AtomicBool = AtomicBool::new(false);
 
 pub fn clamp_percent(value: u8) -> u8 {
     value.min(100)
+}
+
+/// Drains queued brightness targets keeping only the latest clamped value, or `None` on shutdown.
+pub fn drain_latest_brightness(initial: u8, rx: &mpsc::Receiver<Option<u8>>) -> Option<u8> {
+    let mut latest = clamp_percent(initial);
+    while let Ok(msg) = rx.try_recv() {
+        latest = clamp_percent(msg?);
+    }
+    Some(latest)
 }
 
 pub fn scalar_to_percent(scalar: f32) -> u8 {
@@ -343,10 +354,24 @@ fn connect_wmi_root_wmi() -> Option<IWbemServices> {
     }
 }
 
+const VT_UI1_RAW: u16 = 17;
+
 fn variant_to_u8(val: &VARIANT) -> Option<u8> {
-    u16::try_from(val)
-        .ok()
-        .map(|v| clamp_percent(v.min(100) as u8))
+    // windows-core 0.58 omits TryFrom<&VARIANT> for u8, so read VT_UI1 directly first.
+    let raw_ui1 = unsafe {
+        let inner = &val.as_raw().Anonymous.Anonymous;
+        if inner.vt == VT_UI1_RAW {
+            Some(clamp_percent(inner.Anonymous.bVal))
+        } else {
+            None
+        }
+    };
+    raw_ui1
+        .or_else(|| {
+            u16::try_from(val)
+                .ok()
+                .map(|v| clamp_percent(v.min(100) as u8))
+        })
         .or_else(|| u32::try_from(val).ok().map(|v| v.min(100) as u8))
         .or_else(|| i32::try_from(val).ok().map(|v| v.clamp(0, 100) as u8))
 }
@@ -377,6 +402,49 @@ fn read_wmi_brightness() -> Option<u8> {
     }
 }
 
+fn exec_wmi_set_brightness_instance(
+    services: &IWbemServices,
+    in_sig: &IWbemClassObject,
+    relpath: &BSTR,
+    pct: u8,
+) -> Result<(), String> {
+    unsafe {
+        // WMI COM Automation expects VT_I4 for Timeout; fall back to compatible integer variants if needed.
+        let attempts = [
+            (VARIANT::from(0i32), VARIANT::from(pct)),
+            (VARIANT::from(0i32), VARIANT::from(i32::from(pct))),
+            (VARIANT::from(0u32), VARIANT::from(pct)),
+        ];
+        let mut last_err = String::from("WmiSetBrightness failed");
+        for (timeout_var, brightness_var) in attempts {
+            let in_params = in_sig
+                .SpawnInstance(0)
+                .map_err(|e| format!("SpawnInstance failed: {e}"))?;
+            if let Err(e) = in_params.Put(w!("Timeout"), 0, &timeout_var, 0) {
+                last_err = format!("Put Timeout failed: {e}");
+                continue;
+            }
+            if let Err(e) = in_params.Put(w!("Brightness"), 0, &brightness_var, 0) {
+                last_err = format!("Put Brightness failed: {e}");
+                continue;
+            }
+            match services.ExecMethod(
+                relpath,
+                &BSTR::from("WmiSetBrightness"),
+                Default::default(),
+                None,
+                &in_params,
+                None,
+                None,
+            ) {
+                Ok(()) => return Ok(()),
+                Err(e) => last_err = format!("WmiSetBrightness failed: {e}"),
+            }
+        }
+        Err(last_err)
+    }
+}
+
 pub fn set_wmi_brightness(percent: u8) -> Result<(), String> {
     let _com = enter_com_mta();
     let services = connect_wmi_root_wmi().ok_or_else(|| String::from("WMI unavailable"))?;
@@ -390,23 +458,6 @@ pub fn set_wmi_brightness(percent: u8) -> Result<(), String> {
                 None,
             )
             .map_err(|e| format!("WmiMonitorBrightnessMethods query failed: {e}"))?;
-
-        let mut objects: [Option<IWbemClassObject>; 1] = [None];
-        let mut returned = 0u32;
-        let hr = enumerator.Next(1000, &mut objects, &mut returned);
-        if hr.is_err() || returned == 0 {
-            return Err(String::from("No WMI brightness display instances"));
-        }
-        let instance = objects[0]
-            .as_ref()
-            .ok_or_else(|| String::from("Missing WMI brightness instance"))?;
-
-        let mut relpath_val = VARIANT::new();
-        instance
-            .Get(w!("__RELPATH"), 0, &mut relpath_val, None, None)
-            .map_err(|e| format!("Failed to read WMI __RELPATH: {e}"))?;
-        let relpath =
-            BSTR::try_from(&relpath_val).map_err(|e| format!("Invalid WMI __RELPATH BSTR: {e}"))?;
 
         let mut class_obj: Option<IWbemClassObject> = None;
         services
@@ -426,41 +477,79 @@ pub fn set_wmi_brightness(percent: u8) -> Result<(), String> {
             .map_err(|e| format!("GetMethod WmiSetBrightness failed: {e}"))?;
         let in_sig = in_sig.ok_or_else(|| String::from("WmiSetBrightness signature missing"))?;
 
-        let in_params = in_sig
-            .SpawnInstance(0)
-            .map_err(|e| format!("SpawnInstance failed: {e}"))?;
-        let timeout_var = VARIANT::from(1u32);
-        let brightness_var = VARIANT::from(pct);
-        in_params
-            .Put(w!("Timeout"), 0, &timeout_var, 0)
-            .map_err(|e| format!("Put Timeout failed: {e}"))?;
-        in_params
-            .Put(w!("Brightness"), 0, &brightness_var, 0)
-            .map_err(|e| format!("Put Brightness failed: {e}"))?;
+        let mut succeeded = 0usize;
+        let mut last_err = String::from("No WMI brightness display instances");
 
-        services
-            .ExecMethod(
-                &relpath,
-                &BSTR::from("WmiSetBrightness"),
-                Default::default(),
-                None,
-                &in_params,
-                None,
-                None,
-            )
-            .map_err(|e| format!("WmiSetBrightness failed: {e}"))?;
-        Ok(())
+        loop {
+            let mut objects: [Option<IWbemClassObject>; 1] = [None];
+            let mut returned = 0u32;
+            let hr = enumerator.Next(1000, &mut objects, &mut returned);
+            if hr.is_err() || returned == 0 {
+                break;
+            }
+            let Some(instance) = objects[0].as_ref() else {
+                continue;
+            };
+            let mut relpath_val = VARIANT::new();
+            if let Err(e) = instance.Get(w!("__RELPATH"), 0, &mut relpath_val, None, None) {
+                last_err = format!("Failed to read WMI __RELPATH: {e}");
+                continue;
+            }
+            let Ok(relpath) = BSTR::try_from(&relpath_val) else {
+                last_err = String::from("Invalid WMI __RELPATH BSTR");
+                continue;
+            };
+            match exec_wmi_set_brightness_instance(&services, &in_sig, &relpath, pct) {
+                Ok(()) => succeeded += 1,
+                Err(err) => last_err = err,
+            }
+        }
+
+        if succeeded > 0 {
+            Ok(())
+        } else {
+            Err(last_err)
+        }
     }
 }
 
-fn with_primary_physical_monitors<R>(
+unsafe extern "system" fn enum_display_monitors_proc(
+    hmon: HMONITOR,
+    _hdc: HDC,
+    _rect: *mut RECT,
+    data: LPARAM,
+) -> BOOL {
+    if !hmon.is_invalid() && data.0 != 0 {
+        let out = &mut *(data.0 as *mut Vec<HMONITOR>);
+        out.push(hmon);
+    }
+    BOOL(1)
+}
+
+fn enumerate_active_hmonitors() -> Vec<HMONITOR> {
+    let mut monitors = Vec::new();
+    unsafe {
+        let _ = EnumDisplayMonitors(
+            HDC::default(),
+            None,
+            Some(enum_display_monitors_proc),
+            LPARAM((&mut monitors as *mut Vec<HMONITOR>) as isize),
+        );
+    }
+    if monitors.is_empty() {
+        let primary = unsafe { MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY) };
+        if !primary.is_invalid() {
+            monitors.push(primary);
+        }
+    }
+    monitors
+}
+
+fn with_physical_monitors_for_hmon<R>(
+    hmon: HMONITOR,
     f: impl FnOnce(&[PHYSICAL_MONITOR]) -> Result<R, String>,
 ) -> Result<R, String> {
     unsafe {
-        let hmon = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
-        if hmon.is_invalid() {
-            return Err(String::from("Primary HMONITOR unavailable"));
-        }
         let mut count = 0u32;
         GetNumberOfPhysicalMonitorsFromHMONITOR(hmon, &mut count)
             .map_err(|e| format!("GetNumberOfPhysicalMonitorsFromHMONITOR failed: {e}"))?;
@@ -476,34 +565,61 @@ fn with_primary_physical_monitors<R>(
 }
 
 fn read_dxva2_brightness() -> Option<u8> {
-    with_primary_physical_monitors(|monitors| unsafe {
-        let handle = monitors[0].hPhysicalMonitor;
-        let (mut min_b, mut cur_b, mut max_b) = (0u32, 0u32, 0u32);
-        if GetMonitorBrightness(handle, &mut min_b, &mut cur_b, &mut max_b) == 0 || max_b <= min_b {
-            return Err(String::from("DDC/CI brightness unsupported"));
+    for hmon in enumerate_active_hmonitors() {
+        let found = with_physical_monitors_for_hmon(hmon, |monitors| unsafe {
+            for mon in monitors {
+                let (mut min_b, mut cur_b, mut max_b) = (0u32, 0u32, 0u32);
+                if GetMonitorBrightness(mon.hPhysicalMonitor, &mut min_b, &mut cur_b, &mut max_b)
+                    != 0
+                    && max_b > min_b
+                {
+                    let pct = (((cur_b.saturating_sub(min_b)) as f64 / (max_b - min_b) as f64)
+                        * 100.0)
+                        .round()
+                        .clamp(0.0, 100.0) as u8;
+                    return Ok(pct);
+                }
+            }
+            Err(String::from("DDC/CI brightness unsupported"))
+        });
+        if let Ok(pct) = found {
+            return Some(pct);
         }
-        let pct = (((cur_b.saturating_sub(min_b)) as f64 / (max_b - min_b) as f64) * 100.0)
-            .round()
-            .clamp(0.0, 100.0) as u8;
-        Ok(pct)
-    })
-    .ok()
+    }
+    None
 }
 
 pub fn set_dxva2_brightness(percent: u8) -> Result<(), String> {
     let pct = clamp_percent(percent);
-    with_primary_physical_monitors(|monitors| unsafe {
-        let handle = monitors[0].hPhysicalMonitor;
-        let (mut min_b, mut cur_b, mut max_b) = (0u32, 0u32, 0u32);
-        if GetMonitorBrightness(handle, &mut min_b, &mut cur_b, &mut max_b) == 0 || max_b <= min_b {
-            return Err(String::from("DDC/CI brightness unsupported"));
-        }
-        let raw = min_b + (((max_b - min_b) as f64 * (pct as f64 / 100.0)).round() as u32);
-        if SetMonitorBrightness(handle, raw.clamp(min_b, max_b)) == 0 {
-            return Err(String::from("SetMonitorBrightness failed"));
-        }
+    let mut succeeded = 0usize;
+    let mut last_err = String::from("DDC/CI brightness unsupported");
+
+    for hmon in enumerate_active_hmonitors() {
+        let _ = with_physical_monitors_for_hmon(hmon, |monitors| unsafe {
+            for mon in monitors {
+                let handle = mon.hPhysicalMonitor;
+                let (mut min_b, mut cur_b, mut max_b) = (0u32, 0u32, 0u32);
+                if GetMonitorBrightness(handle, &mut min_b, &mut cur_b, &mut max_b) == 0
+                    || max_b <= min_b
+                {
+                    continue;
+                }
+                let raw = min_b + (((max_b - min_b) as f64 * (pct as f64 / 100.0)).round() as u32);
+                if SetMonitorBrightness(handle, raw.clamp(min_b, max_b)) != 0 {
+                    succeeded += 1;
+                } else {
+                    last_err = String::from("SetMonitorBrightness failed");
+                }
+            }
+            Ok(())
+        });
+    }
+
+    if succeeded > 0 {
         Ok(())
-    })
+    } else {
+        Err(last_err)
+    }
 }
 
 pub fn read_brightness() -> (bool, Option<u8>) {
@@ -516,9 +632,17 @@ pub fn read_brightness() -> (bool, Option<u8>) {
 
 pub fn set_brightness_blocking(percent: u8) -> Result<u8, String> {
     let clamped = clamp_percent(percent);
-    set_wmi_brightness(clamped)
-        .or_else(|_| set_dxva2_brightness(clamped))
-        .map(|_| clamped)
+    let wmi_res = set_wmi_brightness(clamped);
+    let dxva_res = set_dxva2_brightness(clamped);
+    if wmi_res.is_ok() || dxva_res.is_ok() {
+        Ok(clamped)
+    } else {
+        Err(format!(
+            "WMI: {}; DDC/CI: {}",
+            wmi_res.err().unwrap_or_default(),
+            dxva_res.err().unwrap_or_default()
+        ))
+    }
 }
 
 fn run_brightness_watcher(sink: Arc<dyn ShellEventSink>) {
@@ -647,5 +771,29 @@ mod tests {
         assert!(should_uninitialize_com(S_OK));
         assert!(should_uninitialize_com(S_FALSE));
         assert!(!should_uninitialize_com(RPC_E_CHANGED_MODE));
+    }
+
+    #[test]
+    fn variant_to_u8_handles_vt_ui1_and_numeric_fallbacks_with_clamping() {
+        assert_eq!(variant_to_u8(&VARIANT::from(42u8)), Some(42));
+        assert_eq!(variant_to_u8(&VARIANT::from(150u8)), Some(100));
+        assert_eq!(variant_to_u8(&VARIANT::from(75u16)), Some(75));
+        assert_eq!(variant_to_u8(&VARIANT::from(88u32)), Some(88));
+        assert_eq!(variant_to_u8(&VARIANT::from(-5i32)), Some(0));
+        assert_eq!(variant_to_u8(&VARIANT::from(120i32)), Some(100));
+    }
+
+    #[test]
+    fn drain_latest_brightness_coalesces_burst_and_stops_on_shutdown() {
+        let (tx, rx) = mpsc::channel();
+        tx.send(Some(30)).unwrap();
+        tx.send(Some(65)).unwrap();
+        tx.send(Some(140)).unwrap();
+        assert_eq!(drain_latest_brightness(10, &rx), Some(100));
+
+        let (tx2, rx2) = mpsc::channel();
+        tx2.send(Some(50)).unwrap();
+        tx2.send(None).unwrap();
+        assert_eq!(drain_latest_brightness(25, &rx2), None);
     }
 }

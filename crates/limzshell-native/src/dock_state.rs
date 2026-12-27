@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::time::{Duration, Instant};
 
 use limzshell_core::models::{
     BottomDockLayoutMode, RunningApp, ShellAnimationStyle, ShellCustomizationConfig,
@@ -68,7 +69,8 @@ pub const HOVER_PREVIEW_CLOSE_MS: u32 = 240;
 pub const HOVER_PREVIEW_CARD_WIDTH: f32 = 224.0;
 pub const HOVER_PREVIEW_CARD_HEIGHT: f32 = 152.0;
 
-pub const IDLE_AUTO_HIDE_DELAY_MS: u32 = 650;
+pub const IDLE_AUTO_HIDE_DELAY_MS: u32 = 1200;
+pub const IDLE_REVEAL_DWELL_MS: u64 = 75;
 pub const IDLE_INDICATOR_WIDTH_DIP: f32 = 68.0;
 pub const IDLE_INDICATOR_HEIGHT_DIP: f32 = 4.5;
 pub const IDLE_REVEAL_STRIP_WIDTH_DIP: f32 = 220.0;
@@ -86,6 +88,7 @@ pub struct IdleAutoHideState {
     pub enabled: bool,
     pub hidden: bool,
     pub timer_armed: bool,
+    reveal_dwell_since: Option<Instant>,
 }
 
 impl IdleAutoHideState {
@@ -94,11 +97,13 @@ impl IdleAutoHideState {
             enabled,
             hidden: false,
             timer_armed: false,
+            reveal_dwell_since: None,
         }
     }
 
     pub fn set_enabled(&mut self, enabled: bool) -> IdleHideTimerAction {
         self.enabled = enabled;
+        self.reveal_dwell_since = None;
         if !enabled {
             self.hidden = false;
             if self.timer_armed {
@@ -112,6 +117,7 @@ impl IdleAutoHideState {
     pub fn sync_activity(&mut self, keep_visible: bool) -> IdleHideTimerAction {
         if !self.enabled {
             self.hidden = false;
+            self.reveal_dwell_since = None;
             if self.timer_armed {
                 self.timer_armed = false;
                 return IdleHideTimerAction::CancelHide;
@@ -120,6 +126,7 @@ impl IdleAutoHideState {
         }
         if keep_visible {
             self.hidden = false;
+            self.reveal_dwell_since = None;
             if self.timer_armed {
                 self.timer_armed = false;
                 IdleHideTimerAction::CancelHide
@@ -136,6 +143,7 @@ impl IdleAutoHideState {
 
     pub fn on_hide_timer_fired(&mut self, keep_visible: bool) -> bool {
         self.timer_armed = false;
+        self.reveal_dwell_since = None;
         if !self.enabled || keep_visible {
             let changed = self.hidden;
             self.hidden = false;
@@ -148,11 +156,39 @@ impl IdleAutoHideState {
 
     pub fn force_reveal(&mut self) -> IdleHideTimerAction {
         self.hidden = false;
+        self.reveal_dwell_since = None;
         if self.timer_armed {
             self.timer_armed = false;
             IdleHideTimerAction::CancelHide
         } else {
             IdleHideTimerAction::None
+        }
+    }
+
+    /// Requires continuous hover inside the edge reveal strip for `IDLE_REVEAL_DWELL_MS` before revealing.
+    pub fn poll_reveal_dwell(&mut self, in_reveal_strip: bool, now: Instant) -> bool {
+        if !self.enabled || !self.hidden {
+            self.reveal_dwell_since = None;
+            return false;
+        }
+        if !in_reveal_strip {
+            self.reveal_dwell_since = None;
+            return false;
+        }
+        match self.reveal_dwell_since {
+            Some(since)
+                if now.saturating_duration_since(since)
+                    >= Duration::from_millis(IDLE_REVEAL_DWELL_MS) =>
+            {
+                self.hidden = false;
+                self.reveal_dwell_since = None;
+                true
+            }
+            Some(_) => false,
+            None => {
+                self.reveal_dwell_since = Some(now);
+                false
+            }
         }
     }
 }
@@ -1008,6 +1044,7 @@ mod tests {
 
     #[test]
     fn idle_auto_hide_state_machine_arms_hides_reveals_and_respects_disable() {
+        assert_eq!(IDLE_AUTO_HIDE_DELAY_MS, 1200);
         let mut st = IdleAutoHideState::new(true);
         assert_eq!(
             st.sync_activity(false),
@@ -1038,6 +1075,34 @@ mod tests {
         );
         assert_eq!(st.set_enabled(false), IdleHideTimerAction::CancelHide);
         assert!(!st.enabled && !st.hidden && !st.timer_armed);
+    }
+
+    #[test]
+    fn idle_reveal_dwell_requires_continuous_edge_hover_and_resets_on_leave() {
+        let mut st = IdleAutoHideState::new(true);
+        st.sync_activity(false);
+        assert!(st.on_hide_timer_fired(false));
+        assert!(st.hidden);
+
+        let t0 = std::time::Instant::now();
+        assert!(!st.poll_reveal_dwell(true, t0));
+        assert!(st.hidden);
+
+        // Not enough dwell yet.
+        assert!(!st.poll_reveal_dwell(true, t0 + std::time::Duration::from_millis(40)));
+        assert!(st.hidden);
+
+        // Leaving strip resets dwell.
+        assert!(!st.poll_reveal_dwell(false, t0 + std::time::Duration::from_millis(50)));
+        assert!(!st.poll_reveal_dwell(true, t0 + std::time::Duration::from_millis(90)));
+        assert!(st.hidden);
+
+        // Continuous hover past dwell threshold reveals.
+        assert!(st.poll_reveal_dwell(
+            true,
+            t0 + std::time::Duration::from_millis(90 + IDLE_REVEAL_DWELL_MS)
+        ));
+        assert!(!st.hidden);
     }
 
     #[test]

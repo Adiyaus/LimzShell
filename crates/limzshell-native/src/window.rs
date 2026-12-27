@@ -34,18 +34,18 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     MOD_CONTROL, TME_LEAVE, TRACKMOUSEEVENT, VK_ESCAPE, VK_LEFT, VK_RIGHT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow, GetWindowLongPtrW, KillTimer,
-    LoadCursorW, PostMessageW, PostQuitMessage, RegisterClassExW, SetCursor, SetTimer,
-    SetWindowLongPtrW, SetWindowPos, SetWindowsHookExW, ShowWindow, SystemParametersInfoW,
-    UnhookWindowsHookEx, GWLP_USERDATA, HHOOK, HTCLIENT, HTTRANSPARENT, HWND_TOPMOST, IDC_ARROW,
-    IDC_HAND, MA_NOACTIVATE, MSLLHOOKSTRUCT, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND,
-    SPI_GETCLIENTAREAANIMATION, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE,
-    SW_SHOWNOACTIVATE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WH_MOUSE_LL, WM_APP, WM_CAPTURECHANGED,
-    WM_DESTROY, WM_DPICHANGED, WM_ENDSESSION, WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MBUTTONDOWN, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_POWERBROADCAST,
-    WM_QUERYENDSESSION, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SETTINGCHANGE, WM_TIMER,
-    WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_POPUP,
+    CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow, GetCursorPos,
+    GetWindowLongPtrW, KillTimer, LoadCursorW, PostMessageW, PostQuitMessage, RegisterClassExW,
+    SetCursor, SetTimer, SetWindowLongPtrW, SetWindowPos, SetWindowsHookExW, ShowWindow,
+    SystemParametersInfoW, UnhookWindowsHookEx, GWLP_USERDATA, HHOOK, HTCLIENT, HTTRANSPARENT,
+    HWND_TOPMOST, IDC_ARROW, IDC_HAND, MA_NOACTIVATE, MSLLHOOKSTRUCT, PBT_APMRESUMEAUTOMATIC,
+    PBT_APMRESUMESUSPEND, SPI_GETCLIENTAREAANIMATION, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
+    SW_HIDE, SW_SHOWNOACTIVATE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WH_MOUSE_LL, WM_APP,
+    WM_CAPTURECHANGED, WM_DESTROY, WM_DPICHANGED, WM_ENDSESSION, WM_HOTKEY, WM_KEYDOWN,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+    WM_NCHITTEST, WM_POWERBROADCAST, WM_QUERYENDSESSION, WM_RBUTTONDOWN, WM_RBUTTONUP,
+    WM_SETCURSOR, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSEXW, WS_EX_NOACTIVATE,
+    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 use crate::bridge::{
@@ -1390,7 +1390,6 @@ impl TopPillHost {
         let toast_layout = compute_toast_layout(TOP_PILL_CANVAS_WIDTH, 360.0, 92.0, bar_position);
 
         let graphics = GraphicsEngine::new(Rc::clone(&gpu), hwnd, w, h, scale)?;
-        core.borrow().register_top_pill_hwnd(hwnd);
         let drop_target = DropTargetGuard::register(hwnd);
         let anim_style = config.animation_style;
 
@@ -1458,6 +1457,9 @@ impl TopPillHost {
         let state_ptr = Box::into_raw(boxed);
         unsafe {
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, state_ptr as isize);
+            // Register HWND after GWLP_USERDATA is live and pull current media immediately to close startup race.
+            (*state_ptr).core.borrow().register_top_pill_hwnd(hwnd);
+            (*state_ptr).sync_media_from_bridge();
             let _ = RegisterHotKey(hwnd, HOTKEY_QUIT_ID, MOD_CONTROL | MOD_ALT, b'Q' as u32);
             let _ = RegisterHotKey(hwnd, HOTKEY_TOGGLE_ID, MOD_CONTROL | MOD_ALT, b'P' as u32);
             let _ = RegisterHotKey(hwnd, HOTKEY_THEME_ID, MOD_CONTROL | MOD_ALT, b'T' as u32);
@@ -1588,8 +1590,23 @@ impl TopPillHost {
 
     pub fn is_cursor_inside(&self) -> bool {
         unsafe {
-            let st = &*self.state;
-            st.cursor_inside_pill || st.tracking_mouse
+            let st = &mut *self.state;
+            if st.fullscreen_hidden || st.idle_hidden {
+                st.cursor_inside_pill = false;
+                return false;
+            }
+            let mut pt = POINT::default();
+            if GetCursorPos(&mut pt).is_err() || !ScreenToClient(st.hwnd, &mut pt).as_bool() {
+                return false;
+            }
+            let lx = pt.x as f32 / st.scale;
+            let ly = pt.y as f32 / st.scale;
+            let inside = st.current_pill_rect().inflated(2.0, 2.0).contains(lx, ly);
+            st.cursor_inside_pill = inside;
+            if !inside {
+                st.tracking_mouse = false;
+            }
+            inside
         }
     }
 

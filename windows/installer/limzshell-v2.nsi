@@ -113,6 +113,12 @@ Section "LimzShell Core (Required)" SecCore
   WriteRegDWORD HKCU "${UNINSTALL_REG_KEY}" "NoModify" 1
   WriteRegDWORD HKCU "${UNINSTALL_REG_KEY}" "NoRepair" 1
   WriteRegDWORD HKCU "${UNINSTALL_REG_KEY}" "EstimatedSize" "$0"
+
+  ; Refresh existing HKCU Run autostart entry on upgrade so moved installs stay valid
+  ReadRegStr $0 HKCU "${AUTOSTART_REG_KEY}" "${APP_NAME}"
+  ${If} $0 != ""
+    WriteRegStr HKCU "${AUTOSTART_REG_KEY}" "${APP_NAME}" '"$INSTDIR\${APP_EXE}" --autostart'
+  ${EndIf}
 SectionEnd
 
 Section "Desktop Shortcut" SecDesktop

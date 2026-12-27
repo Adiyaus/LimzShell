@@ -24,16 +24,20 @@ mod win_search;
 mod window;
 
 use std::cell::RefCell;
+use std::path::PathBuf;
 use std::ptr::null_mut;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use limzshell_core::models::ShellCustomizationConfig;
 use limzshell_core::os::flyout_cloak::RectBounds;
+use windows::core::w;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Dwm::DwmFlush;
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
 use windows::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, GetMessageW, PeekMessageW, TranslateMessage, MSG, PM_REMOVE, WM_QUIT,
+    DispatchMessageW, FindWindowW, GetMessageW, PeekMessageW, TranslateMessage, MSG, PM_REMOVE,
+    WM_QUIT,
 };
 
 use crate::alt_tab::AltTabSwitcherHost;
@@ -69,13 +73,71 @@ impl Drop for ComStaGuard {
     }
 }
 
+const AUTOSTART_READY_TIMEOUT: Duration = Duration::from_secs(12);
+const AUTOSTART_INIT_RETRY_BUDGET: Duration = Duration::from_secs(12);
+
+fn write_startup_error_log(err: &str) {
+    let Some(base) = std::env::var_os("LOCALAPPDATA") else {
+        return;
+    };
+    let dir = PathBuf::from(base).join("LimzShell");
+    if std::fs::create_dir_all(&dir).is_err() {
+        return;
+    }
+    let path = dir.join("startup.log");
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let _ = std::fs::write(
+        path,
+        format!("epoch={ts}\nlimzshell-native fatal error: {err}\n"),
+    );
+}
+
+fn wait_for_shell_ready_on_autostart() {
+    let deadline = Instant::now() + AUTOSTART_READY_TIMEOUT;
+    while Instant::now() < deadline {
+        if unsafe { FindWindowW(w!("Shell_TrayWnd"), None) }.is_ok_and(|hwnd| !hwnd.0.is_null()) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+}
+
+fn retry_if_autostart<T, F>(is_autostart: bool, mut op: F) -> Result<T, String>
+where
+    F: FnMut() -> Result<T, String>,
+{
+    if !is_autostart {
+        return op();
+    }
+    let deadline = Instant::now() + AUTOSTART_INIT_RETRY_BUDGET;
+    let mut backoff_ms = 250u64;
+    loop {
+        match op() {
+            Ok(v) => return Ok(v),
+            Err(err) => {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    return Err(err);
+                }
+                std::thread::sleep(Duration::from_millis(backoff_ms).min(remaining));
+                backoff_ms = (backoff_ms * 2).min(1000);
+            }
+        }
+    }
+}
+
 fn main() {
     if let Err(err) = run() {
+        write_startup_error_log(&err);
         eprintln!("limzshell-native fatal error: {err}");
     }
 }
 
 fn run() -> Result<(), String> {
+    let is_autostart = std::env::args().any(|a| a == "--autostart");
     let Some(_single_instance) = SingleInstanceGuard::acquire_or_signal_existing()? else {
         return Ok(());
     };
@@ -86,26 +148,42 @@ fn run() -> Result<(), String> {
     };
     let _com = ComStaGuard::init();
 
+    if is_autostart {
+        // Early logon can run before Explorer/DWM finish initializing.
+        wait_for_shell_ready_on_autostart();
+    }
+
     let mut live_config = CoreBridge::load_startup_customization();
     let (primary_rect, primary_scale) = primary_monitor_rect_and_scale();
     let primary_bounds: RectBounds = primary_rect.into();
 
     // Single shared GPU device + single CoreBridge shared across all 5 native HWNDs.
-    let gpu = Rc::new(RefCell::new(SharedGraphicsDevice::new()?));
+    let gpu = Rc::new(RefCell::new(retry_if_autostart(is_autostart, || {
+        SharedGraphicsDevice::new()
+    })?));
     let core = Rc::new(RefCell::new(CoreBridge::start(
         &live_config,
         Some(primary_bounds),
         primary_scale,
     )));
     let mut watchdog = WatchdogGuard::spawn_if_present();
-    let tray = TrayHost::create()?;
+    let tray = retry_if_autostart(is_autostart, TrayHost::create)?;
 
-    let top_pill = TopPillHost::create(Rc::clone(&gpu), Rc::clone(&core), live_config.clone())?;
-    let bottom_dock =
-        BottomDockHost::create(Rc::clone(&gpu), Rc::clone(&core), live_config.clone())?;
-    let win_search = WinSearchHost::create(Rc::clone(&gpu), Rc::clone(&core), &live_config)?;
-    let alt_tab = AltTabSwitcherHost::create(Rc::clone(&gpu), Rc::clone(&core), &live_config)?;
-    let settings = SettingsHost::create(Rc::clone(&gpu), Rc::clone(&core), live_config.clone())?;
+    let top_pill = retry_if_autostart(is_autostart, || {
+        TopPillHost::create(Rc::clone(&gpu), Rc::clone(&core), live_config.clone())
+    })?;
+    let bottom_dock = retry_if_autostart(is_autostart, || {
+        BottomDockHost::create(Rc::clone(&gpu), Rc::clone(&core), live_config.clone())
+    })?;
+    let win_search = retry_if_autostart(is_autostart, || {
+        WinSearchHost::create(Rc::clone(&gpu), Rc::clone(&core), &live_config)
+    })?;
+    let alt_tab = retry_if_autostart(is_autostart, || {
+        AltTabSwitcherHost::create(Rc::clone(&gpu), Rc::clone(&core), &live_config)
+    })?;
+    let settings = retry_if_autostart(is_autostart, || {
+        SettingsHost::create(Rc::clone(&gpu), Rc::clone(&core), live_config.clone())
+    })?;
 
     sync_overlay_and_pill_lockstep(&top_pill, &bottom_dock, &win_search, &alt_tab, &settings);
     let _ = gpu.borrow().commit();

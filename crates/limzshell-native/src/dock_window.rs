@@ -73,7 +73,9 @@ const TIMER_PREVIEW_OPEN_ID: usize = 102;
 const TIMER_PREVIEW_CLOSE_ID: usize = 103;
 const TIMER_MIXER_POLL_ID: usize = 104;
 const TIMER_IDLE_HIDE_ID: usize = 105;
+const TIMER_IDLE_POLL_ID: usize = 106;
 const MIXER_POLL_INTERVAL_MS: u32 = 1500;
+const IDLE_POLL_INTERVAL_MS: u32 = 120;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const WM_DISPLAYCHANGE: u32 = 0x007E;
 const WM_APP_DOCK_CLICK_OUTSIDE: u32 = WM_APP + 3;
@@ -244,6 +246,7 @@ struct BottomDockState {
     power_confirm: PendingPowerConfirm,
     fullscreen_hidden: bool,
     idle_hide: IdleAutoHideState,
+    idle_poll_active: bool,
     external_keep_visible: bool,
     context_menu_open: bool,
     live_pill_width_dip: f32,
@@ -454,6 +457,22 @@ impl BottomDockState {
         self.animator.hide_progress.position * hide_travel
     }
 
+    fn is_cursor_in_idle_reveal_strip(&self) -> bool {
+        let mut pt = POINT::default();
+        if unsafe { GetCursorPos(&mut pt) }.is_err() {
+            return false;
+        }
+        if !unsafe { ScreenToClient(self.hwnd, &mut pt) }.as_bool() {
+            return false;
+        }
+        let lx = pt.x as f32 / self.scale;
+        let ly = pt.y as f32 / self.scale;
+        self.layout
+            .idle_reveal_strip
+            .inflated(6.0, 4.0)
+            .contains(lx, ly)
+    }
+
     fn is_cursor_over_bar_or_reveal_zone(&self) -> bool {
         let mut pt = POINT::default();
         if unsafe { GetCursorPos(&mut pt) }.is_err() {
@@ -485,8 +504,22 @@ impl BottomDockState {
             || self.slider_drag != ActiveSliderDrag::None
             || self.active_pin_drag.is_some()
             || self.context_menu_open
-            || self.tracking_mouse
             || self.is_cursor_over_bar_or_reveal_zone()
+    }
+
+    fn sync_idle_poll_timer(&mut self) {
+        let want = self.idle_hide.enabled && !self.fullscreen_hidden;
+        if want == self.idle_poll_active {
+            return;
+        }
+        self.idle_poll_active = want;
+        unsafe {
+            if want {
+                let _ = SetTimer(self.hwnd, TIMER_IDLE_POLL_ID, IDLE_POLL_INTERVAL_MS, None);
+            } else {
+                let _ = KillTimer(self.hwnd, TIMER_IDLE_POLL_ID);
+            }
+        }
     }
 
     fn apply_idle_timer_action(&self, action: IdleHideTimerAction) {
@@ -852,6 +885,7 @@ impl BottomDockState {
                     self.animator.set_fullscreen_hidden(self.effective_hidden());
                     self.last_frame = Instant::now();
                     self.recompute_layout();
+                    self.sync_idle_poll_timer();
                 }
             }
             CORE_EVENT_AUDIO_SESSIONS => {
@@ -1187,6 +1221,7 @@ impl BottomDockHost {
             power_confirm: PendingPowerConfirm::None,
             fullscreen_hidden: false,
             idle_hide: IdleAutoHideState::new(idle_auto_hide_enabled),
+            idle_poll_active: false,
             external_keep_visible: false,
             context_menu_open: false,
             live_pill_width_dip: 188.0,
@@ -1211,6 +1246,7 @@ impl BottomDockHost {
         boxed.sync_morph_targets(true);
         boxed.rebuild_slots_and_icons();
         boxed.sync_idle_auto_hide();
+        boxed.sync_idle_poll_timer();
 
         let state_ptr = Box::into_raw(boxed);
         unsafe {
@@ -1446,6 +1482,7 @@ impl BottomDockHost {
                 st.recompute_layout();
             }
             st.sync_idle_auto_hide();
+            st.sync_idle_poll_timer();
         }
     }
 
@@ -1482,6 +1519,7 @@ impl Drop for BottomDockHost {
                 TIMER_PREVIEW_CLOSE_ID,
                 TIMER_MIXER_POLL_ID,
                 TIMER_IDLE_HIDE_ID,
+                TIMER_IDLE_POLL_ID,
             ] {
                 let _ = KillTimer(self.hwnd, id);
             }
@@ -1618,7 +1656,13 @@ unsafe extern "system" fn dock_wnd_proc(
 
             if state.idle_hide.hidden && !state.fullscreen_hidden {
                 state.hovered = DockHitTarget::IdleEdgeReveal;
-                state.reveal_from_idle();
+                if state.idle_hide.poll_reveal_dwell(true, Instant::now()) {
+                    state
+                        .animator
+                        .set_fullscreen_hidden(state.effective_hidden());
+                    state.last_frame = Instant::now();
+                    state.recompute_layout();
+                }
                 return LRESULT(0);
             }
             state.sync_idle_auto_hide();
@@ -2262,6 +2306,22 @@ unsafe extern "system" fn dock_wnd_proc(
                             .set_fullscreen_hidden(state.effective_hidden());
                         state.last_frame = Instant::now();
                         state.recompute_layout();
+                    }
+                }
+                TIMER_IDLE_POLL_ID => {
+                    if !state.idle_hide.enabled || state.fullscreen_hidden {
+                        state.sync_idle_poll_timer();
+                    } else if state.idle_hide.hidden {
+                        let in_strip = state.is_cursor_in_idle_reveal_strip();
+                        if state.idle_hide.poll_reveal_dwell(in_strip, Instant::now()) {
+                            state
+                                .animator
+                                .set_fullscreen_hidden(state.effective_hidden());
+                            state.last_frame = Instant::now();
+                            state.recompute_layout();
+                        }
+                    } else {
+                        state.sync_idle_auto_hide();
                     }
                 }
                 _ => {}

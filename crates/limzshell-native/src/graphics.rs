@@ -47,7 +47,7 @@ use crate::gpu::{is_device_lost, SharedGraphicsDevice};
 use crate::icons::{draw_lucide_centered, draw_lucide_icon, LucideIcon};
 use crate::layout::{
     max_list_scroll_y, AlertLayout, DragOverLayout, ExpandedLayout, HardwareHudLayout, HitTarget,
-    IdleLayout, IncomingNotifLayout, RectF, ToastLayout,
+    IdleLayout, IncomingNotifLayout, RectF, TabScrollEdgeZone, ToastLayout,
 };
 use crate::pomodoro::{format_duration_secs, PomodoroEngine};
 use crate::state_machine::{
@@ -105,6 +105,7 @@ pub struct RenderState<'a> {
     pub hardware_hud: Option<HardwareHudEvent>,
     pub system_toast: Option<&'a PillToastPayload>,
     pub hovered: HitTarget,
+    pub hovered_tab_edge: Option<TabScrollEdgeZone>,
     pub pressed: HitTarget,
     pub idle_layout: &'a IdleLayout,
     pub expanded_layout: &'a ExpandedLayout,
@@ -118,6 +119,8 @@ pub struct RenderState<'a> {
 struct CachedAlbumArt {
     track_key: String,
     bitmap: ID2D1Bitmap1,
+    dark_tint: Option<Rgba>,
+    light_tint: Option<Rgba>,
 }
 
 struct CachedSurfaceGradient {
@@ -281,9 +284,13 @@ impl GraphicsEngine {
         let _ = ManuallyDrop::into_inner(props.colorContext);
         match created {
             Ok(bitmap) => {
+                let dark_tint = extract_ambient_album_tint(&t.bytes, t.width, t.height, false);
+                let light_tint = extract_ambient_album_tint(&t.bytes, t.width, t.height, true);
                 self.album_art = Some(CachedAlbumArt {
                     track_key: t.track_key.clone(),
                     bitmap,
+                    dark_tint,
+                    light_tint,
                 });
             }
             Err(_) => {
@@ -859,13 +866,92 @@ impl GraphicsEngine {
             ActiveTab::Stash => self.paint_stash_tab(state, body_alpha),
             ActiveTab::Battery => self.paint_battery_tab(state, body_alpha),
             ActiveTab::Notifications => self.paint_notifications_tab(state, body_alpha),
-        })
+        })?;
+
+        if let Some(edge) = state.hovered_tab_edge {
+            let body_top = layout.header_divider.bottom();
+            let cy = body_top + (layout.pill.bottom() - body_top) * 0.5;
+            let (cx, icon) = match edge {
+                TabScrollEdgeZone::Left => (layout.pill.x + 8.0, LucideIcon::ChevronLeft),
+                TabScrollEdgeZone::Right => (layout.pill.right() - 8.0, LucideIcon::ChevronRight),
+            };
+            let gpu = self.gpu.borrow();
+            draw_lucide_centered(
+                &self.d2d_ctx,
+                &gpu,
+                &self.solid_brush,
+                icon,
+                cx,
+                cy,
+                12.0,
+                p.text_secondary.with_alpha(alpha * 0.42),
+            );
+        }
+        Ok(())
     }
 
     fn paint_media_tab(&self, state: &RenderState<'_>, alpha: f32) -> windows::core::Result<()> {
         let m = &state.expanded_layout.media;
         let p = state.palette;
         let art_r = ThemePalette::control_radius(state.shape);
+        let ambient_tint = if state.has_session {
+            self.album_art.as_ref().and_then(|a| {
+                if p.is_light {
+                    a.light_tint
+                } else {
+                    a.dark_tint
+                }
+            })
+        } else {
+            None
+        };
+
+        if let Some(tint) = ambient_tint {
+            let pill = state.expanded_layout.pill;
+            let body_top = state.expanded_layout.header_divider.bottom();
+            let wash_rect = RectF {
+                x: pill.x,
+                y: body_top,
+                width: pill.width,
+                height: (pill.bottom() - body_top).max(1.0),
+            };
+            let stops = [
+                D2D1_GRADIENT_STOP {
+                    position: 0.0,
+                    color: tint.with_alpha(alpha).to_d2d(),
+                },
+                D2D1_GRADIENT_STOP {
+                    position: 0.58,
+                    color: tint.with_alpha(alpha * 0.35).to_d2d(),
+                },
+                D2D1_GRADIENT_STOP {
+                    position: 1.0,
+                    color: Rgba { a: 0.0, ..tint }.to_d2d(),
+                },
+            ];
+            let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                startPoint: D2D_POINT_2F {
+                    x: wash_rect.x,
+                    y: wash_rect.y,
+                },
+                endPoint: D2D_POINT_2F {
+                    x: wash_rect.right(),
+                    y: wash_rect.bottom(),
+                },
+            };
+            unsafe {
+                if let Ok(col) = ID2D1RenderTarget::CreateGradientStopCollection(
+                    &self.d2d_ctx,
+                    &stops,
+                    D2D1_GAMMA_2_2,
+                    D2D1_EXTEND_MODE_CLAMP,
+                ) {
+                    if let Ok(brush) = self.d2d_ctx.CreateLinearGradientBrush(&props, None, &col) {
+                        self.d2d_ctx.FillRectangle(&to_d2d_rect(wash_rect), &brush);
+                    }
+                }
+            }
+        }
 
         self.fill_rounded(m.art, art_r, p.well_bg.with_alpha(alpha))?;
         if state.has_session {
@@ -882,7 +968,13 @@ impl GraphicsEngine {
         } else {
             self.draw_disc_glyph(m.art, p.text_muted.with_alpha(alpha))?;
         }
-        let art_rim = self.solid_brush(p.border.with_alpha(alpha));
+        let art_rim_color = ambient_tint
+            .map(|t| Rgba {
+                a: 0.44 * alpha,
+                ..t
+            })
+            .unwrap_or_else(|| p.border.with_alpha(alpha));
+        let art_rim = self.solid_brush(art_rim_color);
         let art_rr = to_rounded_rect(
             RectF {
                 x: m.art.x + 0.5,
@@ -977,6 +1069,20 @@ impl GraphicsEngine {
             let thumb_x = track_rect.x + track_rect.width * ratio;
             let thumb_y = track_rect.y + track_rect.height * 0.5;
             let thumb_r = if state.is_seeking { 5.5 } else { 4.8 };
+            let halo_brush = self.solid_brush(p.accent.with_alpha(0.22 * alpha));
+            unsafe {
+                self.d2d_ctx.FillEllipse(
+                    &D2D1_ELLIPSE {
+                        point: D2D_POINT_2F {
+                            x: thumb_x,
+                            y: thumb_y,
+                        },
+                        radiusX: thumb_r + 3.0,
+                        radiusY: thumb_r + 3.0,
+                    },
+                    halo_brush,
+                );
+            }
             let outer_brush = self.solid_brush(p.accent.with_alpha(alpha));
             unsafe {
                 self.d2d_ctx.FillEllipse(
@@ -3413,10 +3519,117 @@ fn to_d2d_rect(r: RectF) -> D2D_RECT_F {
     }
 }
 
+fn extract_dominant_rgb(rgba: &[u8], width: u32, height: u32) -> Option<(f32, f32, f32)> {
+    let pixel_count = (width as usize).checked_mul(height as usize)?;
+    let expected = pixel_count.checked_mul(4)?;
+    if pixel_count == 0 || rgba.len() < expected {
+        return None;
+    }
+    let stride = (pixel_count / 256).max(1);
+    let mut sum_r = 0.0_f64;
+    let mut sum_g = 0.0_f64;
+    let mut sum_b = 0.0_f64;
+    let mut weight_sum = 0.0_f64;
+
+    for idx in (0..pixel_count).step_by(stride) {
+        let base = idx * 4;
+        let a = rgba[base + 3];
+        if a < 128 {
+            continue;
+        }
+        let r = rgba[base] as f32 / 255.0;
+        let g = rgba[base + 1] as f32 / 255.0;
+        let b = rgba[base + 2] as f32 / 255.0;
+        let max_c = r.max(g).max(b);
+        let min_c = r.min(g).min(b);
+        let chroma = max_c - min_c;
+        if chroma < 0.08 || max_c < 0.08 || min_c > 0.92 {
+            continue;
+        }
+        let w = (chroma * chroma) as f64;
+        sum_r += (r as f64) * w;
+        sum_g += (g as f64) * w;
+        sum_b += (b as f64) * w;
+        weight_sum += w;
+    }
+
+    if weight_sum <= 1e-6 {
+        return None;
+    }
+    Some((
+        (sum_r / weight_sum) as f32,
+        (sum_g / weight_sum) as f32,
+        (sum_b / weight_sum) as f32,
+    ))
+}
+
+fn clamp_ambient_tint((r, g, b): (f32, f32, f32), is_light: bool) -> Rgba {
+    let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    let (target_min, target_max, sat_cap, alpha) = if is_light {
+        (0.28_f32, 0.52_f32, 0.65_f32, 0.11_f32)
+    } else {
+        (0.40_f32, 0.68_f32, 0.72_f32, 0.13_f32)
+    };
+    let clamped_luma = luma.clamp(target_min, target_max);
+    let scale = if luma > 0.01 {
+        (clamped_luma / luma).clamp(0.5, 1.8)
+    } else {
+        1.0
+    };
+    let nr = (r * scale).clamp(0.0, 1.0);
+    let ng = (g * scale).clamp(0.0, 1.0);
+    let nb = (b * scale).clamp(0.0, 1.0);
+    // Blend gently toward luma to prevent neon oversaturation.
+    let avg = (nr + ng + nb) / 3.0;
+    Rgba {
+        r: (avg + (nr - avg) * sat_cap).clamp(0.0, 1.0),
+        g: (avg + (ng - avg) * sat_cap).clamp(0.0, 1.0),
+        b: (avg + (nb - avg) * sat_cap).clamp(0.0, 1.0),
+        a: alpha,
+    }
+}
+
+pub fn extract_ambient_album_tint(
+    rgba: &[u8],
+    width: u32,
+    height: u32,
+    is_light: bool,
+) -> Option<Rgba> {
+    extract_dominant_rgb(rgba, width, height).map(|rgb| clamp_ambient_tint(rgb, is_light))
+}
+
 fn to_rounded_rect(r: RectF, radius: f32) -> D2D1_ROUNDED_RECT {
     D2D1_ROUNDED_RECT {
         rect: to_d2d_rect(r),
         radiusX: radius,
         radiusY: radius,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ambient_album_tint_handles_empty_black_white_and_clamps_chromatic_colors() {
+        assert!(extract_ambient_album_tint(&[], 0, 0, false).is_none());
+        assert!(extract_ambient_album_tint(&[0, 0, 0, 255], 0, 1, false).is_none());
+
+        // Pure black and pure white have zero chroma -> None.
+        let black = [0u8, 0, 0, 255].repeat(16);
+        assert!(extract_ambient_album_tint(&black, 4, 4, false).is_none());
+        let white = [255u8, 255, 255, 255].repeat(16);
+        assert!(extract_ambient_album_tint(&white, 4, 4, true).is_none());
+
+        // Saturated crimson image produces a clamped ambient tint for both Dark and Light themes.
+        let crimson = [235u8, 35, 65, 255].repeat(16);
+        let dark_tint = extract_ambient_album_tint(&crimson, 4, 4, false).expect("dark tint");
+        let light_tint = extract_ambient_album_tint(&crimson, 4, 4, true).expect("light tint");
+
+        assert!(dark_tint.r > dark_tint.g && dark_tint.r > dark_tint.b);
+        assert!(dark_tint.a >= 0.08 && dark_tint.a <= 0.16);
+        assert!(light_tint.a >= 0.08 && light_tint.a <= 0.16);
+        // Light theme tint stays slightly deeper (lower max channel) than dark theme tint.
+        assert!(light_tint.r <= dark_tint.r + 0.05);
     }
 }

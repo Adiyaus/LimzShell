@@ -212,6 +212,7 @@ pub enum ControlCenterSubView {
     Main,
     WifiList,
     BluetoothList,
+    AudioOutputs,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -228,9 +229,9 @@ pub fn right_controls_target_height(subview: ControlCenterSubView, mixer_count: 
             let visible_rows = mixer_count.clamp(1, 3) as f32;
             RIGHT_CONTROLS_MAIN_BASE_HEIGHT + visible_rows * RIGHT_CONTROLS_MIXER_ROW_HEIGHT
         }
-        ControlCenterSubView::WifiList | ControlCenterSubView::BluetoothList => {
-            RIGHT_CONTROLS_SUBVIEW_HEIGHT
-        }
+        ControlCenterSubView::WifiList
+        | ControlCenterSubView::BluetoothList
+        | ControlCenterSubView::AudioOutputs => RIGHT_CONTROLS_SUBVIEW_HEIGHT,
     }
 }
 
@@ -1255,6 +1256,14 @@ mod tests {
         assert_eq!(
             ctrl.toggle(DockExpandMode::RightControls),
             DockExpandMode::None
+        );
+    }
+
+    #[test]
+    fn audio_outputs_subview_uses_subview_target_height() {
+        assert_eq!(
+            right_controls_target_height(ControlCenterSubView::AudioOutputs, 0),
+            RIGHT_CONTROLS_SUBVIEW_HEIGHT
         );
     }
 }

@@ -73,10 +73,14 @@ pub enum LucideIcon {
     Music,
     Check,
     AppWindow,
+    Headphones,
+    Speaker,
+    Monitor,
+    ExternalLink,
 }
 
 impl LucideIcon {
-    pub const ALL: [LucideIcon; 53] = [
+    pub const ALL: [LucideIcon; 57] = [
         Self::Wifi,
         Self::WifiOff,
         Self::Bluetooth,
@@ -130,6 +134,10 @@ impl LucideIcon {
         Self::Music,
         Self::Check,
         Self::AppWindow,
+        Self::Headphones,
+        Self::Speaker,
+        Self::Monitor,
+        Self::ExternalLink,
     ];
 }
 
@@ -461,6 +469,25 @@ pub fn icon_primitives(icon: LucideIcon) -> &'static [SvgPrimitive] {
             Path("M2 8h20"),
             Path("M6 4v4"),
         ],
+        LucideIcon::Headphones => &[
+            Path("M3 14h3a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-7a9 9 0 0 1 18 0v7a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3"),
+        ],
+        LucideIcon::Speaker => &[
+            Rect { x: 4.0, y: 2.0, w: 16.0, h: 20.0, rx: 2.0 },
+            Circle { cx: 12.0, cy: 6.0, r: 0.9, filled: true },
+            Circle { cx: 12.0, cy: 14.0, r: 4.0, filled: false },
+            Circle { cx: 12.0, cy: 14.0, r: 0.9, filled: true },
+        ],
+        LucideIcon::Monitor => &[
+            Rect { x: 2.0, y: 3.0, w: 20.0, h: 14.0, rx: 2.0 },
+            Line { x1: 8.0, y1: 21.0, x2: 16.0, y2: 21.0 },
+            Line { x1: 12.0, y1: 17.0, x2: 12.0, y2: 21.0 },
+        ],
+        LucideIcon::ExternalLink => &[
+            Path("M15 3h6v6"),
+            Path("M10 14 21 3"),
+            Path("M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"),
+        ],
     }
 }
 
@@ -768,7 +795,7 @@ struct CachedIconGeometry {
     filled_dots: Vec<(f32, f32, f32)>,
 }
 
-/// Process-wide cache of all 52 `LucideIcon` `ID2D1PathGeometry1` instances (rebuilt on device lost).
+/// Process-wide cache of all `LucideIcon` `ID2D1PathGeometry1` instances (rebuilt on device lost).
 pub struct IconCache {
     items: Vec<CachedIconGeometry>,
 }
@@ -1127,7 +1154,7 @@ mod tests {
 
     #[test]
     fn all_lucide_icons_parse_cleanly_within_24x24_bounds() {
-        assert_eq!(LucideIcon::ALL.len(), 53);
+        assert_eq!(LucideIcon::ALL.len(), 57);
         for (idx, &icon) in LucideIcon::ALL.iter().enumerate() {
             assert_eq!(
                 icon as usize, idx,

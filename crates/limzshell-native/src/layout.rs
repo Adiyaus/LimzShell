@@ -760,10 +760,11 @@ pub fn compute_expanded_layout(
 }
 
 fn layout_media_body(body: RectF) -> Result<MediaTabLayout, String> {
-    let art_size = 58.0;
+    let compact = body.height < 118.0;
+    let art_size = if compact { 44.0 } else { 58.0 };
     let art = RectF {
         x: body.x,
-        y: body.y + 4.0,
+        y: body.y + if compact { 2.0 } else { 4.0 },
         width: art_size,
         height: art_size,
     };
@@ -773,13 +774,13 @@ fn layout_media_body(body: RectF) -> Result<MediaTabLayout, String> {
     let badge_w = 88.0_f32.min(info_w * 0.35);
     let title = RectF {
         x: info_x,
-        y: body.y + 4.0,
+        y: art.y,
         width: (info_w - badge_w - 6.0).max(40.0),
-        height: 20.0,
+        height: 19.0,
     };
     let source_badge = RectF {
         x: body.right() - badge_w,
-        y: body.y + 5.0,
+        y: art.y + 1.0,
         width: badge_w,
         height: 18.0,
     };
@@ -787,40 +788,42 @@ fn layout_media_body(body: RectF) -> Result<MediaTabLayout, String> {
         x: info_x,
         y: title.bottom() + 2.0,
         width: info_w,
-        height: 17.0,
+        height: 16.0,
     };
 
+    let btn_h = if compact { 28.0 } else { 34.0 };
+    let controls_divider = RectF {
+        x: body.x,
+        y: (body.bottom() - (btn_h + 8.0)).max(art.bottom() + 4.0),
+        width: body.width,
+        height: 1.0,
+    };
+    let seek_y = (artist.bottom() + if compact { 5.0 } else { 10.0 })
+        .min((controls_divider.y - 18.0).max(artist.bottom() + 2.0));
     let seek_track = RectF {
         x: info_x,
-        y: artist.bottom() + 10.0,
+        y: seek_y,
         width: info_w,
         height: 5.0,
     };
     let seek_hit = seek_track.inflated(2.0, 6.0);
     let time_pos = RectF {
         x: info_x,
-        y: seek_track.bottom() + 4.0,
+        y: seek_track.bottom() + 3.0,
         width: 56.0,
-        height: 14.0,
+        height: 13.0,
     };
     let time_dur = RectF {
         x: body.right() - 56.0,
-        y: seek_track.bottom() + 4.0,
+        y: seek_track.bottom() + 3.0,
         width: 56.0,
-        height: 14.0,
+        height: 13.0,
     };
 
-    let controls_divider = RectF {
-        x: body.x,
-        y: (body.bottom() - 44.0).max(time_pos.bottom() + 8.0),
-        width: body.width,
-        height: 1.0,
-    };
-    let btn_y = controls_divider.bottom() + 8.0;
+    let btn_y = controls_divider.bottom() + 6.0;
     let cx = body.x + body.width * 0.5;
     let play_w = 58.0;
     let side_w = 34.0;
-    let btn_h = 34.0;
     let gap = 10.0;
 
     let play_pause_btn = RectF {
@@ -1006,7 +1009,7 @@ fn layout_battery_body(body: RectF, device_count: usize) -> Result<BatteryTabLay
     let row_h = if visible == 0 {
         0.0
     } else {
-        ((list_h - (visible.saturating_sub(1) as f32) * 4.0) / visible as f32).clamp(36.0, 44.0)
+        ((list_h - (visible.saturating_sub(1) as f32) * 4.0) / visible as f32).clamp(36.0, 42.0)
     };
 
     let mut rows = Vec::with_capacity(visible);
@@ -1120,9 +1123,9 @@ fn layout_notifications_body(body: RectF, visible_count: usize) -> Notifications
 
     let count = visible_count;
     let gap = 4.0;
-    let row_h = ((list_h - gap * (VISIBLE_LIST_ROWS.saturating_sub(1) as f32))
-        / VISIBLE_LIST_ROWS as f32)
-        .clamp(40.0, 52.0);
+    let visible_slots = count.clamp(1, VISIBLE_LIST_ROWS);
+    let row_h = ((list_h - gap * (visible_slots.saturating_sub(1) as f32)) / visible_slots as f32)
+        .clamp(40.0, 46.0);
     let mut rows = Vec::with_capacity(count);
     for idx in 0..count {
         let ry = list_top + (idx as f32) * (row_h + gap);
@@ -1256,9 +1259,9 @@ fn layout_stash_body(body: RectF, row_flags: &[(bool, bool)]) -> StashTabLayout 
 
     let count = row_flags.len();
     let gap = 4.0;
-    let row_h = ((list_h - gap * (VISIBLE_LIST_ROWS.saturating_sub(1) as f32))
-        / VISIBLE_LIST_ROWS as f32)
-        .clamp(40.0, 50.0);
+    let visible_slots = count.clamp(1, VISIBLE_LIST_ROWS);
+    let row_h = ((list_h - gap * (visible_slots.saturating_sub(1) as f32)) / visible_slots as f32)
+        .clamp(40.0, 44.0);
 
     let mut rows = Vec::with_capacity(count);
     for (idx, &(is_file, is_image_file)) in row_flags.iter().enumerate() {
@@ -1601,6 +1604,26 @@ pub fn seek_ratio_from_x(x: f32, track: RectF) -> f32 {
         return 0.0;
     }
     ((x - track.x) / track.width).clamp(0.0, 1.0)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TabScrollEdgeZone {
+    Left,
+    Right,
+}
+
+pub fn hit_test_tab_scroll_edge_zone(pill: RectF, lx: f32, ly: f32) -> Option<TabScrollEdgeZone> {
+    if !pill.contains(lx, ly) {
+        return None;
+    }
+    let edge_w = (pill.width * 0.18).clamp(48.0, 74.0);
+    if lx <= pill.x + edge_w {
+        Some(TabScrollEdgeZone::Left)
+    } else if lx >= pill.right() - edge_w {
+        Some(TabScrollEdgeZone::Right)
+    } else {
+        None
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2001,6 +2024,153 @@ mod tests {
                     stride,
                 ),
                 HitTarget::StashRowCopy(1)
+            );
+        }
+    }
+
+    #[test]
+    fn adaptive_expanded_layout_fits_all_presets_and_keeps_single_row_compact() {
+        use crate::state_machine::{
+            compute_expanded_dimensions, get_top_pill_size_metrics, ExpandedContentContext,
+        };
+
+        for preset in [
+            ShellSizePreset::Compact,
+            ShellSizePreset::Default,
+            ShellSizePreset::Large,
+        ] {
+            let m = get_top_pill_size_metrics(preset, 100);
+            for pos in [BarPosition::Top, BarPosition::Bottom] {
+                for ctx in [
+                    ExpandedContentContext {
+                        active_tab: ActiveTab::Media,
+                        has_media: false,
+                        ..Default::default()
+                    },
+                    ExpandedContentContext {
+                        active_tab: ActiveTab::Media,
+                        has_media: true,
+                        ..Default::default()
+                    },
+                    ExpandedContentContext {
+                        active_tab: ActiveTab::Pomodoro,
+                        ..Default::default()
+                    },
+                    ExpandedContentContext {
+                        active_tab: ActiveTab::Stash,
+                        stash_count: 1,
+                        ..Default::default()
+                    },
+                    ExpandedContentContext {
+                        active_tab: ActiveTab::Battery,
+                        battery_count: 1,
+                        ..Default::default()
+                    },
+                    ExpandedContentContext {
+                        active_tab: ActiveTab::Notifications,
+                        notif_count: 1,
+                        ..Default::default()
+                    },
+                    ExpandedContentContext {
+                        active_tab: ActiveTab::Notifications,
+                        notif_count: 3,
+                        ..Default::default()
+                    },
+                ] {
+                    let (w, h) = compute_expanded_dimensions(m, ctx);
+                    let stash_flags = vec![(false, false); ctx.stash_count];
+                    let lay = compute_expanded_layout(
+                        TOP_PILL_CANVAS_WIDTH,
+                        w,
+                        h,
+                        pos,
+                        ctx.active_tab,
+                        ctx.battery_count,
+                        ctx.notif_count,
+                        &stash_flags,
+                    )
+                    .unwrap();
+                    assert!(lay.pill.y >= 2.0);
+                    assert!(lay.pill.bottom() <= TOP_PILL_CANVAS_HEIGHT - 2.0);
+                    match ctx.active_tab {
+                        ActiveTab::Media => {
+                            assert!(lay.media.play_pause_btn.bottom() <= lay.pill.bottom() - 4.0);
+                            assert!(lay.media.art.bottom() <= lay.media.controls_divider.y + 0.5);
+                        }
+                        ActiveTab::Pomodoro => {
+                            assert!(lay.pomodoro.toggle_btn.bottom() <= lay.pill.bottom() - 4.0);
+                        }
+                        ActiveTab::Stash if ctx.stash_count == 1 => {
+                            assert!(lay.stash.row_height <= 48.0);
+                            assert!(lay.stash.rows[0].row.bottom() <= lay.pill.bottom() - 4.0);
+                        }
+                        ActiveTab::Battery if ctx.battery_count == 1 => {
+                            assert!(lay.battery.rows[0].row.height <= 46.0);
+                            assert!(lay.battery.rows[0].row.bottom() <= lay.pill.bottom() - 4.0);
+                        }
+                        ActiveTab::Notifications if ctx.notif_count >= 1 => {
+                            assert!(lay.notifications.row_height <= 48.0);
+                            let last = lay.notifications.rows.last().unwrap();
+                            assert!(last.row.bottom() <= lay.pill.bottom() - 4.0);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn hit_test_tab_scroll_edge_zone_detects_left_right_center_and_outside() {
+        for pill_w in [356.0_f32, 396.0, 432.0, 454.0, 466.0] {
+            let pill = RectF {
+                x: (TOP_PILL_CANVAS_WIDTH - pill_w) * 0.5,
+                y: 8.0,
+                width: pill_w,
+                height: 200.0,
+            };
+            let edge_w = (pill.width * 0.18).clamp(48.0, 74.0);
+            let mid_y = pill.y + pill.height * 0.5;
+
+            assert_eq!(
+                hit_test_tab_scroll_edge_zone(pill, pill.x + 1.0, mid_y),
+                Some(TabScrollEdgeZone::Left)
+            );
+            assert_eq!(
+                hit_test_tab_scroll_edge_zone(pill, pill.x + edge_w, mid_y),
+                Some(TabScrollEdgeZone::Left)
+            );
+            assert_eq!(
+                hit_test_tab_scroll_edge_zone(pill, pill.x + edge_w + 1.0, mid_y),
+                None
+            );
+            assert_eq!(
+                hit_test_tab_scroll_edge_zone(pill, pill.x + pill.width * 0.5, mid_y),
+                None
+            );
+            assert_eq!(
+                hit_test_tab_scroll_edge_zone(pill, pill.right() - edge_w - 1.0, mid_y),
+                None
+            );
+            assert_eq!(
+                hit_test_tab_scroll_edge_zone(pill, pill.right() - edge_w, mid_y),
+                Some(TabScrollEdgeZone::Right)
+            );
+            assert_eq!(
+                hit_test_tab_scroll_edge_zone(pill, pill.right() - 1.0, mid_y),
+                Some(TabScrollEdgeZone::Right)
+            );
+            assert_eq!(
+                hit_test_tab_scroll_edge_zone(pill, pill.x - 1.0, mid_y),
+                None
+            );
+            assert_eq!(
+                hit_test_tab_scroll_edge_zone(pill, pill.right() + 1.0, mid_y),
+                None
+            );
+            assert_eq!(
+                hit_test_tab_scroll_edge_zone(pill, pill.x + 10.0, pill.y - 1.0),
+                None
             );
         }
     }

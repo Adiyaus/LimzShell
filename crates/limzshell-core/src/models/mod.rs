@@ -238,9 +238,11 @@ mod tests {
             id: "dev-1".into(),
             name: "Headphones (XM5)".into(),
             is_default: true,
+            kind: AudioOutputKind::Headphones,
         })
         .unwrap();
         assert_eq!(audio_dev["isDefault"], true);
+        assert_eq!(audio_dev["kind"], "headphones");
 
         let audio_sess = serde_json::to_value(AudioSessionVolume {
             session_id: "chrome".into(),

@@ -4,11 +4,12 @@ use std::time::{Duration, Instant};
 
 use limzshell_core::events::{HardwareHudEvent, ShellEvent, ShellEventSink, WeatherSnapshot};
 use limzshell_core::models::{
-    AppLaunchStat, AudioSessionVolume, BatteryDevice, BluetoothDeviceInfo, CaffeinePreset,
-    CaffeineStatus, ClipboardItem, DropzoneImageFormat, DropzoneResizePreset, FullscreenEvent,
-    FullscreenMode, InstalledApp, MediaState, MicrophoneStatus, NotificationsState,
-    PrivacyIndicatorState, ProcessUsage, QuickControlsState, RunningApp, ShellCustomizationConfig,
-    ShellNotification, StashItem, SystemStats, TaskbarSettings, WifiNetwork, WindowsPinnedApp,
+    AppLaunchStat, AudioOutputDevice, AudioSessionVolume, BatteryDevice, BluetoothDeviceInfo,
+    CaffeinePreset, CaffeineStatus, ClipboardItem, DropzoneImageFormat, DropzoneResizePreset,
+    FullscreenEvent, FullscreenMode, InstalledApp, MediaState, MicrophoneStatus,
+    NotificationsState, PrivacyIndicatorState, ProcessUsage, QuickControlsState, RunningApp,
+    ShellCustomizationConfig, ShellNotification, StashItem, SystemStats, TaskbarSettings,
+    WifiNetwork, WindowsPinnedApp,
 };
 use limzshell_core::os::autostart::{
     autostart_status_note as os_autostart_status_note,
@@ -45,9 +46,10 @@ use limzshell_core::services::battery::{
 };
 use limzshell_core::services::controls::{
     apply_microphone_mute_core, connect_wifi_core, disconnect_wifi_core, execute_power_action_core,
-    list_audio_sessions_core, list_bluetooth_devices_core, list_wifi_networks_core,
-    read_microphone_status_core, read_network_and_radios_core, set_app_session_mute_core,
-    set_app_session_volume_core, toggle_bluetooth_radio_core, toggle_wifi_radio_core, PowerAction,
+    list_audio_output_devices_core, list_audio_sessions_core, list_bluetooth_devices_core,
+    list_wifi_networks_core, read_microphone_status_core, read_network_and_radios_core,
+    set_app_session_mute_core, set_app_session_volume_core, set_default_audio_device_core,
+    toggle_bluetooth_radio_core, toggle_wifi_radio_core, PowerAction,
 };
 use limzshell_core::services::customization::{
     load_customization_or_default, resolve_default_customization_path, save_customization_to_path,
@@ -88,8 +90,10 @@ use limzshell_core::services::updater::{
 use limzshell_core::services::weather::{
     start_weather_watcher, stop_weather_watcher, trigger_weather_refresh,
 };
+use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
-use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
+use windows::Win32::UI::Shell::ShellExecuteW;
+use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, SW_SHOWNORMAL, WM_APP};
 
 pub const WM_APP_CORE_EVENT: u32 = WM_APP + 1;
 pub const CORE_EVENT_MEDIA: usize = 1;
@@ -118,6 +122,7 @@ pub const CORE_EVENT_ALT_TAB_COMMIT: usize = 23;
 pub const CORE_EVENT_ALT_TAB_CANCEL: usize = 24;
 pub const CORE_EVENT_INSTALLED_APPS: usize = 25;
 pub const CORE_EVENT_UPDATER: usize = 26;
+pub const CORE_EVENT_AUDIO_OUTPUTS: usize = 27;
 
 const NATIVE_ALBUM_ART_MAX_DIM: u32 = 112;
 const STATS_POLL_INTERVAL: Duration = Duration::from_secs(2);
@@ -346,6 +351,7 @@ pub struct CoreBridge {
     latest_fullscreen: Arc<Mutex<FullscreenEvent>>,
     latest_preview: Arc<Mutex<Option<RawWindowPreviewBgra>>>,
     latest_audio_sessions: Arc<Mutex<Vec<AudioSessionVolume>>>,
+    latest_audio_outputs: Arc<Mutex<Vec<AudioOutputDevice>>>,
     latest_network: Arc<Mutex<QuickControlsState>>,
     latest_wifi_list: Arc<Mutex<Vec<WifiNetwork>>>,
     latest_bt_list: Arc<Mutex<Vec<BluetoothDeviceInfo>>>,
@@ -409,6 +415,7 @@ impl CoreBridge {
         let latest_fullscreen = Arc::new(Mutex::new(FullscreenEvent::default()));
         let latest_preview = Arc::new(Mutex::new(None));
         let latest_audio_sessions = Arc::new(Mutex::new(Vec::new()));
+        let latest_audio_outputs = Arc::new(Mutex::new(Vec::new()));
         let latest_network = Arc::new(Mutex::new(QuickControlsState {
             volume_percent: initial_vol.0,
             is_muted: initial_vol.1,
@@ -613,6 +620,7 @@ impl CoreBridge {
             latest_fullscreen,
             latest_preview,
             latest_audio_sessions,
+            latest_audio_outputs,
             latest_network,
             latest_wifi_list,
             latest_bt_list,
@@ -636,6 +644,7 @@ impl CoreBridge {
             shut_down: false,
         };
         bridge.refresh_network_and_mic_async();
+        bridge.refresh_audio_outputs_async();
         bridge
     }
 
@@ -926,6 +935,54 @@ impl CoreBridge {
             .lock()
             .map(|g| g.clone())
             .unwrap_or_default()
+    }
+
+    pub fn audio_output_devices_snapshot(&self) -> Vec<AudioOutputDevice> {
+        self.latest_audio_outputs
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn refresh_audio_outputs_async(&self) {
+        let slot = Arc::clone(&self.latest_audio_outputs);
+        let dock_hwnd = Arc::clone(&self.bottom_dock_hwnd);
+        let _ = std::thread::Builder::new()
+            .name(String::from("limzshell-audio-out-list"))
+            .spawn(move || {
+                if let Ok(devices) = list_audio_output_devices_core() {
+                    if let Ok(mut guard) = slot.lock() {
+                        *guard = devices;
+                    }
+                    NativeEventSink::post_to(&dock_hwnd, CORE_EVENT_AUDIO_OUTPUTS);
+                }
+            });
+    }
+
+    pub fn set_default_audio_output_async(&self, device_id: String) {
+        let slot = Arc::clone(&self.latest_audio_outputs);
+        let vol_slot = Arc::clone(&self.latest_volume);
+        let sink = Arc::clone(&self.sink);
+        let dock_hwnd = Arc::clone(&self.bottom_dock_hwnd);
+        let _ = std::thread::Builder::new()
+            .name(String::from("limzshell-audio-out-set"))
+            .spawn(move || {
+                let _ = set_default_audio_device_core(&device_id);
+                if let Ok(devices) = list_audio_output_devices_core() {
+                    if let Ok(mut guard) = slot.lock() {
+                        *guard = devices;
+                    }
+                    NativeEventSink::post_to(&dock_hwnd, CORE_EVENT_AUDIO_OUTPUTS);
+                }
+                let vol = read_volume_and_mute();
+                if let Ok(mut guard) = vol_slot.lock() {
+                    *guard = vol;
+                }
+                NativeEventSink::post_to(&dock_hwnd, CORE_EVENT_HARDWARE_HUD);
+                if let Ok(sessions) = list_audio_sessions_core(None, false) {
+                    sink.emit(ShellEvent::AudioSessionsUpdated(sessions));
+                }
+            });
     }
 
     pub fn refresh_audio_sessions_async(&self) {
@@ -1527,6 +1584,20 @@ impl CoreBridge {
             .spawn(move || {
                 let _ = launch_app_target_blocking(&launch_path, args.as_deref());
             });
+    }
+
+    pub fn launch_task_manager(&self) {
+        // ShellExecuteW handles UAC elevation cleanly when invoked from an asInvoker process.
+        unsafe {
+            let _ = ShellExecuteW(
+                HWND(std::ptr::null_mut()),
+                w!("open"),
+                w!("taskmgr.exe"),
+                PCWSTR::null(),
+                PCWSTR::null(),
+                SW_SHOWNORMAL,
+            );
+        }
     }
 
     pub fn focus_or_toggle_window(&self, hwnd: isize) {

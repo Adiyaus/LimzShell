@@ -4,7 +4,7 @@ use std::mem::size_of;
 use std::path::Path;
 use std::ptr::null_mut;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicI32, AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, Ordering};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use limzshell_core::events::HardwareHudKind;
@@ -64,8 +64,9 @@ use crate::layout::{
     compute_alert_layout, compute_drag_over_layout, compute_expanded_layout,
     compute_hardware_hud_layout, compute_idle_layout, compute_idle_width,
     compute_incoming_notif_layout, compute_morph_pill_rect, compute_toast_layout, hit_test_point,
-    max_list_scroll_y, seek_ratio_from_x, AlertLayout, DragOverLayout, ExpandedLayout,
-    HardwareHudLayout, HitTarget, IdleLayout, IncomingNotifLayout, RectF, ToastLayout,
+    hit_test_tab_scroll_edge_zone, max_list_scroll_y, seek_ratio_from_x, AlertLayout,
+    DragOverLayout, ExpandedLayout, HardwareHudLayout, HitTarget, IdleLayout, IncomingNotifLayout,
+    RectF, TabScrollEdgeZone, ToastLayout,
 };
 use crate::pomodoro::{
     play_completion_chime, stop_completion_chime, PomodoroEngine, FOCUS_PRESET_MINUTES,
@@ -74,8 +75,9 @@ use crate::pomodoro::{
 use crate::spring::{PillAnimator, MAX_DT_SECS};
 use crate::state_machine::{
     compute_morph_target, detect_battery_toast_event, resolve_shape_radius, ActiveTab,
-    PillToastKind, PillToastPayload, PomodoroAlertPayload, StashFilter, TimerAction, TopPillMode,
-    TopPillStateMachine, TOP_PILL_CANVAS_HEIGHT, TOP_PILL_CANVAS_WIDTH,
+    ExpandedContentContext, PillToastKind, PillToastPayload, PomodoroAlertPayload, StashFilter,
+    TabWheelAccumulator, TimerAction, TopPillMode, TopPillStateMachine, TOP_PILL_CANVAS_HEIGHT,
+    TOP_PILL_CANVAS_WIDTH,
 };
 use crate::theme::{cycle_surface_theme, ThemePalette};
 
@@ -102,16 +104,20 @@ const HOTKEY_SEARCH_ID: i32 = 6;
 const HOTKEY_SETTINGS_ID: i32 = 7;
 const VK_OEM_COMMA_U32: u32 = 0xBC;
 
+const WM_MOUSEHWHEEL: u32 = 0x020E;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const WM_APP_CLICK_OUTSIDE: u32 = WM_APP + 2;
+const WM_APP_PILL_WHEEL: u32 = WM_APP + 4;
+const WM_APP_PILL_HWHEEL: u32 = WM_APP + 5;
 
 const WEEKDAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const MONTHS: [&str; 12] = [
     "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
 ];
 
-// Lock-free atomics for the on-demand click-outside WH_MOUSE_LL hook (active only when pinned expanded).
+// Lock-free atomics for the on-demand WH_MOUSE_LL hook while expanded.
 static HOOK_TARGET_HWND: AtomicIsize = AtomicIsize::new(0);
+static HOOK_CLOSE_ON_OUTSIDE_CLICK: AtomicBool = AtomicBool::new(false);
 static HOOK_RECT_LEFT: AtomicI32 = AtomicI32::new(0);
 static HOOK_RECT_TOP: AtomicI32 = AtomicI32::new(0);
 static HOOK_RECT_RIGHT: AtomicI32 = AtomicI32::new(0);
@@ -122,20 +128,37 @@ unsafe extern "system" fn click_outside_mouse_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    if code >= 0 {
+    if code >= 0 && lparam.0 != 0 {
         let msg = wparam.0 as u32;
-        if msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN || msg == WM_MBUTTONDOWN {
+        let is_click = msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN || msg == WM_MBUTTONDOWN;
+        let is_wheel = msg == WM_MOUSEWHEEL || msg == WM_MOUSEHWHEEL;
+        if (is_click && HOOK_CLOSE_ON_OUTSIDE_CLICK.load(Ordering::Relaxed)) || is_wheel {
             let raw_hwnd = HOOK_TARGET_HWND.load(Ordering::Acquire);
-            if raw_hwnd != 0 && lparam.0 != 0 {
+            if raw_hwnd != 0 {
                 let info = &*(lparam.0 as *const MSLLHOOKSTRUCT);
                 let l = HOOK_RECT_LEFT.load(Ordering::Relaxed);
                 let t = HOOK_RECT_TOP.load(Ordering::Relaxed);
                 let r = HOOK_RECT_RIGHT.load(Ordering::Relaxed);
                 let b = HOOK_RECT_BOTTOM.load(Ordering::Relaxed);
                 let inside = info.pt.x >= l && info.pt.x <= r && info.pt.y >= t && info.pt.y <= b;
-                if !inside {
-                    let hwnd = HWND(raw_hwnd as *mut c_void);
+                let hwnd = HWND(raw_hwnd as *mut c_void);
+                if is_click && !inside {
                     let _ = PostMessageW(hwnd, WM_APP_CLICK_OUTSIDE, WPARAM(0), LPARAM(0));
+                } else if is_wheel && inside {
+                    let target_msg = if msg == WM_MOUSEHWHEEL {
+                        WM_APP_PILL_HWHEEL
+                    } else {
+                        WM_APP_PILL_WHEEL
+                    };
+                    let packed_pt = (((info.pt.y as i16 as u16) as usize) << 16)
+                        | ((info.pt.x as i16 as u16) as usize);
+                    let _ = PostMessageW(
+                        hwnd,
+                        target_msg,
+                        WPARAM(info.mouseData as usize),
+                        LPARAM(packed_pt as isize),
+                    );
+                    return LRESULT(1);
                 }
             }
         }
@@ -391,6 +414,8 @@ struct TopPillState {
     tracking_mouse: bool,
     cursor_inside_pill: bool,
     hovered: HitTarget,
+    hovered_tab_edge: Option<TabScrollEdgeZone>,
+    tab_wheel: TabWheelAccumulator,
     pressed: HitTarget,
     seeking: bool,
     seek_preview_ratio: f32,
@@ -469,6 +494,21 @@ fn collect_filtered_stash_entries<'a>(
 }
 
 impl TopPillState {
+    fn expanded_content_context(&self) -> ExpandedContentContext {
+        let stash_count = match self.machine.stash_filter {
+            StashFilter::All => self.stash_items.len() + self.clipboard_items.len(),
+            StashFilter::Files => self.stash_items.len(),
+            StashFilter::Clipboard => self.clipboard_items.len(),
+        };
+        ExpandedContentContext {
+            active_tab: self.machine.active_tab,
+            has_media: self.media.has_session,
+            stash_count,
+            battery_count: self.batteries.len(),
+            notif_count: self.notifications.items.len(),
+        }
+    }
+
     fn compute_effective_morph_target(
         &self,
         mode: TopPillMode,
@@ -479,6 +519,7 @@ impl TopPillState {
             self.config.bottom_dock_size,
             self.config.bottom_dock_scale_percent,
             self.config.shape_profile,
+            self.expanded_content_context(),
         );
         if mode == TopPillMode::Idle {
             let row_h = dock_resting_height(
@@ -748,6 +789,10 @@ impl TopPillState {
         }
         self.last_frame = Instant::now();
         self.dirty = true;
+        if !self.machine.is_expanded() {
+            self.hovered_tab_edge = None;
+            self.tab_wheel.reset();
+        }
         self.sync_window_region();
         self.sync_click_outside_hook();
         self.schedule_clock_timer();
@@ -792,7 +837,8 @@ impl TopPillState {
     }
 
     fn sync_click_outside_hook(&mut self) {
-        let need_hook = self.machine.is_pinned_manual();
+        let need_hook = self.machine.is_expanded();
+        HOOK_CLOSE_ON_OUTSIDE_CLICK.store(self.machine.is_pinned_manual(), Ordering::Relaxed);
         if need_hook {
             self.update_hook_screen_rect();
             if self.outside_hook.is_none() {
@@ -836,6 +882,7 @@ impl TopPillState {
 
     fn uninstall_click_outside_hook(&mut self) {
         HOOK_TARGET_HWND.store(0, Ordering::Release);
+        HOOK_CLOSE_ON_OUTSIDE_CLICK.store(false, Ordering::Relaxed);
         if let Some(hook) = self.outside_hook.take() {
             unsafe {
                 let _ = UnhookWindowsHookEx(hook);
@@ -1050,6 +1097,9 @@ impl TopPillState {
             self.fullscreen_hidden = next_hidden;
             if next_hidden {
                 let _ = self.machine.close_manual();
+                self.hovered_tab_edge = None;
+                self.tab_wheel.reset();
+                self.sync_click_outside_hook();
             }
             self.sync_window_visibility();
         }
@@ -1183,6 +1233,7 @@ impl TopPillState {
             hardware_hud: self.machine.hardware_hud,
             system_toast: self.machine.system_toast.as_ref(),
             hovered: self.hovered,
+            hovered_tab_edge: self.hovered_tab_edge,
             pressed: self.pressed,
             idle_layout: &self.idle_layout,
             expanded_layout: &self.expanded_layout,
@@ -1222,6 +1273,76 @@ impl TopPillState {
             self.animator.notif_scroll_y.position,
             self.animator.stash_scroll_y.position,
         )
+    }
+
+    fn handle_expanded_wheel(&mut self, lx: f32, ly: f32, wheel_delta: i16, is_horizontal: bool) {
+        if !self.machine.is_expanded() || wheel_delta == 0 {
+            return;
+        }
+        let edge = hit_test_tab_scroll_edge_zone(self.expanded_layout.pill, lx, ly);
+        if edge != self.hovered_tab_edge {
+            self.hovered_tab_edge = edge;
+            self.dirty = true;
+        }
+        if edge.is_some() {
+            let step = self
+                .tab_wheel
+                .feed(wheel_delta, is_horizontal, Instant::now());
+            if step != 0 {
+                let next = self.machine.active_tab.step(step);
+                self.switch_active_tab(next);
+            }
+            return;
+        }
+        self.tab_wheel.reset();
+        if is_horizontal {
+            return;
+        }
+
+        let on_notif_list = self.machine.active_tab == ActiveTab::Notifications
+            && self
+                .expanded_layout
+                .notifications
+                .list_rect
+                .contains(lx, ly);
+        let on_stash_list = self.machine.active_tab == ActiveTab::Stash
+            && self.expanded_layout.stash.list_rect.contains(lx, ly);
+
+        if on_notif_list {
+            let n_layout = &self.expanded_layout.notifications;
+            let max_scroll = max_list_scroll_y(
+                self.notifications.items.len(),
+                n_layout.row_height,
+                n_layout.row_gap,
+                n_layout.list_rect.height,
+            );
+            let stride = n_layout.row_height + n_layout.row_gap;
+            let delta_px = -(wheel_delta as f32 / 120.0) * stride * 0.85;
+            let next = (self.notif_scroll_target + delta_px).clamp(0.0, max_scroll);
+            if (next - self.notif_scroll_target).abs() > 0.01 {
+                self.notif_scroll_target = next;
+                self.animator
+                    .set_notif_scroll_target(next, self.reduced_motion);
+                self.dirty = true;
+            }
+        } else if on_stash_list {
+            let s_layout = &self.expanded_layout.stash;
+            let max_scroll = max_list_scroll_y(
+                self.filtered_stash_entries().len(),
+                s_layout.row_height,
+                s_layout.row_gap,
+                s_layout.list_rect.height,
+            );
+            let stride = s_layout.row_height + s_layout.row_gap;
+            let delta_px = -(wheel_delta as f32 / 120.0) * stride * 0.85;
+            let next = (self.stash_scroll_target + delta_px).clamp(0.0, max_scroll);
+            if (next - self.stash_scroll_target).abs() > 0.01 {
+                self.stash_scroll_target = next;
+                self.animator
+                    .set_stash_scroll_target(next, self.reduced_motion);
+                self.dirty = true;
+            }
+        }
     }
 
     fn handle_dpi_changed(&mut self, new_dpi: u32) {
@@ -1346,6 +1467,7 @@ impl TopPillHost {
             config.bottom_dock_size,
             config.bottom_dock_scale_percent,
             config.shape_profile,
+            ExpandedContentContext::default(),
         );
         initial_target.height = row_h;
         initial_target.top_radius = row_r;
@@ -1369,6 +1491,7 @@ impl TopPillHost {
             config.bottom_dock_size,
             config.bottom_dock_scale_percent,
             config.shape_profile,
+            ExpandedContentContext::default(),
         );
         let expanded_layout = compute_expanded_layout(
             TOP_PILL_CANVAS_WIDTH,
@@ -1402,6 +1525,8 @@ impl TopPillHost {
             tracking_mouse: false,
             cursor_inside_pill: false,
             hovered: HitTarget::Outside,
+            hovered_tab_edge: None,
+            tab_wheel: TabWheelAccumulator::default(),
             pressed: HitTarget::Outside,
             seeking: false,
             seek_preview_ratio: 0.0,
@@ -1650,7 +1775,7 @@ impl TopPillHost {
                     SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOZORDER
                 };
                 let _ = SetWindowPos(st.hwnd, HWND_TOPMOST, x, y, 0, 0, flags);
-                if st.machine.is_pinned_manual() {
+                if st.machine.is_expanded() {
                     st.update_hook_screen_rect();
                 }
             }
@@ -1796,6 +1921,19 @@ unsafe extern "system" fn wnd_proc(
                 state.apply_timer_action(action);
             }
 
+            let next_edge = if state.machine.is_expanded() {
+                hit_test_tab_scroll_edge_zone(state.expanded_layout.pill, lx, ly)
+            } else {
+                None
+            };
+            if next_edge != state.hovered_tab_edge {
+                if next_edge.is_none() {
+                    state.tab_wheel.reset();
+                }
+                state.hovered_tab_edge = next_edge;
+                state.dirty = true;
+            }
+
             if target != state.hovered {
                 state.hovered = target;
                 let hover_highlight = !matches!(
@@ -1812,10 +1950,15 @@ unsafe extern "system" fn wnd_proc(
         WM_MOUSELEAVE => {
             state.tracking_mouse = false;
             state.cursor_inside_pill = false;
+            state.tab_wheel.reset();
             let action = state.machine.on_pointer_leave();
             state.apply_timer_action(action);
-            if state.hovered != HitTarget::Outside || state.pressed != HitTarget::Outside {
+            if state.hovered != HitTarget::Outside
+                || state.pressed != HitTarget::Outside
+                || state.hovered_tab_edge.is_some()
+            {
                 state.hovered = HitTarget::Outside;
+                state.hovered_tab_edge = None;
                 state.pressed = HitTarget::Outside;
                 state
                     .animator
@@ -1893,71 +2036,15 @@ unsafe extern "system" fn wnd_proc(
             }
             LRESULT(0)
         }
-        WM_MOUSEWHEEL => {
-            if state.machine.is_expanded() {
-                let wheel_delta = ((wparam.0 >> 16) & 0xFFFF) as u16 as i16;
-                let (sx, sy) = decode_lparam_coords(lparam);
-                let mut pt = POINT { x: sx, y: sy };
-                let _ = ScreenToClient(hwnd, &mut pt);
-                let lx = pt.x as f32 / state.scale;
-                let ly = pt.y as f32 / state.scale;
-
-                let on_notif_list = state.machine.active_tab == ActiveTab::Notifications
-                    && state
-                        .expanded_layout
-                        .notifications
-                        .list_rect
-                        .contains(lx, ly);
-                let on_stash_list = state.machine.active_tab == ActiveTab::Stash
-                    && state.expanded_layout.stash.list_rect.contains(lx, ly);
-
-                if on_notif_list {
-                    let n_layout = &state.expanded_layout.notifications;
-                    let max_scroll = max_list_scroll_y(
-                        state.notifications.items.len(),
-                        n_layout.row_height,
-                        n_layout.row_gap,
-                        n_layout.list_rect.height,
-                    );
-                    let stride = n_layout.row_height + n_layout.row_gap;
-                    let delta_px = -(wheel_delta as f32 / 120.0) * stride * 0.85;
-                    let next = (state.notif_scroll_target + delta_px).clamp(0.0, max_scroll);
-                    if (next - state.notif_scroll_target).abs() > 0.01 {
-                        state.notif_scroll_target = next;
-                        state
-                            .animator
-                            .set_notif_scroll_target(next, state.reduced_motion);
-                        state.dirty = true;
-                    }
-                } else if on_stash_list {
-                    let s_layout = &state.expanded_layout.stash;
-                    let max_scroll = max_list_scroll_y(
-                        state.filtered_stash_entries().len(),
-                        s_layout.row_height,
-                        s_layout.row_gap,
-                        s_layout.list_rect.height,
-                    );
-                    let stride = s_layout.row_height + s_layout.row_gap;
-                    let delta_px = -(wheel_delta as f32 / 120.0) * stride * 0.85;
-                    let next = (state.stash_scroll_target + delta_px).clamp(0.0, max_scroll);
-                    if (next - state.stash_scroll_target).abs() > 0.01 {
-                        state.stash_scroll_target = next;
-                        state
-                            .animator
-                            .set_stash_scroll_target(next, state.reduced_motion);
-                        state.dirty = true;
-                    }
-                } else if state.expanded_layout.header_row.contains(lx, ly)
-                    || !matches!(
-                        state.machine.active_tab,
-                        ActiveTab::Notifications | ActiveTab::Stash
-                    )
-                {
-                    let step = if wheel_delta > 0 { -1 } else { 1 };
-                    let next = state.machine.active_tab.step(step);
-                    state.switch_active_tab(next);
-                }
-            }
+        WM_MOUSEWHEEL | WM_MOUSEHWHEEL | WM_APP_PILL_WHEEL | WM_APP_PILL_HWHEEL => {
+            let is_horizontal = matches!(msg, WM_MOUSEHWHEEL | WM_APP_PILL_HWHEEL);
+            let wheel_delta = ((wparam.0 >> 16) & 0xFFFF) as u16 as i16;
+            let (sx, sy) = decode_lparam_coords(lparam);
+            let mut pt = POINT { x: sx, y: sy };
+            let _ = ScreenToClient(hwnd, &mut pt);
+            let lx = pt.x as f32 / state.scale;
+            let ly = pt.y as f32 / state.scale;
+            state.handle_expanded_wheel(lx, ly, wheel_delta, is_horizontal);
             LRESULT(0)
         }
         WM_KEYDOWN => {

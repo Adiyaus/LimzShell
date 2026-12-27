@@ -13,7 +13,7 @@ use windows::Win32::Media::Audio::{
 use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_ALL, STGM_READ};
 use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, PROPERTYKEY};
 
-use crate::models::{AudioOutputDevice, AudioSessionVolume, MicrophoneStatus};
+use crate::models::{AudioOutputDevice, AudioOutputKind, AudioSessionVolume, MicrophoneStatus};
 use crate::os::wic::to_wide_null;
 use crate::services::apps::{get_or_extract_icon_data_uri, resolve_process_exe_path};
 use crate::services::hud::{percent_to_scalar, scalar_to_percent};
@@ -25,6 +25,10 @@ use super::{clamp_percent, enter_com_mta};
 const PKEY_DEVICE_FRIENDLY_NAME: PROPERTYKEY = PROPERTYKEY {
     fmtid: GUID::from_u128(0xa45c254e_df1c_4efd_8020_67d146a850e0),
     pid: 14,
+};
+const PKEY_AUDIO_ENDPOINT_FORM_FACTOR: PROPERTYKEY = PROPERTYKEY {
+    fmtid: GUID::from_u128(0x1da5d803_d492_4edd_8c23_e0c0ffee7f0e),
+    pid: 0,
 };
 const CLSID_POLICY_CONFIG_CLIENT: GUID = GUID::from_u128(0x870af99c_171d_4f9e_af0d_e63df40c2bc9);
 
@@ -189,6 +193,89 @@ fn read_device_friendly_name(device: &IMMDevice) -> Option<String> {
     }
 }
 
+fn read_device_form_factor(device: &IMMDevice) -> Option<u32> {
+    unsafe {
+        device
+            .OpenPropertyStore(STGM_READ)
+            .ok()
+            .and_then(|store: IPropertyStore| store.GetValue(&PKEY_AUDIO_ENDPOINT_FORM_FACTOR).ok())
+            .and_then(|pv| u32::try_from(&pv).ok())
+    }
+}
+
+pub fn classify_audio_output_kind(form_factor: Option<u32>, name: &str) -> AudioOutputKind {
+    let lower = name.to_ascii_lowercase();
+    let is_bluetooth = lower.contains("bluetooth")
+        || lower.contains("hands-free")
+        || lower.contains("airpods")
+        || lower.contains("buds")
+        || lower.contains("tws");
+    if is_bluetooth {
+        return AudioOutputKind::Bluetooth;
+    }
+
+    match form_factor {
+        Some(3) => AudioOutputKind::Headphones,
+        Some(5 | 6) => AudioOutputKind::Headset,
+        Some(9) => AudioOutputKind::Display,
+        Some(1) => {
+            if lower.contains("headset") {
+                AudioOutputKind::Headset
+            } else if lower.contains("headphone") || lower.contains("earphone") {
+                AudioOutputKind::Headphones
+            } else if lower.contains("hdmi") || lower.contains("displayport") {
+                AudioOutputKind::Display
+            } else {
+                AudioOutputKind::Speakers
+            }
+        }
+        _ => {
+            if lower.contains("headset") {
+                AudioOutputKind::Headset
+            } else if lower.contains("headphone")
+                || lower.contains("earphone")
+                || lower.contains("earbud")
+            {
+                AudioOutputKind::Headphones
+            } else if lower.contains("hdmi")
+                || lower.contains("displayport")
+                || lower.contains("monitor")
+                || lower.contains("nvidia high definition")
+                || lower.contains("amd high definition")
+                || lower.contains("intel(r) display")
+            {
+                AudioOutputKind::Display
+            } else if lower.contains("speaker")
+                || lower.contains("realtek")
+                || lower.contains("high definition audio")
+            {
+                AudioOutputKind::Speakers
+            } else {
+                AudioOutputKind::Other
+            }
+        }
+    }
+}
+
+pub fn format_audio_output_label(name: &str) -> String {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return String::from("Audio Output");
+    }
+    let cleaned = trimmed
+        .replace("(R)", "")
+        .replace("(TM)", "")
+        .replace(" Audio Device", "")
+        .replace(" Audio)", ")")
+        .replace(" Stereo)", ")");
+    let collapsed: String = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.is_empty() {
+        String::from("Audio Output")
+    } else {
+        collapsed
+    }
+}
+
 fn read_device_id(device: &IMMDevice) -> Option<String> {
     unsafe {
         device
@@ -234,10 +321,13 @@ pub fn list_audio_output_devices_core() -> Result<Vec<AudioOutputDevice>, String
             }
             let name =
                 read_device_friendly_name(&device).unwrap_or_else(|| String::from("Audio Output"));
+            let form_factor = read_device_form_factor(&device);
+            let kind = classify_audio_output_kind(form_factor, &name);
             devices.push(AudioOutputDevice {
                 is_default: id == default_id,
                 id,
                 name,
+                kind,
             });
         }
 
@@ -610,5 +700,62 @@ mod tests {
         assert_eq!(sessions[0].volume_percent, 75);
         assert!(sessions[0].is_muted);
         assert_eq!(sessions[1].app_key, "system-sounds");
+    }
+
+    #[test]
+    fn classify_audio_output_kind_uses_form_factor_and_name_heuristics() {
+        assert_eq!(
+            classify_audio_output_kind(Some(1), "Speakers (Realtek(R) Audio)"),
+            AudioOutputKind::Speakers
+        );
+        assert_eq!(
+            classify_audio_output_kind(Some(3), "Headphones (High Definition Audio Device)"),
+            AudioOutputKind::Headphones
+        );
+        assert_eq!(
+            classify_audio_output_kind(Some(3), "Headphones (Baseus Bowie D05 Stereo)"),
+            AudioOutputKind::Headphones
+        );
+        assert_eq!(
+            classify_audio_output_kind(Some(3), "AirPods Pro Bluetooth Hands-Free"),
+            AudioOutputKind::Bluetooth
+        );
+        assert_eq!(
+            classify_audio_output_kind(Some(5), "HyperX Cloud Headset"),
+            AudioOutputKind::Headset
+        );
+        assert_eq!(
+            classify_audio_output_kind(Some(9), "LG ULTRAGEAR (NVIDIA High Definition Audio)"),
+            AudioOutputKind::Display
+        );
+        assert_eq!(
+            classify_audio_output_kind(None, "Sony WH-1000XM5 Bluetooth"),
+            AudioOutputKind::Bluetooth
+        );
+        assert_eq!(
+            classify_audio_output_kind(None, "DELL U2723QE (HDMI)"),
+            AudioOutputKind::Display
+        );
+        assert_eq!(
+            classify_audio_output_kind(None, "Virtual Cable Input"),
+            AudioOutputKind::Other
+        );
+    }
+
+    #[test]
+    fn format_audio_output_label_cleans_driver_noise_and_preserves_identity() {
+        assert_eq!(
+            format_audio_output_label("Speakers (Realtek(R) Audio)"),
+            "Speakers (Realtek)"
+        );
+        assert_eq!(
+            format_audio_output_label("Headphones (Baseus Bowie D05 Stereo)"),
+            "Headphones (Baseus Bowie D05)"
+        );
+        assert_eq!(
+            format_audio_output_label("  Speakers (High Definition Audio Device)  "),
+            "Speakers (High Definition)"
+        );
+        assert_eq!(format_audio_output_label("   "), "Audio Output");
     }
 }

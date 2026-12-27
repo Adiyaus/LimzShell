@@ -5,10 +5,12 @@ use std::rc::Rc;
 
 use limzshell_core::events::{WeatherIconKind, WeatherSnapshot};
 use limzshell_core::models::{
-    AudioSessionVolume, BluetoothDeviceInfo, CaffeineStatus, MicrophoneStatus,
-    PrivacyIndicatorState, QuickControlsState, ShellShapeProfile, SystemStats, WifiNetwork,
+    AudioOutputDevice, AudioOutputKind, AudioSessionVolume, BluetoothDeviceInfo, CaffeineStatus,
+    MicrophoneStatus, PrivacyIndicatorState, QuickControlsState, ShellShapeProfile, SystemStats,
+    WifiNetwork,
 };
 use limzshell_core::os::wic::image_bytes_to_rgba;
+use limzshell_core::services::controls::format_audio_output_label;
 use limzshell_core::services::preview::RawWindowPreviewBgra;
 use windows::core::HSTRING;
 use windows::Foundation::Numerics::Matrix3x2;
@@ -66,6 +68,7 @@ pub struct DockRenderState<'a> {
     pub network: &'a QuickControlsState,
     pub mic: &'a MicrophoneStatus,
     pub audio_sessions: &'a [AudioSessionVolume],
+    pub audio_outputs: &'a [AudioOutputDevice],
     pub mixer_scroll: usize,
     pub wifi_networks: &'a [WifiNetwork],
     pub bt_devices: &'a [BluetoothDeviceInfo],
@@ -458,7 +461,7 @@ impl DockGraphicsEngine {
             ctx.FillRoundedRectangle(&shadow_rr, &self.surface.solid_brush);
             ctx.FillRoundedRectangle(&rr, &grad);
 
-            // Specular top rim.
+            // Specular top rim and optional bottom rim matching Top Pill material tokens.
             self.surface
                 .solid_brush
                 .SetColor(&palette.specular_top.to_d2d());
@@ -475,6 +478,24 @@ impl DockGraphicsEngine {
                 1.0,
                 None,
             );
+            if palette.inner_bottom_rim.a > 0.001 {
+                self.surface
+                    .solid_brush
+                    .SetColor(&palette.inner_bottom_rim.to_d2d());
+                ctx.DrawLine(
+                    D2D_POINT_2F {
+                        x: rect.x + r,
+                        y: rect.bottom() - 1.0,
+                    },
+                    D2D_POINT_2F {
+                        x: rect.right() - r,
+                        y: rect.bottom() - 1.0,
+                    },
+                    &self.surface.solid_brush,
+                    1.0,
+                    None,
+                );
+            }
 
             self.surface.solid_brush.SetColor(&palette.border.to_d2d());
             ctx.DrawRoundedRectangle(&rr, &self.surface.solid_brush, 1.0, None);
@@ -1283,40 +1304,61 @@ impl DockGraphicsEngine {
             p.divider,
         );
 
-        // Top Processes section header with aligned CPU & MEM column headers.
+        // Top Processes header opposite compact Task Manager launch pill.
         self.draw_plain_text(
             "TOP PROCESSES",
             &self.formats.section_caps,
-            RectF {
-                x: sys.proc_header.x,
-                y: sys.proc_header.y,
-                width: (sys.proc_header.width - 106.0).max(80.0),
-                height: sys.proc_header.height,
-            },
+            sys.proc_header,
             p.text_muted,
         )?;
-        self.draw_tabular_text(
-            "CPU",
-            &self.formats.small_label,
+        let tm_hov = state.hovered == DockHitTarget::LeftSystemTaskManagerButton;
+        let tm_prs = state.pressed == DockHitTarget::LeftSystemTaskManagerButton;
+        let tm_bg = if tm_prs {
+            p.pressed_bg
+        } else if tm_hov {
+            p.hover_bg
+        } else {
+            p.interactive_bg
+        };
+        let tm_border = if tm_hov || tm_prs {
+            p.accent_border
+        } else {
+            p.card_border
+        };
+        let tm_fg = if tm_hov || tm_prs {
+            p.text_primary
+        } else {
+            p.text_secondary
+        };
+        let tm_rr = to_rounded_rect(sys.task_manager_btn, 6.0);
+        unsafe {
+            self.surface.solid_brush.SetColor(&tm_bg.to_d2d());
+            ctx.FillRoundedRectangle(&tm_rr, &self.surface.solid_brush);
+            self.surface.solid_brush.SetColor(&tm_border.to_d2d());
+            ctx.DrawRoundedRectangle(&tm_rr, &self.surface.solid_brush, 0.75, None);
+        }
+        self.draw_plain_text(
+            "Task Manager",
+            &self.formats.metric_label,
             RectF {
-                x: sys.proc_header.right() - 102.0,
-                y: sys.proc_header.y,
-                width: 42.0,
-                height: sys.proc_header.height,
+                x: sys.task_manager_btn.x + 7.0,
+                y: sys.task_manager_btn.y,
+                width: (sys.task_manager_btn.width - 21.0).max(40.0),
+                height: sys.task_manager_btn.height,
             },
-            p.text_muted,
+            tm_fg,
         )?;
-        self.draw_tabular_text(
-            "MEM",
-            &self.formats.small_label,
-            RectF {
-                x: sys.proc_header.right() - 56.0,
-                y: sys.proc_header.y,
-                width: 56.0,
-                height: sys.proc_header.height,
+        self.draw_icon(
+            LucideIcon::ExternalLink,
+            sys.task_manager_btn.right() - 9.0,
+            sys.task_manager_btn.y + sys.task_manager_btn.height * 0.5,
+            10.5,
+            if tm_hov || tm_prs {
+                p.accent
+            } else {
+                p.text_muted
             },
-            p.text_muted,
-        )?;
+        );
 
         if state.stats.top_processes.is_empty() {
             if let Some(first_row) = sys.proc_rows.first() {
@@ -1995,6 +2037,86 @@ impl DockGraphicsEngine {
             ctrl.vol_label,
             p.text_primary,
         )?;
+
+        // Clickable active audio output chip aligned cleanly between "Volume" and "%".
+        let active_out = state
+            .audio_outputs
+            .iter()
+            .find(|d| d.is_default)
+            .or_else(|| state.audio_outputs.first());
+        let out_kind = active_out
+            .map(|d| d.kind)
+            .unwrap_or(AudioOutputKind::Speakers);
+        let out_label = active_out
+            .map(|d| format_audio_output_label(&d.name))
+            .unwrap_or_else(|| String::from("System Output"));
+        let out_hov = state.hovered == DockHitTarget::CcAudioOutputChip;
+        let out_prs = state.pressed == DockHitTarget::CcAudioOutputChip;
+        let out_bg = if out_prs {
+            p.pressed_bg
+        } else if out_hov {
+            p.hover_bg
+        } else {
+            p.card_bg
+        };
+        let out_border = if out_hov || out_prs {
+            p.accent_border
+        } else {
+            p.card_border
+        };
+        unsafe {
+            self.surface.solid_brush.SetColor(&out_bg.to_d2d());
+            ctx.FillRoundedRectangle(
+                &to_rounded_rect(ctrl.vol_output_chip, 6.0),
+                &self.surface.solid_brush,
+            );
+            self.surface.solid_brush.SetColor(&out_border.to_d2d());
+            ctx.DrawRoundedRectangle(
+                &to_rounded_rect(ctrl.vol_output_chip, 6.0),
+                &self.surface.solid_brush,
+                0.75,
+                None,
+            );
+        }
+        let out_cy = ctrl.vol_output_chip.y + ctrl.vol_output_chip.height * 0.5;
+        self.draw_icon(
+            audio_output_lucide_icon(out_kind),
+            ctrl.vol_output_chip.x + 10.0,
+            out_cy,
+            11.0,
+            if out_hov || out_prs {
+                p.accent
+            } else {
+                p.text_secondary
+            },
+        );
+        self.draw_plain_text(
+            &out_label,
+            &self.formats.metric_label,
+            RectF {
+                x: ctrl.vol_output_chip.x + 19.0,
+                y: ctrl.vol_output_chip.y,
+                width: (ctrl.vol_output_chip.width - 33.0).max(24.0),
+                height: ctrl.vol_output_chip.height,
+            },
+            if out_hov || out_prs {
+                p.text_primary
+            } else {
+                p.text_secondary
+            },
+        )?;
+        self.draw_icon(
+            LucideIcon::ChevronRight,
+            ctrl.vol_output_chip.right() - 8.0,
+            out_cy,
+            10.5,
+            if out_hov || out_prs {
+                p.text_primary
+            } else {
+                p.text_muted
+            },
+        );
+
         let vol_str = if state.volume_muted {
             String::from("Muted")
         } else {
@@ -2347,10 +2469,11 @@ impl DockGraphicsEngine {
             back_fg,
         )?;
 
-        let title = if ctrl.subview == ControlCenterSubView::WifiList {
-            "Wi-Fi"
-        } else {
-            "Bluetooth"
+        let title = match ctrl.subview {
+            ControlCenterSubView::WifiList => "Wi-Fi",
+            ControlCenterSubView::BluetoothList => "Bluetooth",
+            ControlCenterSubView::AudioOutputs => "Sound Output",
+            ControlCenterSubView::Main => "Control Center",
         };
         self.draw_plain_text(
             title,
@@ -2390,7 +2513,114 @@ impl DockGraphicsEngine {
             p.divider,
         );
 
-        if ctrl.subview == ControlCenterSubView::WifiList {
+        if ctrl.subview == ControlCenterSubView::AudioOutputs {
+            if state.audio_outputs.is_empty() {
+                let empty_r = RectF {
+                    x: ctrl.bounds.x + 14.0,
+                    y: ctrl.subview_back.bottom() + 18.0,
+                    width: ctrl.bounds.width - 28.0,
+                    height: 24.0,
+                };
+                self.draw_plain_text(
+                    "No audio output devices found",
+                    &self.formats.metric_label,
+                    empty_r,
+                    p.text_muted,
+                )?;
+            } else {
+                for (i, row_rect) in ctrl.subview_rows.iter().enumerate() {
+                    let Some(dev) = state.audio_outputs.get(state.subview_scroll + i) else {
+                        break;
+                    };
+                    let hov = state.hovered == DockHitTarget::CcSubViewRow(i);
+                    let prs = state.pressed == DockHitTarget::CcSubViewRow(i);
+                    let bg = if dev.is_default {
+                        p.accent_soft
+                    } else if prs {
+                        p.pressed_bg
+                    } else if hov {
+                        p.hover_bg
+                    } else {
+                        p.card_bg
+                    };
+                    unsafe {
+                        self.surface.solid_brush.SetColor(&bg.to_d2d());
+                        ctx.FillRoundedRectangle(
+                            &to_rounded_rect(*row_rect, 8.0),
+                            &self.surface.solid_brush,
+                        );
+                        if dev.is_default {
+                            let ind = RectF {
+                                x: row_rect.x + 3.0,
+                                y: row_rect.y + 8.0,
+                                width: 3.0,
+                                height: row_rect.height - 16.0,
+                            };
+                            self.surface.solid_brush.SetColor(&p.accent.to_d2d());
+                            ctx.FillRoundedRectangle(
+                                &to_rounded_rect(ind, 1.5),
+                                &self.surface.solid_brush,
+                            );
+                        }
+                    }
+                    let row_cy = row_rect.y + row_rect.height * 0.5;
+                    self.draw_icon(
+                        audio_output_lucide_icon(dev.kind),
+                        row_rect.x + 18.0,
+                        row_cy,
+                        14.0,
+                        if dev.is_default {
+                            p.accent
+                        } else {
+                            p.text_secondary
+                        },
+                    );
+                    let name_r = RectF {
+                        x: row_rect.x + 32.0,
+                        y: row_rect.y + 3.0,
+                        width: row_rect.width - 62.0,
+                        height: 16.0,
+                    };
+                    let meta_r = RectF {
+                        x: row_rect.x + 32.0,
+                        y: row_rect.y + 18.0,
+                        width: row_rect.width - 62.0,
+                        height: 14.0,
+                    };
+                    let clean_name = format_audio_output_label(&dev.name);
+                    self.draw_plain_text(
+                        &clean_name,
+                        &self.formats.preview_title,
+                        name_r,
+                        p.text_primary,
+                    )?;
+                    let status = if dev.is_default {
+                        "Default output"
+                    } else {
+                        audio_output_kind_label(dev.kind)
+                    };
+                    self.draw_plain_text(
+                        status,
+                        &self.formats.metric_label,
+                        meta_r,
+                        if dev.is_default {
+                            p.accent
+                        } else {
+                            p.text_secondary
+                        },
+                    )?;
+                    if dev.is_default {
+                        self.draw_icon(
+                            LucideIcon::Check,
+                            row_rect.right() - 16.0,
+                            row_cy,
+                            14.0,
+                            p.accent,
+                        );
+                    }
+                }
+            }
+        } else if ctrl.subview == ControlCenterSubView::WifiList {
             if state.wifi_networks.is_empty() {
                 let empty_r = RectF {
                     x: ctrl.bounds.x + 14.0,
@@ -2869,6 +3099,19 @@ impl DockGraphicsEngine {
             radiusY: thumb_r,
         };
         unsafe {
+            if active {
+                self.surface
+                    .solid_brush
+                    .SetColor(&fill.with_alpha(0.22).to_d2d());
+                self.surface.d2d_ctx.FillEllipse(
+                    &D2D1_ELLIPSE {
+                        point: ell.point,
+                        radiusX: thumb_r + 3.5,
+                        radiusY: thumb_r + 3.5,
+                    },
+                    &self.surface.solid_brush,
+                );
+            }
             self.surface.solid_brush.SetColor(&thumb_col.to_d2d());
             self.surface
                 .d2d_ctx
@@ -3351,6 +3594,26 @@ fn volume_lucide_icon(percent: u8, muted: bool) -> LucideIcon {
         LucideIcon::Volume1
     } else {
         LucideIcon::Volume2
+    }
+}
+
+fn audio_output_lucide_icon(kind: AudioOutputKind) -> LucideIcon {
+    match kind {
+        AudioOutputKind::Headphones | AudioOutputKind::Headset => LucideIcon::Headphones,
+        AudioOutputKind::Bluetooth => LucideIcon::Bluetooth,
+        AudioOutputKind::Display => LucideIcon::Monitor,
+        AudioOutputKind::Speakers | AudioOutputKind::Other => LucideIcon::Speaker,
+    }
+}
+
+fn audio_output_kind_label(kind: AudioOutputKind) -> &'static str {
+    match kind {
+        AudioOutputKind::Speakers => "Speakers",
+        AudioOutputKind::Headphones => "Headphones",
+        AudioOutputKind::Headset => "Headset",
+        AudioOutputKind::Bluetooth => "Bluetooth audio",
+        AudioOutputKind::Display => "Display audio",
+        AudioOutputKind::Other => "Audio output",
     }
 }
 

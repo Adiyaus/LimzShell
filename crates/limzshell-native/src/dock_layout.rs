@@ -37,6 +37,7 @@ pub enum DockHitTarget {
     LeftTabSystem,
     LeftTabWeather,
     LeftSystemCaffeineButton,
+    LeftSystemTaskManagerButton,
     LeftWeatherRefreshButton,
     CalendarPrevMonth,
     CalendarNextMonth,
@@ -45,6 +46,7 @@ pub enum DockHitTarget {
     RightControlsMuteButton,
     RightControlsVolumeSlider,
     RightControlsBrightnessSlider,
+    CcAudioOutputChip,
     CcWifiToggle,
     CcWifiExpand,
     CcBtToggle,
@@ -84,6 +86,7 @@ pub struct LeftSystemPanelLayout {
     pub ram_card: RectF,
     pub ram_bar: RectF,
     pub proc_header: RectF,
+    pub task_manager_btn: RectF,
     pub proc_rows: Vec<RectF>,
     pub mic_chip: RectF,
     pub cam_chip: RectF,
@@ -135,6 +138,7 @@ pub struct RightControlsPanelLayout {
     pub settings_btn: RectF,
     pub vol_mute_btn: RectF,
     pub vol_label: RectF,
+    pub vol_output_chip: RectF,
     pub vol_value: RectF,
     pub vol_slider_track: RectF,
     pub vol_slider_hit: RectF,
@@ -957,11 +961,18 @@ pub fn compute_dock_layout(
         };
         cy += 72.0;
 
-        // Top Processes header + 5 rows.
+        // Top Processes header + right-aligned Task Manager pill + 5 rows.
+        let tm_w = 96.0;
+        let task_manager_btn = RectF {
+            x: ix + iw - tm_w,
+            y: cy - 1.0,
+            width: tm_w,
+            height: 18.0,
+        };
         let proc_header = RectF {
             x: ix,
             y: cy,
-            width: iw,
+            width: (task_manager_btn.x - 8.0 - ix).max(80.0),
             height: 16.0,
         };
         cy += 18.0;
@@ -1007,6 +1018,7 @@ pub fn compute_dock_layout(
             ram_card,
             ram_bar,
             proc_header,
+            task_manager_btn,
             proc_rows,
             mic_chip,
             cam_chip,
@@ -1286,7 +1298,7 @@ pub fn compute_dock_layout(
                 };
                 cy += tile_h + 12.0;
 
-                // Row 2: Master Volume slider (height 32, aligned icon column).
+                // Row 2: Master Volume slider (height 32, aligned icon column + clickable output chip).
                 let vol_mute_btn = RectF {
                     x: ix,
                     y: cy + 3.0,
@@ -1295,17 +1307,27 @@ pub fn compute_dock_layout(
                 };
                 let slider_x = vol_mute_btn.right() + 10.0;
                 let slider_w = (ix + iw - slider_x).max(100.0);
+                let vol_label_w = 48.0;
+                let vol_val_w = 42.0;
                 let vol_label = RectF {
                     x: slider_x,
                     y: cy,
-                    width: slider_w - 46.0,
+                    width: vol_label_w,
                     height: 15.0,
                 };
                 let vol_value = RectF {
-                    x: slider_x + slider_w - 46.0,
+                    x: slider_x + slider_w - vol_val_w,
                     y: cy,
-                    width: 46.0,
+                    width: vol_val_w,
                     height: 15.0,
+                };
+                let chip_x = vol_label.right() + 6.0;
+                let chip_w = (vol_value.x - 6.0 - chip_x).max(60.0);
+                let vol_output_chip = RectF {
+                    x: chip_x,
+                    y: cy - 1.5,
+                    width: chip_w,
+                    height: 18.0,
                 };
                 let vol_slider_track = RectF {
                     x: slider_x,
@@ -1495,6 +1517,7 @@ pub fn compute_dock_layout(
                     settings_btn,
                     vol_mute_btn,
                     vol_label,
+                    vol_output_chip,
                     vol_value,
                     vol_slider_track,
                     vol_slider_hit,
@@ -1668,6 +1691,9 @@ pub fn hit_test_dock_point(layout: &DockLayout, lx: f32, ly: f32) -> DockHitTarg
         if sys.tab_weather_btn.contains(lx, ly) {
             return DockHitTarget::LeftTabWeather;
         }
+        if sys.task_manager_btn.contains(lx, ly) {
+            return DockHitTarget::LeftSystemTaskManagerButton;
+        }
         if sys.caffeine_btn.contains(lx, ly) {
             return DockHitTarget::LeftSystemCaffeineButton;
         }
@@ -1747,6 +1773,9 @@ pub fn hit_test_dock_point(layout: &DockLayout, lx: f32, ly: f32) -> DockHitTarg
             }
             if ctrl.vol_mute_btn.contains(lx, ly) {
                 return DockHitTarget::RightControlsMuteButton;
+            }
+            if ctrl.vol_output_chip.contains(lx, ly) {
+                return DockHitTarget::CcAudioOutputChip;
             }
             if ctrl.vol_slider_hit.contains(lx, ly) {
                 return DockHitTarget::RightControlsVolumeSlider;
@@ -2805,5 +2834,194 @@ mod tests {
                 assert!(rects.iter().any(|r| r.contains_px(cx, cy)));
             }
         }
+    }
+
+    #[test]
+    fn right_controls_audio_output_chip_and_subview_bounds_and_hit_testing() {
+        let ((sw, sh, sr), (ww, wh, wr), (rw, rh, rr)) = dock_target_island_metrics(
+            DockExpandMode::RightControls,
+            ControlCenterSubView::Main,
+            2,
+            ShellSizePreset::Default,
+            100,
+            ShellShapeProfile::Pill,
+            false,
+            1920.0,
+            BOTTOM_DOCK_CANVAS_HEIGHT,
+        );
+        let main_lay = compute_dock_layout(
+            1920.0,
+            BOTTOM_DOCK_CANVAS_HEIGHT,
+            ShellSizePreset::Default,
+            100,
+            ShellShapeProfile::Pill,
+            BarPosition::Bottom,
+            5,
+            None,
+            false,
+            188.0,
+            None,
+            DockExpandMode::RightControls,
+            CenterDockExpandMode::None,
+            ControlCenterSubView::Main,
+            PendingPowerConfirm::None,
+            2,
+            0,
+            false,
+            IslandMorphState {
+                left_stats_width: sw,
+                left_stats_height: sh,
+                left_stats_radius: sr,
+                left_weather_width: ww,
+                left_weather_height: wh,
+                left_weather_radius: wr,
+                right_controls_expand: 1.0,
+                right_controls_width: rw,
+                right_controls_height: rh,
+                right_controls_radius: rr,
+                ..Default::default()
+            },
+            0.0,
+        );
+        let ctrl = main_lay
+            .right_controls_panel
+            .as_ref()
+            .expect("right controls main");
+        assert!(ctrl.vol_output_chip.width >= 90.0);
+        assert!(ctrl.vol_label.right() <= ctrl.vol_output_chip.x);
+        assert!(ctrl.vol_output_chip.right() <= ctrl.vol_value.x);
+        assert!(ctrl.vol_output_chip.bottom() <= ctrl.vol_slider_track.y);
+        assert_eq!(
+            hit_test_dock_point(
+                &main_lay,
+                ctrl.vol_output_chip.x + ctrl.vol_output_chip.width * 0.5,
+                ctrl.vol_output_chip.y + ctrl.vol_output_chip.height * 0.5
+            ),
+            DockHitTarget::CcAudioOutputChip
+        );
+
+        let ((sw2, sh2, sr2), (ww2, wh2, wr2), (rw2, rh2, rr2)) = dock_target_island_metrics(
+            DockExpandMode::RightControls,
+            ControlCenterSubView::AudioOutputs,
+            0,
+            ShellSizePreset::Default,
+            100,
+            ShellShapeProfile::Pill,
+            false,
+            1920.0,
+            BOTTOM_DOCK_CANVAS_HEIGHT,
+        );
+        let sub_lay = compute_dock_layout(
+            1920.0,
+            BOTTOM_DOCK_CANVAS_HEIGHT,
+            ShellSizePreset::Default,
+            100,
+            ShellShapeProfile::Pill,
+            BarPosition::Bottom,
+            5,
+            None,
+            false,
+            188.0,
+            None,
+            DockExpandMode::RightControls,
+            CenterDockExpandMode::None,
+            ControlCenterSubView::AudioOutputs,
+            PendingPowerConfirm::None,
+            0,
+            3,
+            false,
+            IslandMorphState {
+                left_stats_width: sw2,
+                left_stats_height: sh2,
+                left_stats_radius: sr2,
+                left_weather_width: ww2,
+                left_weather_height: wh2,
+                left_weather_radius: wr2,
+                right_controls_expand: 1.0,
+                right_controls_width: rw2,
+                right_controls_height: rh2,
+                right_controls_radius: rr2,
+                ..Default::default()
+            },
+            0.0,
+        );
+        let sub = sub_lay
+            .right_controls_panel
+            .as_ref()
+            .expect("right controls audio outputs subview");
+        assert_eq!(sub.subview, ControlCenterSubView::AudioOutputs);
+        assert_eq!(sub.subview_rows.len(), 3);
+        assert_eq!(
+            hit_test_dock_point(
+                &sub_lay,
+                sub.subview_rows[1].x + 20.0,
+                sub.subview_rows[1].y + 12.0
+            ),
+            DockHitTarget::CcSubViewRow(1)
+        );
+    }
+
+    #[test]
+    fn left_system_task_manager_button_bounds_non_overlap_and_hit_testing() {
+        let ((sw, sh, sr), (ww, wh, wr), (rw, rh, rr)) = dock_target_island_metrics(
+            DockExpandMode::LeftSystem,
+            ControlCenterSubView::Main,
+            0,
+            ShellSizePreset::Default,
+            100,
+            ShellShapeProfile::Pill,
+            false,
+            1920.0,
+            BOTTOM_DOCK_CANVAS_HEIGHT,
+        );
+        let lay = compute_dock_layout(
+            1920.0,
+            BOTTOM_DOCK_CANVAS_HEIGHT,
+            ShellSizePreset::Default,
+            100,
+            ShellShapeProfile::Pill,
+            BarPosition::Bottom,
+            5,
+            None,
+            false,
+            188.0,
+            None,
+            DockExpandMode::LeftSystem,
+            CenterDockExpandMode::None,
+            ControlCenterSubView::Main,
+            PendingPowerConfirm::None,
+            0,
+            0,
+            false,
+            IslandMorphState {
+                left_stats_expand: 1.0,
+                left_stats_width: sw,
+                left_stats_height: sh,
+                left_stats_radius: sr,
+                left_weather_width: ww,
+                left_weather_height: wh,
+                left_weather_radius: wr,
+                right_controls_width: rw,
+                right_controls_height: rh,
+                right_controls_radius: rr,
+                ..Default::default()
+            },
+            0.0,
+        );
+        let sys = lay.left_system_panel.as_ref().expect("left system panel");
+        assert!(sys.task_manager_btn.width >= 88.0);
+        assert!(sys.task_manager_btn.height >= 16.0);
+        assert!(sys.proc_header.right() <= sys.task_manager_btn.x);
+        assert!(sys.task_manager_btn.right() <= sys.bounds.right() - 13.5);
+        assert!(sys.task_manager_btn.bottom() <= sys.proc_rows[0].y + 0.5);
+        assert!(sys.bounds.bottom() - sys.caffeine_btn.bottom() <= 16.0);
+        assert_eq!(
+            hit_test_dock_point(
+                &lay,
+                sys.task_manager_btn.x + sys.task_manager_btn.width * 0.5,
+                sys.task_manager_btn.y + sys.task_manager_btn.height * 0.5
+            ),
+            DockHitTarget::LeftSystemTaskManagerButton
+        );
     }
 }

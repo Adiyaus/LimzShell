@@ -14,6 +14,19 @@ pub struct QuickControlsState {
     pub network_label: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub enum AudioOutputKind {
+    #[default]
+    Speakers,
+    Headphones,
+    Headset,
+    Bluetooth,
+    Display,
+    Other,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
@@ -21,6 +34,8 @@ pub struct AudioOutputDevice {
     pub id: String,
     pub name: String,
     pub is_default: bool,
+    #[serde(default)]
+    pub kind: AudioOutputKind,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

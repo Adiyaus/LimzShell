@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::time::{Duration, Instant};
 
 use limzshell_core::events::HardwareHudEvent;
 use limzshell_core::models::{
@@ -13,6 +14,65 @@ pub const HOVER_EXPAND_DELAY_MS: u32 = 200;
 pub const HOVER_COLLAPSE_DELAY_MS: u32 = 360;
 pub const SYSTEM_TOAST_DURATION_MS: u32 = 3500;
 pub const HARDWARE_HUD_DURATION_MS: u32 = 1800;
+pub const TAB_WHEEL_THRESHOLD: i32 = 120;
+pub const TAB_WHEEL_COOLDOWN_MS: u64 = 180;
+pub const TAB_WHEEL_IDLE_RESET_MS: u64 = 250;
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct TabWheelAccumulator {
+    accum: i32,
+    last_event_at: Option<Instant>,
+    last_switch_at: Option<Instant>,
+}
+
+impl TabWheelAccumulator {
+    pub fn reset(&mut self) {
+        self.accum = 0;
+        self.last_event_at = None;
+    }
+
+    pub fn feed(&mut self, delta: i16, is_horizontal: bool, now: Instant) -> i32 {
+        if delta == 0 {
+            return 0;
+        }
+        if let Some(last_switch) = self.last_switch_at {
+            if now.saturating_duration_since(last_switch)
+                < Duration::from_millis(TAB_WHEEL_COOLDOWN_MS)
+            {
+                self.accum = 0;
+                return 0;
+            }
+        }
+        if let Some(last_ev) = self.last_event_at {
+            if now.saturating_duration_since(last_ev)
+                > Duration::from_millis(TAB_WHEEL_IDLE_RESET_MS)
+            {
+                self.accum = 0;
+            }
+        }
+        let signed = if is_horizontal {
+            delta as i32
+        } else {
+            -(delta as i32)
+        };
+        if (self.accum > 0 && signed < 0) || (self.accum < 0 && signed > 0) {
+            self.accum = 0;
+        }
+        self.accum = self.accum.saturating_add(signed);
+        self.last_event_at = Some(now);
+        if self.accum >= TAB_WHEEL_THRESHOLD {
+            self.accum = 0;
+            self.last_switch_at = Some(now);
+            1
+        } else if self.accum <= -TAB_WHEEL_THRESHOLD {
+            self.accum = 0;
+            self.last_switch_at = Some(now);
+            -1
+        } else {
+            0
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ActiveTab {
@@ -399,6 +459,15 @@ pub struct TopPillSizeMetrics {
     pub system_toast_radius: f32,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ExpandedContentContext {
+    pub active_tab: ActiveTab,
+    pub has_media: bool,
+    pub stash_count: usize,
+    pub battery_count: usize,
+    pub notif_count: usize,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TopPillMorphTarget {
     pub width: f32,
@@ -544,12 +613,66 @@ pub fn get_top_pill_size_metrics(
     }
 }
 
+pub fn compute_expanded_dimensions(
+    metrics: TopPillSizeMetrics,
+    ctx: ExpandedContentContext,
+) -> (f32, f32) {
+    let w_scale = metrics.expanded_width / 454.0;
+    let h_scale = metrics.expanded_height / 244.0;
+
+    let (base_w, base_h) = match ctx.active_tab {
+        ActiveTab::Media => {
+            if ctx.has_media {
+                (446.0, 198.0)
+            } else {
+                (412.0, 162.0)
+            }
+        }
+        ActiveTab::Pomodoro => (438.0, 206.0),
+        ActiveTab::Stash => {
+            let h = match ctx.stash_count {
+                0 => 156.0,
+                1 => 160.0,
+                2 => 206.0,
+                _ => 248.0,
+            };
+            (454.0, h)
+        }
+        ActiveTab::Battery => {
+            let h = match ctx.battery_count {
+                0 => 152.0,
+                1 => 156.0,
+                2 => 200.0,
+                _ => 244.0,
+            };
+            (396.0, h)
+        }
+        ActiveTab::Notifications => {
+            let h = match ctx.notif_count {
+                0 => 154.0,
+                1 => 162.0,
+                2 => 210.0,
+                _ => 252.0,
+            };
+            (446.0, h)
+        }
+    };
+
+    let max_h = TOP_PILL_CANVAS_HEIGHT - 16.0;
+    let w = (base_w * w_scale)
+        .round()
+        .clamp(356.0, TOP_PILL_CANVAS_WIDTH);
+    let h = (base_h * h_scale).round().clamp(142.0, max_h);
+    (w, h)
+}
+
 pub fn compute_morph_target(
     mode: TopPillMode,
     idle_width: f32,
     size_preset: ShellSizePreset,
     scale_percent: u16,
     shape: ShellShapeProfile,
+    expanded_ctx: ExpandedContentContext,
 ) -> TopPillMorphTarget {
     let metrics = get_top_pill_size_metrics(size_preset, scale_percent);
     let max_width = TOP_PILL_CANVAS_WIDTH;
@@ -571,11 +694,14 @@ pub fn compute_morph_target(
             metrics.drag_over_height,
             resolve_shape_radius(shape, metrics.drag_over_radius, true),
         ),
-        TopPillMode::ManualExpanded { .. } => finish(
-            metrics.expanded_width,
-            metrics.expanded_height,
-            resolve_shape_radius(shape, metrics.expanded_radius, true),
-        ),
+        TopPillMode::ManualExpanded { .. } => {
+            let (exp_w, exp_h) = compute_expanded_dimensions(metrics, expanded_ctx);
+            finish(
+                exp_w,
+                exp_h,
+                resolve_shape_radius(shape, metrics.expanded_radius, true),
+            )
+        }
         TopPillMode::PomodoroAlert => finish(
             metrics.pomodoro_alert_width,
             metrics.pomodoro_alert_height,
@@ -939,6 +1065,7 @@ mod tests {
             ShellSizePreset::Default,
             100,
             ShellShapeProfile::Pill,
+            ExpandedContentContext::default(),
         );
         assert_eq!(hud.width, 304.0);
         assert_eq!(hud.height, 48.0);
@@ -950,6 +1077,7 @@ mod tests {
             ShellSizePreset::Default,
             100,
             ShellShapeProfile::Pill,
+            ExpandedContentContext::default(),
         );
         assert_eq!(notif.top_radius, notif.bottom_radius);
         assert!(notif.width <= TOP_PILL_CANVAS_WIDTH);
@@ -958,5 +1086,190 @@ mod tests {
         assert_eq!(format_relative_time(1000, 121_000), "2m");
         assert_eq!(format_byte_size(512), "512 B");
         assert_eq!(format_byte_size(2048), "2.0 KB");
+    }
+
+    #[test]
+    fn adaptive_expanded_dimensions_vary_per_tab_and_content_within_canvas_bounds() {
+        for preset in [
+            ShellSizePreset::Compact,
+            ShellSizePreset::Default,
+            ShellSizePreset::Large,
+        ] {
+            let m = get_top_pill_size_metrics(preset, 100);
+            let media_empty = compute_expanded_dimensions(
+                m,
+                ExpandedContentContext {
+                    active_tab: ActiveTab::Media,
+                    has_media: false,
+                    ..Default::default()
+                },
+            );
+            let media_active = compute_expanded_dimensions(
+                m,
+                ExpandedContentContext {
+                    active_tab: ActiveTab::Media,
+                    has_media: true,
+                    ..Default::default()
+                },
+            );
+            assert!(media_empty.1 < media_active.1);
+
+            let stash_0 = compute_expanded_dimensions(
+                m,
+                ExpandedContentContext {
+                    active_tab: ActiveTab::Stash,
+                    stash_count: 0,
+                    ..Default::default()
+                },
+            );
+            let stash_2 = compute_expanded_dimensions(
+                m,
+                ExpandedContentContext {
+                    active_tab: ActiveTab::Stash,
+                    stash_count: 2,
+                    ..Default::default()
+                },
+            );
+            let stash_3 = compute_expanded_dimensions(
+                m,
+                ExpandedContentContext {
+                    active_tab: ActiveTab::Stash,
+                    stash_count: 3,
+                    ..Default::default()
+                },
+            );
+            assert!(stash_0.1 < stash_2.1 && stash_2.1 < stash_3.1);
+
+            let bat_1 = compute_expanded_dimensions(
+                m,
+                ExpandedContentContext {
+                    active_tab: ActiveTab::Battery,
+                    battery_count: 1,
+                    ..Default::default()
+                },
+            );
+            let bat_3 = compute_expanded_dimensions(
+                m,
+                ExpandedContentContext {
+                    active_tab: ActiveTab::Battery,
+                    battery_count: 3,
+                    ..Default::default()
+                },
+            );
+            assert!(bat_1.0 < stash_3.0);
+            assert!(bat_1.1 < bat_3.1);
+
+            let notif_0 = compute_expanded_dimensions(
+                m,
+                ExpandedContentContext {
+                    active_tab: ActiveTab::Notifications,
+                    notif_count: 0,
+                    ..Default::default()
+                },
+            );
+            let notif_3 = compute_expanded_dimensions(
+                m,
+                ExpandedContentContext {
+                    active_tab: ActiveTab::Notifications,
+                    notif_count: 3,
+                    ..Default::default()
+                },
+            );
+            assert!(notif_0.1 < notif_3.1);
+
+            for (w, h) in [
+                media_empty,
+                media_active,
+                stash_0,
+                stash_2,
+                stash_3,
+                bat_1,
+                bat_3,
+                notif_0,
+                notif_3,
+            ] {
+                assert!((340.0..=TOP_PILL_CANVAS_WIDTH).contains(&w));
+                assert!((130.0..=TOP_PILL_CANVAS_HEIGHT - 16.0).contains(&h));
+            }
+        }
+    }
+
+    #[test]
+    fn tab_wheel_accumulator_maps_vertical_and_horizontal_detents() {
+        let mut acc = TabWheelAccumulator::default();
+        let t0 = std::time::Instant::now();
+
+        // Vertical wheel up (+120) -> previous tab (-1).
+        assert_eq!(acc.feed(120, false, t0), -1);
+        // Vertical wheel down (-120) after cooldown -> next tab (+1).
+        assert_eq!(
+            acc.feed(-120, false, t0 + std::time::Duration::from_millis(200)),
+            1
+        );
+        // Horizontal swipe/tilt left (-120) -> previous tab (-1).
+        assert_eq!(
+            acc.feed(-120, true, t0 + std::time::Duration::from_millis(400)),
+            -1
+        );
+        // Horizontal swipe/tilt right (+120) -> next tab (+1).
+        assert_eq!(
+            acc.feed(120, true, t0 + std::time::Duration::from_millis(600)),
+            1
+        );
+    }
+
+    #[test]
+    fn tab_wheel_accumulator_handles_fractional_touchpad_stream_cooldown_and_resets() {
+        let mut acc = TabWheelAccumulator::default();
+        let t0 = std::time::Instant::now();
+
+        // Fractional touchpad stream accumulates until 120.
+        assert_eq!(acc.feed(40, true, t0), 0);
+        assert_eq!(
+            acc.feed(40, true, t0 + std::time::Duration::from_millis(20)),
+            0
+        );
+        assert_eq!(
+            acc.feed(40, true, t0 + std::time::Duration::from_millis(40)),
+            1
+        );
+
+        // Inertia deltas within 180ms cooldown are discarded.
+        assert_eq!(
+            acc.feed(120, true, t0 + std::time::Duration::from_millis(100)),
+            0
+        );
+        assert_eq!(
+            acc.feed(120, true, t0 + std::time::Duration::from_millis(219)),
+            0
+        );
+
+        // After cooldown expires (>= 180ms from switch at t0+40), fresh deltas work.
+        let t1 = t0 + std::time::Duration::from_millis(230);
+        assert_eq!(acc.feed(60, true, t1), 0);
+        // Reversing direction clears partial accumulation instead of cancelling gradually.
+        assert_eq!(
+            acc.feed(-60, true, t1 + std::time::Duration::from_millis(20)),
+            0
+        );
+        assert_eq!(
+            acc.feed(-60, true, t1 + std::time::Duration::from_millis(40)),
+            -1
+        );
+
+        // Idle gap > 250ms clears partial accumulation.
+        let t2 = t1 + std::time::Duration::from_millis(300);
+        assert_eq!(acc.feed(90, true, t2), 0);
+        assert_eq!(
+            acc.feed(40, true, t2 + std::time::Duration::from_millis(260)),
+            0
+        );
+
+        // Explicit reset (e.g. cursor leaving edge zone) clears partial accumulation.
+        acc.reset();
+        assert_eq!(
+            acc.feed(90, true, t2 + std::time::Duration::from_millis(270)),
+            0
+        );
     }
 }

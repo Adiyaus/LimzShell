@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use limzshell_core::events::WeatherSnapshot;
 use limzshell_core::models::{
-    AudioSessionVolume, BluetoothDeviceInfo, CaffeineStatus, MicrophoneStatus,
+    AudioOutputDevice, AudioSessionVolume, BluetoothDeviceInfo, CaffeineStatus, MicrophoneStatus,
     PrivacyIndicatorState, QuickControlsState, RunningApp, ShellCustomizationConfig,
     SurfaceThemePreset, SystemStats, WifiNetwork, WindowsPinnedApp,
 };
@@ -42,10 +42,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::bridge::{
-    CoreBridge, CORE_EVENT_AUDIO_SESSIONS, CORE_EVENT_BT_LIST, CORE_EVENT_CAFFEINE,
-    CORE_EVENT_DOCK_APPS, CORE_EVENT_FULLSCREEN, CORE_EVENT_HARDWARE_HUD, CORE_EVENT_MIC_STATUS,
-    CORE_EVENT_NETWORK_RADIO, CORE_EVENT_PREVIEW_READY, CORE_EVENT_PRIVACY, CORE_EVENT_STATS,
-    CORE_EVENT_WEATHER, CORE_EVENT_WIFI_LIST, WM_APP_CORE_EVENT,
+    CoreBridge, CORE_EVENT_AUDIO_OUTPUTS, CORE_EVENT_AUDIO_SESSIONS, CORE_EVENT_BT_LIST,
+    CORE_EVENT_CAFFEINE, CORE_EVENT_DOCK_APPS, CORE_EVENT_FULLSCREEN, CORE_EVENT_HARDWARE_HUD,
+    CORE_EVENT_MIC_STATUS, CORE_EVENT_NETWORK_RADIO, CORE_EVENT_PREVIEW_READY, CORE_EVENT_PRIVACY,
+    CORE_EVENT_STATS, CORE_EVENT_WEATHER, CORE_EVENT_WIFI_LIST, WM_APP_CORE_EVENT,
 };
 use crate::dock_graphics::{DockGraphicsEngine, DockRenderState};
 use crate::dock_layout::{
@@ -238,6 +238,7 @@ struct BottomDockState {
     network: QuickControlsState,
     mic: MicrophoneStatus,
     audio_sessions: Vec<AudioSessionVolume>,
+    audio_outputs: Vec<AudioOutputDevice>,
     mixer_scroll: usize,
     wifi_networks: Vec<WifiNetwork>,
     bt_devices: Vec<BluetoothDeviceInfo>,
@@ -426,8 +427,10 @@ impl BottomDockState {
             self.brightness_percent = b_val;
             self.network = c.network_radio_snapshot();
             self.mic = c.mic_status_snapshot();
+            self.audio_outputs = c.audio_output_devices_snapshot();
             c.refresh_network_and_mic_async();
             c.refresh_audio_sessions_async();
+            c.refresh_audio_outputs_async();
             unsafe {
                 let _ = SetTimer(self.hwnd, TIMER_MIXER_POLL_ID, MIXER_POLL_INTERVAL_MS, None);
             }
@@ -685,6 +688,11 @@ impl BottomDockState {
                 .len()
                 .saturating_sub(self.subview_scroll)
                 .min(6),
+            ControlCenterSubView::AudioOutputs => self
+                .audio_outputs
+                .len()
+                .saturating_sub(self.subview_scroll)
+                .min(6),
             ControlCenterSubView::Main => 0,
         };
 
@@ -864,6 +872,9 @@ impl BottomDockState {
                     self.brightness_supported = b_ok;
                     self.brightness_percent = b_val;
                 }
+                if self.expand_mode == DockExpandMode::RightControls {
+                    self.core.borrow().refresh_audio_outputs_async();
+                }
                 self.dirty = true;
             }
             CORE_EVENT_FULLSCREEN => {
@@ -921,6 +932,14 @@ impl BottomDockState {
                 self.bt_devices = self.core.borrow().bluetooth_devices_snapshot();
                 let max_scroll = self.bt_devices.len().saturating_sub(6);
                 self.subview_scroll = self.subview_scroll.min(max_scroll);
+                self.recompute_layout();
+            }
+            CORE_EVENT_AUDIO_OUTPUTS => {
+                self.audio_outputs = self.core.borrow().audio_output_devices_snapshot();
+                if self.cc_subview == ControlCenterSubView::AudioOutputs {
+                    let max_scroll = self.audio_outputs.len().saturating_sub(6);
+                    self.subview_scroll = self.subview_scroll.min(max_scroll);
+                }
                 self.recompute_layout();
             }
             CORE_EVENT_PREVIEW_READY => {
@@ -1042,6 +1061,7 @@ impl BottomDockState {
             network: &self.network,
             mic: &self.mic,
             audio_sessions: &self.audio_sessions,
+            audio_outputs: &self.audio_outputs,
             mixer_scroll: self.mixer_scroll,
             wifi_networks: &self.wifi_networks,
             bt_devices: &self.bt_devices,
@@ -1213,6 +1233,7 @@ impl BottomDockHost {
             network: QuickControlsState::default(),
             mic: MicrophoneStatus::default(),
             audio_sessions: Vec::new(),
+            audio_outputs: Vec::new(),
             mixer_scroll: 0,
             wifi_networks: Vec::new(),
             bt_devices: Vec::new(),
@@ -1607,6 +1628,7 @@ unsafe extern "system" fn dock_wnd_proc(
                     | DockHitTarget::LeftTabSystem
                     | DockHitTarget::LeftTabWeather
                     | DockHitTarget::LeftSystemCaffeineButton
+                    | DockHitTarget::LeftSystemTaskManagerButton
                     | DockHitTarget::LeftWeatherRefreshButton
                     | DockHitTarget::CalendarPrevMonth
                     | DockHitTarget::CalendarNextMonth
@@ -1614,6 +1636,7 @@ unsafe extern "system" fn dock_wnd_proc(
                     | DockHitTarget::RightControlsMuteButton
                     | DockHitTarget::RightControlsVolumeSlider
                     | DockHitTarget::RightControlsBrightnessSlider
+                    | DockHitTarget::CcAudioOutputChip
                     | DockHitTarget::CcWifiToggle
                     | DockHitTarget::CcWifiExpand
                     | DockHitTarget::CcBtToggle
@@ -1873,6 +1896,10 @@ unsafe extern "system" fn dock_wnd_proc(
                         state.caffeine = state.core.borrow().toggle_caffeine();
                         state.dirty = true;
                     }
+                    DockHitTarget::LeftSystemTaskManagerButton => {
+                        state.core.borrow().launch_task_manager();
+                        state.set_expand_mode(DockExpandMode::None);
+                    }
                     DockHitTarget::LeftWeatherRefreshButton => {
                         state.core.borrow().refresh_weather_async();
                     }
@@ -1911,6 +1938,14 @@ unsafe extern "system" fn dock_wnd_proc(
                     }
                     DockHitTarget::RightControlsMuteButton => {
                         state.core.borrow().toggle_master_mute_async();
+                    }
+                    DockHitTarget::CcAudioOutputChip => {
+                        state.cc_subview = ControlCenterSubView::AudioOutputs;
+                        state.subview_scroll = 0;
+                        state.core.borrow().refresh_audio_outputs_async();
+                        state.sync_morph_targets(false);
+                        state.last_frame = Instant::now();
+                        state.recompute_layout();
                     }
                     DockHitTarget::CcWifiToggle => {
                         state.core.borrow().toggle_wifi_radio_async();
@@ -2004,6 +2039,8 @@ unsafe extern "system" fn dock_wnd_proc(
                             state.core.borrow().refresh_wifi_list_async(true);
                         } else if state.cc_subview == ControlCenterSubView::BluetoothList {
                             state.core.borrow().refresh_bt_list_async();
+                        } else if state.cc_subview == ControlCenterSubView::AudioOutputs {
+                            state.core.borrow().refresh_audio_outputs_async();
                         }
                     }
                     DockHitTarget::CcSubViewRow(idx) => {
@@ -2014,6 +2051,18 @@ unsafe extern "system" fn dock_wnd_proc(
                                 } else {
                                     state.core.borrow().connect_wifi_async(net.ssid.clone());
                                 }
+                            }
+                        } else if state.cc_subview == ControlCenterSubView::AudioOutputs {
+                            let target_id = state
+                                .audio_outputs
+                                .get(state.subview_scroll + idx)
+                                .map(|d| d.id.clone());
+                            if let Some(id) = target_id {
+                                for dev in &mut state.audio_outputs {
+                                    dev.is_default = dev.id == id;
+                                }
+                                state.core.borrow().set_default_audio_output_async(id);
+                                state.dirty = true;
                             }
                         }
                     }
@@ -2228,10 +2277,11 @@ unsafe extern "system" fn dock_wnd_proc(
                     }
                     state.recompute_layout();
                 } else if state.cc_subview != ControlCenterSubView::Main {
-                    let total = if state.cc_subview == ControlCenterSubView::WifiList {
-                        state.wifi_networks.len()
-                    } else {
-                        state.bt_devices.len()
+                    let total = match state.cc_subview {
+                        ControlCenterSubView::WifiList => state.wifi_networks.len(),
+                        ControlCenterSubView::BluetoothList => state.bt_devices.len(),
+                        ControlCenterSubView::AudioOutputs => state.audio_outputs.len(),
+                        ControlCenterSubView::Main => 0,
                     };
                     let max_s = total.saturating_sub(6);
                     if delta < 0 {

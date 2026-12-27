@@ -2,11 +2,12 @@ use limzshell_core::models::{ShellShapeProfile, ShellSizePreset};
 
 use crate::dock_state::{
     dock_app_slot_and_icon_size, dock_island_gap, dock_island_radius, dock_resting_height,
-    right_controls_target_height, BarPosition, ControlCenterSubView, DockExpandMode,
-    PendingPowerConfirm, BOTTOM_DOCK_FLOATING_MARGIN_Y, FLYOUT_GAP_Y, HOVER_PREVIEW_CARD_HEIGHT,
-    HOVER_PREVIEW_CARD_WIDTH, LEFT_SYSTEM_EXPAND_HEIGHT, LEFT_SYSTEM_EXPAND_WIDTH,
-    LEFT_WEATHER_EXPAND_HEIGHT, LEFT_WEATHER_EXPAND_WIDTH, MORPH_CONTENT_SETTLE_DIP,
-    RIGHT_CONTROLS_EXPAND_WIDTH, RIGHT_CONTROLS_MIXER_ROW_HEIGHT,
+    right_controls_target_height, BarPosition, CenterDockExpandMode, ControlCenterSubView,
+    DockExpandMode, PendingPowerConfirm, BOTTOM_DOCK_FLOATING_MARGIN_Y, CENTER_ALTTAB_BODY_HEIGHT,
+    CENTER_ALTTAB_MAX_BODY_WIDTH, CENTER_WINSEARCH_BODY_HEIGHT, CENTER_WINSEARCH_BODY_WIDTH,
+    FLYOUT_GAP_Y, HOVER_PREVIEW_CARD_HEIGHT, HOVER_PREVIEW_CARD_WIDTH, LEFT_SYSTEM_EXPAND_HEIGHT,
+    LEFT_SYSTEM_EXPAND_WIDTH, LEFT_WEATHER_EXPAND_HEIGHT, LEFT_WEATHER_EXPAND_WIDTH,
+    MORPH_CONTENT_SETTLE_DIP, RIGHT_CONTROLS_EXPAND_WIDTH, RIGHT_CONTROLS_MIXER_ROW_HEIGHT,
 };
 use crate::layout::RectF;
 use crate::window::{RegionRect, WINDOW_REGION_MARGIN_PX};
@@ -15,16 +16,19 @@ use crate::window::{RegionRect, WINDOW_REGION_MARGIN_PX};
 pub enum DockHitTarget {
     #[default]
     Outside,
-    LeftIslandBody,
+    LeftStatsIslandBody,
+    LeftWeatherIslandBody,
     LeftCpuRamHit,
     LeftWeatherHit,
     LeftCaffeineHit,
     CenterIslandBody,
+    WinSearchButton,
     AppSlot(usize),
-    RightIslandBody,
+    RightControlsIslandBody,
     RightVolumeHit,
     RightBrightnessHit,
     RightStatusHit,
+    OpenSettings,
     PreviewCardBody,
     PreviewCloseButton,
     PanelCollapseButton,
@@ -140,16 +144,32 @@ pub struct RightControlsPanelLayout {
     pub subview_rows: Vec<RectF>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RestingCapsuleWidths {
+    pub stats_w: f32,
+    pub weather_w: f32,
+    pub controls_w: f32,
+    pub settings_w: f32,
+}
+
 #[derive(Debug, Clone, Copy, Default)]
 pub struct IslandMorphState {
-    pub left_expand: f32,
-    pub left_width: f32,
-    pub left_height: f32,
-    pub left_radius: f32,
-    pub right_expand: f32,
-    pub right_width: f32,
-    pub right_height: f32,
-    pub right_radius: f32,
+    pub left_stats_expand: f32,
+    pub left_stats_width: f32,
+    pub left_stats_height: f32,
+    pub left_stats_radius: f32,
+    pub left_weather_expand: f32,
+    pub left_weather_width: f32,
+    pub left_weather_height: f32,
+    pub left_weather_radius: f32,
+    pub right_controls_expand: f32,
+    pub right_controls_width: f32,
+    pub right_controls_height: f32,
+    pub right_controls_radius: f32,
+    pub center_expand: f32,
+    pub center_width: f32,
+    pub center_height: f32,
+    pub center_radius: f32,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -157,9 +177,12 @@ pub struct DockLayout {
     pub bar_position: BarPosition,
     pub row_y: f32,
     pub row_height: f32,
-    pub left_island: RectF,
-    pub left_radius: f32,
-    pub left_expand_progress: f32,
+    pub left_stats_island: RectF,
+    pub left_stats_radius: f32,
+    pub left_stats_expand_progress: f32,
+    pub left_weather_island: RectF,
+    pub left_weather_radius: f32,
+    pub left_weather_expand_progress: f32,
     pub left_cpu_ram_hit: RectF,
     pub cpu_rect: RectF,
     pub ram_rect: RectF,
@@ -167,12 +190,22 @@ pub struct DockLayout {
     pub privacy_dot: RectF,
     pub caffeine_btn: RectF,
     pub center_island: RectF,
+    pub center_radius: f32,
+    pub center_expand_progress: f32,
+    /// Zero-gap embedded interior rect inside `center_island` for WinSearch or Alt+Tab.
+    pub center_body_rect: Option<RectF>,
+    /// Horizontal hairline divider `(x1, y1, x2, y2)` separating Pinned Apps from the embedded body.
+    pub center_divider_line: Option<(f32, f32, f32, f32)>,
+    pub win_search_btn: RectF,
+    pub win_search_divider_x: f32,
     pub app_slots: Vec<RectF>,
     pub icon_size: f32,
     pub separator_x: Option<f32>,
-    pub right_island: RectF,
-    pub right_radius: f32,
-    pub right_expand_progress: f32,
+    pub right_controls_island: RectF,
+    pub right_controls_radius: f32,
+    pub right_controls_expand_progress: f32,
+    pub right_settings_island: RectF,
+    pub right_settings_radius: f32,
     pub volume_btn: RectF,
     pub brightness_btn: RectF,
     pub right_status_btn: RectF,
@@ -187,8 +220,9 @@ pub struct DockLayout {
 impl DockLayout {
     pub fn active_expanded_rect(&self, mode: DockExpandMode) -> Option<RectF> {
         match mode {
-            DockExpandMode::LeftSystem | DockExpandMode::LeftWeather => Some(self.left_island),
-            DockExpandMode::RightControls => Some(self.right_island),
+            DockExpandMode::LeftSystem => Some(self.left_stats_island),
+            DockExpandMode::LeftWeather => Some(self.left_weather_island),
+            DockExpandMode::RightControls => Some(self.right_controls_island),
             DockExpandMode::None => None,
         }
     }
@@ -213,22 +247,36 @@ pub fn dock_expanded_capsule_radius(shape: ShellShapeProfile) -> f32 {
     }
 }
 
-/// Returns resting `(left_width, right_width)` in DIPs for the unified Floating Split bar.
-pub fn dock_resting_island_widths(has_privacy_active: bool) -> (f32, f32) {
+/// Returns resting capsule widths in DIPs for the 4 modular side capsules.
+pub fn dock_resting_island_widths(
+    row_height: f32,
+    has_privacy_active: bool,
+) -> RestingCapsuleWidths {
     let pad_x = 10.0;
     let cpu_w = 54.0;
     let ram_w = 54.0;
-    let weather_w = 58.0;
     let privacy_w = if has_privacy_active { 14.0 } else { 0.0 };
     let caff_w = 26.0;
-    let left_w = pad_x * 2.0 + cpu_w + ram_w + weather_w + privacy_w + caff_w + 18.0;
+    let stats_w = pad_x * 2.0 + cpu_w + 4.0 + ram_w + privacy_w + 6.0 + caff_w;
+
+    let weather_w = pad_x * 2.0 + 58.0;
 
     let vol_w = 58.0;
     let bright_w = 56.0;
     let status_icons_w = 38.0;
-    let right_w = pad_x * 2.0 + vol_w + bright_w + status_icons_w + 12.0;
-    (left_w, right_w)
+    let controls_w = pad_x * 2.0 + vol_w + bright_w + status_icons_w + 12.0;
+
+    let settings_w = row_height.max(38.0);
+
+    RestingCapsuleWidths {
+        stats_w,
+        weather_w,
+        controls_w,
+        settings_w,
+    }
 }
+
+pub type CapsuleTargetMetrics = (f32, f32, f32);
 
 #[allow(clippy::too_many_arguments)]
 pub fn dock_target_island_metrics(
@@ -241,38 +289,106 @@ pub fn dock_target_island_metrics(
     has_privacy_active: bool,
     canvas_width: f32,
     canvas_height: f32,
-) -> ((f32, f32, f32), (f32, f32, f32)) {
+) -> (
+    CapsuleTargetMetrics,
+    CapsuleTargetMetrics,
+    CapsuleTargetMetrics,
+) {
     let row_h = dock_resting_height(size, scale_percent);
-    let (rest_left_w, rest_right_w) = dock_resting_island_widths(has_privacy_active);
+    let rest = dock_resting_island_widths(row_h, has_privacy_active);
     let rest_r = dock_island_radius(row_h, shape);
     let exp_r = dock_expanded_capsule_radius(shape);
     let max_w = (canvas_width - 16.0).max(220.0);
     let max_h = (canvas_height - BOTTOM_DOCK_FLOATING_MARGIN_Y - 8.0).max(row_h);
 
-    let left_target = match expand_mode {
+    let left_stats_target = match expand_mode {
         DockExpandMode::LeftSystem => (
             LEFT_SYSTEM_EXPAND_WIDTH.min(max_w),
             LEFT_SYSTEM_EXPAND_HEIGHT.min(max_h),
             exp_r,
         ),
+        _ => (rest.stats_w, row_h, rest_r),
+    };
+
+    let left_weather_target = match expand_mode {
         DockExpandMode::LeftWeather => (
             LEFT_WEATHER_EXPAND_WIDTH.min(max_w),
             LEFT_WEATHER_EXPAND_HEIGHT.min(max_h),
             exp_r,
         ),
-        _ => (rest_left_w, row_h, rest_r),
+        _ => (rest.weather_w, row_h, rest_r),
     };
 
-    let right_target = match expand_mode {
+    let right_controls_target = match expand_mode {
         DockExpandMode::RightControls => (
             RIGHT_CONTROLS_EXPAND_WIDTH.min(max_w),
             right_controls_target_height(cc_subview, mixer_count).min(max_h),
             exp_r,
         ),
-        _ => (rest_right_w, row_h, rest_r),
+        _ => (rest.controls_w, row_h, rest_r),
     };
 
-    (left_target, right_target)
+    (left_stats_target, left_weather_target, right_controls_target)
+}
+
+pub fn center_dock_resting_width(
+    size: ShellSizePreset,
+    scale_percent: u16,
+    app_count: usize,
+    separator_idx: Option<usize>,
+) -> f32 {
+    let (slot_size, _) = dock_app_slot_and_icon_size(size, scale_percent);
+    let pad_x = 10.0;
+    let slot_gap = 4.0;
+    let sep_w = if separator_idx.is_some() { 11.0 } else { 0.0 };
+    let visible_slots = app_count.min(18);
+    let search_btn_section_w = slot_size + 9.0;
+    let apps_inner_w = search_btn_section_w
+        + if visible_slots == 0 {
+            48.0
+        } else {
+            (visible_slots as f32) * slot_size
+                + ((visible_slots.saturating_sub(1)) as f32) * slot_gap
+                + sep_w
+        };
+    pad_x * 2.0 + apps_inner_w
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn center_dock_target_metrics(
+    center_mode: CenterDockExpandMode,
+    size: ShellSizePreset,
+    scale_percent: u16,
+    shape: ShellShapeProfile,
+    app_count: usize,
+    separator_idx: Option<usize>,
+    alttab_body_width_dip: f32,
+    canvas_width: f32,
+    canvas_height: f32,
+) -> CapsuleTargetMetrics {
+    let row_h = dock_resting_height(size, scale_percent);
+    let rest_w = center_dock_resting_width(size, scale_percent, app_count, separator_idx);
+    let rest_r = dock_island_radius(row_h, shape);
+    let exp_r = dock_expanded_capsule_radius(shape);
+    let max_h = (canvas_height - BOTTOM_DOCK_FLOATING_MARGIN_Y - 6.0).max(row_h);
+    let max_w = (canvas_width - 16.0).max(240.0);
+
+    match center_mode {
+        CenterDockExpandMode::None => (rest_w.min(max_w), row_h, rest_r),
+        CenterDockExpandMode::WinSearch => (
+            CENTER_WINSEARCH_BODY_WIDTH.max(rest_w).min(max_w),
+            (row_h + 1.0 + CENTER_WINSEARCH_BODY_HEIGHT).min(max_h),
+            exp_r,
+        ),
+        CenterDockExpandMode::AltTab => {
+            let body_w = alttab_body_width_dip.clamp(260.0, CENTER_ALTTAB_MAX_BODY_WIDTH);
+            (
+                body_w.max(rest_w).min(max_w),
+                (row_h + 1.0 + CENTER_ALTTAB_BODY_HEIGHT).min(max_h),
+                exp_r,
+            )
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -289,13 +405,13 @@ pub fn compute_dock_layout(
     live_pill_width_dip: f32,
     preview_anchor_x: Option<f32>,
     expand_mode: DockExpandMode,
+    center_expand_mode: CenterDockExpandMode,
     cc_subview: ControlCenterSubView,
     cc_power_confirm: PendingPowerConfirm,
     mixer_visible_count: usize,
     subview_visible_count: usize,
     morph: IslandMorphState,
     hide_offset_y: f32,
-    center_overlay_live_width_dip: Option<f32>,
 ) -> DockLayout {
     let row_height = dock_resting_height(size, scale_percent);
     let gap = dock_island_gap(size);
@@ -317,66 +433,101 @@ pub fn compute_dock_layout(
     let slot_gap = 4.0;
     let sep_w = if separator_idx.is_some() { 11.0 } else { 0.0 };
 
-    let (rest_left_w, rest_right_w) = dock_resting_island_widths(has_privacy_active);
+    let rest = dock_resting_island_widths(row_height, has_privacy_active);
     let rest_r = dock_island_radius(row_height, shape);
 
-    let left_expand = morph.left_expand.clamp(0.0, 1.0);
-    let right_expand = morph.right_expand.clamp(0.0, 1.0);
+    let left_stats_expand = morph.left_stats_expand.clamp(0.0, 1.0);
+    let left_weather_expand = morph.left_weather_expand.clamp(0.0, 1.0);
+    let right_controls_expand = morph.right_controls_expand.clamp(0.0, 1.0);
 
-    let cur_left_w = if morph.left_width > 1.0 {
-        morph.left_width.max(rest_left_w.min(morph.left_width))
+    let cur_stats_w = if morph.left_stats_width > 1.0 {
+        morph.left_stats_width
     } else {
-        rest_left_w
+        rest.stats_w
     };
-    let cur_left_h = if morph.left_height > 1.0 {
-        morph.left_height.max(row_height)
+    let cur_stats_h = if morph.left_stats_height > 1.0 {
+        morph.left_stats_height.max(row_height)
     } else {
         row_height
     };
-    let cur_left_r = if morph.left_radius > 0.0 {
-        morph.left_radius
+    let cur_stats_r = if morph.left_stats_radius > 0.0 {
+        morph.left_stats_radius
     } else {
         rest_r
     };
 
-    let cur_right_w = if morph.right_width > 1.0 {
-        morph.right_width.max(rest_right_w.min(morph.right_width))
+    let cur_weather_w = if morph.left_weather_width > 1.0 {
+        morph.left_weather_width
     } else {
-        rest_right_w
+        rest.weather_w
     };
-    let cur_right_h = if morph.right_height > 1.0 {
-        morph.right_height.max(row_height)
+    let cur_weather_h = if morph.left_weather_height > 1.0 {
+        morph.left_weather_height.max(row_height)
     } else {
         row_height
     };
-    let cur_right_r = if morph.right_radius > 0.0 {
-        morph.right_radius
+    let cur_weather_r = if morph.left_weather_radius > 0.0 {
+        morph.left_weather_radius
+    } else {
+        rest_r
+    };
+
+    let cur_controls_w = if morph.right_controls_width > 1.0 {
+        morph.right_controls_width
+    } else {
+        rest.controls_w
+    };
+    let cur_controls_h = if morph.right_controls_height > 1.0 {
+        morph.right_controls_height.max(row_height)
+    } else {
+        row_height
+    };
+    let cur_controls_r = if morph.right_controls_radius > 0.0 {
+        morph.right_controls_radius
     } else {
         rest_r
     };
 
     // Anchor Y: Top locks top edge at `row_y` (grows downward); Bottom locks bottom edge (grows upward).
-    let left_y = if unfold_down {
+    let stats_y = if unfold_down {
         row_y
     } else {
-        (row_y + row_height - cur_left_h).max(4.0)
+        (row_y + row_height - cur_stats_h).max(4.0)
     };
-    let right_y = if unfold_down {
+    let weather_y = if unfold_down {
         row_y
     } else {
-        (row_y + row_height - cur_right_h).max(4.0)
+        (row_y + row_height - cur_weather_h).max(4.0)
+    };
+    let controls_y = if unfold_down {
+        row_y
+    } else {
+        (row_y + row_height - cur_controls_h).max(4.0)
     };
 
     let visible_slots = app_count.min(18);
-    let apps_inner_w = if visible_slots == 0 {
-        48.0
+    let center_natural_w = center_dock_resting_width(size, scale_percent, app_count, separator_idx);
+    let center_expand = morph.center_expand.clamp(0.0, 1.0);
+    let cur_center_w = if morph.center_width > 1.0 {
+        morph.center_width
     } else {
-        (visible_slots as f32) * slot_size
-            + ((visible_slots.saturating_sub(1)) as f32) * slot_gap
-            + sep_w
+        center_natural_w
     };
-    let center_natural_w = pad_x * 2.0 + apps_inner_w;
-    let overlay_center_w = center_overlay_live_width_dip.filter(|w| w.is_finite() && *w > 1.0);
+    let cur_center_h = if morph.center_height > 1.0 {
+        morph.center_height.max(row_height)
+    } else {
+        row_height
+    };
+    let cur_center_r = if morph.center_radius > 0.0 {
+        morph.center_radius
+    } else {
+        rest_r
+    };
+    let center_y = if unfold_down {
+        row_y
+    } else {
+        (row_y + row_height - cur_center_h).max(4.0)
+    };
 
     let edge_pad = 8.0;
     let pill_w = if live_pill_width_dip.is_finite() && live_pill_width_dip > 72.0 {
@@ -385,96 +536,89 @@ pub fn compute_dock_layout(
         188.0
     };
     let avail = (canvas_width - edge_pad * 2.0).max(320.0);
-    let lw = cur_left_w.min((avail - pill_w - 160.0).max(160.0));
-    let rw = cur_right_w.min((avail - pill_w - 160.0).max(160.0));
-    let max_apps_w = (avail - lw - pill_w - rw - gap * 3.0).max(64.0);
-    let cw = if let Some(ov_w) = overlay_center_w {
-        ov_w.clamp(64.0, (canvas_width - edge_pad * 2.0).max(64.0))
-    } else {
-        center_natural_w.min(max_apps_w)
-    };
-    let total_w = lw + gap + pill_w + gap + cw + gap + rw;
+    let settings_w = rest.settings_w;
+    let stats_w = cur_stats_w.min((avail - pill_w - 220.0).max(120.0));
+    let weather_w = cur_weather_w.min((avail - pill_w - 220.0).max(64.0));
+    let controls_w = cur_controls_w.min((avail - pill_w - 220.0).max(140.0));
+    let max_apps_w =
+        (avail - stats_w - weather_w - pill_w - controls_w - settings_w - gap * 5.0).max(64.0);
+    let cw = cur_center_w.min(max_apps_w);
+    let total_w = stats_w + weather_w + pill_w + cw + controls_w + settings_w + gap * 5.0;
     let start_x = ((canvas_width - total_w) * 0.5).max(edge_pad);
 
-    let left_island = RectF {
+    let left_stats_island = RectF {
         x: start_x,
-        y: left_y,
-        width: lw,
-        height: cur_left_h,
+        y: stats_y,
+        width: stats_w,
+        height: cur_stats_h,
+    };
+    let left_weather_island = RectF {
+        x: left_stats_island.right() + gap,
+        y: weather_y,
+        width: weather_w,
+        height: cur_weather_h,
     };
     let pill_slot = RectF {
-        x: left_island.right() + gap,
+        x: left_weather_island.right() + gap,
         y: row_y,
         width: pill_w,
         height: row_height,
     };
-    let center_x = if overlay_center_w.is_some() {
-        (pill_slot.right() + gap).min((canvas_width - edge_pad - cw).max(edge_pad))
-    } else {
-        pill_slot.right() + gap
-    };
     let center_island = RectF {
-        x: center_x,
-        y: row_y,
+        x: pill_slot.right() + gap,
+        y: center_y,
         width: cw,
+        height: cur_center_h,
+    };
+    let right_controls_x = center_island.right() + gap;
+    let right_controls_island = RectF {
+        x: right_controls_x,
+        y: controls_y,
+        width: controls_w,
+        height: cur_controls_h,
+    };
+    let right_settings_island = RectF {
+        x: right_controls_island.right() + gap,
+        y: row_y,
+        width: settings_w,
         height: row_height,
     };
-    let right_x = if overlay_center_w.is_some() {
-        (center_island.right() + gap).min((canvas_width - edge_pad - rw).max(edge_pad))
-    } else {
-        (center_island.right() + gap)
-            .min((canvas_width - edge_pad - rw).max(center_island.right() + gap))
-    };
-    let right_island = RectF {
-        x: right_x,
-        y: right_y,
-        width: rw,
-        height: cur_right_h,
-    };
 
-    // Resting sub-rects inside Left Island (valid when resting or cross-fading).
+    // Resting sub-rects inside Left Stats capsule (`CPU + RAM + Privacy + Caffeine`).
     let cpu_w = 54.0;
     let ram_w = 54.0;
-    let weather_w = 58.0;
     let privacy_w = if has_privacy_active { 14.0 } else { 0.0 };
     let caff_w = 26.0;
-    let rest_left_y = if unfold_down {
-        left_island.y
+    let rest_stats_y = if unfold_down {
+        left_stats_island.y
     } else {
-        left_island.bottom() - row_height
+        left_stats_island.bottom() - row_height
     };
-    let mut lx = left_island.x + pad_x;
+    let mut lx = left_stats_island.x + pad_x;
     let cpu_rect = RectF {
         x: lx,
-        y: rest_left_y,
+        y: rest_stats_y,
         width: cpu_w,
         height: row_height,
     };
     lx += cpu_w + 4.0;
     let ram_rect = RectF {
         x: lx,
-        y: rest_left_y,
+        y: rest_stats_y,
         width: ram_w,
         height: row_height,
     };
     let left_cpu_ram_hit = RectF {
         x: cpu_rect.x - 4.0,
-        y: rest_left_y + 4.0,
+        y: rest_stats_y + 4.0,
         width: (ram_rect.right() - cpu_rect.x) + 8.0,
         height: (row_height - 8.0).max(20.0),
     };
-    lx += ram_w + 6.0;
-    let weather_rect = RectF {
-        x: lx,
-        y: rest_left_y + 4.0,
-        width: weather_w,
-        height: (row_height - 8.0).max(20.0),
-    };
-    lx += weather_w + 4.0;
+    lx += ram_w + 4.0;
     let privacy_dot = if has_privacy_active {
         let r = RectF {
             x: lx + 3.0,
-            y: rest_left_y + (row_height - 8.0) * 0.5,
+            y: rest_stats_y + (row_height - 8.0) * 0.5,
             width: 8.0,
             height: 8.0,
         };
@@ -485,18 +629,39 @@ pub fn compute_dock_layout(
     };
     let caff_btn_h = (row_height - 10.0).clamp(22.0, 28.0);
     let caffeine_btn = RectF {
-        x: (left_island.right() - pad_x - caff_w).max(lx),
-        y: rest_left_y + (row_height - caff_btn_h) * 0.5,
+        x: (left_stats_island.right() - pad_x - caff_w).max(lx),
+        y: rest_stats_y + (row_height - caff_btn_h) * 0.5,
         width: caff_w,
         height: caff_btn_h,
     };
 
-    // Sub-rects inside Center Apps Dock.
+    // Resting sub-rect inside Left Weather capsule.
+    let rest_weather_y = if unfold_down {
+        left_weather_island.y
+    } else {
+        left_weather_island.bottom() - row_height
+    };
+    let weather_rect = RectF {
+        x: left_weather_island.x + 6.0,
+        y: rest_weather_y + 4.0,
+        width: (left_weather_island.width - 12.0).max(20.0),
+        height: (row_height - 8.0).max(20.0),
+    };
+
+    // Sub-rects inside Center Apps Dock: [WinSearch Btn | 1px divider | App Slots].
+    // Always anchored at `row_y` (0ms delay on open/close, never hidden).
     let mut app_slots = Vec::with_capacity(visible_slots);
     let mut separator_x = None;
     let slot_y = row_y + (row_height - slot_size) * 0.5;
     let max_slot_right = center_island.right() - pad_x;
-    let mut sx = center_island.x + pad_x;
+    let win_search_btn = RectF {
+        x: center_island.x + pad_x,
+        y: slot_y,
+        width: slot_size,
+        height: slot_size,
+    };
+    let win_search_divider_x = win_search_btn.right() + 4.5;
+    let mut sx = win_search_btn.right() + 9.0;
 
     for idx in 0..visible_slots {
         if separator_idx == Some(idx) {
@@ -518,11 +683,56 @@ pub fn compute_dock_layout(
         sx += slot_size + slot_gap;
     }
 
-    // Resting sub-rects inside Right Island: Volume + Brightness + Wi-Fi/BT status icons.
-    let rest_right_y = if unfold_down {
-        right_island.y
+    // Zero-gap vertical embedded body & horizontal hairline divider inside `center_island` for WinSearch / Alt+Tab.
+    let (center_body_rect, center_divider_line) = if center_expand > 0.02
+        && matches!(
+            center_expand_mode,
+            CenterDockExpandMode::WinSearch | CenterDockExpandMode::AltTab
+        )
+    {
+        let div_y = if unfold_down {
+            row_y + row_height
+        } else {
+            row_y - 1.0
+        };
+        let body = if unfold_down {
+            let top = div_y + 1.0;
+            let h = (center_island.bottom() - 1.0 - top).max(0.0);
+            RectF {
+                x: center_island.x + 1.0,
+                y: top,
+                width: (center_island.width - 2.0).max(0.0),
+                height: h,
+            }
+        } else {
+            let top = center_island.y + 1.0;
+            let h = (div_y - top).max(0.0);
+            RectF {
+                x: center_island.x + 1.0,
+                y: top,
+                width: (center_island.width - 2.0).max(0.0),
+                height: h,
+            }
+        };
+        let div_line = (
+            center_island.x + 12.0,
+            div_y,
+            center_island.right() - 12.0,
+            div_y,
+        );
+        (
+            (body.width > 8.0 && body.height > 8.0).then_some(body),
+            Some(div_line),
+        )
     } else {
-        right_island.bottom() - row_height
+        (None, None)
+    };
+
+    // Resting sub-rects inside Right Controls capsule: Volume + Brightness + Wi-Fi/BT status icons.
+    let rest_right_y = if unfold_down {
+        right_controls_island.y
+    } else {
+        right_controls_island.bottom() - row_height
     };
     let ctrl_h = (row_height - 10.0).clamp(22.0, 30.0);
     let ctrl_y = rest_right_y + (row_height - ctrl_h) * 0.5;
@@ -531,7 +741,7 @@ pub fn compute_dock_layout(
     let status_icons_w = 38.0;
 
     let volume_btn = RectF {
-        x: right_island.x + pad_x,
+        x: right_controls_island.x + pad_x,
         y: ctrl_y,
         width: vol_w,
         height: ctrl_h,
@@ -603,17 +813,23 @@ pub fn compute_dock_layout(
         None
     };
 
-    let left_settle =
-        (1.0 - left_expand) * MORPH_CONTENT_SETTLE_DIP * if unfold_down { -1.0 } else { 1.0 };
-    let right_settle =
-        (1.0 - right_expand) * MORPH_CONTENT_SETTLE_DIP * if unfold_down { -1.0 } else { 1.0 };
+    let stats_settle = (1.0 - left_stats_expand)
+        * MORPH_CONTENT_SETTLE_DIP
+        * if unfold_down { -1.0 } else { 1.0 };
+    let weather_settle = (1.0 - left_weather_expand)
+        * MORPH_CONTENT_SETTLE_DIP
+        * if unfold_down { -1.0 } else { 1.0 };
+    let right_settle = (1.0 - right_controls_expand)
+        * MORPH_CONTENT_SETTLE_DIP
+        * if unfold_down { -1.0 } else { 1.0 };
 
-    // In-place expanded LeftSystem panel inside `left_island`.
-    let left_system_panel = if expand_mode == DockExpandMode::LeftSystem && left_expand > 0.05 {
-        let bounds = left_island;
+    // In-place expanded LeftSystem panel inside `left_stats_island`.
+    let left_system_panel = if expand_mode == DockExpandMode::LeftSystem && left_stats_expand > 0.05
+    {
+        let bounds = left_stats_island;
         let ix = bounds.x + 14.0;
         let iw = (bounds.width - 28.0).max(160.0);
-        let mut cy = bounds.y + 14.0 + left_settle;
+        let mut cy = bounds.y + 14.0 + stats_settle;
 
         // Unified header bar (height 24): icon + title on left, Weather tab + Collapse on right.
         let collapse_btn = RectF {
@@ -724,12 +940,13 @@ pub fn compute_dock_layout(
         None
     };
 
-    // In-place expanded LeftWeather panel inside `left_island`.
-    let left_weather_panel = if expand_mode == DockExpandMode::LeftWeather && left_expand > 0.05 {
-        let bounds = left_island;
-        let ix = bounds.x + 14.0;
-        let iw = (bounds.width - 28.0).max(160.0);
-        let mut cy = bounds.y + 14.0 + left_settle;
+    // In-place expanded LeftWeather panel inside `left_weather_island`.
+    let left_weather_panel =
+        if expand_mode == DockExpandMode::LeftWeather && left_weather_expand > 0.05 {
+            let bounds = left_weather_island;
+            let ix = bounds.x + 14.0;
+            let iw = (bounds.width - 28.0).max(160.0);
+            let mut cy = bounds.y + 14.0 + weather_settle;
 
         // Unified header bar: map-pin + city | System pill + Refresh + Collapse.
         let collapse_btn = RectF {
@@ -802,10 +1019,10 @@ pub fn compute_dock_layout(
         None
     };
 
-    // In-place expanded RightControls panel inside `right_island`.
+    // In-place expanded RightControls panel inside `right_controls_island`.
     let right_controls_panel =
-        if expand_mode == DockExpandMode::RightControls && right_expand > 0.05 {
-            let bounds = right_island;
+        if expand_mode == DockExpandMode::RightControls && right_controls_expand > 0.05 {
+            let bounds = right_controls_island;
             let ix = bounds.x + 14.0;
             let iw = (bounds.width - 28.0).max(200.0);
             let mut cy = bounds.y + 14.0 + right_settle;
@@ -1150,9 +1367,12 @@ pub fn compute_dock_layout(
         bar_position,
         row_y,
         row_height,
-        left_island,
-        left_radius: cur_left_r,
-        left_expand_progress: left_expand,
+        left_stats_island,
+        left_stats_radius: cur_stats_r,
+        left_stats_expand_progress: left_stats_expand,
+        left_weather_island,
+        left_weather_radius: cur_weather_r,
+        left_weather_expand_progress: left_weather_expand,
         left_cpu_ram_hit,
         cpu_rect,
         ram_rect,
@@ -1160,12 +1380,20 @@ pub fn compute_dock_layout(
         privacy_dot,
         caffeine_btn,
         center_island,
+        center_radius: cur_center_r,
+        center_expand_progress: center_expand,
+        center_body_rect,
+        center_divider_line,
+        win_search_btn,
+        win_search_divider_x,
         app_slots,
         icon_size,
         separator_x,
-        right_island,
-        right_radius: cur_right_r,
-        right_expand_progress: right_expand,
+        right_controls_island,
+        right_controls_radius: cur_controls_r,
+        right_controls_expand_progress: right_controls_expand,
+        right_settings_island,
+        right_settings_radius: rest_r,
         volume_btn,
         brightness_btn,
         right_status_btn,
@@ -1184,23 +1412,21 @@ pub fn compute_dock_region_rects(
     shape: ShellShapeProfile,
     fullscreen_hidden: bool,
     preview_open: bool,
-    center_dock_suspended: bool,
     scale: f32,
 ) -> Vec<RegionRect> {
     if fullscreen_hidden {
         return Vec::new();
     }
-    let mut rects = Vec::with_capacity(5);
-    let center_corner = dock_island_radius(layout.row_height, shape);
+    let mut rects = Vec::with_capacity(7);
+    let _ = shape;
 
-    for (is_center, island, corner_r) in [
-        (false, layout.left_island, layout.left_radius),
-        (true, layout.center_island, center_corner),
-        (false, layout.right_island, layout.right_radius),
+    for (island, corner_r) in [
+        (layout.left_stats_island, layout.left_stats_radius),
+        (layout.left_weather_island, layout.left_weather_radius),
+        (layout.center_island, layout.center_radius),
+        (layout.right_controls_island, layout.right_controls_radius),
+        (layout.right_settings_island, layout.right_settings_radius),
     ] {
-        if is_center && center_dock_suspended {
-            continue;
-        }
         if let Some(r) = RegionRect::from_logical(island, WINDOW_REGION_MARGIN_PX, corner_r, scale)
         {
             rects.push(r);
@@ -1258,7 +1484,7 @@ pub fn hit_test_dock_point(layout: &DockLayout, lx: f32, ly: f32) -> DockHitTarg
             return DockHitTarget::LeftSystemCaffeineButton;
         }
         if sys.bounds.contains(lx, ly) {
-            return DockHitTarget::LeftIslandBody;
+            return DockHitTarget::LeftStatsIslandBody;
         }
     }
 
@@ -1273,7 +1499,7 @@ pub fn hit_test_dock_point(layout: &DockLayout, lx: f32, ly: f32) -> DockHitTarg
             return DockHitTarget::LeftWeatherRefreshButton;
         }
         if wx.bounds.contains(lx, ly) {
-            return DockHitTarget::LeftIslandBody;
+            return DockHitTarget::LeftWeatherIslandBody;
         }
     }
 
@@ -1294,7 +1520,7 @@ pub fn hit_test_dock_point(layout: &DockLayout, lx: f32, ly: f32) -> DockHitTarg
                 }
             }
             if ctrl.bounds.contains(lx, ly) {
-                return DockHitTarget::RightIslandBody;
+                return DockHitTarget::RightControlsIslandBody;
             }
         } else {
             if ctrl.wifi_toggle.contains(lx, ly) {
@@ -1351,7 +1577,7 @@ pub fn hit_test_dock_point(layout: &DockLayout, lx: f32, ly: f32) -> DockHitTarg
                 return DockHitTarget::CcPowerShutdown;
             }
             if ctrl.bounds.contains(lx, ly) {
-                return DockHitTarget::RightIslandBody;
+                return DockHitTarget::RightControlsIslandBody;
             }
         }
     }
@@ -1365,21 +1591,28 @@ pub fn hit_test_dock_point(layout: &DockLayout, lx: f32, ly: f32) -> DockHitTarg
         }
     }
 
-    if layout.left_expand_progress <= 0.05 {
+    if layout.left_stats_expand_progress <= 0.05 {
         if layout.caffeine_btn.contains(lx, ly) {
             return DockHitTarget::LeftCaffeineHit;
-        }
-        if layout.weather_rect.contains(lx, ly) {
-            return DockHitTarget::LeftWeatherHit;
         }
         if layout.left_cpu_ram_hit.contains(lx, ly) {
             return DockHitTarget::LeftCpuRamHit;
         }
     }
-    if layout.left_island.contains(lx, ly) {
-        return DockHitTarget::LeftIslandBody;
+    if layout.left_stats_island.contains(lx, ly) {
+        return DockHitTarget::LeftStatsIslandBody;
     }
 
+    if layout.left_weather_expand_progress <= 0.05 && layout.weather_rect.contains(lx, ly) {
+        return DockHitTarget::LeftWeatherHit;
+    }
+    if layout.left_weather_island.contains(lx, ly) {
+        return DockHitTarget::LeftWeatherIslandBody;
+    }
+
+    if layout.win_search_btn.contains(lx, ly) {
+        return DockHitTarget::WinSearchButton;
+    }
     for (idx, slot) in layout.app_slots.iter().enumerate() {
         if slot.contains(lx, ly) {
             return DockHitTarget::AppSlot(idx);
@@ -1389,7 +1622,7 @@ pub fn hit_test_dock_point(layout: &DockLayout, lx: f32, ly: f32) -> DockHitTarg
         return DockHitTarget::CenterIslandBody;
     }
 
-    if layout.right_expand_progress <= 0.05 {
+    if layout.right_controls_expand_progress <= 0.05 {
         if layout.volume_btn.contains(lx, ly) {
             return DockHitTarget::RightVolumeHit;
         }
@@ -1400,8 +1633,12 @@ pub fn hit_test_dock_point(layout: &DockLayout, lx: f32, ly: f32) -> DockHitTarg
             return DockHitTarget::RightStatusHit;
         }
     }
-    if layout.right_island.contains(lx, ly) {
-        return DockHitTarget::RightIslandBody;
+    if layout.right_controls_island.contains(lx, ly) {
+        return DockHitTarget::RightControlsIslandBody;
+    }
+
+    if layout.right_settings_island.contains(lx, ly) {
+        return DockHitTarget::OpenSettings;
     }
 
     DockHitTarget::Outside
@@ -1410,9 +1647,10 @@ pub fn hit_test_dock_point(layout: &DockLayout, lx: f32, ly: f32) -> DockHitTarg
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dock_state::BOTTOM_DOCK_CANVAS_HEIGHT;
 
     fn resting_morph(privacy: bool) -> IslandMorphState {
-        let ((lw, lh, lr), (rw, rh, rr)) = dock_target_island_metrics(
+        let ((sw, sh, sr), (ww, wh, wr), (rw, rh, rr)) = dock_target_island_metrics(
             DockExpandMode::None,
             ControlCenterSubView::Main,
             0,
@@ -1424,20 +1662,26 @@ mod tests {
             440.0,
         );
         IslandMorphState {
-            left_expand: 0.0,
-            left_width: lw,
-            left_height: lh,
-            left_radius: lr,
-            right_expand: 0.0,
-            right_width: rw,
-            right_height: rh,
-            right_radius: rr,
+            left_stats_expand: 0.0,
+            left_stats_width: sw,
+            left_stats_height: sh,
+            left_stats_radius: sr,
+            left_weather_expand: 0.0,
+            left_weather_width: ww,
+            left_weather_height: wh,
+            left_weather_radius: wr,
+            right_controls_expand: 0.0,
+            right_controls_width: rw,
+            right_controls_height: rh,
+            right_controls_radius: rr,
+            ..Default::default()
         }
     }
 
     #[test]
-    fn split_left_and_right_hit_targets_and_transparent_gaps() {
+    fn split_five_capsules_hit_targets_and_transparent_click_through_gaps() {
         let morph = resting_morph(true);
+        let gap = dock_island_gap(ShellSizePreset::Default);
         for pos in [BarPosition::Top, BarPosition::Bottom] {
             let layout = compute_dock_layout(
                 1920.0,
@@ -1452,20 +1696,60 @@ mod tests {
                 188.0,
                 None,
                 DockExpandMode::None,
+                CenterDockExpandMode::None,
                 ControlCenterSubView::Main,
                 PendingPowerConfirm::None,
                 0,
                 0,
                 morph,
                 0.0,
-                None,
             );
             let mid_y = layout.row_y + layout.row_height * 0.5;
-            let pill_mid_x = layout.pill_center_x();
-            assert_eq!(
-                hit_test_dock_point(&layout, pill_mid_x, mid_y),
-                DockHitTarget::Outside
+
+            // All 5 inter-capsule gaps and the TopPill slot must be Outside (click-through).
+            let gap_xs = [
+                layout.left_stats_island.right() + gap * 0.5,
+                layout.left_weather_island.right() + gap * 0.5,
+                layout.pill_center_x(),
+                layout.pill_slot.right() + gap * 0.5,
+                layout.center_island.right() + gap * 0.5,
+                layout.right_controls_island.right() + gap * 0.5,
+            ];
+            for gx in gap_xs {
+                assert_eq!(
+                    hit_test_dock_point(&layout, gx, mid_y),
+                    DockHitTarget::Outside,
+                    "Gap at x={gx} must be click-through"
+                );
+            }
+
+            // HRGN must contain all 5 BottomDockHost capsules and exclude all gaps + pill_slot.
+            let rects = compute_dock_region_rects(
+                &layout,
+                ShellShapeProfile::Pill,
+                false,
+                false,
+                1.0,
             );
+            assert_eq!(rects.len(), 5);
+            for capsule in [
+                layout.left_stats_island,
+                layout.left_weather_island,
+                layout.center_island,
+                layout.right_controls_island,
+                layout.right_settings_island,
+            ] {
+                let cx = (capsule.x + capsule.width * 0.5) as i32;
+                let cy = (capsule.y + capsule.height * 0.5) as i32;
+                assert!(rects.iter().any(|r| r.contains_px(cx, cy)));
+            }
+            for gx in gap_xs {
+                assert!(
+                    !rects.iter().any(|r| r.contains_px(gx as i32, mid_y as i32)),
+                    "HRGN must exclude gap/pill at x={gx}"
+                );
+            }
+
             assert_eq!(
                 hit_test_dock_point(
                     &layout,
@@ -1514,12 +1798,32 @@ mod tests {
                 ),
                 DockHitTarget::RightStatusHit
             );
+            assert_eq!(
+                hit_test_dock_point(
+                    &layout,
+                    layout.win_search_btn.x + layout.win_search_btn.width * 0.5,
+                    layout.win_search_btn.y + layout.win_search_btn.height * 0.5
+                ),
+                DockHitTarget::WinSearchButton
+            );
+            assert!(
+                layout.win_search_divider_x > layout.win_search_btn.right()
+                    && layout.win_search_divider_x < layout.app_slots[0].x
+            );
+            assert_eq!(
+                hit_test_dock_point(
+                    &layout,
+                    layout.right_settings_island.x + layout.right_settings_island.width * 0.5,
+                    layout.right_settings_island.y + layout.right_settings_island.height * 0.5
+                ),
+                DockHitTarget::OpenSettings
+            );
         }
     }
 
     #[test]
     fn in_place_morph_anchors_bottom_upward_and_top_downward_without_overlap() {
-        let ((lw, lh, lr), (rw, rh, rr)) = dock_target_island_metrics(
+        let ((sw, sh, sr), (ww, wh, wr), (rw, rh, rr)) = dock_target_island_metrics(
             DockExpandMode::LeftSystem,
             ControlCenterSubView::Main,
             0,
@@ -1543,29 +1847,36 @@ mod tests {
             188.0,
             None,
             DockExpandMode::LeftSystem,
+            CenterDockExpandMode::None,
             ControlCenterSubView::Main,
             PendingPowerConfirm::None,
             0,
             0,
             IslandMorphState {
-                left_expand: 1.0,
-                left_width: lw,
-                left_height: lh,
-                left_radius: lr,
-                right_expand: 0.0,
-                right_width: rw,
-                right_height: rh,
-                right_radius: rr,
+                left_stats_expand: 1.0,
+                left_stats_width: sw,
+                left_stats_height: sh,
+                left_stats_radius: sr,
+                left_weather_expand: 0.0,
+                left_weather_width: ww,
+                left_weather_height: wh,
+                left_weather_radius: wr,
+                right_controls_expand: 0.0,
+                right_controls_width: rw,
+                right_controls_height: rh,
+                right_controls_radius: rr,
+                ..Default::default()
             },
             0.0,
-            None,
         );
-        assert!((bot.left_island.bottom() - (bot.row_y + bot.row_height)).abs() < 0.5);
-        assert!(bot.left_island.y < bot.row_y);
-        assert!(bot.left_island.right() < bot.pill_slot.x);
+        assert!((bot.left_stats_island.bottom() - (bot.row_y + bot.row_height)).abs() < 0.5);
+        assert!(bot.left_stats_island.y < bot.row_y);
+        assert!(bot.left_stats_island.right() < bot.left_weather_island.x);
+        assert!((bot.left_weather_island.height - bot.row_height).abs() < 0.5);
         assert!(bot.left_system_panel.is_some());
+        assert!(bot.left_weather_panel.is_none());
 
-        let ((lw2, lh2, lr2), (rw2, rh2, rr2)) = dock_target_island_metrics(
+        let ((sw2, sh2, sr2), (ww2, wh2, wr2), (rw2, rh2, rr2)) = dock_target_island_metrics(
             DockExpandMode::LeftWeather,
             ControlCenterSubView::Main,
             0,
@@ -1589,38 +1900,46 @@ mod tests {
             200.0,
             None,
             DockExpandMode::LeftWeather,
+            CenterDockExpandMode::None,
             ControlCenterSubView::Main,
             PendingPowerConfirm::None,
             0,
             0,
             IslandMorphState {
-                left_expand: 1.0,
-                left_width: lw2,
-                left_height: lh2,
-                left_radius: lr2,
-                right_expand: 0.0,
-                right_width: rw2,
-                right_height: rh2,
-                right_radius: rr2,
+                left_stats_expand: 0.0,
+                left_stats_width: sw2,
+                left_stats_height: sh2,
+                left_stats_radius: sr2,
+                left_weather_expand: 1.0,
+                left_weather_width: ww2,
+                left_weather_height: wh2,
+                left_weather_radius: wr2,
+                right_controls_expand: 0.0,
+                right_controls_width: rw2,
+                right_controls_height: rh2,
+                right_controls_radius: rr2,
+                ..Default::default()
             },
             0.0,
-            None,
         );
-        assert!((top.left_island.y - BOTTOM_DOCK_FLOATING_MARGIN_Y).abs() < 0.5);
-        assert!(top.left_island.bottom() > top.row_y + top.row_height);
-        assert!(top.left_island.right() < top.pill_slot.x);
+        assert!((top.left_weather_island.y - BOTTOM_DOCK_FLOATING_MARGIN_Y).abs() < 0.5);
+        assert!(top.left_weather_island.bottom() > top.row_y + top.row_height);
+        assert!(top.left_stats_island.right() < top.left_weather_island.x);
+        assert!((top.left_stats_island.height - top.row_height).abs() < 0.5);
+        assert!(top.left_weather_island.right() < top.pill_slot.x);
         assert!(top.left_weather_panel.is_some());
+        assert!(top.left_system_panel.is_none());
 
-        let rects =
-            compute_dock_region_rects(&top, ShellShapeProfile::Pill, false, false, false, 1.0);
+        let rects = compute_dock_region_rects(&top, ShellShapeProfile::Pill, false, false, 1.0);
+        assert_eq!(rects.len(), 5);
         assert!(!rects.iter().any(|r| r.contains_px(20, 20)));
         assert!(!rects.iter().any(|r| r.contains_px(1890, 20)));
         assert!(!rects
             .iter()
             .any(|r| r.contains_px(top.pill_center_x() as i32, 20)));
         assert!(rects.iter().any(|r| r.contains_px(
-            (top.left_island.x + 40.0) as i32,
-            (top.left_island.y + 80.0) as i32
+            (top.left_weather_island.x + 40.0) as i32,
+            (top.left_weather_island.y + 80.0) as i32
         )));
     }
 
@@ -1630,7 +1949,7 @@ mod tests {
         mixer_count: usize,
         bar_position: BarPosition,
     ) -> DockLayout {
-        let ((lw, lh, lr), (rw, rh, rr)) = dock_target_island_metrics(
+        let ((sw, sh, sr), (ww, wh, wr), (rw, rh, rr)) = dock_target_island_metrics(
             mode,
             subview,
             mixer_count,
@@ -1654,22 +1973,39 @@ mod tests {
             188.0,
             None,
             mode,
+            CenterDockExpandMode::None,
             subview,
             PendingPowerConfirm::None,
             mixer_count,
             4,
             IslandMorphState {
-                left_expand: if mode.is_left() { 1.0 } else { 0.0 },
-                left_width: lw,
-                left_height: lh,
-                left_radius: lr,
-                right_expand: if mode.is_right() { 1.0 } else { 0.0 },
-                right_width: rw,
-                right_height: rh,
-                right_radius: rr,
+                left_stats_expand: if mode == DockExpandMode::LeftSystem {
+                    1.0
+                } else {
+                    0.0
+                },
+                left_stats_width: sw,
+                left_stats_height: sh,
+                left_stats_radius: sr,
+                left_weather_expand: if mode == DockExpandMode::LeftWeather {
+                    1.0
+                } else {
+                    0.0
+                },
+                left_weather_width: ww,
+                left_weather_height: wh,
+                left_weather_radius: wr,
+                right_controls_expand: if mode == DockExpandMode::RightControls {
+                    1.0
+                } else {
+                    0.0
+                },
+                right_controls_width: rw,
+                right_controls_height: rh,
+                right_controls_radius: rr,
+                ..Default::default()
             },
             0.0,
-            None,
         )
     }
 
@@ -1761,6 +2097,10 @@ mod tests {
                     (10.0..=18.0).contains(&rc_pad),
                     "RightControls ({rows} rows) bottom dead space out of range: {rc_pad}"
                 );
+                assert!(
+                    (rc_lay.right_settings_island.height - rc_lay.row_height).abs() < 0.5,
+                    "Settings capsule must stay resting while RightControls expands"
+                );
             }
 
             for sub in [
@@ -1808,13 +2148,12 @@ mod tests {
         let first_name_w = ctrl.mixer_rows[0].name_rect.width;
         let first_pct_x = ctrl.mixer_rows[0].pct_rect.x;
         assert!(first_w >= 80.0);
-        for (idx, row) in ctrl.mixer_rows.iter().enumerate() {
+        for row in &ctrl.mixer_rows {
             assert!((row.slider_track.x - first_x).abs() < 0.001);
             assert!((row.slider_track.width - first_w).abs() < 0.001);
             assert!((row.name_rect.width - first_name_w).abs() < 0.001);
             assert!((row.pct_rect.x - first_pct_x).abs() < 0.001);
             assert!((row.slider_track.height - 5.0).abs() < 0.001);
-            let _ = idx;
         }
     }
 
@@ -1838,70 +2177,11 @@ mod tests {
     }
 
     #[test]
-    fn compute_dock_region_rects_excludes_center_dock_when_suspended_while_keeping_side_islands() {
-        for pos in [BarPosition::Top, BarPosition::Bottom] {
-            let layout = compute_dock_layout(
-                1920.0,
-                440.0,
-                ShellSizePreset::Default,
-                100,
-                ShellShapeProfile::Pill,
-                pos,
-                6,
-                Some(4),
-                false,
-                188.0,
-                None,
-                DockExpandMode::None,
-                ControlCenterSubView::Main,
-                PendingPowerConfirm::None,
-                0,
-                0,
-                IslandMorphState::default(),
-                0.0,
-                None,
-            );
-            let normal = compute_dock_region_rects(
-                &layout,
-                ShellShapeProfile::Pill,
-                false,
-                false,
-                false,
-                1.0,
-            );
-            let suspended = compute_dock_region_rects(
-                &layout,
-                ShellShapeProfile::Pill,
-                false,
-                false,
-                true,
-                1.0,
-            );
-            assert_eq!(normal.len(), 3);
-            assert_eq!(suspended.len(), 2);
-
-            let left_cx = (layout.left_island.x + layout.left_island.width * 0.5) as i32;
-            let left_cy = (layout.left_island.y + layout.left_island.height * 0.5) as i32;
-            let center_cx = (layout.center_island.x + layout.center_island.width * 0.5) as i32;
-            let center_cy = (layout.center_island.y + layout.center_island.height * 0.5) as i32;
-            let right_cx = (layout.right_island.x + layout.right_island.width * 0.5) as i32;
-            let right_cy = (layout.right_island.y + layout.right_island.height * 0.5) as i32;
-
-            assert!(suspended.iter().any(|r| r.contains_px(left_cx, left_cy)));
-            assert!(suspended.iter().any(|r| r.contains_px(right_cx, right_cy)));
-            assert!(!suspended
-                .iter()
-                .any(|r| r.contains_px(center_cx, center_cy)));
-        }
-    }
-
-    #[test]
-    fn pill_and_overlay_expand_displace_siblings_in_both_top_and_bottom() {
+    fn pill_expand_displaces_all_six_slots_in_both_top_and_bottom() {
         let morph = resting_morph(false);
         let gap = dock_island_gap(ShellSizePreset::Default);
 
         for pos in [BarPosition::Top, BarPosition::Bottom] {
-            // 1. Pill expand (180 -> 420 DIP) shifts LeftIsland left and Center+Right right.
             let pill_idle = compute_dock_layout(
                 1920.0,
                 440.0,
@@ -1915,13 +2195,13 @@ mod tests {
                 180.0,
                 None,
                 DockExpandMode::None,
+                CenterDockExpandMode::None,
                 ControlCenterSubView::Main,
                 PendingPowerConfirm::None,
                 0,
                 0,
                 morph,
                 0.0,
-                None,
             );
             let pill_exp = compute_dock_layout(
                 1920.0,
@@ -1936,96 +2216,165 @@ mod tests {
                 420.0,
                 None,
                 DockExpandMode::None,
+                CenterDockExpandMode::None,
                 ControlCenterSubView::Main,
                 PendingPowerConfirm::None,
                 0,
                 0,
                 morph,
                 0.0,
-                None,
             );
-            assert!(pill_exp.left_island.x < pill_idle.left_island.x - 100.0);
+            assert!(pill_exp.left_stats_island.x < pill_idle.left_stats_island.x - 100.0);
+            assert!(pill_exp.left_weather_island.x < pill_idle.left_weather_island.x - 100.0);
             assert!(pill_exp.center_island.x > pill_idle.center_island.x + 100.0);
-            assert!(pill_exp.right_island.x > pill_idle.right_island.x + 100.0);
-            assert!(((pill_exp.pill_slot.x - pill_exp.left_island.right()) - gap).abs() < 0.5);
+            assert!(pill_exp.right_controls_island.x > pill_idle.right_controls_island.x + 100.0);
+            assert!(pill_exp.right_settings_island.x > pill_idle.right_settings_island.x + 100.0);
+            assert!(
+                ((pill_exp.left_weather_island.x - pill_exp.left_stats_island.right()) - gap).abs()
+                    < 0.5
+            );
+            assert!(
+                ((pill_exp.pill_slot.x - pill_exp.left_weather_island.right()) - gap).abs() < 0.5
+            );
             assert!(((pill_exp.center_island.x - pill_exp.pill_slot.right()) - gap).abs() < 0.5);
-            assert!(((pill_exp.right_island.x - pill_exp.center_island.right()) - gap).abs() < 0.5);
-
-            // 2. Center overlay expand (300 -> 620 DIP) shifts Left+Pill left and Right right.
-            let ov_narrow = compute_dock_layout(
-                1920.0,
-                440.0,
-                ShellSizePreset::Default,
-                100,
-                ShellShapeProfile::Pill,
-                pos,
-                6,
-                None,
-                false,
-                188.0,
-                None,
-                DockExpandMode::None,
-                ControlCenterSubView::Main,
-                PendingPowerConfirm::None,
-                0,
-                0,
-                morph,
-                0.0,
-                Some(300.0),
+            assert!(
+                ((pill_exp.right_controls_island.x - pill_exp.center_island.right()) - gap).abs()
+                    < 0.5
             );
-            let ov_wide = compute_dock_layout(
-                1920.0,
-                440.0,
-                ShellSizePreset::Default,
-                100,
-                ShellShapeProfile::Pill,
-                pos,
-                6,
-                None,
-                false,
-                188.0,
-                None,
-                DockExpandMode::None,
-                ControlCenterSubView::Main,
-                PendingPowerConfirm::None,
-                0,
-                0,
-                morph,
-                0.0,
-                Some(620.0),
+            assert!(
+                ((pill_exp.right_settings_island.x - pill_exp.right_controls_island.right()) - gap)
+                    .abs()
+                    < 0.5
             );
-            assert!(ov_wide.left_island.x < ov_narrow.left_island.x - 100.0);
-            assert!(ov_wide.pill_slot.x < ov_narrow.pill_slot.x - 100.0);
-            assert!(ov_wide.right_island.x > ov_narrow.right_island.x + 100.0);
-            assert!(((ov_wide.pill_slot.x - ov_wide.left_island.right()) - gap).abs() < 0.5);
-            assert!(((ov_wide.center_island.x - ov_wide.pill_slot.right()) - gap).abs() < 0.5);
-            assert!(((ov_wide.right_island.x - ov_wide.center_island.right()) - gap).abs() < 0.5);
-
-            // 3. Clearing overlay width restores exact resting coordinates & frame-0 continuity.
-            let frame0 = compute_dock_layout(
-                1920.0,
-                440.0,
-                ShellSizePreset::Default,
-                100,
-                ShellShapeProfile::Pill,
-                pos,
-                6,
-                None,
-                false,
-                180.0,
-                None,
-                DockExpandMode::None,
-                ControlCenterSubView::Main,
-                PendingPowerConfirm::None,
-                0,
-                0,
-                morph,
-                0.0,
-                Some(pill_idle.center_island.width),
-            );
-            assert!((frame0.left_island.x - pill_idle.left_island.x).abs() < 0.01);
-            assert!((frame0.pill_slot.x - pill_idle.pill_slot.x).abs() < 0.01);
-            assert!((frame0.right_island.x - pill_idle.right_island.x).abs() < 0.01);
         }
+    }
+
+    #[test]
+    fn unified_center_island_expands_vertically_for_winsearch_and_alttab_without_overlap() {
+        let gap = dock_island_gap(ShellSizePreset::Default);
+        let base_morph = resting_morph(false);
+
+        // Both WinSearch and AltTab expand vertically: downward on Top, upward on Bottom.
+        for (mode, alttab_w, min_body_h) in [
+            (CenterDockExpandMode::WinSearch, 0.0_f32, 400.0_f32),
+            (CenterDockExpandMode::AltTab, 540.0_f32, 180.0_f32),
+        ] {
+            for pos in [BarPosition::Top, BarPosition::Bottom] {
+                let (cw, ch, cr) = center_dock_target_metrics(
+                    mode,
+                    ShellSizePreset::Default,
+                    100,
+                    ShellShapeProfile::Pill,
+                    5,
+                    None,
+                    alttab_w,
+                    1920.0,
+                    BOTTOM_DOCK_CANVAS_HEIGHT,
+                );
+                let mut morph = base_morph;
+                morph.center_expand = 1.0;
+                morph.center_width = cw;
+                morph.center_height = ch;
+                morph.center_radius = cr;
+
+                let lay = compute_dock_layout(
+                    1920.0,
+                    BOTTOM_DOCK_CANVAS_HEIGHT,
+                    ShellSizePreset::Default,
+                    100,
+                    ShellShapeProfile::Pill,
+                    pos,
+                    5,
+                    None,
+                    false,
+                    188.0,
+                    None,
+                    DockExpandMode::None,
+                    mode,
+                    ControlCenterSubView::Main,
+                    PendingPowerConfirm::None,
+                    0,
+                    0,
+                    morph,
+                    0.0,
+                );
+
+                assert!(
+                    lay.center_island.height > lay.row_height + min_body_h,
+                    "{mode:?} ({pos:?}) must expand vertically, got height {}",
+                    lay.center_island.height
+                );
+                let body = lay.center_body_rect.expect("embedded body rect");
+                assert!(body.x >= lay.center_island.x);
+                assert!(body.right() <= lay.center_island.right());
+                assert!(body.y >= lay.center_island.y);
+                assert!(body.bottom() <= lay.center_island.bottom());
+
+                let (dx1, dy1, dx2, dy2) = lay
+                    .center_divider_line
+                    .expect("horizontal hairline divider");
+                assert!(
+                    (dy1 - dy2).abs() < 0.01 && dx2 > dx1 + 20.0,
+                    "{mode:?} ({pos:?}) divider must be horizontal, got ({dx1}, {dy1}) -> ({dx2}, {dy2})"
+                );
+
+                if pos == BarPosition::Top {
+                    assert!((lay.center_island.y - lay.row_y).abs() < 0.5);
+                    assert!(body.y >= lay.row_y + lay.row_height);
+                    for slot in &lay.app_slots {
+                        assert!(slot.bottom() <= body.y);
+                    }
+                } else {
+                    assert!(
+                        (lay.center_island.bottom() - (lay.row_y + lay.row_height)).abs() < 0.5
+                    );
+                    assert!(body.bottom() <= lay.row_y);
+                    for slot in &lay.app_slots {
+                        assert!(slot.y >= body.bottom());
+                    }
+                }
+
+                // Pinned apps & WinSearch button remain live and non-overlapping with body.
+                assert_eq!(lay.app_slots.len(), 5);
+                assert_eq!(
+                    hit_test_dock_point(
+                        &lay,
+                        lay.win_search_btn.x + 8.0,
+                        lay.win_search_btn.y + 8.0
+                    ),
+                    DockHitTarget::WinSearchButton
+                );
+                assert!(((lay.center_island.x - lay.pill_slot.right()) - gap).abs() < 0.5);
+                assert!(
+                    ((lay.right_controls_island.x - lay.center_island.right()) - gap).abs() < 0.5
+                );
+                assert!(lay.right_settings_island.right() <= 1920.0 - 7.5);
+            }
+        }
+
+        // AltTab target width scales with requested deck width, clamped to [rest_w, max_w].
+        let (w_small, _, _) = center_dock_target_metrics(
+            CenterDockExpandMode::AltTab,
+            ShellSizePreset::Default,
+            100,
+            ShellShapeProfile::Pill,
+            3,
+            None,
+            358.0,
+            1920.0,
+            BOTTOM_DOCK_CANVAS_HEIGHT,
+        );
+        let (w_large, _, _) = center_dock_target_metrics(
+            CenterDockExpandMode::AltTab,
+            ShellSizePreset::Default,
+            100,
+            ShellShapeProfile::Pill,
+            3,
+            None,
+            888.0,
+            1920.0,
+            BOTTOM_DOCK_CANVAS_HEIGHT,
+        );
+        assert!(w_large > w_small + 300.0);
     }
 }

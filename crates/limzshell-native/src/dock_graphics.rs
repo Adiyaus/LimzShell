@@ -36,9 +36,7 @@ use crate::dock_layout::{
     DockHitTarget, DockLayout, LeftSystemPanelLayout, LeftWeatherPanelLayout, PreviewCardLayout,
     RightControlsPanelLayout,
 };
-use crate::dock_state::{
-    dock_island_radius, ControlCenterSubView, DockAppSlot, PendingPowerConfirm,
-};
+use crate::dock_state::{ControlCenterSubView, DockAppSlot, PendingPowerConfirm};
 use crate::gpu::{is_device_lost, SharedGraphicsDevice, WindowRenderSurface};
 use crate::icons::{draw_lucide_centered, LucideIcon};
 use crate::layout::RectF;
@@ -74,7 +72,9 @@ pub struct DockRenderState<'a> {
     pub preview_title: &'a str,
     pub preview_minimized: bool,
     pub preview_hwnd: Option<isize>,
-    pub center_dock_suspended: bool,
+    pub search_open: bool,
+    /// Active pinned-app drag-reorder visual state: `(from_idx, target_idx, drag_offset_x_dip)`.
+    pub pin_drag: Option<(usize, usize, f32)>,
 }
 
 struct DockTextFormats {
@@ -250,67 +250,96 @@ impl DockGraphicsEngine {
         let layout = state.layout;
         let palette = state.palette;
 
-        let center_r = dock_island_radius(layout.row_height, state.shape);
-        self.paint_island_shell(layout.left_island, layout.left_radius, palette)?;
-        if !state.center_dock_suspended {
-            self.paint_island_shell(layout.center_island, center_r, palette)?;
-        }
-        self.paint_island_shell(layout.right_island, layout.right_radius, palette)?;
+        self.paint_island_shell(layout.left_stats_island, layout.left_stats_radius, palette)?;
+        self.paint_island_shell(
+            layout.left_weather_island,
+            layout.left_weather_radius,
+            palette,
+        )?;
+        self.paint_island_shell(layout.center_island, layout.center_radius, palette)?;
+        self.paint_island_shell(
+            layout.right_controls_island,
+            layout.right_controls_radius,
+            palette,
+        )?;
+        self.paint_island_shell(
+            layout.right_settings_island,
+            layout.right_settings_radius,
+            palette,
+        )?;
 
-        // Left Island: clipped cross-fade between resting metrics and expanded System or Weather.
-        let left_rest_alpha = (1.0 - layout.left_expand_progress * 2.8).clamp(0.0, 1.0);
-        let left_exp_alpha = ((layout.left_expand_progress - 0.22) / 0.78).clamp(0.0, 1.0);
-        if left_rest_alpha > 0.02 {
+        // Left Stats capsule: clipped cross-fade between resting metrics and expanded System panel.
+        let stats_rest_alpha = (1.0 - layout.left_stats_expand_progress * 2.8).clamp(0.0, 1.0);
+        let stats_exp_alpha =
+            ((layout.left_stats_expand_progress - 0.22) / 0.78).clamp(0.0, 1.0);
+        if stats_rest_alpha > 0.02 {
             self.with_clipped_layer(
-                layout.left_island,
-                layout.left_radius,
-                left_rest_alpha,
-                |this| this.paint_left_island_content(state),
+                layout.left_stats_island,
+                layout.left_stats_radius,
+                stats_rest_alpha,
+                |this| this.paint_left_stats_capsule(state),
             )?;
         }
-        if left_exp_alpha > 0.02 {
+        if stats_exp_alpha > 0.02 {
             if let Some(ref sys) = layout.left_system_panel {
                 self.with_clipped_layer(
-                    layout.left_island,
-                    layout.left_radius,
-                    left_exp_alpha,
+                    layout.left_stats_island,
+                    layout.left_stats_radius,
+                    stats_exp_alpha,
                     |this| this.paint_left_system_panel(sys, state),
                 )?;
-            } else if let Some(ref wx) = layout.left_weather_panel {
+            }
+        }
+
+        // Left Weather capsule: clipped cross-fade between resting temp and expanded Weather panel.
+        let weather_rest_alpha = (1.0 - layout.left_weather_expand_progress * 2.8).clamp(0.0, 1.0);
+        let weather_exp_alpha =
+            ((layout.left_weather_expand_progress - 0.22) / 0.78).clamp(0.0, 1.0);
+        if weather_rest_alpha > 0.02 {
+            self.with_clipped_layer(
+                layout.left_weather_island,
+                layout.left_weather_radius,
+                weather_rest_alpha,
+                |this| this.paint_left_weather_capsule(state),
+            )?;
+        }
+        if weather_exp_alpha > 0.02 {
+            if let Some(ref wx) = layout.left_weather_panel {
                 self.with_clipped_layer(
-                    layout.left_island,
-                    layout.left_radius,
-                    left_exp_alpha,
+                    layout.left_weather_island,
+                    layout.left_weather_radius,
+                    weather_exp_alpha,
                     |this| this.paint_left_weather_panel(wx, state),
                 )?;
             }
         }
 
-        if !state.center_dock_suspended {
-            self.paint_center_apps_content(state)?;
-        }
+        self.paint_center_apps_content(state)?;
 
-        // Right Island: clipped cross-fade between resting quick strip and expanded Control Center.
-        let right_rest_alpha = (1.0 - layout.right_expand_progress * 2.8).clamp(0.0, 1.0);
-        let right_exp_alpha = ((layout.right_expand_progress - 0.22) / 0.78).clamp(0.0, 1.0);
+        // Right Controls capsule: clipped cross-fade between resting quick strip and Control Center.
+        let right_rest_alpha = (1.0 - layout.right_controls_expand_progress * 2.8).clamp(0.0, 1.0);
+        let right_exp_alpha =
+            ((layout.right_controls_expand_progress - 0.22) / 0.78).clamp(0.0, 1.0);
         if right_rest_alpha > 0.02 {
             self.with_clipped_layer(
-                layout.right_island,
-                layout.right_radius,
+                layout.right_controls_island,
+                layout.right_controls_radius,
                 right_rest_alpha,
-                |this| this.paint_right_island_content(state),
+                |this| this.paint_right_controls_capsule(state),
             )?;
         }
         if right_exp_alpha > 0.02 {
             if let Some(ref ctrl) = layout.right_controls_panel {
                 self.with_clipped_layer(
-                    layout.right_island,
-                    layout.right_radius,
+                    layout.right_controls_island,
+                    layout.right_controls_radius,
                     right_exp_alpha,
                     |this| this.paint_right_controls_panel(ctrl, state),
                 )?;
             }
         }
+
+        self.paint_right_settings_capsule(state)?;
 
         if let Some(ref preview) = layout.preview_card {
             if state.preview_opacity > 0.02 {
@@ -412,12 +441,11 @@ impl DockGraphicsEngine {
         Ok(())
     }
 
-    fn paint_left_island_content(&self, state: &DockRenderState<'_>) -> windows::core::Result<()> {
+    fn paint_left_stats_capsule(&self, state: &DockRenderState<'_>) -> windows::core::Result<()> {
         let layout = state.layout;
         let p = state.palette;
         let seg_r = ThemePalette::small_radius(state.shape);
 
-        // Subtle hover/press highlight on CPU/RAM segment.
         if state.hovered == DockHitTarget::LeftCpuRamHit
             || state.pressed == DockHitTarget::LeftCpuRamHit
         {
@@ -459,73 +487,6 @@ impl DockGraphicsEngine {
             p.text_primary,
         )?;
 
-        // Subtle vertical divider before weather.
-        let div_x = layout.weather_rect.x - 4.0;
-        self.draw_vertical_divider(div_x, layout.row_y, layout.row_height, p.divider_zone);
-
-        // Subtle hover/press highlight on Weather segment.
-        if state.hovered == DockHitTarget::LeftWeatherHit
-            || state.pressed == DockHitTarget::LeftWeatherHit
-        {
-            let bg = if state.pressed == DockHitTarget::LeftWeatherHit {
-                p.pressed_bg
-            } else {
-                p.hover_bg
-            };
-            unsafe {
-                self.surface.solid_brush.SetColor(&bg.to_d2d());
-                self.surface.d2d_ctx.FillRoundedRectangle(
-                    &to_rounded_rect(layout.weather_rect, seg_r),
-                    &self.surface.solid_brush,
-                );
-            }
-        }
-
-        // Weather icon + tabular temp (honest fallback "--°" when offline/loading).
-        let icon_cx = layout.weather_rect.x + 10.0;
-        let icon_cy = layout.weather_rect.y + layout.weather_rect.height * 0.5;
-        let weather_tone = if state.weather.is_offline || state.weather.temperature_c.is_none() {
-            p.text_muted
-        } else {
-            match state.weather.icon_kind {
-                WeatherIconKind::Sun => p.brightness_fill,
-                WeatherIconKind::Moon => p.text_secondary,
-                WeatherIconKind::Rain | WeatherIconKind::Storm | WeatherIconKind::Snow => {
-                    p.text_primary
-                }
-                WeatherIconKind::Cloud => p.text_secondary,
-            }
-        };
-        self.draw_icon(
-            weather_lucide_icon(state.weather.icon_kind),
-            icon_cx,
-            icon_cy,
-            13.5,
-            weather_tone,
-        );
-
-        let temp_str = match state.weather.temperature_c {
-            Some(c) => format!("{c}\u{00B0}"),
-            None => String::from("--\u{00B0}"),
-        };
-        let temp_rect = RectF {
-            x: layout.weather_rect.x + 20.0,
-            y: layout.weather_rect.y,
-            width: layout.weather_rect.width - 20.0,
-            height: layout.weather_rect.height,
-        };
-        self.draw_tabular_text(
-            &temp_str,
-            &self.formats.weather_temp,
-            temp_rect,
-            if state.weather.is_offline {
-                p.text_secondary
-            } else {
-                p.text_primary
-            },
-        )?;
-
-        // Privacy indicator dot (only when mic or camera is actually active).
         if state.privacy.mic_active || state.privacy.camera_active {
             let dot_color = if state.privacy.camera_active {
                 p.semantic_emerald
@@ -549,7 +510,6 @@ impl DockGraphicsEngine {
             }
         }
 
-        // Caffeine interactive toggle button.
         let caff_hovered = state.hovered == DockHitTarget::LeftCaffeineHit;
         let caff_pressed = state.pressed == DockHitTarget::LeftCaffeineHit;
         let caff_bg = if state.caffeine.active {
@@ -588,38 +548,167 @@ impl DockGraphicsEngine {
         Ok(())
     }
 
+    fn paint_left_weather_capsule(
+        &self,
+        state: &DockRenderState<'_>,
+    ) -> windows::core::Result<()> {
+        let layout = state.layout;
+        let p = state.palette;
+        let seg_r = ThemePalette::small_radius(state.shape);
+
+        if state.hovered == DockHitTarget::LeftWeatherHit
+            || state.pressed == DockHitTarget::LeftWeatherHit
+        {
+            let bg = if state.pressed == DockHitTarget::LeftWeatherHit {
+                p.pressed_bg
+            } else {
+                p.hover_bg
+            };
+            unsafe {
+                self.surface.solid_brush.SetColor(&bg.to_d2d());
+                self.surface.d2d_ctx.FillRoundedRectangle(
+                    &to_rounded_rect(layout.weather_rect, seg_r),
+                    &self.surface.solid_brush,
+                );
+            }
+        }
+
+        let icon_cx = layout.weather_rect.x + 12.0;
+        let icon_cy = layout.weather_rect.y + layout.weather_rect.height * 0.5;
+        let weather_tone = if state.weather.is_offline || state.weather.temperature_c.is_none() {
+            p.text_muted
+        } else {
+            match state.weather.icon_kind {
+                WeatherIconKind::Sun => p.brightness_fill,
+                WeatherIconKind::Moon => p.text_secondary,
+                WeatherIconKind::Rain | WeatherIconKind::Storm | WeatherIconKind::Snow => {
+                    p.text_primary
+                }
+                WeatherIconKind::Cloud => p.text_secondary,
+            }
+        };
+        self.draw_icon(
+            weather_lucide_icon(state.weather.icon_kind),
+            icon_cx,
+            icon_cy,
+            13.5,
+            weather_tone,
+        );
+
+        let temp_str = match state.weather.temperature_c {
+            Some(c) => format!("{c}\u{00B0}"),
+            None => String::from("--\u{00B0}"),
+        };
+        let temp_rect = RectF {
+            x: layout.weather_rect.x + 22.0,
+            y: layout.weather_rect.y,
+            width: (layout.weather_rect.width - 24.0).max(20.0),
+            height: layout.weather_rect.height,
+        };
+        self.draw_tabular_text(
+            &temp_str,
+            &self.formats.weather_temp,
+            temp_rect,
+            if state.weather.is_offline {
+                p.text_secondary
+            } else {
+                p.text_primary
+            },
+        )?;
+
+        Ok(())
+    }
+
     fn paint_center_apps_content(&self, state: &DockRenderState<'_>) -> windows::core::Result<()> {
         let layout = state.layout;
         let p = state.palette;
+        let slot_r = ThemePalette::control_radius(state.shape);
+        let ctx = &self.surface.d2d_ctx;
+
+        // Permanent WinSearch launcher button at the left edge of center_island.
+        let search_hov = state.hovered == DockHitTarget::WinSearchButton;
+        let search_prs = state.pressed == DockHitTarget::WinSearchButton;
+        if state.search_open || search_hov || search_prs {
+            let bg = if search_prs {
+                p.pressed_bg
+            } else if state.search_open {
+                p.accent_soft
+            } else {
+                p.hover_bg
+            };
+            unsafe {
+                self.surface.solid_brush.SetColor(&bg.to_d2d());
+                ctx.FillRoundedRectangle(
+                    &to_rounded_rect(layout.win_search_btn, slot_r),
+                    &self.surface.solid_brush,
+                );
+            }
+        }
+        let search_icon_col = if state.search_open {
+            p.accent
+        } else if search_hov || search_prs {
+            p.text_primary
+        } else {
+            p.text_secondary
+        };
+        self.draw_icon(
+            LucideIcon::Search,
+            layout.win_search_btn.x + layout.win_search_btn.width * 0.5,
+            layout.win_search_btn.y + layout.win_search_btn.height * 0.5,
+            14.5,
+            search_icon_col,
+        );
+        self.draw_vertical_divider(
+            layout.win_search_divider_x,
+            layout.row_y,
+            layout.row_height,
+            p.divider,
+        );
 
         if let Some(sep_x) = layout.separator_x {
             self.draw_vertical_divider(sep_x, layout.row_y, layout.row_height, p.divider_zone);
         }
 
-        let slot_r = ThemePalette::control_radius(state.shape);
-        let ctx = &self.surface.d2d_ctx;
-
         for (idx, slot_rect) in layout.app_slots.iter().enumerate() {
             let Some(app) = state.slots.get(idx) else {
                 break;
             };
-            let is_hovered = state.hovered == DockHitTarget::AppSlot(idx);
+            let drag_offset_x = match state.pin_drag {
+                Some((from_idx, _, offset_x)) if from_idx == idx => offset_x,
+                _ => 0.0,
+            };
+            let is_dragged = state.pin_drag.is_some_and(|(from_idx, _, _)| from_idx == idx);
+            let shifted_slot = RectF {
+                x: slot_rect.x + drag_offset_x,
+                y: slot_rect.y,
+                width: slot_rect.width,
+                height: slot_rect.height,
+            };
+            let is_hovered = !is_dragged && state.hovered == DockHitTarget::AppSlot(idx);
             let is_pressed = state.pressed == DockHitTarget::AppSlot(idx);
-            let lift = if is_hovered {
+            let lift = if is_dragged {
+                2.0
+            } else if is_hovered {
                 state.hover_lift * 2.5
             } else {
                 0.0
             };
-            let scale_bump = if is_pressed {
+            let scale_bump = if is_pressed && !is_dragged {
                 -1.0
-            } else if is_hovered {
-                state.hover_lift * 1.5
+            } else if is_hovered || is_dragged {
+                if is_dragged {
+                    1.0
+                } else {
+                    state.hover_lift * 1.5
+                }
             } else {
                 0.0
             };
 
-            if is_hovered || is_pressed || app.is_focused {
-                let bg = if is_pressed {
+            if is_hovered || is_pressed || is_dragged || app.is_focused {
+                let bg = if is_dragged {
+                    p.accent_soft
+                } else if is_pressed {
                     p.pressed_bg
                 } else if is_hovered {
                     p.hover_bg
@@ -629,7 +718,7 @@ impl DockGraphicsEngine {
                 unsafe {
                     self.surface.solid_brush.SetColor(&bg.to_d2d());
                     ctx.FillRoundedRectangle(
-                        &to_rounded_rect(*slot_rect, slot_r),
+                        &to_rounded_rect(shifted_slot, slot_r),
                         &self.surface.solid_brush,
                     );
                 }
@@ -637,8 +726,8 @@ impl DockGraphicsEngine {
 
             let draw_icon_size = (layout.icon_size + scale_bump * 2.0).max(14.0);
             let icon_rect = RectF {
-                x: slot_rect.x + (slot_rect.width - draw_icon_size) * 0.5,
-                y: slot_rect.y + (slot_rect.height - draw_icon_size) * 0.5 - lift,
+                x: shifted_slot.x + (shifted_slot.width - draw_icon_size) * 0.5,
+                y: shifted_slot.y + (shifted_slot.height - draw_icon_size) * 0.5 - lift,
                 width: draw_icon_size,
                 height: draw_icon_size,
             };
@@ -653,7 +742,7 @@ impl DockGraphicsEngine {
                     ctx.DrawBitmap(
                         bmp,
                         Some(&to_d2d_rect(icon_rect)),
-                        1.0,
+                        if is_dragged { 0.85 } else { 1.0 },
                         D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
                         None,
                         None,
@@ -686,7 +775,7 @@ impl DockGraphicsEngine {
             }
 
             // Running / focused indicator pill at the bottom edge of the slot.
-            if app.is_running() {
+            if app.is_running() && !is_dragged {
                 let (ind_w, ind_color) = if app.is_focused {
                     (12.0, p.accent)
                 } else {
@@ -707,10 +796,57 @@ impl DockGraphicsEngine {
                 }
             }
         }
+
+        // Crisp vertical insertion bar during pinned-app drag-reorder.
+        if let Some((from_idx, target_idx, _)) = state.pin_drag {
+            if from_idx != target_idx {
+                if let Some(target_rect) = layout.app_slots.get(target_idx) {
+                    let bar_x = if target_idx > from_idx {
+                        target_rect.right() + 1.0
+                    } else {
+                        target_rect.x - 3.0
+                    };
+                    let bar = RectF {
+                        x: bar_x,
+                        y: layout.row_y + 7.0,
+                        width: 2.0,
+                        height: (layout.row_height - 14.0).max(12.0),
+                    };
+                    unsafe {
+                        self.surface.solid_brush.SetColor(&p.accent.to_d2d());
+                        ctx.FillRoundedRectangle(
+                            &to_rounded_rect(bar, 1.0),
+                            &self.surface.solid_brush,
+                        );
+                    }
+                }
+            }
+        }
+
+        if let Some((x1, y1, x2, y2)) = layout.center_divider_line {
+            if layout.center_expand_progress > 0.08 {
+                let div_col = p
+                    .divider
+                    .with_alpha(layout.center_expand_progress.clamp(0.0, 1.0));
+                unsafe {
+                    self.surface.solid_brush.SetColor(&div_col.to_d2d());
+                    ctx.DrawLine(
+                        D2D_POINT_2F { x: x1, y: y1 },
+                        D2D_POINT_2F { x: x2, y: y2 },
+                        &self.surface.solid_brush,
+                        1.0,
+                        None,
+                    );
+                }
+            }
+        }
         Ok(())
     }
 
-    fn paint_right_island_content(&self, state: &DockRenderState<'_>) -> windows::core::Result<()> {
+    fn paint_right_controls_capsule(
+        &self,
+        state: &DockRenderState<'_>,
+    ) -> windows::core::Result<()> {
         let layout = state.layout;
         let p = state.palette;
         let r = ThemePalette::small_radius(state.shape);
@@ -876,6 +1012,48 @@ impl DockGraphicsEngine {
             },
         );
 
+        Ok(())
+    }
+
+    fn paint_right_settings_capsule(
+        &self,
+        state: &DockRenderState<'_>,
+    ) -> windows::core::Result<()> {
+        let rect = state.layout.right_settings_island;
+        let p = state.palette;
+        let hov = state.hovered == DockHitTarget::OpenSettings;
+        let prs = state.pressed == DockHitTarget::OpenSettings;
+
+        if hov || prs {
+            let bg = if prs { p.pressed_bg } else { p.hover_bg };
+            let inner = RectF {
+                x: rect.x + 3.0,
+                y: rect.y + 3.0,
+                width: (rect.width - 6.0).max(12.0),
+                height: (rect.height - 6.0).max(12.0),
+            };
+            let inner_r = (state.layout.right_settings_radius - 3.0).max(4.0);
+            unsafe {
+                self.surface.solid_brush.SetColor(&bg.to_d2d());
+                self.surface.d2d_ctx.FillRoundedRectangle(
+                    &to_rounded_rect(inner, inner_r),
+                    &self.surface.solid_brush,
+                );
+            }
+        }
+
+        let icon_color = if hov || prs {
+            p.accent
+        } else {
+            p.text_secondary
+        };
+        self.draw_icon(
+            LucideIcon::Settings,
+            rect.x + rect.width * 0.5,
+            rect.y + rect.height * 0.5,
+            15.0,
+            icon_color,
+        );
         Ok(())
     }
 
@@ -3003,7 +3181,7 @@ fn volume_lucide_icon(percent: u8, muted: bool) -> LucideIcon {
     }
 }
 
-fn create_bitmap_from_rgba(
+pub(crate) fn create_bitmap_from_rgba(
     ctx: &windows::Win32::Graphics::Direct2D::ID2D1DeviceContext,
     w: u32,
     h: u32,
@@ -3029,7 +3207,7 @@ fn create_bitmap_from_rgba(
     create_bitmap_from_pbgra(ctx, w, h, &pbgra)
 }
 
-fn create_bitmap_from_pbgra(
+pub(crate) fn create_bitmap_from_pbgra(
     ctx: &windows::Win32::Graphics::Direct2D::ID2D1DeviceContext,
     w: u32,
     h: u32,

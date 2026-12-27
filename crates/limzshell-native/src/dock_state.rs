@@ -8,8 +8,13 @@ use limzshell_core::services::stats::format_clean_app_name;
 
 use crate::spring::SpringValue;
 
-pub const BOTTOM_DOCK_CANVAS_HEIGHT: f32 = 440.0;
+pub const BOTTOM_DOCK_CANVAS_HEIGHT: f32 = 624.0;
 pub const BOTTOM_DOCK_FLOATING_MARGIN_Y: f32 = 8.0;
+
+pub const CENTER_WINSEARCH_BODY_WIDTH: f32 = 604.0;
+pub const CENTER_WINSEARCH_BODY_HEIGHT: f32 = 556.0;
+pub const CENTER_ALTTAB_BODY_HEIGHT: f32 = 204.0;
+pub const CENTER_ALTTAB_MAX_BODY_WIDTH: f32 = 888.0;
 
 /// Single source of truth for the unified Floating Split Bar position in `limzshell-native`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -102,6 +107,20 @@ pub fn right_controls_target_height(subview: ControlCenterSubView, mixer_count: 
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CenterDockExpandMode {
+    #[default]
+    None,
+    WinSearch,
+    AltTab,
+}
+
+impl CenterDockExpandMode {
+    pub fn is_open(self) -> bool {
+        self != Self::None
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum DockExpandMode {
     #[default]
     None,
@@ -121,14 +140,6 @@ impl DockExpandMode {
 
     pub fn is_open(self) -> bool {
         self != Self::None
-    }
-
-    pub fn is_left(self) -> bool {
-        matches!(self, Self::LeftSystem | Self::LeftWeather)
-    }
-
-    pub fn is_right(self) -> bool {
-        matches!(self, Self::RightControls)
     }
 }
 
@@ -390,14 +401,22 @@ pub struct DockAnimator {
     pub preview_opacity: SpringValue,
     pub preview_x: SpringValue,
     pub hover_lift: SpringValue,
-    pub left_expand: SpringValue,
-    pub left_width: SpringValue,
-    pub left_height: SpringValue,
-    pub left_radius: SpringValue,
-    pub right_expand: SpringValue,
-    pub right_width: SpringValue,
-    pub right_height: SpringValue,
-    pub right_radius: SpringValue,
+    pub left_stats_expand: SpringValue,
+    pub left_stats_width: SpringValue,
+    pub left_stats_height: SpringValue,
+    pub left_stats_radius: SpringValue,
+    pub left_weather_expand: SpringValue,
+    pub left_weather_width: SpringValue,
+    pub left_weather_height: SpringValue,
+    pub left_weather_radius: SpringValue,
+    pub right_controls_expand: SpringValue,
+    pub right_controls_width: SpringValue,
+    pub right_controls_height: SpringValue,
+    pub right_controls_radius: SpringValue,
+    pub center_expand: SpringValue,
+    pub center_width: SpringValue,
+    pub center_height: SpringValue,
+    pub center_radius: SpringValue,
     pub style: ShellAnimationStyle,
 }
 
@@ -413,14 +432,22 @@ impl DockAnimator {
             preview_opacity: SpringValue::new(0.0, 480.0, 40.0, 0.75),
             preview_x: SpringValue::new(0.0, 460.0, 38.0, 0.80),
             hover_lift: SpringValue::new(0.0, 560.0, 42.0, 0.75),
-            left_expand: SpringValue::new(0.0, k, d, m),
-            left_width: SpringValue::new(0.0, k, d, m),
-            left_height: SpringValue::new(0.0, k, d, m),
-            left_radius: SpringValue::new(0.0, k, d, m),
-            right_expand: SpringValue::new(0.0, k, d, m),
-            right_width: SpringValue::new(0.0, k, d, m),
-            right_height: SpringValue::new(0.0, k, d, m),
-            right_radius: SpringValue::new(0.0, k, d, m),
+            left_stats_expand: SpringValue::new(0.0, k, d, m),
+            left_stats_width: SpringValue::new(0.0, k, d, m),
+            left_stats_height: SpringValue::new(0.0, k, d, m),
+            left_stats_radius: SpringValue::new(0.0, k, d, m),
+            left_weather_expand: SpringValue::new(0.0, k, d, m),
+            left_weather_width: SpringValue::new(0.0, k, d, m),
+            left_weather_height: SpringValue::new(0.0, k, d, m),
+            left_weather_radius: SpringValue::new(0.0, k, d, m),
+            right_controls_expand: SpringValue::new(0.0, k, d, m),
+            right_controls_width: SpringValue::new(0.0, k, d, m),
+            right_controls_height: SpringValue::new(0.0, k, d, m),
+            right_controls_radius: SpringValue::new(0.0, k, d, m),
+            center_expand: SpringValue::new(0.0, k, d, m),
+            center_width: SpringValue::new(0.0, k, d, m),
+            center_height: SpringValue::new(0.0, k, d, m),
+            center_radius: SpringValue::new(0.0, k, d, m),
             style,
         }
     }
@@ -434,14 +461,22 @@ impl DockAnimator {
         };
         for s in [
             &mut self.hide_progress,
-            &mut self.left_expand,
-            &mut self.left_width,
-            &mut self.left_height,
-            &mut self.left_radius,
-            &mut self.right_expand,
-            &mut self.right_width,
-            &mut self.right_height,
-            &mut self.right_radius,
+            &mut self.left_stats_expand,
+            &mut self.left_stats_width,
+            &mut self.left_stats_height,
+            &mut self.left_stats_radius,
+            &mut self.left_weather_expand,
+            &mut self.left_weather_width,
+            &mut self.left_weather_height,
+            &mut self.left_weather_radius,
+            &mut self.right_controls_expand,
+            &mut self.right_controls_width,
+            &mut self.right_controls_height,
+            &mut self.right_controls_radius,
+            &mut self.center_expand,
+            &mut self.center_width,
+            &mut self.center_height,
+            &mut self.center_radius,
         ] {
             s.stiffness = k;
             s.damping = d;
@@ -468,33 +503,70 @@ impl DockAnimator {
         self.hover_lift.set_target(if active { 1.0 } else { 0.0 });
     }
 
-    pub fn sync_left_morph(&mut self, expanded: bool, w: f32, h: f32, r: f32, snap: bool) {
+    pub fn sync_left_stats_morph(&mut self, expanded: bool, w: f32, h: f32, r: f32, snap: bool) {
         let exp = if expanded { 1.0 } else { 0.0 };
-        if snap || self.left_width.position <= 1.0 {
-            self.left_expand.snap_to(exp);
-            self.left_width.snap_to(w);
-            self.left_height.snap_to(h);
-            self.left_radius.snap_to(r);
+        if snap || self.left_stats_width.position <= 1.0 {
+            self.left_stats_expand.snap_to(exp);
+            self.left_stats_width.snap_to(w);
+            self.left_stats_height.snap_to(h);
+            self.left_stats_radius.snap_to(r);
         } else {
-            self.left_expand.set_target(exp);
-            self.left_width.set_target(w);
-            self.left_height.set_target(h);
-            self.left_radius.set_target(r);
+            self.left_stats_expand.set_target(exp);
+            self.left_stats_width.set_target(w);
+            self.left_stats_height.set_target(h);
+            self.left_stats_radius.set_target(r);
         }
     }
 
-    pub fn sync_right_morph(&mut self, expanded: bool, w: f32, h: f32, r: f32, snap: bool) {
+    pub fn sync_left_weather_morph(&mut self, expanded: bool, w: f32, h: f32, r: f32, snap: bool) {
         let exp = if expanded { 1.0 } else { 0.0 };
-        if snap || self.right_width.position <= 1.0 {
-            self.right_expand.snap_to(exp);
-            self.right_width.snap_to(w);
-            self.right_height.snap_to(h);
-            self.right_radius.snap_to(r);
+        if snap || self.left_weather_width.position <= 1.0 {
+            self.left_weather_expand.snap_to(exp);
+            self.left_weather_width.snap_to(w);
+            self.left_weather_height.snap_to(h);
+            self.left_weather_radius.snap_to(r);
         } else {
-            self.right_expand.set_target(exp);
-            self.right_width.set_target(w);
-            self.right_height.set_target(h);
-            self.right_radius.set_target(r);
+            self.left_weather_expand.set_target(exp);
+            self.left_weather_width.set_target(w);
+            self.left_weather_height.set_target(h);
+            self.left_weather_radius.set_target(r);
+        }
+    }
+
+    pub fn sync_right_controls_morph(
+        &mut self,
+        expanded: bool,
+        w: f32,
+        h: f32,
+        r: f32,
+        snap: bool,
+    ) {
+        let exp = if expanded { 1.0 } else { 0.0 };
+        if snap || self.right_controls_width.position <= 1.0 {
+            self.right_controls_expand.snap_to(exp);
+            self.right_controls_width.snap_to(w);
+            self.right_controls_height.snap_to(h);
+            self.right_controls_radius.snap_to(r);
+        } else {
+            self.right_controls_expand.set_target(exp);
+            self.right_controls_width.set_target(w);
+            self.right_controls_height.set_target(h);
+            self.right_controls_radius.set_target(r);
+        }
+    }
+
+    pub fn sync_center_morph(&mut self, expanded: bool, w: f32, h: f32, r: f32, snap: bool) {
+        let exp = if expanded { 1.0 } else { 0.0 };
+        if snap || self.center_width.position <= 1.0 {
+            self.center_expand.snap_to(exp);
+            self.center_width.snap_to(w);
+            self.center_height.snap_to(h);
+            self.center_radius.snap_to(r);
+        } else {
+            self.center_expand.set_target(exp);
+            self.center_width.set_target(w);
+            self.center_height.set_target(h);
+            self.center_radius.set_target(r);
         }
     }
 
@@ -504,14 +576,22 @@ impl DockAnimator {
         self.preview_opacity.step(dt_secs, instant);
         self.preview_x.step(dt_secs, instant);
         self.hover_lift.step(dt_secs, instant);
-        self.left_expand.step(dt_secs, instant);
-        self.left_width.step(dt_secs, instant);
-        self.left_height.step(dt_secs, instant);
-        self.left_radius.step(dt_secs, instant);
-        self.right_expand.step(dt_secs, instant);
-        self.right_width.step(dt_secs, instant);
-        self.right_height.step(dt_secs, instant);
-        self.right_radius.step(dt_secs, instant);
+        self.left_stats_expand.step(dt_secs, instant);
+        self.left_stats_width.step(dt_secs, instant);
+        self.left_stats_height.step(dt_secs, instant);
+        self.left_stats_radius.step(dt_secs, instant);
+        self.left_weather_expand.step(dt_secs, instant);
+        self.left_weather_width.step(dt_secs, instant);
+        self.left_weather_height.step(dt_secs, instant);
+        self.left_weather_radius.step(dt_secs, instant);
+        self.right_controls_expand.step(dt_secs, instant);
+        self.right_controls_width.step(dt_secs, instant);
+        self.right_controls_height.step(dt_secs, instant);
+        self.right_controls_radius.step(dt_secs, instant);
+        self.center_expand.step(dt_secs, instant);
+        self.center_width.step(dt_secs, instant);
+        self.center_height.step(dt_secs, instant);
+        self.center_radius.step(dt_secs, instant);
 
         if self.hide_progress.is_settled(0.004, 0.02) {
             self.hide_progress.snap_to(self.hide_progress.target);
@@ -525,18 +605,29 @@ impl DockAnimator {
         if self.hover_lift.is_settled(0.005, 0.02) {
             self.hover_lift.snap_to(self.hover_lift.target);
         }
-        for s in [&mut self.left_expand, &mut self.right_expand] {
+        for s in [
+            &mut self.left_stats_expand,
+            &mut self.left_weather_expand,
+            &mut self.right_controls_expand,
+            &mut self.center_expand,
+        ] {
             if s.is_settled(0.005, 0.02) {
                 s.snap_to(s.target);
             }
         }
         for s in [
-            &mut self.left_width,
-            &mut self.left_height,
-            &mut self.left_radius,
-            &mut self.right_width,
-            &mut self.right_height,
-            &mut self.right_radius,
+            &mut self.left_stats_width,
+            &mut self.left_stats_height,
+            &mut self.left_stats_radius,
+            &mut self.left_weather_width,
+            &mut self.left_weather_height,
+            &mut self.left_weather_radius,
+            &mut self.right_controls_width,
+            &mut self.right_controls_height,
+            &mut self.right_controls_radius,
+            &mut self.center_width,
+            &mut self.center_height,
+            &mut self.center_radius,
         ] {
             if s.is_settled(0.25, 0.8) {
                 s.snap_to(s.target);
@@ -549,14 +640,22 @@ impl DockAnimator {
             && self.preview_opacity.is_settled(0.005, 0.02)
             && self.preview_x.is_settled(0.25, 0.8)
             && self.hover_lift.is_settled(0.005, 0.02)
-            && self.left_expand.is_settled(0.005, 0.02)
-            && self.left_width.is_settled(0.25, 0.8)
-            && self.left_height.is_settled(0.25, 0.8)
-            && self.left_radius.is_settled(0.25, 0.8)
-            && self.right_expand.is_settled(0.005, 0.02)
-            && self.right_width.is_settled(0.25, 0.8)
-            && self.right_height.is_settled(0.25, 0.8)
-            && self.right_radius.is_settled(0.25, 0.8))
+            && self.left_stats_expand.is_settled(0.005, 0.02)
+            && self.left_stats_width.is_settled(0.25, 0.8)
+            && self.left_stats_height.is_settled(0.25, 0.8)
+            && self.left_stats_radius.is_settled(0.25, 0.8)
+            && self.left_weather_expand.is_settled(0.005, 0.02)
+            && self.left_weather_width.is_settled(0.25, 0.8)
+            && self.left_weather_height.is_settled(0.25, 0.8)
+            && self.left_weather_radius.is_settled(0.25, 0.8)
+            && self.right_controls_expand.is_settled(0.005, 0.02)
+            && self.right_controls_width.is_settled(0.25, 0.8)
+            && self.right_controls_height.is_settled(0.25, 0.8)
+            && self.right_controls_radius.is_settled(0.25, 0.8)
+            && self.center_expand.is_settled(0.005, 0.02)
+            && self.center_width.is_settled(0.25, 0.8)
+            && self.center_height.is_settled(0.25, 0.8)
+            && self.center_radius.is_settled(0.25, 0.8))
     }
 }
 
@@ -704,13 +803,13 @@ mod tests {
         let mode = DockExpandMode::None;
         let sys = mode.toggle(DockExpandMode::LeftSystem);
         assert_eq!(sys, DockExpandMode::LeftSystem);
-        assert!(sys.is_left());
+        assert!(sys.is_open());
         let wx = sys.toggle(DockExpandMode::LeftWeather);
         assert_eq!(wx, DockExpandMode::LeftWeather);
-        assert!(wx.is_left());
+        assert!(wx.is_open());
         let ctrl = wx.toggle(DockExpandMode::RightControls);
         assert_eq!(ctrl, DockExpandMode::RightControls);
-        assert!(ctrl.is_right());
+        assert!(ctrl.is_open());
         assert_eq!(
             ctrl.toggle(DockExpandMode::RightControls),
             DockExpandMode::None

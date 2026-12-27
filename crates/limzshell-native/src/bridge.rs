@@ -36,8 +36,8 @@ use limzshell_core::services::apps::{
     activate_window_hwnd_core, close_window_hwnd_core, collect_windows_taskbar_pins_core,
     default_pinned_apps, focus_or_toggle_window_core, get_or_extract_icon_png_bytes,
     launch_app_target_blocking, load_pinned_apps_from_disk, pin_app_to_list,
-    resolve_pinned_apps_path, save_pinned_apps_to_disk, start_running_apps_watcher,
-    stop_running_apps_watcher, unpin_app_from_list,
+    reorder_pinned_app_in_list, resolve_pinned_apps_path, save_pinned_apps_to_disk,
+    start_running_apps_watcher, stop_running_apps_watcher, unpin_app_from_list,
 };
 use limzshell_core::services::battery::{
     collect_all_batteries, notify_power_status_changed, start_battery_watcher, BatterySharedState,
@@ -1254,18 +1254,39 @@ impl CoreBridge {
     }
 
     pub fn load_initial_pinned_apps(&self) -> Vec<WindowsPinnedApp> {
-        if let Some(path) = resolve_pinned_apps_path() {
-            if let Some(pins) = load_pinned_apps_from_disk(&path) {
+        let disk_path = resolve_pinned_apps_path();
+        if let Some(ref path) = disk_path {
+            if let Some(pins) = load_pinned_apps_from_disk(path) {
                 if !pins.is_empty() {
                     return pins;
                 }
             }
         }
         let win_pins = collect_windows_taskbar_pins_core(Some(&self.icon_cache), false);
-        if !win_pins.is_empty() {
-            return win_pins;
+        let initial = if !win_pins.is_empty() {
+            win_pins
+        } else {
+            default_pinned_apps()
+        };
+        if let Some(ref path) = disk_path {
+            let _ = save_pinned_apps_to_disk(path, &initial);
         }
-        default_pinned_apps()
+        initial
+    }
+
+    pub fn reorder_pinned_apps(
+        &self,
+        pins: &mut Vec<WindowsPinnedApp>,
+        from_idx: usize,
+        to_idx: usize,
+    ) -> bool {
+        if !reorder_pinned_app_in_list(pins, from_idx, to_idx) {
+            return false;
+        }
+        if let Some(path) = resolve_pinned_apps_path() {
+            let _ = save_pinned_apps_to_disk(&path, pins);
+        }
+        true
     }
 
     pub fn toggle_pin_app(

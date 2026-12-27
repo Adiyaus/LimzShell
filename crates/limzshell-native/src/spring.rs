@@ -1,11 +1,13 @@
 use limzshell_core::models::ShellAnimationStyle;
 use windows::Win32::Foundation::RECT;
 
+#[cfg(test)]
 use crate::layout::RectF;
 use crate::state_machine::TopPillMorphTarget;
 
 pub const MAX_DT_SECS: f32 = 0.025;
 pub const MAX_SUBSTEP_SECS: f32 = 1.0 / 240.0;
+pub const DRAWER_GAP_DIP: f32 = 8.0;
 
 fn spring_params(style: ShellAnimationStyle) -> (f32, f32, f32) {
     match style {
@@ -308,7 +310,7 @@ impl PillAnimator {
     }
 }
 
-/// Live screen-space geometry snapshot of `BottomDockHost`'s Center Apps Dock for overlay morphs.
+/// Live screen-space geometry snapshot of `BottomDockHost`'s Center Apps Dock for floating drawers.
 #[derive(Debug, Clone, Copy)]
 pub struct DockCenterAnchorSnapshot {
     pub monitor_rect: RECT,
@@ -317,7 +319,6 @@ pub struct DockCenterAnchorSnapshot {
     pub dock_top_y_px: i32,
     pub dock_bottom_y_px: i32,
     pub dock_w_dip: f32,
-    pub dock_h_dip: f32,
     pub dock_radius_dip: f32,
     pub unfold_downward: bool,
     pub animation_style: ShellAnimationStyle,
@@ -332,7 +333,7 @@ pub enum OverlayMorphPhase {
     Closing,
 }
 
-/// Shared 1/240s sub-stepped spring morph controller for Center Apps Dock overlays (`WinSearch` & `Alt+Tab`).
+/// Shared 1/240s sub-stepped spring morph controller for floating dock drawers (`WinSearch` & `Alt+Tab`).
 #[derive(Debug, Clone, Copy)]
 pub struct OverlayMorphState {
     pub width: SpringValue,
@@ -348,7 +349,6 @@ pub struct OverlayMorphState {
     pub target_r: f32,
     pub unfold_downward: bool,
     pub style: ShellAnimationStyle,
-    pub ready_to_restore_dock: bool,
 }
 
 impl Default for OverlayMorphState {
@@ -356,19 +356,18 @@ impl Default for OverlayMorphState {
         let (k, d, m) = spring_params(ShellAnimationStyle::Smooth);
         Self {
             width: SpringValue::new(280.0, k, d, m),
-            height: SpringValue::new(50.0, k, d, m),
-            radius: SpringValue::new(25.0, k, d, m),
+            height: SpringValue::new(28.0, k, d, m),
+            radius: SpringValue::new(14.0, k, d, m),
             content_t: SpringValue::new(0.0, k, d, m),
             phase: OverlayMorphPhase::Hidden,
             idle_w: 280.0,
-            idle_h: 50.0,
-            idle_r: 25.0,
+            idle_h: 28.0,
+            idle_r: 14.0,
             target_w: 604.0,
             target_h: 556.0,
             target_r: 20.0,
             unfold_downward: false,
             style: ShellAnimationStyle::Smooth,
-            ready_to_restore_dock: false,
         }
     }
 }
@@ -384,13 +383,12 @@ impl OverlayMorphState {
     ) {
         self.style = anchor.animation_style;
         self.unfold_downward = anchor.unfold_downward;
-        self.idle_w = anchor.dock_w_dip.max(64.0);
-        self.idle_h = anchor.dock_h_dip.max(24.0);
-        self.idle_r = anchor.dock_radius_dip.max(0.0);
         self.target_w = target_w.max(220.0);
+        self.idle_w = anchor.dock_w_dip.clamp(220.0, self.target_w);
+        self.idle_h = 28.0;
+        self.idle_r = anchor.dock_radius_dip.clamp(8.0, 14.0);
         self.target_h = target_h.max(self.idle_h);
         self.target_r = target_r.max(4.0);
-        self.ready_to_restore_dock = false;
 
         let (k, d, m) = spring_params(self.style);
         for s in [
@@ -433,7 +431,6 @@ impl OverlayMorphState {
             self.radius.snap_to(self.idle_r);
             self.content_t.snap_to(0.0);
             self.phase = OverlayMorphPhase::Hidden;
-            self.ready_to_restore_dock = true;
         } else {
             self.width.set_target(self.idle_w);
             self.height.set_target(self.idle_h);
@@ -471,10 +468,15 @@ impl OverlayMorphState {
         self.radius.step(dt_secs, reduce);
         self.content_t.step(dt_secs, reduce);
 
-        let settled = self.width.is_settled(0.6, 1.5)
-            && self.height.is_settled(0.6, 1.5)
-            && self.radius.is_settled(0.3, 1.0)
-            && self.content_t.is_settled(0.01, 0.05);
+        let early_close_settle = self.phase == OverlayMorphPhase::Closing
+            && self.height.position <= 34.0
+            && self.content_t.position <= 0.08;
+
+        let settled = early_close_settle
+            || (self.width.is_settled(0.6, 1.5)
+                && self.height.is_settled(0.6, 1.5)
+                && self.radius.is_settled(0.3, 1.0)
+                && self.content_t.is_settled(0.01, 0.05));
 
         if settled {
             match self.phase {
@@ -491,7 +493,6 @@ impl OverlayMorphState {
                     self.radius.snap_to(self.idle_r);
                     self.content_t.snap_to(0.0);
                     self.phase = OverlayMorphPhase::Hidden;
-                    self.ready_to_restore_dock = true;
                 }
                 OverlayMorphPhase::Hidden | OverlayMorphPhase::Open => {}
             }
@@ -515,6 +516,7 @@ impl OverlayMorphState {
         (1.0 - self.content_t.position.clamp(0.0, 1.0)) * dir
     }
 
+    #[cfg(test)]
     pub fn live_capsule_rect(
         &self,
         canvas_w: f32,
@@ -562,7 +564,7 @@ pub fn compute_dock_overlay_horizontal_pos(
 }
 
 /// Computes physical `(win_x_px, win_y_px)` and local `capsule_center_x_dip` so an overlay canvas
-/// anchors cleanly to Center Apps Dock (upward in bottom modes, downward in `TopFloatingSplit`)
+/// anchors cleanly outside Center Apps Dock by `DRAWER_GAP_DIP` (below for Top bar, above for Bottom bar)
 /// while clamping safely inside the monitor with `8 DIP` horizontal margin.
 pub fn compute_dock_overlay_window_pos(
     anchor: DockCenterAnchorSnapshot,
@@ -583,10 +585,11 @@ pub fn compute_dock_overlay_window_pos(
     );
     let h_px = (canvas_h_dip * s).round() as i32;
     let inset_px = (edge_inset_dip * s).round() as i32;
+    let gap_px = (DRAWER_GAP_DIP * s).round() as i32;
     let win_y = if anchor.unfold_downward {
-        anchor.dock_top_y_px - inset_px
+        anchor.dock_bottom_y_px + gap_px - inset_px
     } else {
-        anchor.dock_bottom_y_px - h_px + inset_px
+        anchor.dock_top_y_px - gap_px - h_px + inset_px
     };
     (win_x, win_y, center_x_dip)
 }
@@ -759,7 +762,7 @@ mod tests {
     }
 
     #[test]
-    fn dock_overlay_morph_upward_bottom_and_attached_island_and_reverse_restore() {
+    fn dock_overlay_floating_drawer_anchors_above_bottom_dock_with_zero_overlap() {
         let floating_anchor = DockCenterAnchorSnapshot {
             monitor_rect: RECT {
                 left: 0,
@@ -772,7 +775,6 @@ mod tests {
             dock_top_y_px: 1022,
             dock_bottom_y_px: 1072,
             dock_w_dip: 320.0,
-            dock_h_dip: 50.0,
             dock_radius_dip: 25.0,
             unfold_downward: false,
             animation_style: ShellAnimationStyle::Smooth,
@@ -787,11 +789,21 @@ mod tests {
         morph.begin_open(floating_anchor, 604.0, 556.0, 20.0, false);
         assert_eq!(morph.phase, OverlayMorphPhase::Opening);
 
-        // Frame 0 bottom edge aligns exactly with Center Apps Dock bottom baseline.
+        // Frame 0 starts as a 28 DIP tall floating drawer strictly above dock_top_y_px by DRAWER_GAP_DIP.
         let r0 = morph.live_capsule_rect(canvas_w, canvas_h, edge_inset, cx);
         assert_eq!(r0.width, 320.0);
-        assert_eq!(r0.height, 50.0);
-        assert!((wy as f32 + r0.bottom() - floating_anchor.dock_bottom_y_px as f32).abs() <= 1.0);
+        assert_eq!(r0.height, 28.0);
+        let drawer_bottom_px = wy as f32 + r0.bottom();
+        assert!(
+            drawer_bottom_px < floating_anchor.dock_top_y_px as f32,
+            "Bottom-bar drawer must stay strictly above dock_top_y_px"
+        );
+        assert!(
+            (drawer_bottom_px - (floating_anchor.dock_top_y_px as f32 - DRAWER_GAP_DIP)).abs()
+                <= 1.0,
+            "Expected drawer bottom at {}, got {drawer_bottom_px}",
+            floating_anchor.dock_top_y_px as f32 - DRAWER_GAP_DIP
+        );
         assert!(
             (wx as f32 + r0.x + r0.width * 0.5 - floating_anchor.dock_center_x_px as f32).abs()
                 <= 1.0
@@ -807,26 +819,31 @@ mod tests {
         assert_eq!(r_open.width, 604.0);
         assert_eq!(r_open.height, 556.0);
         assert!(
-            (wy as f32 + r_open.bottom() - floating_anchor.dock_bottom_y_px as f32).abs() <= 1.0
+            (wy as f32 + r_open.bottom()
+                - (floating_anchor.dock_top_y_px as f32 - DRAWER_GAP_DIP))
+                .abs()
+                <= 1.0
         );
-        assert!(!morph.ready_to_restore_dock);
 
-        // Reverse morph settles back to exact Center Apps Dock size and signals restore.
+        // Closing settles early once height <= 34 DIP and content_t <= 0.08 (no slow spring tail).
         morph.begin_close(false);
         assert_eq!(morph.phase, OverlayMorphPhase::Closing);
+        let mut close_frames = 0usize;
         for _ in 0..480 {
+            close_frames += 1;
             if !morph.step(1.0 / 120.0, false) {
                 break;
             }
         }
         assert_eq!(morph.phase, OverlayMorphPhase::Hidden);
-        assert_eq!(morph.width.position, 320.0);
-        assert_eq!(morph.height.position, 50.0);
-        assert!(morph.ready_to_restore_dock);
+        assert!(
+            close_frames < 90,
+            "Early close settle should avoid slow spring tail, took {close_frames} frames"
+        );
     }
 
     #[test]
-    fn dock_overlay_morph_downward_top_floating_split_clamps_monitor_edges() {
+    fn dock_overlay_floating_drawer_anchors_below_top_dock_and_clamps_monitor_edges() {
         let split_anchor = DockCenterAnchorSnapshot {
             monitor_rect: RECT {
                 left: 0,
@@ -839,7 +856,6 @@ mod tests {
             dock_top_y_px: 8,
             dock_bottom_y_px: 46,
             dock_w_dip: 260.0,
-            dock_h_dip: 38.0,
             dock_radius_dip: 19.0,
             unfold_downward: true,
             animation_style: ShellAnimationStyle::Smooth,
@@ -855,8 +871,17 @@ mod tests {
         let mut morph = OverlayMorphState::default();
         morph.begin_open(split_anchor, 952.0, 212.0, 20.0, false);
         let r0 = morph.live_capsule_rect(canvas_w, canvas_h, edge_inset, cx);
-        // Frame 0 starts at Center Apps Dock top edge and horizontal center.
-        assert!((wy as f32 + r0.y - 8.0).abs() <= 1.0);
+        // Frame 0 starts strictly below dock_bottom_y_px by DRAWER_GAP_DIP.
+        let drawer_top_px = wy as f32 + r0.y;
+        assert!(
+            drawer_top_px > split_anchor.dock_bottom_y_px as f32,
+            "Top-bar drawer must stay strictly below dock_bottom_y_px"
+        );
+        assert!(
+            (drawer_top_px - (split_anchor.dock_bottom_y_px as f32 + DRAWER_GAP_DIP)).abs() <= 1.0,
+            "Expected drawer top at {}, got {drawer_top_px}",
+            split_anchor.dock_bottom_y_px as f32 + DRAWER_GAP_DIP
+        );
         assert!((wx as f32 + r0.x + r0.width * 0.5 - 1050.0).abs() <= 1.0);
 
         for _ in 0..480 {
@@ -865,7 +890,10 @@ mod tests {
             }
         }
         let r_open = morph.live_capsule_rect(canvas_w, canvas_h, edge_inset, cx);
-        assert!((wy as f32 + r_open.y - 8.0).abs() <= 1.0);
+        assert!(
+            (wy as f32 + r_open.y - (split_anchor.dock_bottom_y_px as f32 + DRAWER_GAP_DIP)).abs()
+                <= 1.0
+        );
         assert!(wx as f32 + r_open.right() <= 1366.0 - 8.0 + 0.5);
         assert!(wx as f32 + r_open.x >= 8.0 - 0.5);
 
@@ -874,6 +902,5 @@ mod tests {
         assert_eq!(morph.phase, OverlayMorphPhase::Closing);
         morph.begin_open(split_anchor, 604.0, 556.0, 20.0, false);
         assert_eq!(morph.phase, OverlayMorphPhase::Opening);
-        assert!(!morph.ready_to_restore_dock);
     }
 }

@@ -1,31 +1,29 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::ffi::c_void;
 use std::mem::{size_of, ManuallyDrop};
 use std::ptr::null_mut;
 use std::rc::Rc;
 use std::time::Instant;
 
 use limzshell_core::models::{RunningApp, ShellCustomizationConfig, SurfaceThemePreset};
+use limzshell_core::os::wic::image_bytes_to_rgba;
 use limzshell_core::services::preview::RawWindowPreviewBgra;
 use limzshell_core::services::switcher::step_switcher_index;
 use windows::core::{w, HSTRING, PCWSTR};
 use windows::Foundation::Numerics::Matrix3x2;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
-use windows::Win32::Graphics::Direct2D::Common::{
-    D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT, D2D_POINT_2F, D2D_RECT_F,
-    D2D_SIZE_U,
-};
+use windows::Win32::Graphics::Direct2D::Common::{D2D1_COLOR_F, D2D_RECT_F};
 use windows::Win32::Graphics::Direct2D::{
-    ID2D1Bitmap1, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_BITMAP_OPTIONS_NONE,
-    D2D1_BITMAP_PROPERTIES1, D2D1_DRAW_TEXT_OPTIONS_CLIP,
+    ID2D1Bitmap1, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_DRAW_TEXT_OPTIONS_CLIP,
     D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, D2D1_LAYER_OPTIONS1_NONE, D2D1_LAYER_PARAMETERS1,
     D2D1_ROUNDED_RECT,
 };
 use windows::Win32::Graphics::DirectWrite::{
-    IDWriteTextFormat, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_FONT_WEIGHT_SEMI_BOLD,
-    DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING,
+    IDWriteTextFormat, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_FONT_WEIGHT_NORMAL,
+    DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING,
+    DWRITE_TEXT_ALIGNMENT_TRAILING,
 };
-use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Dxgi::DXGI_PRESENT;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -40,13 +38,14 @@ use crate::bridge::{
     CoreBridge, CORE_EVENT_ALT_TAB_CANCEL, CORE_EVENT_ALT_TAB_COMMIT, CORE_EVENT_ALT_TAB_STEP,
     CORE_EVENT_PREVIEW_READY, WM_APP_CORE_EVENT,
 };
-use crate::dock_window::primary_monitor_rect_and_scale;
+use crate::dock_graphics::{create_bitmap_from_pbgra, create_bitmap_from_rgba};
+use crate::dock_state::{CENTER_ALTTAB_BODY_HEIGHT, CENTER_ALTTAB_MAX_BODY_WIDTH};
+use crate::dock_window::{primary_monitor_rect_and_scale, EmbeddedBodySnapshot};
 use crate::gpu::{is_device_lost, SharedGraphicsDevice, WindowRenderSurface};
-use crate::icons::{draw_lucide_centered, LucideIcon};
 use crate::layout::RectF;
 use crate::spring::{
-    compute_dock_overlay_horizontal_pos, compute_dock_overlay_window_pos, DockCenterAnchorSnapshot,
-    OverlayMorphPhase, OverlayMorphState, SpringValue,
+    compute_dock_overlay_window_pos, DockCenterAnchorSnapshot, OverlayMorphPhase,
+    OverlayMorphState, SpringValue,
 };
 use crate::theme::{Rgba, ThemePalette};
 use crate::window::{
@@ -55,18 +54,91 @@ use crate::window::{
 
 const ALTTAB_CLASS_NAME: PCWSTR = w!("LimzShellNativeAltTab");
 const ALTTAB_WINDOW_TITLE: PCWSTR = w!("LimzShell AltTab Switcher");
-const ALTTAB_EDGE_INSET_DIP: f32 = 2.0;
-const ALTTAB_MAX_BODY_WIDTH_DIP: f32 = 952.0;
-const ALTTAB_BODY_HEIGHT_DIP: f32 = 212.0;
+const ALTTAB_MAX_BODY_WIDTH_DIP: f32 = CENTER_ALTTAB_MAX_BODY_WIDTH;
+const ALTTAB_BODY_HEIGHT_DIP: f32 = CENTER_ALTTAB_BODY_HEIGHT;
 const ALTTAB_CANVAS_WIDTH_DIP: f32 = ALTTAB_MAX_BODY_WIDTH_DIP + 4.0;
-const ALTTAB_CANVAS_HEIGHT_DIP: f32 = ALTTAB_BODY_HEIGHT_DIP + 8.0;
+const ALTTAB_CANVAS_HEIGHT_DIP: f32 = ALTTAB_BODY_HEIGHT_DIP + 4.0;
 const MAX_VISIBLE_CARDS: usize = 5;
-const CARD_WIDTH_DIP: f32 = 176.0;
-const CARD_HEIGHT_DIP: f32 = 148.0;
+const CARD_WIDTH_DIP: f32 = 164.0;
+const CARD_HEIGHT_DIP: f32 = 152.0;
 const CARD_GAP_DIP: f32 = 10.0;
-const CARDS_OFFSET_Y: f32 = 48.0;
+const DECK_PAD_X_DIP: f32 = 14.0;
+const DECK_HEADER_HEIGHT_DIP: f32 = 28.0;
+const DECK_BOTTOM_PAD_DIP: f32 = 12.0;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct AltTabDeckLayout {
+    pub cards: Vec<RectF>,
+    pub total_content_width: f32,
+    pub max_scroll_x: f32,
+}
+
+pub fn compute_alttab_target_body_width(window_count: usize) -> f32 {
+    let visible = window_count.clamp(1, MAX_VISIBLE_CARDS);
+    let cards_w =
+        (visible as f32) * CARD_WIDTH_DIP + ((visible.saturating_sub(1)) as f32) * CARD_GAP_DIP;
+    (cards_w + DECK_PAD_X_DIP * 2.0).clamp(260.0, ALTTAB_MAX_BODY_WIDTH_DIP)
+}
+
+pub fn compute_horizontal_deck_layout(
+    count: usize,
+    viewport_w: f32,
+    viewport_h: f32,
+) -> AltTabDeckLayout {
+    if count == 0 {
+        return AltTabDeckLayout {
+            cards: Vec::new(),
+            total_content_width: 0.0,
+            max_scroll_x: 0.0,
+        };
+    }
+    let cards_span_w =
+        (count as f32) * CARD_WIDTH_DIP + ((count.saturating_sub(1)) as f32) * CARD_GAP_DIP;
+    let total_content_width = cards_span_w + DECK_PAD_X_DIP * 2.0;
+    let max_scroll_x = (total_content_width - viewport_w).max(0.0);
+    let origin_x = if max_scroll_x <= 0.0 {
+        ((viewport_w - cards_span_w) * 0.5).max(DECK_PAD_X_DIP)
+    } else {
+        DECK_PAD_X_DIP
+    };
+    let avail_card_h = (viewport_h - DECK_HEADER_HEIGHT_DIP - DECK_BOTTOM_PAD_DIP).max(80.0);
+    let card_h = avail_card_h.min(CARD_HEIGHT_DIP);
+    let card_y = DECK_HEADER_HEIGHT_DIP + ((avail_card_h - card_h) * 0.5).max(0.0);
+
+    let cards = (0..count)
+        .map(|i| RectF {
+            x: origin_x + (i as f32) * (CARD_WIDTH_DIP + CARD_GAP_DIP),
+            y: card_y,
+            width: CARD_WIDTH_DIP,
+            height: card_h,
+        })
+        .collect();
+
+    AltTabDeckLayout {
+        cards,
+        total_content_width,
+        max_scroll_x,
+    }
+}
+
+pub fn compute_target_scroll_x(
+    deck: &AltTabDeckLayout,
+    selected_idx: usize,
+    viewport_w: f32,
+) -> f32 {
+    if deck.max_scroll_x <= 0.0 {
+        return 0.0;
+    }
+    let Some(card) = deck.cards.get(selected_idx) else {
+        return 0.0;
+    };
+    let card_center = card.x + card.width * 0.5;
+    (card_center - viewport_w * 0.5).clamp(0.0, deck.max_scroll_x)
+}
 
 struct AltTabFormats {
+    header: IDWriteTextFormat,
+    hint: IDWriteTextFormat,
     title: IDWriteTextFormat,
     badge: IDWriteTextFormat,
 }
@@ -83,94 +155,175 @@ struct AltTabState {
     selected_idx: usize,
     hovered_card: Option<usize>,
     highlight_x: SpringValue,
+    scroll_x: SpringValue,
     morph: OverlayMorphState,
     anchor_monitor_rect: RECT,
     win_y_px: i32,
     last_win_x_px: Option<i32>,
+    last_win_y_px: Option<i32>,
+    embedded_w: f32,
+    embedded_h: f32,
+    embedded_alpha: f32,
     capsule_center_x: f32,
     last_frame: Instant,
     last_region_sig: Vec<RegionRect>,
     pending_open_reverse: Option<bool>,
-    /// Preview bitmaps are strictly dropped on close settle to preserve idle memory budget.
+    /// Preview and icon bitmaps are strictly dropped on close settle to preserve idle memory budget.
     preview_bitmaps: HashMap<isize, ID2D1Bitmap1>,
+    icon_bitmaps: HashMap<isize, ID2D1Bitmap1>,
     dirty: bool,
 }
 
 impl AltTabState {
-    fn visible_slice_range(&self) -> (usize, usize) {
-        let len = self.windows.len();
-        if len <= MAX_VISIBLE_CARDS {
-            return (0, len);
-        }
-        let half = MAX_VISIBLE_CARDS / 2;
-        let start = self
-            .selected_idx
-            .saturating_sub(half)
-            .min(len - MAX_VISIBLE_CARDS);
-        (start, start + MAX_VISIBLE_CARDS)
-    }
-
     fn target_body_width(&self) -> f32 {
-        let (start, end) = self.visible_slice_range();
-        let count = end.saturating_sub(start).max(1);
-        let cards_w =
-            (count as f32) * CARD_WIDTH_DIP + ((count.saturating_sub(1)) as f32) * CARD_GAP_DIP;
-        (cards_w + 32.0).clamp(240.0, ALTTAB_MAX_BODY_WIDTH_DIP)
+        compute_alttab_target_body_width(self.windows.len())
     }
 
-    fn target_body_origin(&self) -> (f32, f32, f32) {
-        let w = self.target_body_width();
-        let x =
-            (self.capsule_center_x - w * 0.5).clamp(0.0, (ALTTAB_CANVAS_WIDTH_DIP - w).max(0.0));
-        let y = if self.morph.unfold_downward {
-            ALTTAB_EDGE_INSET_DIP
+    fn active_viewport(&self) -> (f32, f32) {
+        let w = if self.embedded_w > 20.0 {
+            self.embedded_w
         } else {
-            (ALTTAB_CANVAS_HEIGHT_DIP - ALTTAB_EDGE_INSET_DIP - ALTTAB_BODY_HEIGHT_DIP).max(0.0)
+            self.target_body_width()
         };
-        (x, y, w)
+        let h = if self.embedded_h > 20.0 {
+            self.embedded_h
+        } else {
+            ALTTAB_BODY_HEIGHT_DIP
+        };
+        (w, h)
     }
 
-    fn card_rects(&self) -> Vec<(usize, RectF)> {
-        let (start, end) = self.visible_slice_range();
-        let count = end.saturating_sub(start);
-        if count == 0 {
-            return Vec::new();
-        }
-        let (bx, by, bw) = self.target_body_origin();
-        let total_w =
-            (count as f32) * CARD_WIDTH_DIP + ((count.saturating_sub(1)) as f32) * CARD_GAP_DIP;
-        let x0 = bx + (bw - total_w) * 0.5;
-        let y0 = by + CARDS_OFFSET_Y;
-        (start..end)
+    fn deck_layout(&self) -> AltTabDeckLayout {
+        let (w, h) = self.active_viewport();
+        compute_horizontal_deck_layout(self.windows.len(), w, h)
+    }
+
+    fn visible_card_rects(&self) -> Vec<(usize, RectF)> {
+        let (avail_w, _) = self.active_viewport();
+        let deck = self.deck_layout();
+        let scroll = self.scroll_x.position;
+        deck.cards
+            .into_iter()
             .enumerate()
-            .map(|(vis_i, abs_i)| {
-                (
-                    abs_i,
-                    RectF {
-                        x: x0 + (vis_i as f32) * (CARD_WIDTH_DIP + CARD_GAP_DIP),
-                        y: y0,
-                        width: CARD_WIDTH_DIP,
-                        height: CARD_HEIGHT_DIP,
-                    },
-                )
+            .filter_map(|(idx, card)| {
+                let shifted = RectF {
+                    x: card.x - scroll,
+                    ..card
+                };
+                (shifted.right() >= 0.0 && shifted.x <= avail_w).then_some((idx, shifted))
             })
             .collect()
     }
 
+    fn sync_selection_springs(&mut self, snap: bool) {
+        let (avail_w, _) = self.active_viewport();
+        let deck = self.deck_layout();
+        let target_scroll = compute_target_scroll_x(&deck, self.selected_idx, avail_w);
+        let target_highlight = deck
+            .cards
+            .get(self.selected_idx)
+            .map(|c| c.x)
+            .unwrap_or(DECK_PAD_X_DIP);
+        if snap {
+            self.scroll_x.snap_to(target_scroll);
+            self.highlight_x.snap_to(target_highlight);
+        } else {
+            self.scroll_x.set_target(target_scroll);
+            self.highlight_x.set_target(target_highlight);
+        }
+    }
+
+    fn request_nearby_previews(&self) {
+        let len = self.windows.len();
+        if len == 0 {
+            return;
+        }
+        let start = self.selected_idx.saturating_sub(3);
+        let end = (self.selected_idx + 4).min(len);
+        let core = self.core.borrow();
+        for win in &self.windows[start..end] {
+            if !self.preview_bitmaps.contains_key(&win.hwnd) {
+                core.request_alt_tab_preview_async(win.hwnd, self.hwnd);
+            }
+        }
+    }
+
+    fn load_window_icons(&mut self) {
+        self.icon_bitmaps.clear();
+        let core = self.core.borrow();
+        for win in &self.windows {
+            let key = win
+                .executable_path
+                .as_deref()
+                .filter(|p| !p.trim().is_empty())
+                .unwrap_or(win.app_key.as_str());
+            let hwnd = Some(HWND(win.hwnd as *mut c_void));
+            if let Some(png) = core.get_app_icon_png_bytes(key, hwnd) {
+                if let Some((w, h, rgba)) = image_bytes_to_rgba(&png, 32) {
+                    if let Some(bmp) = create_bitmap_from_rgba(&self.surface.d2d_ctx, w, h, &rgba) {
+                        self.icon_bitmaps.insert(win.hwnd, bmp);
+                    }
+                }
+            }
+        }
+    }
+
     fn sync_window_region(&mut self) {
-        if !self.morph.is_visible() {
+        if !self.morph.is_visible() || self.embedded_w <= 2.0 || self.embedded_h <= 2.0 {
             apply_window_region(self.hwnd, &[], &mut self.last_region_sig);
             return;
         }
-        let capsule = self.morph.live_capsule_rect(
-            ALTTAB_CANVAS_WIDTH_DIP,
-            ALTTAB_CANVAS_HEIGHT_DIP,
-            ALTTAB_EDGE_INSET_DIP,
-            self.capsule_center_x,
-        );
-        let rects =
-            compute_dock_overlay_region_rects(capsule, self.morph.radius.position, self.scale);
+        let rect = RectF {
+            x: 0.0,
+            y: 0.0,
+            width: self.embedded_w.min(ALTTAB_CANVAS_WIDTH_DIP),
+            height: self.embedded_h.min(ALTTAB_CANVAS_HEIGHT_DIP),
+        };
+        let rects = compute_dock_overlay_region_rects(rect, 12.0, self.scale);
         apply_window_region(self.hwnd, &rects, &mut self.last_region_sig);
+    }
+
+    fn sync_embedded_body(&mut self, body: Option<EmbeddedBodySnapshot>) {
+        if !self.morph.is_visible() {
+            return;
+        }
+        let Some(body) = body else {
+            self.embedded_w = 0.0;
+            self.embedded_h = 0.0;
+            self.embedded_alpha = 0.0;
+            self.sync_window_region();
+            return;
+        };
+        if self.last_win_x_px != Some(body.screen_x_px)
+            || self.last_win_y_px != Some(body.screen_y_px)
+        {
+            self.last_win_x_px = Some(body.screen_x_px);
+            self.last_win_y_px = Some(body.screen_y_px);
+            self.win_y_px = body.screen_y_px;
+            unsafe {
+                let _ = SetWindowPos(
+                    self.hwnd,
+                    HWND_TOPMOST,
+                    body.screen_x_px,
+                    body.screen_y_px,
+                    0,
+                    0,
+                    SWP_NOACTIVATE | SWP_NOSIZE,
+                );
+            }
+        }
+        let next_alpha = ((body.expand_progress - 0.10) / 0.90).clamp(0.0, 1.0);
+        if (self.embedded_w - body.width_dip).abs() > 0.25
+            || (self.embedded_h - body.height_dip).abs() > 0.25
+            || (self.embedded_alpha - next_alpha).abs() > 0.01
+        {
+            self.embedded_w = body.width_dip;
+            self.embedded_h = body.height_dip;
+            self.embedded_alpha = next_alpha;
+            self.sync_selection_springs(false);
+            self.dirty = true;
+            self.sync_window_region();
+        }
     }
 
     fn open_from_dock(&mut self, anchor: DockCenterAnchorSnapshot, reverse: bool) -> bool {
@@ -191,14 +344,6 @@ impl AltTabState {
         self.hovered_card = None;
         self.preview_bitmaps.clear();
 
-        let (start, end) = self.visible_slice_range();
-        {
-            let c = self.core.borrow();
-            for win in &self.windows[start..end] {
-                c.request_alt_tab_preview_async(win.hwnd, self.hwnd);
-            }
-        }
-
         let scale = if anchor.scale.is_finite() && anchor.scale > 0.25 {
             anchor.scale
         } else {
@@ -215,27 +360,28 @@ impl AltTabState {
             let _ = self.surface.resize(&mut dev, w_px, h_px, scale);
         }
 
+        self.load_window_icons();
+        self.request_nearby_previews();
+
         let (win_x, win_y, center_x) = compute_dock_overlay_window_pos(
             anchor,
             ALTTAB_CANVAS_WIDTH_DIP,
             ALTTAB_CANVAS_HEIGHT_DIP,
-            ALTTAB_EDGE_INSET_DIP,
+            2.0,
         );
         self.anchor_monitor_rect = anchor.monitor_rect;
         self.win_y_px = win_y;
         self.last_win_x_px = Some(win_x);
+        self.last_win_y_px = Some(win_y);
         self.capsule_center_x = center_x;
         let target_w = self.target_body_width();
+        self.embedded_w = target_w;
+        self.embedded_h = ALTTAB_BODY_HEIGHT_DIP;
+        self.embedded_alpha = 1.0;
         self.morph
-            .begin_open(anchor, target_w, ALTTAB_BODY_HEIGHT_DIP, 20.0, false);
+            .begin_open(anchor, target_w, ALTTAB_BODY_HEIGHT_DIP, 16.0, false);
 
-        if let Some((_, sel_r)) = self
-            .card_rects()
-            .into_iter()
-            .find(|(idx, _)| *idx == self.selected_idx)
-        {
-            self.highlight_x.snap_to(sel_r.x);
-        }
+        self.sync_selection_springs(true);
 
         self.last_frame = Instant::now();
         self.dirty = true;
@@ -259,24 +405,8 @@ impl AltTabState {
 
     fn step_selection(&mut self, reverse: bool) {
         self.selected_idx = step_switcher_index(self.selected_idx, self.windows.len(), reverse);
-        if let Some((_, sel_r)) = self
-            .card_rects()
-            .into_iter()
-            .find(|(idx, _)| *idx == self.selected_idx)
-        {
-            self.highlight_x.set_target(sel_r.x);
-        }
-        let (start, end) = self.visible_slice_range();
-        let missing: Vec<isize> = self.windows[start..end]
-            .iter()
-            .map(|w| w.hwnd)
-            .filter(|h| !self.preview_bitmaps.contains_key(h))
-            .collect();
-        for hwnd in missing {
-            self.core
-                .borrow()
-                .request_alt_tab_preview_async(hwnd, self.hwnd);
-        }
+        self.sync_selection_springs(false);
+        self.request_nearby_previews();
         self.last_frame = Instant::now();
         self.dirty = true;
     }
@@ -319,6 +449,7 @@ impl AltTabState {
     fn finish_hide_cleanup(&mut self) {
         self.hovered_card = None;
         self.preview_bitmaps.clear();
+        self.icon_bitmaps.clear();
         self.windows.clear();
         unsafe {
             let _ = ShowWindow(self.hwnd, SW_HIDE);
@@ -327,42 +458,15 @@ impl AltTabState {
     }
 
     fn upload_preview(&mut self, frame: &RawWindowPreviewBgra) {
-        if !self.morph.is_open_or_opening()
-            || frame.width == 0
-            || frame.height == 0
-            || frame.pbgra.is_empty()
-        {
+        if !self.morph.is_open_or_opening() {
             return;
         }
-        let expected = (frame.width as usize)
-            .saturating_mul(frame.height as usize)
-            .saturating_mul(4);
-        if frame.pbgra.len() < expected {
-            return;
-        }
-        let props = D2D1_BITMAP_PROPERTIES1 {
-            pixelFormat: D2D1_PIXEL_FORMAT {
-                format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
-            },
-            dpiX: 96.0,
-            dpiY: 96.0,
-            bitmapOptions: D2D1_BITMAP_OPTIONS_NONE,
-            colorContext: ManuallyDrop::new(None),
-        };
-        let created = unsafe {
-            self.surface.d2d_ctx.CreateBitmap(
-                D2D_SIZE_U {
-                    width: frame.width,
-                    height: frame.height,
-                },
-                Some(frame.pbgra.as_ptr().cast()),
-                frame.width * 4,
-                &props,
-            )
-        };
-        let _ = ManuallyDrop::into_inner(props.colorContext);
-        if let Ok(bmp) = created {
+        if let Some(bmp) = create_bitmap_from_pbgra(
+            &self.surface.d2d_ctx,
+            frame.width,
+            frame.height,
+            &frame.pbgra,
+        ) {
             self.preview_bitmaps.insert(frame.hwnd, bmp);
             self.dirty = true;
         }
@@ -370,7 +474,9 @@ impl AltTabState {
 
     fn is_animating(&self) -> bool {
         self.morph.is_animating()
-            || (self.morph.is_visible() && !self.highlight_x.is_settled(0.4, 1.0))
+            || (self.morph.is_visible()
+                && (!self.highlight_x.is_settled(0.4, 1.0)
+                    || !self.scroll_x.is_settled(0.4, 1.0)))
     }
 
     fn step_animation(&mut self) {
@@ -395,40 +501,12 @@ impl AltTabState {
             }
             self.dirty = true;
         }
-    }
-
-    fn sync_anchor_center_x_px(&mut self, center_x_px: i32) {
-        if !self.morph.is_visible() {
-            return;
-        }
-        let (win_x, center_x_dip) = compute_dock_overlay_horizontal_pos(
-            self.anchor_monitor_rect,
-            self.scale,
-            center_x_px,
-            ALTTAB_CANVAS_WIDTH_DIP,
-        );
-        if self.last_win_x_px != Some(win_x) {
-            self.last_win_x_px = Some(win_x);
-            unsafe {
-                let _ = SetWindowPos(
-                    self.hwnd,
-                    HWND_TOPMOST,
-                    win_x,
-                    self.win_y_px,
-                    0,
-                    0,
-                    SWP_NOACTIVATE | SWP_NOSIZE,
-                );
+        if !self.scroll_x.is_settled(0.4, 1.0) {
+            self.scroll_x.step(dt, false);
+            if self.scroll_x.is_settled(0.4, 1.0) {
+                self.scroll_x.snap_to(self.scroll_x.target);
             }
-        }
-        if (self.capsule_center_x - center_x_dip).abs() > 0.1 {
-            let prev_bx = self.target_body_origin().0;
-            self.capsule_center_x = center_x_dip;
-            let delta = self.target_body_origin().0 - prev_bx;
-            self.highlight_x.position += delta;
-            self.highlight_x.target += delta;
             self.dirty = true;
-            self.sync_window_region();
         }
     }
 
@@ -470,20 +548,13 @@ impl AltTabState {
     fn draw_frame(&self) -> windows::core::Result<()> {
         let ctx = &self.surface.d2d_ctx;
         let p = self.palette;
-        let capsule = self.morph.live_capsule_rect(
-            ALTTAB_CANVAS_WIDTH_DIP,
-            ALTTAB_CANVAS_HEIGHT_DIP,
-            ALTTAB_EDGE_INSET_DIP,
-            self.capsule_center_x,
-        );
-        let rad = self
-            .morph
-            .radius
-            .position
-            .min(capsule.height * 0.5)
-            .max(2.0);
-        let content_alpha = self.morph.content_alpha();
-        let settle_y = self.morph.content_settle_y();
+        let clip_rect = RectF {
+            x: 0.0,
+            y: 0.0,
+            width: self.embedded_w.clamp(1.0, ALTTAB_CANVAS_WIDTH_DIP),
+            height: self.embedded_h.clamp(1.0, ALTTAB_CANVAS_HEIGHT_DIP),
+        };
+        let content_alpha = (self.morph.content_alpha() * self.embedded_alpha).clamp(0.0, 1.0);
 
         unsafe {
             ctx.BeginDraw();
@@ -495,35 +566,20 @@ impl AltTabState {
                 a: 0.0,
             }));
 
-            let cap_rr = rr(capsule, rad);
-            self.surface.solid_brush.SetColor(&p.surface_mid.to_d2d());
-            ctx.FillRoundedRectangle(&cap_rr, &self.surface.solid_brush);
-            self.surface.solid_brush.SetColor(&p.specular_top.to_d2d());
-            ctx.DrawLine(
-                D2D_POINT_2F {
-                    x: capsule.x + rad,
-                    y: capsule.y + 1.0,
-                },
-                D2D_POINT_2F {
-                    x: capsule.right() - rad,
-                    y: capsule.y + 1.0,
-                },
-                &self.surface.solid_brush,
-                1.0,
-                None,
-            );
-            self.surface.solid_brush.SetColor(&p.border.to_d2d());
-            ctx.DrawRoundedRectangle(&cap_rr, &self.surface.solid_brush, 1.0, None);
-            let clip_geom: windows::Win32::Graphics::Direct2D::ID2D1Geometry = self
-                .gpu
-                .borrow()
-                .d2d_factory
-                .CreateRoundedRectangleGeometry(&cap_rr)?
-                .into();
-
-            if content_alpha > 0.02 && !self.windows.is_empty() {
+            // Zero outer shell/border: merges inside BottomDockHost's vertical center_island.
+            if content_alpha > 0.02
+                && !self.windows.is_empty()
+                && self.embedded_w > 8.0
+                && self.embedded_h > 8.0
+            {
+                let clip_geom: windows::Win32::Graphics::Direct2D::ID2D1Geometry = self
+                    .gpu
+                    .borrow()
+                    .d2d_factory
+                    .CreateRoundedRectangleGeometry(&rr(clip_rect, 12.0))?
+                    .into();
                 let layer = D2D1_LAYER_PARAMETERS1 {
-                    contentBounds: to_d2d_rect(capsule),
+                    contentBounds: to_d2d_rect(clip_rect),
                     geometricMask: ManuallyDrop::new(Some(clip_geom)),
                     maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
                     maskTransform: Matrix3x2::identity(),
@@ -532,9 +588,7 @@ impl AltTabState {
                     layerOptions: D2D1_LAYER_OPTIONS1_NONE,
                 };
                 ctx.PushLayer(&layer, None);
-                ctx.SetTransform(&Matrix3x2::translation(0.0, settle_y));
                 self.draw_cards_interior(p);
-                ctx.SetTransform(&Matrix3x2::identity());
                 ctx.PopLayer();
                 let _ = ManuallyDrop::into_inner(layer.geometricMask);
                 let _ = ManuallyDrop::into_inner(layer.opacityBrush);
@@ -551,73 +605,43 @@ impl AltTabState {
 
     fn draw_cards_interior(&self, p: ThemePalette) {
         let ctx = &self.surface.d2d_ctx;
-        let cards = self.card_rects();
-        if cards.is_empty() {
+        let (avail_w, _) = self.active_viewport();
+        let deck = self.deck_layout();
+        if deck.cards.is_empty() {
             return;
         }
-        let (bx, by, bw) = self.target_body_origin();
+        let sample_card = deck.cards[0];
+        let scroll = self.scroll_x.position;
+
+        // Compact header strip: window counter + keyboard hint.
+        let header_r = RectF {
+            x: DECK_PAD_X_DIP,
+            y: 7.0,
+            width: (avail_w - DECK_PAD_X_DIP * 2.0).max(80.0),
+            height: 16.0,
+        };
+        let counter = format!(
+            "Windows \u{00B7} {} / {}",
+            self.selected_idx + 1,
+            self.windows.len()
+        );
+        self.draw_text(&counter, &self.formats.header, header_r, p.text_secondary);
+        if avail_w >= 340.0 {
+            self.draw_text(
+                "Tab / \u{2190} \u{2192} \u{00B7} Esc",
+                &self.formats.hint,
+                header_r,
+                p.text_muted,
+            );
+        }
 
         unsafe {
-            // Header bar: Lucide AppWindow icon + "Window Switcher" + count + Esc keycap.
-            let hdr_y = by + 11.0;
-            {
-                let gpu = self.gpu.borrow();
-                draw_lucide_centered(
-                    ctx,
-                    &gpu,
-                    &self.surface.solid_brush,
-                    LucideIcon::AppWindow,
-                    bx + 24.0,
-                    hdr_y + 11.0,
-                    14.0,
-                    p.text_secondary,
-                );
-            }
-            let hdr_text = format!("Window Switcher  ({})", self.windows.len());
-            self.draw_text(
-                &hdr_text,
-                &self.formats.title,
-                RectF {
-                    x: bx + 38.0,
-                    y: hdr_y,
-                    width: 220.0,
-                    height: 22.0,
-                },
-                p.text_primary,
-            );
-            let esc_r = RectF {
-                x: bx + bw - 48.0,
-                y: hdr_y + 1.0,
-                width: 32.0,
-                height: 20.0,
-            };
-            self.surface.solid_brush.SetColor(&p.card_bg.to_d2d());
-            ctx.FillRoundedRectangle(&rr(esc_r, 5.0), &self.surface.solid_brush);
-            self.surface.solid_brush.SetColor(&p.card_border.to_d2d());
-            ctx.DrawRoundedRectangle(&rr(esc_r, 5.0), &self.surface.solid_brush, 1.0, None);
-            self.draw_text("Esc", &self.formats.badge, esc_r, p.text_secondary);
-
-            self.surface.solid_brush.SetColor(&p.divider.to_d2d());
-            ctx.DrawLine(
-                D2D_POINT_2F {
-                    x: bx + 16.0,
-                    y: by + CARDS_OFFSET_Y - 8.0,
-                },
-                D2D_POINT_2F {
-                    x: bx + bw - 16.0,
-                    y: by + CARDS_OFFSET_Y - 8.0,
-                },
-                &self.surface.solid_brush,
-                1.0,
-                None,
-            );
-
-            // Spring-animated selection card (calm soft fill + hairline border + crisp bottom bar).
+            // Spring-animated selection highlight sliding horizontally in deck space.
             let sel_r = RectF {
-                x: self.highlight_x.position,
-                y: by + CARDS_OFFSET_Y,
-                width: CARD_WIDTH_DIP,
-                height: CARD_HEIGHT_DIP,
+                x: self.highlight_x.position - scroll,
+                y: sample_card.y,
+                width: sample_card.width,
+                height: sample_card.height,
             };
             self.surface
                 .solid_brush
@@ -628,15 +652,22 @@ impl AltTabState {
                 .SetColor(&p.tile_active_border.to_d2d());
             ctx.DrawRoundedRectangle(&rr(sel_r, 12.0), &self.surface.solid_brush, 1.0, None);
             let sel_bar = RectF {
-                x: sel_r.x + 28.0,
+                x: sel_r.x + 22.0,
                 y: sel_r.bottom() - 2.0,
-                width: sel_r.width - 56.0,
+                width: (sel_r.width - 44.0).max(16.0),
                 height: 2.0,
             };
             self.surface.solid_brush.SetColor(&p.accent.to_d2d());
             ctx.FillRoundedRectangle(&rr(sel_bar, 1.0), &self.surface.solid_brush);
 
-            for (abs_i, card) in cards {
+            for (abs_i, content_card) in deck.cards.into_iter().enumerate() {
+                let card = RectF {
+                    x: content_card.x - scroll,
+                    ..content_card
+                };
+                if card.right() < -4.0 || card.x > avail_w + 4.0 {
+                    continue;
+                }
                 let Some(win) = self.windows.get(abs_i) else {
                     continue;
                 };
@@ -652,36 +683,39 @@ impl AltTabState {
                     ctx.DrawRoundedRectangle(&rr(card, 12.0), &self.surface.solid_brush, 1.0, None);
                 }
 
-                let badge_r = RectF {
+                // App icon (16x16) + truncated window title.
+                let icon_r = RectF {
                     x: card.x + 8.0,
-                    y: card.y + 8.0,
-                    width: 18.0,
-                    height: 18.0,
+                    y: card.y + 7.0,
+                    width: 16.0,
+                    height: 16.0,
                 };
-                self.surface.solid_brush.SetColor(&p.well_bg.to_d2d());
-                ctx.FillRoundedRectangle(&rr(badge_r, 5.0), &self.surface.solid_brush);
-                let init: String = win
-                    .process_name
-                    .chars()
-                    .find(|c| c.is_alphanumeric())
-                    .map(|c| c.to_ascii_uppercase().to_string())
-                    .unwrap_or_else(|| String::from("W"));
-                self.draw_text(
-                    &init,
-                    &self.formats.badge,
-                    badge_r,
-                    if abs_i == self.selected_idx {
-                        p.text_primary
-                    } else {
-                        p.text_secondary
-                    },
-                );
+                if let Some(icon_bmp) = self.icon_bitmaps.get(&win.hwnd) {
+                    ctx.DrawBitmap(
+                        icon_bmp,
+                        Some(&to_d2d_rect(icon_r)),
+                        1.0,
+                        D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
+                        None,
+                        None,
+                    );
+                } else {
+                    self.surface.solid_brush.SetColor(&p.well_bg.to_d2d());
+                    ctx.FillRoundedRectangle(&rr(icon_r, 4.0), &self.surface.solid_brush);
+                    let initial: String = win
+                        .title
+                        .chars()
+                        .find(|c| c.is_alphanumeric())
+                        .map(|c| c.to_ascii_uppercase().to_string())
+                        .unwrap_or_else(|| String::from("W"));
+                    self.draw_text(&initial, &self.formats.badge, icon_r, p.text_secondary);
+                }
 
                 let title_r = RectF {
-                    x: badge_r.right() + 6.0,
+                    x: card.x + 28.0,
                     y: card.y + 7.0,
-                    width: card.width - 38.0,
-                    height: 20.0,
+                    width: (card.width - 36.0).max(20.0),
+                    height: 17.0,
                 };
                 self.draw_text(
                     &win.title,
@@ -694,14 +728,14 @@ impl AltTabState {
                     },
                 );
 
-                // 16:10 Rounded-clipped Thumbnail frame (`R_inner = 8`).
+                // Rounded-clipped thumbnail frame (concentric R_inner = 12 - 6 = 6).
                 let thumb_r = RectF {
-                    x: card.x + 8.0,
-                    y: card.y + 32.0,
-                    width: card.width - 16.0,
-                    height: 100.0,
+                    x: card.x + 6.0,
+                    y: card.y + 29.0,
+                    width: (card.width - 12.0).max(24.0),
+                    height: (card.height - 39.0).max(24.0),
                 };
-                let thumb_rr = rr(thumb_r, 8.0);
+                let thumb_rr = rr(thumb_r, 6.0);
                 self.surface.solid_brush.SetColor(&p.well_bg.to_d2d());
                 ctx.FillRoundedRectangle(&thumb_rr, &self.surface.solid_brush);
 
@@ -742,6 +776,9 @@ impl AltTabState {
                     };
                     self.draw_text(badge, &self.formats.badge, thumb_r, p.text_secondary);
                 }
+
+                self.surface.solid_brush.SetColor(&p.divider.to_d2d());
+                ctx.DrawRoundedRectangle(&thumb_rr, &self.surface.solid_brush, 1.0, None);
             }
         }
     }
@@ -815,6 +852,16 @@ impl AltTabSwitcherHost {
             let dev = gpu.borrow();
             let surf = dev.create_window_surface(hwnd, w_px, h_px, scale)?;
             let fmts = AltTabFormats {
+                header: dev.build_text_format(
+                    DWRITE_FONT_WEIGHT_MEDIUM,
+                    11.0,
+                    DWRITE_TEXT_ALIGNMENT_LEADING,
+                )?,
+                hint: dev.build_text_format(
+                    DWRITE_FONT_WEIGHT_NORMAL,
+                    10.5,
+                    DWRITE_TEXT_ALIGNMENT_TRAILING,
+                )?,
                 title: dev.build_text_format(
                     DWRITE_FONT_WEIGHT_SEMI_BOLD,
                     11.5,
@@ -848,15 +895,21 @@ impl AltTabSwitcherHost {
             selected_idx: 0,
             hovered_card: None,
             highlight_x: SpringValue::new(0.0, 520.0, 38.0, 0.75),
+            scroll_x: SpringValue::new(0.0, 420.0, 36.0, 0.80),
             morph: OverlayMorphState::default(),
             anchor_monitor_rect: RECT::default(),
             win_y_px: 0,
             last_win_x_px: None,
+            last_win_y_px: None,
+            embedded_w: 0.0,
+            embedded_h: 0.0,
+            embedded_alpha: 0.0,
             capsule_center_x: ALTTAB_CANVAS_WIDTH_DIP * 0.5,
             last_frame: Instant::now(),
             last_region_sig: Vec::new(),
             pending_open_reverse: None,
             preview_bitmaps: HashMap::new(),
+            icon_bitmaps: HashMap::new(),
             dirty: false,
         }));
         unsafe {
@@ -882,17 +935,20 @@ impl AltTabSwitcherHost {
         unsafe { (*self.state).pending_open_reverse.take() }
     }
 
-    pub fn take_ready_to_restore_dock(&self) -> bool {
-        unsafe {
-            let st = &mut *self.state;
-            let ready = st.morph.ready_to_restore_dock;
-            st.morph.ready_to_restore_dock = false;
-            ready
-        }
-    }
-
     pub fn is_animating(&self) -> bool {
         unsafe { (*self.state).is_animating() }
+    }
+
+    pub fn sync_embedded_body(&self, body: Option<EmbeddedBodySnapshot>) {
+        unsafe { (*self.state).sync_embedded_body(body) };
+    }
+
+    pub fn target_body_width_dip(&self) -> f32 {
+        unsafe { (*self.state).target_body_width() }
+    }
+
+    pub fn is_open_or_opening(&self) -> bool {
+        unsafe { (*self.state).morph.is_open_or_opening() }
     }
 
     pub fn is_visible(&self) -> bool {
@@ -901,14 +957,6 @@ impl AltTabSwitcherHost {
 
     pub fn step_animation(&self) {
         unsafe { (*self.state).step_animation() };
-    }
-
-    pub fn live_width_dip(&self) -> f32 {
-        unsafe { (*self.state).morph.width.position }
-    }
-
-    pub fn sync_anchor_center_x_px(&self, center_x_px: i32) {
-        unsafe { (*self.state).sync_anchor_center_x_px(center_x_px) };
     }
 
     pub fn render_if_dirty(&self) -> bool {
@@ -988,7 +1036,7 @@ unsafe extern "system" fn alttab_wnd_proc(
             let lx = cx as f32 / st.scale;
             let ly = cy as f32 / st.scale;
             let hit = st
-                .card_rects()
+                .visible_card_rects()
                 .into_iter()
                 .find(|(_, r)| r.contains(lx, ly))
                 .map(|(i, _)| i);
@@ -1003,7 +1051,7 @@ unsafe extern "system" fn alttab_wnd_proc(
             let lx = cx as f32 / st.scale;
             let ly = cy as f32 / st.scale;
             if let Some((abs_i, _)) = st
-                .card_rects()
+                .visible_card_rects()
                 .into_iter()
                 .find(|(_, r)| r.contains(lx, ly))
             {
@@ -1031,5 +1079,72 @@ fn rr(r: RectF, radius: f32) -> D2D1_ROUNDED_RECT {
         rect: to_d2d_rect(r),
         radiusX: radius,
         radiusY: radius,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn horizontal_deck_places_cards_side_by_side_and_centers_when_fitting() {
+        let viewport_w = compute_alttab_target_body_width(3);
+        let deck = compute_horizontal_deck_layout(3, viewport_w, ALTTAB_BODY_HEIGHT_DIP);
+        assert_eq!(deck.cards.len(), 3);
+        assert_eq!(deck.max_scroll_x, 0.0);
+        for i in 0..2 {
+            assert!(
+                deck.cards[i + 1].x > deck.cards[i].right(),
+                "cards must be arranged horizontally without overlap"
+            );
+            assert!((deck.cards[i + 1].y - deck.cards[i].y).abs() < 0.01);
+            assert!((deck.cards[i + 1].height - deck.cards[i].height).abs() < 0.01);
+        }
+        for idx in 0..3 {
+            assert_eq!(compute_target_scroll_x(&deck, idx, viewport_w), 0.0);
+        }
+    }
+
+    #[test]
+    fn horizontal_deck_scrolls_smoothly_to_keep_selected_card_in_viewport() {
+        let viewport_w = compute_alttab_target_body_width(8);
+        let deck = compute_horizontal_deck_layout(8, viewport_w, ALTTAB_BODY_HEIGHT_DIP);
+        assert_eq!(deck.cards.len(), 8);
+        assert!(deck.max_scroll_x > 200.0);
+
+        let mut prev_scroll = 0.0_f32;
+        for idx in 0..8 {
+            let target_scroll = compute_target_scroll_x(&deck, idx, viewport_w);
+            assert!(target_scroll >= prev_scroll - 0.01);
+            prev_scroll = target_scroll;
+
+            let card = deck.cards[idx];
+            let vis_left = card.x - target_scroll;
+            let vis_right = card.right() - target_scroll;
+            assert!(
+                vis_left >= 0.0 && vis_right <= viewport_w + 0.5,
+                "selected card {idx} [{vis_left}..{vis_right}] escaped viewport [0..{viewport_w}]"
+            );
+        }
+        assert!(
+            compute_target_scroll_x(&deck, 5, viewport_w)
+                > compute_target_scroll_x(&deck, 2, viewport_w)
+        );
+    }
+
+    #[test]
+    fn target_body_width_scales_with_window_count_and_clamps_to_bounds() {
+        let w1 = compute_alttab_target_body_width(1);
+        let w2 = compute_alttab_target_body_width(2);
+        let w3 = compute_alttab_target_body_width(3);
+        let w5 = compute_alttab_target_body_width(5);
+        let w9 = compute_alttab_target_body_width(9);
+
+        assert!(w1 >= 260.0);
+        assert!(w2 > w1);
+        assert!(w3 > w2);
+        assert!(w5 > w3);
+        assert!((w5 - ALTTAB_MAX_BODY_WIDTH_DIP).abs() < 0.01);
+        assert!((w9 - ALTTAB_MAX_BODY_WIDTH_DIP).abs() < 0.01);
     }
 }

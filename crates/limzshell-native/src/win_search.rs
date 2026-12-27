@@ -50,13 +50,12 @@ use crate::bridge::{
     CoreBridge, CORE_EVENT_INSTALLED_APPS, CORE_EVENT_WIN_SEARCH_TOGGLE, WM_APP_CORE_EVENT,
 };
 use crate::dock_state::PendingPowerConfirm;
-use crate::dock_window::primary_monitor_rect_and_scale;
+use crate::dock_window::{primary_monitor_rect_and_scale, EmbeddedBodySnapshot};
 use crate::gpu::{is_device_lost, SharedGraphicsDevice, WindowRenderSurface};
 use crate::icons::{draw_lucide_centered, LucideIcon};
 use crate::layout::RectF;
 use crate::spring::{
-    compute_dock_overlay_horizontal_pos, compute_dock_overlay_window_pos, DockCenterAnchorSnapshot,
-    OverlayMorphPhase, OverlayMorphState,
+    compute_dock_overlay_window_pos, DockCenterAnchorSnapshot, OverlayMorphPhase, OverlayMorphState,
 };
 use crate::theme::{Rgba, ThemePalette};
 use crate::window::{
@@ -251,6 +250,10 @@ struct WinSearchState {
     anchor_monitor_rect: RECT,
     win_y_px: i32,
     last_win_x_px: Option<i32>,
+    last_win_y_px: Option<i32>,
+    embedded_w: f32,
+    embedded_h: f32,
+    embedded_alpha: f32,
     capsule_center_x: f32,
     last_frame: Instant,
     last_region_sig: Vec<RegionRect>,
@@ -260,16 +263,8 @@ struct WinSearchState {
 
 impl WinSearchState {
     fn body_origin(&self) -> (f32, f32) {
-        let bx = (self.capsule_center_x - SEARCH_BODY_WIDTH_DIP * 0.5).clamp(
-            0.0,
-            (SEARCH_CANVAS_WIDTH_DIP - SEARCH_BODY_WIDTH_DIP).max(0.0),
-        );
-        let by = if self.morph.unfold_downward {
-            SEARCH_EDGE_INSET_DIP
-        } else {
-            (SEARCH_CANVAS_HEIGHT_DIP - SEARCH_EDGE_INSET_DIP - SEARCH_BODY_HEIGHT_DIP).max(0.0)
-        };
-        (bx, by)
+        let bx = ((self.embedded_w - SEARCH_BODY_WIDTH_DIP) * 0.5).max(0.0);
+        (bx, 0.0)
     }
 
     fn rebuild_views(&mut self) {
@@ -322,19 +317,61 @@ impl WinSearchState {
     }
 
     fn sync_window_region(&mut self) {
-        if !self.morph.is_visible() {
+        if !self.morph.is_visible() || self.embedded_w <= 2.0 || self.embedded_h <= 2.0 {
             apply_window_region(self.hwnd, &[], &mut self.last_region_sig);
             return;
         }
-        let capsule = self.morph.live_capsule_rect(
-            SEARCH_CANVAS_WIDTH_DIP,
-            SEARCH_CANVAS_HEIGHT_DIP,
-            SEARCH_EDGE_INSET_DIP,
-            self.capsule_center_x,
-        );
-        let rects =
-            compute_dock_overlay_region_rects(capsule, self.morph.radius.position, self.scale);
+        let rect = RectF {
+            x: 0.0,
+            y: 0.0,
+            width: self.embedded_w.min(SEARCH_CANVAS_WIDTH_DIP),
+            height: self.embedded_h.min(SEARCH_CANVAS_HEIGHT_DIP),
+        };
+        let rects = compute_dock_overlay_region_rects(rect, 12.0, self.scale);
         apply_window_region(self.hwnd, &rects, &mut self.last_region_sig);
+    }
+
+    fn sync_embedded_body(&mut self, body: Option<EmbeddedBodySnapshot>) {
+        if !self.morph.is_visible() {
+            return;
+        }
+        let Some(body) = body else {
+            self.embedded_w = 0.0;
+            self.embedded_h = 0.0;
+            self.embedded_alpha = 0.0;
+            self.sync_window_region();
+            return;
+        };
+        self.morph.unfold_downward = body.unfold_downward;
+        if self.last_win_x_px != Some(body.screen_x_px)
+            || self.last_win_y_px != Some(body.screen_y_px)
+        {
+            self.last_win_x_px = Some(body.screen_x_px);
+            self.last_win_y_px = Some(body.screen_y_px);
+            self.win_y_px = body.screen_y_px;
+            unsafe {
+                let _ = SetWindowPos(
+                    self.hwnd,
+                    HWND_TOPMOST,
+                    body.screen_x_px,
+                    body.screen_y_px,
+                    0,
+                    0,
+                    SWP_NOACTIVATE | SWP_NOSIZE,
+                );
+            }
+        }
+        let next_alpha = ((body.expand_progress - 0.10) / 0.90).clamp(0.0, 1.0);
+        if (self.embedded_w - body.width_dip).abs() > 0.25
+            || (self.embedded_h - body.height_dip).abs() > 0.25
+            || (self.embedded_alpha - next_alpha).abs() > 0.01
+        {
+            self.embedded_w = body.width_dip;
+            self.embedded_h = body.height_dip;
+            self.embedded_alpha = next_alpha;
+            self.dirty = true;
+            self.sync_window_region();
+        }
     }
 
     fn open_from_dock(&mut self, anchor: DockCenterAnchorSnapshot) {
@@ -385,6 +422,10 @@ impl WinSearchState {
         self.anchor_monitor_rect = anchor.monitor_rect;
         self.win_y_px = win_y;
         self.last_win_x_px = Some(win_x);
+        self.last_win_y_px = Some(win_y);
+        self.embedded_w = SEARCH_BODY_WIDTH_DIP;
+        self.embedded_h = SEARCH_BODY_HEIGHT_DIP;
+        self.embedded_alpha = 1.0;
         self.capsule_center_x = center_x;
         self.morph.begin_open(
             anchor,
@@ -619,37 +660,6 @@ impl WinSearchState {
         }
     }
 
-    fn sync_anchor_center_x_px(&mut self, center_x_px: i32) {
-        if !self.morph.is_visible() {
-            return;
-        }
-        let (win_x, center_x_dip) = compute_dock_overlay_horizontal_pos(
-            self.anchor_monitor_rect,
-            self.scale,
-            center_x_px,
-            SEARCH_CANVAS_WIDTH_DIP,
-        );
-        if self.last_win_x_px != Some(win_x) {
-            self.last_win_x_px = Some(win_x);
-            unsafe {
-                let _ = SetWindowPos(
-                    self.hwnd,
-                    HWND_TOPMOST,
-                    win_x,
-                    self.win_y_px,
-                    0,
-                    0,
-                    SWP_NOACTIVATE | SWP_NOSIZE,
-                );
-            }
-        }
-        if (self.capsule_center_x - center_x_dip).abs() > 0.1 {
-            self.capsule_center_x = center_x_dip;
-            self.dirty = true;
-            self.sync_window_region();
-        }
-    }
-
     fn render_if_dirty(&mut self) -> bool {
         if !self.morph.is_visible() || !self.dirty {
             return false;
@@ -727,19 +737,13 @@ impl WinSearchState {
     fn draw_frame(&self) -> windows::core::Result<()> {
         let ctx = &self.surface.d2d_ctx;
         let p = self.palette;
-        let capsule = self.morph.live_capsule_rect(
-            SEARCH_CANVAS_WIDTH_DIP,
-            SEARCH_CANVAS_HEIGHT_DIP,
-            SEARCH_EDGE_INSET_DIP,
-            self.capsule_center_x,
-        );
-        let rad = self
-            .morph
-            .radius
-            .position
-            .min(capsule.height * 0.5)
-            .max(2.0);
-        let content_alpha = self.morph.content_alpha();
+        let clip_rect = RectF {
+            x: 0.0,
+            y: 0.0,
+            width: self.embedded_w.clamp(1.0, SEARCH_CANVAS_WIDTH_DIP),
+            height: self.embedded_h.clamp(1.0, SEARCH_CANVAS_HEIGHT_DIP),
+        };
+        let content_alpha = (self.morph.content_alpha() * self.embedded_alpha).clamp(0.0, 1.0);
         let settle_y = self.morph.content_settle_y();
 
         unsafe {
@@ -752,35 +756,16 @@ impl WinSearchState {
                 a: 0.0,
             }));
 
-            let cap_rr = rr(capsule, rad);
-            self.surface.solid_brush.SetColor(&p.surface_mid.to_d2d());
-            ctx.FillRoundedRectangle(&cap_rr, &self.surface.solid_brush);
-            self.surface.solid_brush.SetColor(&p.specular_top.to_d2d());
-            ctx.DrawLine(
-                D2D_POINT_2F {
-                    x: capsule.x + rad,
-                    y: capsule.y + 1.0,
-                },
-                D2D_POINT_2F {
-                    x: capsule.right() - rad,
-                    y: capsule.y + 1.0,
-                },
-                &self.surface.solid_brush,
-                1.0,
-                None,
-            );
-            self.surface.solid_brush.SetColor(&p.border.to_d2d());
-            ctx.DrawRoundedRectangle(&cap_rr, &self.surface.solid_brush, 1.0, None);
-            let clip_geom: windows::Win32::Graphics::Direct2D::ID2D1Geometry = self
-                .gpu
-                .borrow()
-                .d2d_factory
-                .CreateRoundedRectangleGeometry(&cap_rr)?
-                .into();
-
-            if content_alpha > 0.02 {
+            // Zero outer shell/border: seamlessly merges inside BottomDockHost's unified center_island.
+            if content_alpha > 0.02 && self.embedded_w > 8.0 && self.embedded_h > 8.0 {
+                let clip_geom: windows::Win32::Graphics::Direct2D::ID2D1Geometry = self
+                    .gpu
+                    .borrow()
+                    .d2d_factory
+                    .CreateRoundedRectangleGeometry(&rr(clip_rect, 14.0))?
+                    .into();
                 let layer = D2D1_LAYER_PARAMETERS1 {
-                    contentBounds: to_d2d_rect(capsule),
+                    contentBounds: to_d2d_rect(clip_rect),
                     geometricMask: ManuallyDrop::new(Some(clip_geom)),
                     maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
                     maskTransform: Matrix3x2::identity(),
@@ -1550,6 +1535,10 @@ impl WinSearchHost {
             anchor_monitor_rect: RECT::default(),
             win_y_px: 0,
             last_win_x_px: None,
+            last_win_y_px: None,
+            embedded_w: 0.0,
+            embedded_h: 0.0,
+            embedded_alpha: 0.0,
             capsule_center_x: SEARCH_CANVAS_WIDTH_DIP * 0.5,
             last_frame: Instant::now(),
             last_region_sig: Vec::new(),
@@ -1583,6 +1572,10 @@ impl WinSearchHost {
         unsafe { (*self.state).morph.is_open_or_opening() }
     }
 
+    pub fn sync_embedded_body(&self, body: Option<EmbeddedBodySnapshot>) {
+        unsafe { (*self.state).sync_embedded_body(body) };
+    }
+
     pub fn is_visible(&self) -> bool {
         unsafe { (*self.state).morph.is_visible() }
     }
@@ -1600,25 +1593,8 @@ impl WinSearchHost {
         }
     }
 
-    pub fn take_ready_to_restore_dock(&self) -> bool {
-        unsafe {
-            let st = &mut *self.state;
-            let ready = st.morph.ready_to_restore_dock;
-            st.morph.ready_to_restore_dock = false;
-            ready
-        }
-    }
-
     pub fn step_animation(&self) {
         unsafe { (*self.state).step_animation() };
-    }
-
-    pub fn live_width_dip(&self) -> f32 {
-        unsafe { (*self.state).morph.width.position }
-    }
-
-    pub fn sync_anchor_center_x_px(&self, center_x_px: i32) {
-        unsafe { (*self.state).sync_anchor_center_x_px(center_x_px) };
     }
 
     pub fn render_if_dirty(&self) -> bool {

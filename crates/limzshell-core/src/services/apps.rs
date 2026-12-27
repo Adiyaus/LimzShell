@@ -356,6 +356,20 @@ pub fn unpin_app_from_list(pins: &mut Vec<WindowsPinnedApp>, app_key: &str) -> b
     pins.len() != before
 }
 
+/// Moves a pinned app from `from_idx` to `to_idx` while preserving exact order of all other items.
+pub fn reorder_pinned_app_in_list(
+    pins: &mut Vec<WindowsPinnedApp>,
+    from_idx: usize,
+    to_idx: usize,
+) -> bool {
+    if from_idx == to_idx || from_idx >= pins.len() || to_idx >= pins.len() {
+        return false;
+    }
+    let item = pins.remove(from_idx);
+    pins.insert(to_idx, item);
+    true
+}
+
 pub fn extract_shell_item_image_png_bytes(
     item: &IShellItem,
     max_dim: u32,
@@ -683,17 +697,23 @@ pub fn collect_windows_taskbar_pins_core(
         })
         .collect();
 
+    // Sort oldest-first by shortcut timestamp to approximate user pin order; break ties by filename.
     lnk_paths.sort_by(|a, b| {
-        a.file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("")
-            .to_ascii_lowercase()
-            .cmp(
-                &b.file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or("")
-                    .to_ascii_lowercase(),
-            )
+        let ts = |p: &PathBuf| {
+            fs::metadata(p)
+                .ok()
+                .and_then(|m| m.created().or_else(|_| m.modified()).ok())
+        };
+        let name_key = |p: &PathBuf| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase()
+        };
+        match (ts(a), ts(b)) {
+            (Some(ta), Some(tb)) if ta != tb => ta.cmp(&tb),
+            _ => name_key(a).cmp(&name_key(b)),
+        }
     });
 
     let parsed: Vec<WindowsPinnedApp> = lnk_paths
@@ -1273,6 +1293,38 @@ mod tests {
         let keys: Vec<&str> = loaded.iter().map(|p| p.app_key.as_str()).collect();
         assert_eq!(keys, vec!["explorer", "powershell", "code"]);
         assert!(loaded.iter().all(|p| p.icon_base64.is_none()));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reorder_pinned_app_in_list_moves_left_right_guards_bounds_and_persists_exact_order() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!("limzshell_reorder_test_{nanos}"));
+        let path = dir.join(DOCK_PINNED_APPS_FILENAME);
+
+        let mut pins = default_pinned_apps(); // ["explorer", "powershell", "notepad"]
+        assert!(!reorder_pinned_app_in_list(&mut pins, 1, 1));
+        assert!(!reorder_pinned_app_in_list(&mut pins, 3, 0));
+        assert!(!reorder_pinned_app_in_list(&mut pins, 0, 3));
+
+        // Move right: index 0 ("explorer") -> index 2
+        assert!(reorder_pinned_app_in_list(&mut pins, 0, 2));
+        let keys: Vec<&str> = pins.iter().map(|p| p.app_key.as_str()).collect();
+        assert_eq!(keys, vec!["powershell", "notepad", "explorer"]);
+
+        // Move left: index 1 ("notepad") -> index 0 (non-alphabetical order)
+        assert!(reorder_pinned_app_in_list(&mut pins, 1, 0));
+        let keys: Vec<&str> = pins.iter().map(|p| p.app_key.as_str()).collect();
+        assert_eq!(keys, vec!["notepad", "powershell", "explorer"]);
+
+        save_pinned_apps_to_disk(&path, &pins).expect("save reordered pins");
+        let loaded = load_pinned_apps_from_disk(&path).expect("reload reordered pins");
+        let loaded_keys: Vec<&str> = loaded.iter().map(|p| p.app_key.as_str()).collect();
+        assert_eq!(loaded_keys, vec!["notepad", "powershell", "explorer"]);
 
         let _ = fs::remove_dir_all(&dir);
     }

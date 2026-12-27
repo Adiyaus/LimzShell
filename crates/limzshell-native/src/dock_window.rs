@@ -27,16 +27,18 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_ESCAPE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow, GetWindowLongPtrW, KillTimer,
-    LoadCursorW, PostMessageW, RegisterClassExW, SetCursor, SetTimer, SetWindowLongPtrW,
-    SetWindowPos, SetWindowsHookExW, ShowWindow, SystemParametersInfoW, UnhookWindowsHookEx,
-    GWLP_USERDATA, HHOOK, HTCLIENT, HTTRANSPARENT, HWND_TOPMOST, IDC_ARROW, IDC_HAND,
-    MA_NOACTIVATE, MSLLHOOKSTRUCT, SPI_GETCLIENTAREAANIMATION, SWP_NOACTIVATE, SW_SHOWNOACTIVATE,
-    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WH_MOUSE_LL, WM_APP, WM_CAPTURECHANGED, WM_DESTROY,
-    WM_DPICHANGED, WM_ENDSESSION, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN,
-    WM_MBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_QUERYENDSESSION,
-    WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSEXW,
-    WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    AppendMenuW, CallNextHookEx, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu,
+    DestroyWindow, GetWindowLongPtrW, KillTimer, LoadCursorW, PostMessageW, RegisterClassExW,
+    SetCursor, SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos, SetWindowsHookExW,
+    ShowWindow, SystemParametersInfoW, TrackPopupMenu, UnhookWindowsHookEx, GWLP_USERDATA, HHOOK,
+    HTCLIENT, HTTRANSPARENT, HWND_TOPMOST, IDC_ARROW, IDC_HAND, MA_NOACTIVATE, MF_GRAYED,
+    MF_SEPARATOR, MF_STRING, MSLLHOOKSTRUCT, SPI_GETCLIENTAREAANIMATION, SWP_NOACTIVATE,
+    SW_SHOWNOACTIVATE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, TPM_LEFTALIGN, TPM_NONOTIFY,
+    TPM_RETURNCMD, WH_MOUSE_LL, WM_APP, WM_CAPTURECHANGED, WM_DESTROY, WM_DPICHANGED, WM_ENDSESSION,
+    WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEACTIVATE,
+    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_QUERYENDSESSION, WM_RBUTTONDOWN, WM_RBUTTONUP,
+    WM_SETCURSOR, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSEXW, WS_EX_NOACTIVATE,
+    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 use crate::bridge::{
@@ -47,13 +49,15 @@ use crate::bridge::{
 };
 use crate::dock_graphics::{DockGraphicsEngine, DockRenderState};
 use crate::dock_layout::{
-    compute_dock_layout, compute_dock_region_rects, dock_target_island_metrics,
-    hit_test_dock_point, slider_ratio_from_x, DockHitTarget, DockLayout, IslandMorphState,
+    center_dock_target_metrics, compute_dock_layout, compute_dock_region_rects,
+    dock_target_island_metrics, hit_test_dock_point, slider_ratio_from_x, DockHitTarget,
+    DockLayout, IslandMorphState,
 };
 use crate::dock_state::{
-    build_dock_slots, dock_island_radius, dock_resting_height, BarPosition, ControlCenterSubView,
-    DockAnimator, DockAppSlot, DockExpandMode, DockHoverPreviewState, PendingPowerConfirm,
-    PreviewTimerAction, BOTTOM_DOCK_CANVAS_HEIGHT, BOTTOM_DOCK_FLOATING_MARGIN_Y,
+    build_dock_slots, dock_island_radius, dock_resting_height, BarPosition, CenterDockExpandMode,
+    ControlCenterSubView, DockAnimator, DockAppSlot, DockExpandMode, DockHoverPreviewState,
+    PendingPowerConfirm, PreviewTimerAction, BOTTOM_DOCK_CANVAS_HEIGHT,
+    BOTTOM_DOCK_FLOATING_MARGIN_Y,
 };
 use crate::gpu::SharedGraphicsDevice;
 use crate::layout::RectF;
@@ -116,8 +120,32 @@ unsafe extern "system" fn dock_click_outside_proc(
 
 #[derive(Debug, Clone, Copy)]
 pub struct CenterOverlaySyncResult {
-    pub center_slot_center_x_px: i32,
     pub pill_anchor_x_dip: f32,
+}
+
+/// Live screen-space rect of `center_island`'s embedded body sub-rect for zero-gap WinSearch / Alt+Tab.
+#[derive(Debug, Clone, Copy)]
+pub struct EmbeddedBodySnapshot {
+    pub screen_x_px: i32,
+    pub screen_y_px: i32,
+    pub width_dip: f32,
+    pub height_dip: f32,
+    pub expand_progress: f32,
+    pub unfold_downward: bool,
+}
+
+const PIN_DRAG_THRESHOLD_DIP: f32 = 6.0;
+const MENU_CMD_MOVE_LEFT: usize = 1001;
+const MENU_CMD_MOVE_RIGHT: usize = 1002;
+const MENU_CMD_TOGGLE_PIN: usize = 1003;
+const MENU_CMD_CLOSE_WINDOW: usize = 1004;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct ActivePinDrag {
+    from_idx: usize,
+    target_idx: usize,
+    start_x: f32,
+    current_x: f32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -192,10 +220,10 @@ struct BottomDockState {
     cc_subview: ControlCenterSubView,
     power_confirm: PendingPowerConfirm,
     fullscreen_hidden: bool,
-    center_dock_suspended: bool,
-    center_overlay_live_width_dip: Option<f32>,
     live_pill_width_dip: f32,
     expand_mode: DockExpandMode,
+    center_expand_mode: CenterDockExpandMode,
+    alttab_body_width_dip: f32,
     preview: DockHoverPreviewState,
     layout: DockLayout,
     animator: DockAnimator,
@@ -205,6 +233,10 @@ struct BottomDockState {
     outside_hook: Option<HHOOK>,
     pending_collapse_top_pill: bool,
     pending_open_settings: bool,
+    pending_toggle_search: bool,
+    search_open: bool,
+    pin_drag_candidate: Option<(usize, f32)>,
+    active_pin_drag: Option<ActivePinDrag>,
 }
 
 impl BottomDockState {
@@ -228,12 +260,13 @@ impl BottomDockState {
         self.graphics.prune_unused_icons(&active_keys);
         self.slots = slots;
         self.separator_idx = sep;
+        self.sync_morph_targets(false);
         self.recompute_layout();
     }
 
     fn sync_morph_targets(&mut self, snap: bool) {
         let has_privacy = self.privacy.mic_active || self.privacy.camera_active;
-        let ((lw, lh, lr), (rw, rh, rr)) = dock_target_island_metrics(
+        let ((sw, sh, sr), (ww, wh, wr), (rw, rh, rr)) = dock_target_island_metrics(
             self.expand_mode,
             self.cc_subview,
             self.audio_sessions.len(),
@@ -244,10 +277,66 @@ impl BottomDockState {
             self.logical_width,
             self.logical_height,
         );
+        let (cw, ch, cr) = center_dock_target_metrics(
+            self.center_expand_mode,
+            self.config.bottom_dock_size,
+            self.config.bottom_dock_scale_percent,
+            self.config.shape_profile,
+            self.slots.len(),
+            self.separator_idx,
+            self.alttab_body_width_dip,
+            self.logical_width,
+            self.logical_height,
+        );
+        self.animator.sync_left_stats_morph(
+            self.expand_mode == DockExpandMode::LeftSystem,
+            sw,
+            sh,
+            sr,
+            snap,
+        );
+        self.animator.sync_left_weather_morph(
+            self.expand_mode == DockExpandMode::LeftWeather,
+            ww,
+            wh,
+            wr,
+            snap,
+        );
+        self.animator.sync_right_controls_morph(
+            self.expand_mode == DockExpandMode::RightControls,
+            rw,
+            rh,
+            rr,
+            snap,
+        );
         self.animator
-            .sync_left_morph(self.expand_mode.is_left(), lw, lh, lr, snap);
-        self.animator
-            .sync_right_morph(self.expand_mode.is_right(), rw, rh, rr, snap);
+            .sync_center_morph(self.center_expand_mode.is_open(), cw, ch, cr, snap);
+    }
+
+    fn set_center_expand_mode(&mut self, mode: CenterDockExpandMode, alttab_body_w: f32) {
+        let changed = self.center_expand_mode != mode
+            || (mode == CenterDockExpandMode::AltTab
+                && (self.alttab_body_width_dip - alttab_body_w).abs() > 1.0);
+        if !changed {
+            return;
+        }
+        self.center_expand_mode = mode;
+        if mode == CenterDockExpandMode::AltTab {
+            self.alttab_body_width_dip = alttab_body_w;
+        }
+        if mode.is_open() {
+            if self.expand_mode.is_open() {
+                self.set_expand_mode(DockExpandMode::None);
+            }
+            if self.preview.force_close() {
+                self.animator
+                    .set_preview_visible(false, self.preview.anchor_center_x, true);
+                self.graphics.clear_preview_bitmap();
+            }
+        }
+        self.sync_morph_targets(self.reduced_motion);
+        self.last_frame = Instant::now();
+        self.recompute_layout();
     }
 
     fn set_expand_mode(&mut self, next: DockExpandMode) {
@@ -313,7 +402,6 @@ impl BottomDockState {
             self.config.shape_profile,
             hidden,
             preview_open,
-            self.center_dock_suspended,
             self.scale,
         );
         apply_window_region(self.hwnd, &rects, &mut self.last_region_sig);
@@ -392,14 +480,22 @@ impl BottomDockState {
             };
         let has_privacy = self.privacy.mic_active || self.privacy.camera_active;
         let morph = IslandMorphState {
-            left_expand: self.animator.left_expand.position,
-            left_width: self.animator.left_width.position,
-            left_height: self.animator.left_height.position,
-            left_radius: self.animator.left_radius.position,
-            right_expand: self.animator.right_expand.position,
-            right_width: self.animator.right_width.position,
-            right_height: self.animator.right_height.position,
-            right_radius: self.animator.right_radius.position,
+            left_stats_expand: self.animator.left_stats_expand.position,
+            left_stats_width: self.animator.left_stats_width.position,
+            left_stats_height: self.animator.left_stats_height.position,
+            left_stats_radius: self.animator.left_stats_radius.position,
+            left_weather_expand: self.animator.left_weather_expand.position,
+            left_weather_width: self.animator.left_weather_width.position,
+            left_weather_height: self.animator.left_weather_height.position,
+            left_weather_radius: self.animator.left_weather_radius.position,
+            right_controls_expand: self.animator.right_controls_expand.position,
+            right_controls_width: self.animator.right_controls_width.position,
+            right_controls_height: self.animator.right_controls_height.position,
+            right_controls_radius: self.animator.right_controls_radius.position,
+            center_expand: self.animator.center_expand.position,
+            center_width: self.animator.center_width.position,
+            center_height: self.animator.center_height.position,
+            center_radius: self.animator.center_radius.position,
         };
 
         let mixer_vis = self
@@ -434,13 +530,13 @@ impl BottomDockState {
             self.live_pill_width_dip,
             preview_anchor,
             self.expand_mode,
+            self.center_expand_mode,
             self.cc_subview,
             self.power_confirm,
             mixer_vis,
             subview_vis,
             morph,
             hide_offset_y,
-            self.center_overlay_live_width_dip,
         );
         self.sync_window_region();
         if self.expand_mode.is_open() {
@@ -694,7 +790,6 @@ impl BottomDockState {
     fn toggle_bar_position_live(&mut self) -> BarPosition {
         let next = BarPosition::from_config(&self.config).toggle();
         next.apply_to_config(&mut self.config);
-        self.center_overlay_live_width_dip = None;
         self.set_expand_mode(DockExpandMode::None);
         if self.preview.force_close() {
             self.animator
@@ -767,7 +862,14 @@ impl BottomDockState {
             preview_title: &self.preview.target_title,
             preview_minimized: self.preview.is_minimized,
             preview_hwnd: self.preview.target_hwnd,
-            center_dock_suspended: self.center_dock_suspended,
+            search_open: self.search_open,
+            pin_drag: self.active_pin_drag.map(|d| {
+                (
+                    d.from_idx,
+                    d.target_idx,
+                    (d.current_x - d.start_x).clamp(-160.0, 160.0),
+                )
+            }),
         };
         self.graphics.render(&state).is_ok()
     }
@@ -916,10 +1018,10 @@ impl BottomDockHost {
             cc_subview: ControlCenterSubView::Main,
             power_confirm: PendingPowerConfirm::None,
             fullscreen_hidden: false,
-            center_dock_suspended: false,
-            center_overlay_live_width_dip: None,
             live_pill_width_dip: 188.0,
             expand_mode: DockExpandMode::None,
+            center_expand_mode: CenterDockExpandMode::None,
+            alttab_body_width_dip: 0.0,
             preview: DockHoverPreviewState::default(),
             layout: DockLayout::default(),
             animator: DockAnimator::new(anim_style),
@@ -929,6 +1031,10 @@ impl BottomDockHost {
             outside_hook: None,
             pending_collapse_top_pill: false,
             pending_open_settings: false,
+            pending_toggle_search: false,
+            search_open: false,
+            pin_drag_candidate: None,
+            active_pin_drag: None,
         });
 
         boxed.sync_morph_targets(true);
@@ -968,7 +1074,7 @@ impl BottomDockHost {
         }
     }
 
-    /// Captures live screen-space geometry of Center Apps Dock for `WinSearch` & `Alt+Tab` morphs.
+    /// Captures live screen-space geometry of Center Apps Dock for floating drawers (`WinSearch` & `Alt+Tab`).
     pub fn center_dock_anchor_snapshot(&self) -> DockCenterAnchorSnapshot {
         unsafe {
             let st = &*self.state;
@@ -993,7 +1099,6 @@ impl BottomDockHost {
                 dock_top_y_px: top_pt.y,
                 dock_bottom_y_px: bot_pt.y,
                 dock_w_dip: center.width,
-                dock_h_dip: center.height,
                 dock_radius_dip,
                 unfold_downward: BarPosition::from_config(&st.config).unfolds_downward(),
                 animation_style: st.config.animation_style,
@@ -1001,67 +1106,12 @@ impl BottomDockHost {
         }
     }
 
-    /// Suspends only Center Apps Dock (render + HRGN) on the same VBlank when an overlay opens.
-    pub fn suspend_center_dock_for_overlay(&self) {
+    /// Returns the live `pill_slot` horizontal anchor without altering Center Apps Dock.
+    pub fn sync_center_anchor(&self) -> CenterOverlaySyncResult {
         unsafe {
-            let st = &mut *self.state;
-            if st.expand_mode.is_open() {
-                st.set_expand_mode(DockExpandMode::None);
-            }
-            if st.preview.force_close() {
-                st.animator
-                    .set_preview_visible(false, st.preview.anchor_center_x, true);
-                st.graphics.clear_preview_bitmap();
-            }
-            if !st.center_dock_suspended {
-                st.center_dock_suspended = true;
-                st.sync_window_region();
-                st.dirty = true;
-                let _ = st.render_if_dirty();
-            }
-        }
-    }
-
-    /// Updates Center Apps Dock slot width during an active overlay morph so sibling islands
-    /// (`LeftIsland`, `RightIsland`, and `TopPillHost` in `TopFloatingSplit`) displace in lockstep.
-    pub fn sync_center_overlay_live_width(
-        &self,
-        live_width_dip: Option<f32>,
-    ) -> CenterOverlaySyncResult {
-        unsafe {
-            let st = &mut *self.state;
-            let normalized = live_width_dip.filter(|w| w.is_finite() && *w > 1.0);
-            let changed = match (st.center_overlay_live_width_dip, normalized) {
-                (None, None) => false,
-                (Some(a), Some(b)) => (a - b).abs() > 0.1,
-                _ => true,
-            };
-            if changed {
-                st.center_overlay_live_width_dip = normalized;
-                st.recompute_layout();
-            }
-            let center = st.layout.center_island;
-            let mut pt = POINT {
-                x: ((center.x + center.width * 0.5) * st.scale).round() as i32,
-                y: (center.y * st.scale).round() as i32,
-            };
-            let _ = ClientToScreen(st.hwnd, &mut pt);
+            let st = &*self.state;
             CenterOverlaySyncResult {
-                center_slot_center_x_px: pt.x,
                 pill_anchor_x_dip: st.layout.pill_center_x(),
-            }
-        }
-    }
-
-    /// Restores Center Apps Dock (render + HRGN) on the same VBlank once an overlay settles closed.
-    pub fn restore_center_dock_from_overlay(&self) {
-        unsafe {
-            let st = &mut *self.state;
-            let width_cleared = st.center_overlay_live_width_dip.take().is_some();
-            if st.center_dock_suspended || width_cleared {
-                st.center_dock_suspended = false;
-                st.recompute_layout();
-                let _ = st.render_if_dirty();
             }
         }
     }
@@ -1084,6 +1134,51 @@ impl BottomDockHost {
         }
     }
 
+    pub fn take_pending_toggle_search(&self) -> bool {
+        unsafe {
+            let st = &mut *self.state;
+            let val = st.pending_toggle_search;
+            st.pending_toggle_search = false;
+            val
+        }
+    }
+
+    pub fn set_search_open(&self, open: bool) {
+        unsafe {
+            let st = &mut *self.state;
+            if st.search_open != open {
+                st.search_open = open;
+                st.dirty = true;
+            }
+        }
+    }
+
+    pub fn set_center_expand_mode(&self, mode: CenterDockExpandMode, alttab_body_w: f32) {
+        unsafe {
+            (*self.state).set_center_expand_mode(mode, alttab_body_w);
+        }
+    }
+
+    pub fn center_body_snapshot(&self) -> Option<EmbeddedBodySnapshot> {
+        unsafe {
+            let st = &*self.state;
+            let body = st.layout.center_body_rect?;
+            let mut tl = POINT {
+                x: (body.x * st.scale).round() as i32,
+                y: (body.y * st.scale).round() as i32,
+            };
+            let _ = ClientToScreen(st.hwnd, &mut tl);
+            Some(EmbeddedBodySnapshot {
+                screen_x_px: tl.x,
+                screen_y_px: tl.y,
+                width_dip: body.width,
+                height_dip: body.height,
+                expand_progress: st.layout.center_expand_progress,
+                unfold_downward: st.layout.bar_position.unfolds_downward(),
+            })
+        }
+    }
+
     pub fn apply_customization_live(&self, config: &ShellCustomizationConfig) {
         unsafe {
             let st = &mut *self.state;
@@ -1099,7 +1194,6 @@ impl BottomDockHost {
             );
             st.animator.set_animation_style(st.config.animation_style);
             if layout_changed {
-                st.center_overlay_live_width_dip = None;
                 st.set_expand_mode(DockExpandMode::None);
                 st.reposition_and_resize();
             } else {
@@ -1209,10 +1303,12 @@ unsafe extern "system" fn dock_wnd_proc(
                 DockHitTarget::LeftCpuRamHit
                     | DockHitTarget::LeftWeatherHit
                     | DockHitTarget::LeftCaffeineHit
+                    | DockHitTarget::WinSearchButton
                     | DockHitTarget::AppSlot(_)
                     | DockHitTarget::RightVolumeHit
                     | DockHitTarget::RightBrightnessHit
                     | DockHitTarget::RightStatusHit
+                    | DockHitTarget::OpenSettings
                     | DockHitTarget::PreviewCardBody
                     | DockHitTarget::PreviewCloseButton
                     | DockHitTarget::PanelCollapseButton
@@ -1268,6 +1364,45 @@ unsafe extern "system" fn dock_wnd_proc(
                 return LRESULT(0);
             }
 
+            if let Some((from_idx, start_x)) = state.pin_drag_candidate {
+                if state.active_pin_drag.is_none() && (lx - start_x).abs() > PIN_DRAG_THRESHOLD_DIP
+                {
+                    let _ = SetCapture(hwnd);
+                    if state.preview.force_close() {
+                        state.animator.set_preview_visible(
+                            false,
+                            state.preview.anchor_center_x,
+                            true,
+                        );
+                        state.graphics.clear_preview_bitmap();
+                    }
+                    state.active_pin_drag = Some(ActivePinDrag {
+                        from_idx,
+                        target_idx: from_idx,
+                        start_x,
+                        current_x: lx,
+                    });
+                }
+            }
+            if let Some(ref mut drag) = state.active_pin_drag {
+                let pinned_count = state.pinned_apps.len().min(state.layout.app_slots.len());
+                drag.current_x = lx;
+                if pinned_count > 0 {
+                    let mut best_idx = 0usize;
+                    let mut best_dist = f32::MAX;
+                    for (i, r) in state.layout.app_slots.iter().take(pinned_count).enumerate() {
+                        let dist = (lx - (r.x + r.width * 0.5)).abs();
+                        if dist < best_dist {
+                            best_dist = dist;
+                            best_idx = i;
+                        }
+                    }
+                    drag.target_idx = best_idx;
+                }
+                state.dirty = true;
+                return LRESULT(0);
+            }
+
             let next_hit = hit_test_dock_point(&state.layout, lx, ly);
             if next_hit != state.hovered {
                 state.hovered = next_hit;
@@ -1278,7 +1413,11 @@ unsafe extern "system" fn dock_wnd_proc(
 
                 if !state.expand_mode.is_open() {
                     match next_hit {
-                        DockHitTarget::AppSlot(idx) => {
+                        DockHitTarget::WinSearchButton => {
+                        state.set_expand_mode(DockExpandMode::None);
+                        state.pending_toggle_search = true;
+                    }
+                    DockHitTarget::AppSlot(idx) => {
                             if let (Some(slot), Some(slot_rect)) =
                                 (state.slots.get(idx), state.layout.app_slots.get(idx))
                             {
@@ -1349,6 +1488,11 @@ unsafe extern "system" fn dock_wnd_proc(
                 return LRESULT(0);
             }
 
+            if let DockHitTarget::AppSlot(idx) = target {
+                if state.slots.get(idx).is_some_and(|s| s.is_pinned) {
+                    state.pin_drag_candidate = Some((idx, lx));
+                }
+            }
             state.pressed = target;
             state.dirty = true;
             LRESULT(0)
@@ -1364,6 +1508,22 @@ unsafe extern "system" fn dock_wnd_proc(
                 state.pressed = DockHitTarget::Outside;
                 let _ = ReleaseCapture();
                 state.dirty = true;
+                return LRESULT(0);
+            }
+
+            state.pin_drag_candidate = None;
+            if let Some(drag) = state.active_pin_drag.take() {
+                state.pressed = DockHitTarget::Outside;
+                let _ = ReleaseCapture();
+                if state.core.borrow().reorder_pinned_apps(
+                    &mut state.pinned_apps,
+                    drag.from_idx,
+                    drag.target_idx,
+                ) {
+                    state.rebuild_slots_and_icons();
+                } else {
+                    state.dirty = true;
+                }
                 return LRESULT(0);
             }
 
@@ -1431,7 +1591,7 @@ unsafe extern "system" fn dock_wnd_proc(
                     DockHitTarget::CcMicToggle => {
                         state.core.borrow().toggle_microphone_mute_async();
                     }
-                    DockHitTarget::CcSettingsButton => {
+                    DockHitTarget::CcSettingsButton | DockHitTarget::OpenSettings => {
                         state.set_expand_mode(DockExpandMode::None);
                         state.pending_open_settings = true;
                     }
@@ -1512,6 +1672,10 @@ unsafe extern "system" fn dock_wnd_proc(
                             }
                         }
                     }
+                    DockHitTarget::WinSearchButton => {
+                        state.set_expand_mode(DockExpandMode::None);
+                        state.pending_toggle_search = true;
+                    }
                     DockHitTarget::AppSlot(idx) => {
                         state.set_expand_mode(DockExpandMode::None);
                         if let Some(slot) = state.slots.get(idx) {
@@ -1558,8 +1722,13 @@ unsafe extern "system" fn dock_wnd_proc(
             LRESULT(0)
         }
         WM_CAPTURECHANGED => {
-            if state.slider_drag != ActiveSliderDrag::None {
+            if state.slider_drag != ActiveSliderDrag::None
+                || state.active_pin_drag.is_some()
+                || state.pin_drag_candidate.is_some()
+            {
                 state.slider_drag = ActiveSliderDrag::None;
+                state.active_pin_drag = None;
+                state.pin_drag_candidate = None;
                 state.pressed = DockHitTarget::Outside;
                 state.dirty = true;
             }
@@ -1588,13 +1757,103 @@ unsafe extern "system" fn dock_wnd_proc(
             );
             if let DockHitTarget::AppSlot(idx) = target {
                 if let Some(slot) = state.slots.get(idx).cloned() {
-                    state.core.borrow().toggle_pin_app(
-                        &mut state.pinned_apps,
-                        &slot.app_key,
-                        &slot.name,
-                        slot.launch_path.as_deref(),
-                    );
-                    state.rebuild_slots_and_icons();
+                    let mut pt = POINT { x: cx, y: cy };
+                    let _ = ClientToScreen(hwnd, &mut pt);
+                    if let Ok(hmenu) = CreatePopupMenu() {
+                        if slot.is_pinned {
+                            let left_flags = if idx == 0 {
+                                MF_STRING | MF_GRAYED
+                            } else {
+                                MF_STRING
+                            };
+                            let right_flags = if idx + 1 >= state.pinned_apps.len() {
+                                MF_STRING | MF_GRAYED
+                            } else {
+                                MF_STRING
+                            };
+                            let _ = AppendMenuW(
+                                hmenu,
+                                left_flags,
+                                MENU_CMD_MOVE_LEFT,
+                                w!("Move Left"),
+                            );
+                            let _ = AppendMenuW(
+                                hmenu,
+                                right_flags,
+                                MENU_CMD_MOVE_RIGHT,
+                                w!("Move Right"),
+                            );
+                            let _ = AppendMenuW(hmenu, MF_SEPARATOR, 0, PCWSTR::null());
+                            let _ = AppendMenuW(
+                                hmenu,
+                                MF_STRING,
+                                MENU_CMD_TOGGLE_PIN,
+                                w!("Unpin from Dock"),
+                            );
+                        } else {
+                            let _ = AppendMenuW(
+                                hmenu,
+                                MF_STRING,
+                                MENU_CMD_TOGGLE_PIN,
+                                w!("Pin to Dock"),
+                            );
+                        }
+                        if slot.primary_hwnd.is_some() {
+                            let _ = AppendMenuW(hmenu, MF_SEPARATOR, 0, PCWSTR::null());
+                            let _ = AppendMenuW(
+                                hmenu,
+                                MF_STRING,
+                                MENU_CMD_CLOSE_WINDOW,
+                                w!("Close Window"),
+                            );
+                        }
+                        let _ = SetForegroundWindow(hwnd);
+                        let cmd = TrackPopupMenu(
+                            hmenu,
+                            TPM_LEFTALIGN | TPM_RETURNCMD | TPM_NONOTIFY,
+                            pt.x,
+                            pt.y,
+                            0,
+                            hwnd,
+                            None,
+                        );
+                        let _ = DestroyMenu(hmenu);
+                        match cmd.0 as usize {
+                            MENU_CMD_MOVE_LEFT if idx > 0 => {
+                                if state.core.borrow().reorder_pinned_apps(
+                                    &mut state.pinned_apps,
+                                    idx,
+                                    idx - 1,
+                                ) {
+                                    state.rebuild_slots_and_icons();
+                                }
+                            }
+                            MENU_CMD_MOVE_RIGHT if idx + 1 < state.pinned_apps.len() => {
+                                if state.core.borrow().reorder_pinned_apps(
+                                    &mut state.pinned_apps,
+                                    idx,
+                                    idx + 1,
+                                ) {
+                                    state.rebuild_slots_and_icons();
+                                }
+                            }
+                            MENU_CMD_TOGGLE_PIN => {
+                                state.core.borrow().toggle_pin_app(
+                                    &mut state.pinned_apps,
+                                    &slot.app_key,
+                                    &slot.name,
+                                    slot.launch_path.as_deref(),
+                                );
+                                state.rebuild_slots_and_icons();
+                            }
+                            MENU_CMD_CLOSE_WINDOW => {
+                                if let Some(target_hwnd) = slot.primary_hwnd {
+                                    state.core.borrow().close_window(target_hwnd);
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
                 }
             }
             LRESULT(0)
@@ -1838,7 +2097,7 @@ mod tests {
             assert_eq!(dock_y + dock_h_px as i32, mon.bottom);
 
             let resting_h = dock_resting_height(ShellSizePreset::Default, 100);
-            let ((lw, lh, lr), (rw, rh, rr)) = dock_target_island_metrics(
+            let ((sw, sh, sr), (ww, wh, wr), (rw, rh, rr)) = dock_target_island_metrics(
                 DockExpandMode::None,
                 ControlCenterSubView::Main,
                 0,
@@ -1862,22 +2121,27 @@ mod tests {
                 188.0,
                 None,
                 DockExpandMode::None,
+                CenterDockExpandMode::None,
                 ControlCenterSubView::Main,
                 PendingPowerConfirm::None,
                 0,
                 0,
                 IslandMorphState {
-                    left_expand: 0.0,
-                    left_width: lw,
-                    left_height: lh,
-                    left_radius: lr,
-                    right_expand: 0.0,
-                    right_width: rw,
-                    right_height: rh,
-                    right_radius: rr,
+                    left_stats_expand: 0.0,
+                    left_stats_width: sw,
+                    left_stats_height: sh,
+                    left_stats_radius: sr,
+                    left_weather_expand: 0.0,
+                    left_weather_width: ww,
+                    left_weather_height: wh,
+                    left_weather_radius: wr,
+                    right_controls_expand: 0.0,
+                    right_controls_width: rw,
+                    right_controls_height: rh,
+                    right_controls_radius: rr,
+                    ..Default::default()
                 },
                 0.0,
-                None,
             );
 
             let (_, pill_y, _, pill_h_px) = compute_pill_window_bounds(
@@ -1898,20 +2162,26 @@ mod tests {
             let expected_bottom_px = mon.bottom as f32 - BOTTOM_DOCK_FLOATING_MARGIN_Y * scale;
             let expected_top_px = expected_bottom_px - resting_h * scale;
 
-            let left_top_px = dock_y as f32 + layout.left_island.y * scale;
-            let left_bot_px = dock_y as f32 + layout.left_island.bottom() * scale;
+            let stats_top_px = dock_y as f32 + layout.left_stats_island.y * scale;
+            let stats_bot_px = dock_y as f32 + layout.left_stats_island.bottom() * scale;
+            let weather_top_px = dock_y as f32 + layout.left_weather_island.y * scale;
+            let weather_bot_px = dock_y as f32 + layout.left_weather_island.bottom() * scale;
             let center_top_px = dock_y as f32 + layout.center_island.y * scale;
             let center_bot_px = dock_y as f32 + layout.center_island.bottom() * scale;
-            let right_top_px = dock_y as f32 + layout.right_island.y * scale;
-            let right_bot_px = dock_y as f32 + layout.right_island.bottom() * scale;
+            let controls_top_px = dock_y as f32 + layout.right_controls_island.y * scale;
+            let controls_bot_px = dock_y as f32 + layout.right_controls_island.bottom() * scale;
+            let settings_top_px = dock_y as f32 + layout.right_settings_island.y * scale;
+            let settings_bot_px = dock_y as f32 + layout.right_settings_island.bottom() * scale;
             let pill_top_px = pill_y as f32 + pill_rect.y * scale;
             let pill_bot_px = pill_y as f32 + pill_rect.bottom() * scale;
 
             for (name, top, bot) in [
-                ("LeftIsland", left_top_px, left_bot_px),
+                ("LeftStats", stats_top_px, stats_bot_px),
+                ("LeftWeather", weather_top_px, weather_bot_px),
                 ("TopPillHost", pill_top_px, pill_bot_px),
                 ("CenterAppsDock", center_top_px, center_bot_px),
-                ("RightIsland", right_top_px, right_bot_px),
+                ("RightControls", controls_top_px, controls_bot_px),
+                ("RightSettings", settings_top_px, settings_bot_px),
             ] {
                 assert!(
                     (top - expected_top_px).abs() <= 1.0,
@@ -1929,10 +2199,9 @@ mod tests {
                 ShellShapeProfile::Pill,
                 false,
                 false,
-                false,
                 scale,
             );
-            assert_eq!(rects.len(), 3);
+            assert_eq!(rects.len(), 5);
             for r in &rects {
                 assert!(r.left >= 0 && r.top >= 0, "negative HRGN rect: {r:?}");
                 assert!(
@@ -1955,19 +2224,21 @@ mod tests {
 
         let gap = dock_island_gap(ShellSizePreset::Default);
         let mut anim = DockAnimator::new(ShellAnimationStyle::Smooth);
-        let ((rest_lw, rest_lh, rest_lr), (rest_rw, rest_rh, rest_rr)) = dock_target_island_metrics(
-            DockExpandMode::None,
-            ControlCenterSubView::Main,
-            0,
-            ShellSizePreset::Default,
-            100,
-            ShellShapeProfile::Pill,
-            false,
-            1920.0,
-            BOTTOM_DOCK_CANVAS_HEIGHT,
-        );
-        anim.sync_left_morph(false, rest_lw, rest_lh, rest_lr, true);
-        anim.sync_right_morph(false, rest_rw, rest_rh, rest_rr, true);
+        let ((rest_sw, rest_sh, rest_sr), (rest_ww, rest_wh, rest_wr), (rest_rw, rest_rh, rest_rr)) =
+            dock_target_island_metrics(
+                DockExpandMode::None,
+                ControlCenterSubView::Main,
+                0,
+                ShellSizePreset::Default,
+                100,
+                ShellShapeProfile::Pill,
+                false,
+                1920.0,
+                BOTTOM_DOCK_CANVAS_HEIGHT,
+            );
+        anim.sync_left_stats_morph(false, rest_sw, rest_sh, rest_sr, true);
+        anim.sync_left_weather_morph(false, rest_ww, rest_wh, rest_wr, true);
+        anim.sync_right_controls_morph(false, rest_rw, rest_rh, rest_rr, true);
         assert!(!anim.is_active());
 
         for mode in [
@@ -1975,7 +2246,7 @@ mod tests {
             DockExpandMode::LeftWeather,
             DockExpandMode::RightControls,
         ] {
-            let ((tw_l, th_l, tr_l), (tw_r, th_r, tr_r)) = dock_target_island_metrics(
+            let ((tsw, tsh, tsr), (tww, twh, twr), (trw, trh, trr)) = dock_target_island_metrics(
                 mode,
                 ControlCenterSubView::Main,
                 2,
@@ -1986,8 +2257,15 @@ mod tests {
                 1920.0,
                 BOTTOM_DOCK_CANVAS_HEIGHT,
             );
-            anim.sync_left_morph(mode.is_left(), tw_l, th_l, tr_l, false);
-            anim.sync_right_morph(mode.is_right(), tw_r, th_r, tr_r, false);
+            anim.sync_left_stats_morph(mode == DockExpandMode::LeftSystem, tsw, tsh, tsr, false);
+            anim.sync_left_weather_morph(mode == DockExpandMode::LeftWeather, tww, twh, twr, false);
+            anim.sync_right_controls_morph(
+                mode == DockExpandMode::RightControls,
+                trw,
+                trh,
+                trr,
+                false,
+            );
             assert!(
                 anim.is_active(),
                 "animator must activate when expanding {mode:?}"
@@ -1997,14 +2275,19 @@ mod tests {
             for _ in 0..180 {
                 anim.step(1.0 / 120.0, false);
                 let morph = IslandMorphState {
-                    left_expand: anim.left_expand.position,
-                    left_width: anim.left_width.position,
-                    left_height: anim.left_height.position,
-                    left_radius: anim.left_radius.position,
-                    right_expand: anim.right_expand.position,
-                    right_width: anim.right_width.position,
-                    right_height: anim.right_height.position,
-                    right_radius: anim.right_radius.position,
+                    left_stats_expand: anim.left_stats_expand.position,
+                    left_stats_width: anim.left_stats_width.position,
+                    left_stats_height: anim.left_stats_height.position,
+                    left_stats_radius: anim.left_stats_radius.position,
+                    left_weather_expand: anim.left_weather_expand.position,
+                    left_weather_width: anim.left_weather_width.position,
+                    left_weather_height: anim.left_weather_height.position,
+                    left_weather_radius: anim.left_weather_radius.position,
+                    right_controls_expand: anim.right_controls_expand.position,
+                    right_controls_width: anim.right_controls_width.position,
+                    right_controls_height: anim.right_controls_height.position,
+                    right_controls_radius: anim.right_controls_radius.position,
+                    ..Default::default()
                 };
                 let lay = compute_dock_layout(
                     1920.0,
@@ -2019,30 +2302,38 @@ mod tests {
                     188.0,
                     None,
                     mode,
+                    CenterDockExpandMode::None,
                     ControlCenterSubView::Main,
                     PendingPowerConfirm::None,
                     2,
                     0,
                     morph,
                     0.0,
-                    None,
                 );
                 assert!(
-                    ((lay.pill_slot.x - lay.left_island.right()) - gap).abs() < 0.5,
-                    "left-to-pill gap drifted during {mode:?}"
+                    ((lay.left_weather_island.x - lay.left_stats_island.right()) - gap).abs() < 0.5,
+                    "stats-to-weather gap drifted during {mode:?}"
+                );
+                assert!(
+                    ((lay.pill_slot.x - lay.left_weather_island.right()) - gap).abs() < 0.5,
+                    "weather-to-pill gap drifted during {mode:?}"
                 );
                 assert!(
                     ((lay.center_island.x - lay.pill_slot.right()) - gap).abs() < 0.5,
                     "pill-to-center gap drifted during {mode:?}"
                 );
                 assert!(
-                    ((lay.right_island.x - lay.center_island.right()) - gap).abs() < 0.5,
-                    "center-to-right gap drifted during {mode:?}"
+                    ((lay.right_controls_island.x - lay.center_island.right()) - gap).abs() < 0.5,
+                    "center-to-controls gap drifted during {mode:?}"
+                );
+                assert!(
+                    ((lay.right_settings_island.x - lay.right_controls_island.right()) - gap).abs()
+                        < 0.5,
+                    "controls-to-settings gap drifted during {mode:?}"
                 );
                 let rects = compute_dock_region_rects(
                     &lay,
                     ShellShapeProfile::Pill,
-                    false,
                     false,
                     false,
                     1.0,
@@ -2061,8 +2352,9 @@ mod tests {
             );
 
             // Collapse back to resting.
-            anim.sync_left_morph(false, rest_lw, rest_lh, rest_lr, false);
-            anim.sync_right_morph(false, rest_rw, rest_rh, rest_rr, false);
+            anim.sync_left_stats_morph(false, rest_sw, rest_sh, rest_sr, false);
+            anim.sync_left_weather_morph(false, rest_ww, rest_wh, rest_wr, false);
+            anim.sync_right_controls_morph(false, rest_rw, rest_rh, rest_rr, false);
             for _ in 0..180 {
                 anim.step(1.0 / 120.0, false);
                 if !anim.is_active() {

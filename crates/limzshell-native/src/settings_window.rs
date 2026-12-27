@@ -13,11 +13,13 @@ use windows::Foundation::Numerics::Matrix3x2;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{D2D1_COLOR_F, D2D_POINT_2F, D2D_RECT_F};
 use windows::Win32::Graphics::Direct2D::{
-    D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE, D2D1_ROUNDED_RECT,
+    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE,
+    D2D1_ROUNDED_RECT,
 };
 use windows::Win32::Graphics::DirectWrite::{
-    IDWriteTextFormat, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_FONT_WEIGHT_SEMI_BOLD,
-    DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING,
+    IDWriteTextFormat, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_FONT_WEIGHT_NORMAL,
+    DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING,
+    DWRITE_TEXT_RANGE,
 };
 use windows::Win32::Graphics::Dxgi::DXGI_PRESENT;
 use windows::Win32::Graphics::Gdi::ScreenToClient;
@@ -26,10 +28,10 @@ use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetWindowLongPtrW, LoadCursorW,
     PostQuitMessage, RegisterClassExW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos,
-    ShowWindow, GWLP_USERDATA, HTCAPTION, HTCLIENT, HWND_TOPMOST, IDC_ARROW, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOW, WM_DESTROY, WM_KEYDOWN, WM_LBUTTONUP,
-    WM_MOUSEMOVE, WM_NCHITTEST, WNDCLASSEXW, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_POPUP,
+    ShowWindow, GWLP_USERDATA, HTCAPTION, HTCLIENT, HWND_TOPMOST, IDC_ARROW, SWP_SHOWWINDOW,
+    SW_HIDE, SW_SHOW, WM_DESTROY, WM_KEYDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+    WM_NCHITTEST, WNDCLASSEXW, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_POPUP,
 };
 
 use crate::bridge::{CoreBridge, CORE_EVENT_UPDATER, WM_APP_CORE_EVENT};
@@ -43,15 +45,46 @@ use crate::window::decode_lparam_coords;
 
 const SETTINGS_CLASS_NAME: PCWSTR = w!("LimzShellNativeSettings");
 const SETTINGS_WINDOW_TITLE: PCWSTR = w!("LimzShell Settings");
-const SETTINGS_W: f32 = 540.0;
-const SETTINGS_BOTTOM_PAD: f32 = 20.0;
-const LAYOUT_SCALE_ROW_Y: f32 = 240.0;
+const SETTINGS_W: f32 = 700.0;
+const SETTINGS_H: f32 = 540.0;
+const SIDEBAR_W: f32 = 188.0;
+const HEADER_H: f32 = 46.0;
+const CONTENT_PAD_X: f32 = 18.0;
+const CONTENT_X: f32 = SIDEBAR_W + CONTENT_PAD_X;
+const CONTENT_W: f32 = SETTINGS_W - SIDEBAR_W - CONTENT_PAD_X * 2.0;
+const SETTINGS_BOTTOM_PAD: f32 = 18.0;
+const ROW_H: f32 = 44.0;
+const EYEBROW_H: f32 = 14.0;
+const EYEBROW_GAP: f32 = 7.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SettingsTab {
     Appearance,
     Layout,
     Behavior,
+    Updates,
+}
+
+impl SettingsTab {
+    const ALL: [(Self, &'static str, LucideIcon); 4] = [
+        (Self::Appearance, "Appearance", LucideIcon::Sun),
+        (Self::Layout, "Layout & Dock", LucideIcon::AppWindow),
+        (
+            Self::Behavior,
+            "Behavior & Hooks",
+            LucideIcon::SlidersHorizontal,
+        ),
+        (Self::Updates, "Updates & About", LucideIcon::RefreshCw),
+    ];
+
+    fn title(self) -> &'static str {
+        match self {
+            Self::Appearance => "Appearance",
+            Self::Layout => "Layout & Dock",
+            Self::Behavior => "Behavior & Hooks",
+            Self::Updates => "Updates & About",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,6 +99,7 @@ enum SettingsAction {
     BarPos(BarPosition),
     SizePreset(ShellSizePreset),
     ScaleDelta(i16),
+    ScaleBar,
     ToggleHideTaskbar,
     ToggleFullscreenAutoHide,
     ToggleSuppressToasts,
@@ -79,27 +113,56 @@ enum SettingsAction {
     UpdaterPrimaryAction,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ControlKind {
+    Close,
+    SidebarNav(LucideIcon),
+    ThemeCard(SurfaceThemePreset),
+    AccentSwatch(AccentColorPreset),
+    SegmentedItem,
+    MonitorCard(BarPosition),
+    StepperBtn,
+    ScaleTrack,
+    ToggleRow,
+    PrimaryCta,
+}
+
 #[derive(Debug, Clone)]
 struct SettingsControl {
     rect: RectF,
     label: &'static str,
+    subtitle: Option<&'static str>,
     active: bool,
+    scroll_fixed: bool,
+    kind: ControlKind,
     action: SettingsAction,
 }
 
-fn is_toggle_action(action: SettingsAction) -> bool {
-    matches!(
-        action,
-        SettingsAction::ToggleHideTaskbar
-            | SettingsAction::ToggleFullscreenAutoHide
-            | SettingsAction::ToggleSuppressToasts
-            | SettingsAction::ToggleHardwareHud
-            | SettingsAction::ToggleIdleBattery
-            | SettingsAction::TogglePomodoroChime
-            | SettingsAction::ToggleWinKeyHook
-            | SettingsAction::ToggleAltTabHook
-            | SettingsAction::ToggleAutostart
-    )
+#[derive(Debug, Clone)]
+struct SectionCard {
+    rect: RectF,
+    /// Compact eyebrow label rendered outside above the inset grouped container.
+    eyebrow: Option<&'static str>,
+    dividers: Vec<f32>,
+    wells: Vec<RectF>,
+}
+
+#[derive(Debug, Clone)]
+struct TextItem {
+    rect: RectF,
+    text: &'static str,
+    is_subtitle: bool,
+}
+
+#[derive(Debug, Clone)]
+struct SettingsLayout {
+    controls: Vec<SettingsControl>,
+    cards: Vec<SectionCard>,
+    labels: Vec<TextItem>,
+    preview_card: Option<RectF>,
+    scale_badge_rect: Option<RectF>,
+    updates_hero_rect: Option<RectF>,
+    content_height_dip: f32,
 }
 
 fn accent_swatch_rgba(preset: AccentColorPreset) -> Rgba {
@@ -142,113 +205,77 @@ fn theme_swatch_preview(preset: SurfaceThemePreset) -> (Rgba, Rgba, Rgba) {
     }
 }
 
-struct SettingsFormats {
-    title: IDWriteTextFormat,
-    section: IDWriteTextFormat,
-    pill: IDWriteTextFormat,
-}
-
-struct SettingsState {
-    hwnd: HWND,
-    scale: f32,
-    window_height_dip: f32,
-    visible: bool,
-    tab: SettingsTab,
-    config: ShellCustomizationConfig,
-    hide_taskbar: bool,
-    autostart_enabled: bool,
-    intercept_win: bool,
-    intercept_alt_tab: bool,
-    updater_status: UpdaterStatus,
-    updater_section_y: f32,
-    palette: ThemePalette,
-    gpu: Rc<RefCell<SharedGraphicsDevice>>,
-    surface: WindowRenderSurface,
-    formats: SettingsFormats,
-    core: Rc<RefCell<CoreBridge>>,
-    controls: Vec<SettingsControl>,
-    row_labels: Vec<(RectF, &'static str)>,
-    hovered_idx: Option<usize>,
-    pending_broadcast: Option<ShellCustomizationConfig>,
-    dirty: bool,
-}
-
-fn push_pill_row_into(
+fn push_segmented_row(
     controls: &mut Vec<SettingsControl>,
-    row_labels: &mut Vec<(RectF, &'static str)>,
-    y: f32,
+    labels: &mut Vec<TextItem>,
+    card_wells: &mut Vec<RectF>,
+    row_y: f32,
     title: &'static str,
     items: &[(&'static str, bool, SettingsAction)],
 ) {
-    row_labels.push((
-        RectF {
-            x: 18.0,
-            y,
-            width: SETTINGS_W - 36.0,
-            height: 18.0,
+    let well_w = 236.0_f32;
+    let well_h = 26.0_f32;
+    let well_x = CONTENT_X + CONTENT_W - 14.0 - well_w;
+    let well_y = row_y + (ROW_H - well_h) * 0.5;
+    let well = RectF {
+        x: well_x,
+        y: well_y,
+        width: well_w,
+        height: well_h,
+    };
+    card_wells.push(well);
+
+    labels.push(TextItem {
+        rect: RectF {
+            x: CONTENT_X + 14.0,
+            y: row_y + 12.0,
+            width: (well_x - (CONTENT_X + 22.0)).max(80.0),
+            height: 20.0,
         },
-        title,
-    ));
+        text: title,
+        is_subtitle: false,
+    });
+
     let count = items.len().max(1);
-    let gap = 6.0;
-    let w = (SETTINGS_W - 36.0 - gap * ((count - 1) as f32)) / (count as f32);
+    let pad = 2.0;
+    let gap = 2.0;
+    let item_w = (well_w - pad * 2.0 - gap * ((count - 1) as f32)) / (count as f32);
     for (i, (lbl, active, action)) in items.iter().enumerate() {
         controls.push(SettingsControl {
             rect: RectF {
-                x: 18.0 + (i as f32) * (w + gap),
-                y: y + 22.0,
-                width: w,
-                height: 30.0,
+                x: well_x + pad + (i as f32) * (item_w + gap),
+                y: well_y + pad,
+                width: item_w,
+                height: well_h - pad * 2.0,
             },
             label: lbl,
+            subtitle: None,
             active: *active,
+            scroll_fixed: false,
+            kind: ControlKind::SegmentedItem,
             action: *action,
         });
     }
 }
 
-fn push_stepper_row_into(
-    controls: &mut Vec<SettingsControl>,
-    row_labels: &mut Vec<(RectF, &'static str)>,
-    y: f32,
-    title: &'static str,
-    dec: SettingsAction,
-    inc: SettingsAction,
-) {
-    row_labels.push((
-        RectF {
-            x: 18.0,
-            y,
-            width: SETTINGS_W - 180.0,
-            height: 28.0,
-        },
-        title,
-    ));
-    controls.push(SettingsControl {
-        rect: RectF {
-            x: SETTINGS_W - 146.0,
-            y,
-            width: 34.0,
-            height: 28.0,
-        },
-        label: "-",
-        active: false,
-        action: dec,
-    });
-    controls.push(SettingsControl {
-        rect: RectF {
-            x: SETTINGS_W - 52.0,
-            y,
-            width: 34.0,
-            height: 28.0,
-        },
-        label: "+",
-        active: false,
-        action: inc,
-    });
+fn hit_test_layout_at(layout: &SettingsLayout, scroll_y: f32, lx: f32, ly: f32) -> Option<usize> {
+    for (idx, ctrl) in layout.controls.iter().enumerate() {
+        if ctrl.scroll_fixed && ctrl.rect.contains(lx, ly) {
+            return Some(idx);
+        }
+    }
+    if lx >= SIDEBAR_W && (HEADER_H..=SETTINGS_H - 2.0).contains(&ly) {
+        let cy = ly + scroll_y;
+        for (idx, ctrl) in layout.controls.iter().enumerate() {
+            if !ctrl.scroll_fixed && ctrl.rect.contains(lx, cy) {
+                return Some(idx);
+            }
+        }
+    }
+    None
 }
 
-fn build_tab_controls(
+fn build_settings_layout(
     tab: SettingsTab,
     config: &ShellCustomizationConfig,
     hide_taskbar: bool,
@@ -256,122 +283,153 @@ fn build_tab_controls(
     intercept_win: bool,
     intercept_alt_tab: bool,
     updater_phase: &UpdaterPhase,
-) -> (Vec<SettingsControl>, Vec<(RectF, &'static str)>, f32, f32) {
-    let mut controls = Vec::with_capacity(24);
-    let mut row_labels = Vec::with_capacity(12);
+) -> SettingsLayout {
+    let mut controls = Vec::with_capacity(28);
+    let mut cards = Vec::with_capacity(6);
+    let mut labels = Vec::with_capacity(16);
+    let mut preview_card = None;
+    let mut scale_badge_rect = None;
+    let mut updates_hero_rect = None;
 
-    // Close button in top-right header.
+    // Fixed header ghost close button.
     controls.push(SettingsControl {
         rect: RectF {
-            x: SETTINGS_W - 38.0,
-            y: 10.0,
+            x: SETTINGS_W - 36.0,
+            y: 11.0,
             width: 24.0,
             height: 24.0,
         },
-        label: "x",
+        label: "Close",
+        subtitle: None,
         active: false,
+        scroll_fixed: true,
+        kind: ControlKind::Close,
         action: SettingsAction::Close,
     });
 
-    // 3 Navigation tabs (`y = 48`).
-    let tab_w = (SETTINGS_W - 36.0 - 12.0) / 3.0;
-    for (i, (lbl, t)) in [
-        ("Appearance", SettingsTab::Appearance),
-        ("Layout & Scaling", SettingsTab::Layout),
-        ("Behavior & Shell", SettingsTab::Behavior),
-    ]
-    .into_iter()
-    .enumerate()
-    {
+    // Fixed left sidebar navigation items (`32 DIP` height, neutral translucent active pill).
+    for (i, (t, lbl, icon)) in SettingsTab::ALL.into_iter().enumerate() {
         controls.push(SettingsControl {
             rect: RectF {
-                x: 18.0 + (i as f32) * (tab_w + 6.0),
-                y: 48.0,
-                width: tab_w,
-                height: 30.0,
+                x: 10.0,
+                y: 74.0 + (i as f32) * 36.0,
+                width: SIDEBAR_W - 20.0,
+                height: 32.0,
             },
             label: lbl,
+            subtitle: None,
             active: tab == t,
+            scroll_fixed: true,
+            kind: ControlKind::SidebarNav(icon),
             action: SettingsAction::Tab(t),
         });
     }
 
-    let mut y = 96.0;
-    let mut updater_section_y = 0.0_f32;
+    let mut y = HEADER_H + 14.0;
     match tab {
         SettingsTab::Appearance => {
-            push_pill_row_into(
-                &mut controls,
-                &mut row_labels,
+            let pv = RectF {
+                x: CONTENT_X,
                 y,
-                "Surface Theme",
-                &[
-                    (
-                        "Obsidian",
-                        config.surface_theme == SurfaceThemePreset::Obsidian,
-                        SettingsAction::Theme(SurfaceThemePreset::Obsidian),
-                    ),
-                    (
-                        "Liquid",
-                        config.surface_theme == SurfaceThemePreset::LiquidGlass,
-                        SettingsAction::Theme(SurfaceThemePreset::LiquidGlass),
-                    ),
-                    (
-                        "Daylight",
-                        config.surface_theme == SurfaceThemePreset::DaylightGlass,
-                        SettingsAction::Theme(SurfaceThemePreset::DaylightGlass),
-                    ),
-                    (
-                        "Cyber",
-                        config.surface_theme == SurfaceThemePreset::CyberHud,
-                        SettingsAction::Theme(SurfaceThemePreset::CyberHud),
-                    ),
-                    (
-                        "Warm",
-                        config.surface_theme == SurfaceThemePreset::WarmStudio,
-                        SettingsAction::Theme(SurfaceThemePreset::WarmStudio),
-                    ),
-                ],
-            );
-            y += 68.0;
-            push_pill_row_into(
+                width: CONTENT_W,
+                height: 76.0,
+            };
+            preview_card = Some(pv);
+            y = pv.bottom() + 14.0;
+
+            // Group 1: Surface Theme Swatch Cards (external eyebrow).
+            y += EYEBROW_H + EYEBROW_GAP;
+            let theme_card_h = 78.0;
+            cards.push(SectionCard {
+                rect: RectF {
+                    x: CONTENT_X,
+                    y,
+                    width: CONTENT_W,
+                    height: theme_card_h,
+                },
+                eyebrow: Some("SURFACE THEME"),
+                dividers: Vec::new(),
+                wells: Vec::new(),
+            });
+            let theme_items = [
+                ("Obsidian", SurfaceThemePreset::Obsidian),
+                ("Liquid", SurfaceThemePreset::LiquidGlass),
+                ("Daylight", SurfaceThemePreset::DaylightGlass),
+                ("Cyber", SurfaceThemePreset::CyberHud),
+                ("Warm", SurfaceThemePreset::WarmStudio),
+            ];
+            let gap = 8.0;
+            let sw_w = (CONTENT_W - 24.0 - gap * 4.0) / 5.0;
+            for (i, (lbl, preset)) in theme_items.into_iter().enumerate() {
+                controls.push(SettingsControl {
+                    rect: RectF {
+                        x: CONTENT_X + 12.0 + (i as f32) * (sw_w + gap),
+                        y: y + 10.0,
+                        width: sw_w,
+                        height: 58.0,
+                    },
+                    label: lbl,
+                    subtitle: None,
+                    active: config.surface_theme == preset,
+                    scroll_fixed: false,
+                    kind: ControlKind::ThemeCard(preset),
+                    action: SettingsAction::Theme(preset),
+                });
+            }
+            y += theme_card_h + 14.0;
+
+            // Group 2: Accent Color Dots (external eyebrow).
+            y += EYEBROW_H + EYEBROW_GAP;
+            let accent_card_h = 48.0;
+            cards.push(SectionCard {
+                rect: RectF {
+                    x: CONTENT_X,
+                    y,
+                    width: CONTENT_W,
+                    height: accent_card_h,
+                },
+                eyebrow: Some("ACCENT COLOR"),
+                dividers: Vec::new(),
+                wells: Vec::new(),
+            });
+            let accent_items = [
+                ("Indigo", AccentColorPreset::Indigo),
+                ("Emerald", AccentColorPreset::Emerald),
+                ("Amber", AccentColorPreset::Amber),
+                ("Rose", AccentColorPreset::Rose),
+                ("Ice", AccentColorPreset::Ice),
+            ];
+            let a_gap = 6.0;
+            let a_w = (CONTENT_W - 24.0 - a_gap * 4.0) / 5.0;
+            for (i, (lbl, preset)) in accent_items.into_iter().enumerate() {
+                controls.push(SettingsControl {
+                    rect: RectF {
+                        x: CONTENT_X + 12.0 + (i as f32) * (a_w + a_gap),
+                        y: y + 9.0,
+                        width: a_w,
+                        height: 30.0,
+                    },
+                    label: lbl,
+                    subtitle: None,
+                    active: config.accent_color == preset,
+                    scroll_fixed: false,
+                    kind: ControlKind::AccentSwatch(preset),
+                    action: SettingsAction::Accent(preset),
+                });
+            }
+            y += accent_card_h + 14.0;
+
+            // Group 3: Shape Profile, Border Style, Animation Style (`44 DIP` rows).
+            y += EYEBROW_H + EYEBROW_GAP;
+            let geom_y = y;
+            let geom_h = ROW_H * 3.0;
+            let mut wells = Vec::with_capacity(3);
+            let dividers = vec![geom_y + ROW_H, geom_y + ROW_H * 2.0];
+            push_segmented_row(
                 &mut controls,
-                &mut row_labels,
-                y,
-                "Accent Color",
-                &[
-                    (
-                        "Indigo",
-                        config.accent_color == AccentColorPreset::Indigo,
-                        SettingsAction::Accent(AccentColorPreset::Indigo),
-                    ),
-                    (
-                        "Emerald",
-                        config.accent_color == AccentColorPreset::Emerald,
-                        SettingsAction::Accent(AccentColorPreset::Emerald),
-                    ),
-                    (
-                        "Amber",
-                        config.accent_color == AccentColorPreset::Amber,
-                        SettingsAction::Accent(AccentColorPreset::Amber),
-                    ),
-                    (
-                        "Rose",
-                        config.accent_color == AccentColorPreset::Rose,
-                        SettingsAction::Accent(AccentColorPreset::Rose),
-                    ),
-                    (
-                        "Ice",
-                        config.accent_color == AccentColorPreset::Ice,
-                        SettingsAction::Accent(AccentColorPreset::Ice),
-                    ),
-                ],
-            );
-            y += 68.0;
-            push_pill_row_into(
-                &mut controls,
-                &mut row_labels,
-                y,
+                &mut labels,
+                &mut wells,
+                geom_y,
                 "Shape Profile",
                 &[
                     (
@@ -391,11 +449,11 @@ fn build_tab_controls(
                     ),
                 ],
             );
-            y += 68.0;
-            push_pill_row_into(
+            push_segmented_row(
                 &mut controls,
-                &mut row_labels,
-                y,
+                &mut labels,
+                &mut wells,
+                geom_y + ROW_H,
                 "Border Style",
                 &[
                     (
@@ -410,11 +468,11 @@ fn build_tab_controls(
                     ),
                 ],
             );
-            y += 68.0;
-            push_pill_row_into(
+            push_segmented_row(
                 &mut controls,
-                &mut row_labels,
-                y,
+                &mut labels,
+                &mut wells,
+                geom_y + ROW_H * 2.0,
                 "Animation Style",
                 &[
                     (
@@ -434,32 +492,79 @@ fn build_tab_controls(
                     ),
                 ],
             );
+            cards.push(SectionCard {
+                rect: RectF {
+                    x: CONTENT_X,
+                    y: geom_y,
+                    width: CONTENT_W,
+                    height: geom_h,
+                },
+                eyebrow: Some("GEOMETRY & MOTION"),
+                dividers,
+                wells,
+            });
+            y += geom_h;
         }
         SettingsTab::Layout => {
+            let pv = RectF {
+                x: CONTENT_X,
+                y,
+                width: CONTENT_W,
+                height: 76.0,
+            };
+            preview_card = Some(pv);
+            y = pv.bottom() + 14.0;
+
+            // Group 1: Visual Bar Position selector (external eyebrow).
+            y += EYEBROW_H + EYEBROW_GAP;
             let pos = BarPosition::from_config(config);
-            push_pill_row_into(
+            let pos_card_h = 108.0;
+            cards.push(SectionCard {
+                rect: RectF {
+                    x: CONTENT_X,
+                    y,
+                    width: CONTENT_W,
+                    height: pos_card_h,
+                },
+                eyebrow: Some("BAR POSITION"),
+                dividers: Vec::new(),
+                wells: Vec::new(),
+            });
+            let mon_gap = 10.0;
+            let mon_w = (CONTENT_W - 24.0 - mon_gap) * 0.5;
+            for (i, (lbl, target_pos)) in
+                [("Top", BarPosition::Top), ("Bottom", BarPosition::Bottom)]
+                    .into_iter()
+                    .enumerate()
+            {
+                controls.push(SettingsControl {
+                    rect: RectF {
+                        x: CONTENT_X + 12.0 + (i as f32) * (mon_w + mon_gap),
+                        y: y + 11.0,
+                        width: mon_w,
+                        height: 86.0,
+                    },
+                    label: lbl,
+                    subtitle: None,
+                    active: pos == target_pos,
+                    scroll_fixed: false,
+                    kind: ControlKind::MonitorCard(target_pos),
+                    action: SettingsAction::BarPos(target_pos),
+                });
+            }
+            y += pos_card_h + 14.0;
+
+            // Group 2: Size Preset + Manual Scale interactive track & steppers.
+            y += EYEBROW_H + EYEBROW_GAP;
+            let size_y = y;
+            let size_h = ROW_H + 74.0;
+            let mut wells = Vec::with_capacity(1);
+            let dividers = vec![size_y + ROW_H];
+            push_segmented_row(
                 &mut controls,
-                &mut row_labels,
-                y,
-                "Bar Position",
-                &[
-                    (
-                        "Top",
-                        pos == BarPosition::Top,
-                        SettingsAction::BarPos(BarPosition::Top),
-                    ),
-                    (
-                        "Bottom",
-                        pos == BarPosition::Bottom,
-                        SettingsAction::BarPos(BarPosition::Bottom),
-                    ),
-                ],
-            );
-            y += 70.0;
-            push_pill_row_into(
-                &mut controls,
-                &mut row_labels,
-                y,
+                &mut labels,
+                &mut wells,
+                size_y,
                 "Size Preset",
                 &[
                     (
@@ -479,92 +584,203 @@ fn build_tab_controls(
                     ),
                 ],
             );
-            push_stepper_row_into(
-                &mut controls,
-                &mut row_labels,
-                LAYOUT_SCALE_ROW_Y,
-                "Manual Scale (75% - 115%)",
-                SettingsAction::ScaleDelta(-5),
-                SettingsAction::ScaleDelta(5),
-            );
+
+            let scale_top = size_y + ROW_H + 10.0;
+            labels.push(TextItem {
+                rect: RectF {
+                    x: CONTENT_X + 14.0,
+                    y: scale_top,
+                    width: CONTENT_W - 92.0,
+                    height: 18.0,
+                },
+                text: "Manual Scale (75% - 115%)",
+                is_subtitle: false,
+            });
+            scale_badge_rect = Some(RectF {
+                x: CONTENT_X + CONTENT_W - 60.0,
+                y: scale_top - 2.0,
+                width: 46.0,
+                height: 22.0,
+            });
+
+            let bar_y = size_y + ROW_H + 38.0;
+            let btn_w = 26.0;
+            let btn_h = 24.0;
+            controls.push(SettingsControl {
+                rect: RectF {
+                    x: CONTENT_X + 14.0,
+                    y: bar_y,
+                    width: btn_w,
+                    height: btn_h,
+                },
+                label: "-",
+                subtitle: None,
+                active: false,
+                scroll_fixed: false,
+                kind: ControlKind::StepperBtn,
+                action: SettingsAction::ScaleDelta(-5),
+            });
+            let track_x = CONTENT_X + 14.0 + btn_w + 10.0;
+            let track_w = CONTENT_W - 28.0 - btn_w * 2.0 - 20.0;
+            controls.push(SettingsControl {
+                rect: RectF {
+                    x: track_x,
+                    y: bar_y,
+                    width: track_w,
+                    height: btn_h,
+                },
+                label: "Scale",
+                subtitle: None,
+                active: false,
+                scroll_fixed: false,
+                kind: ControlKind::ScaleTrack,
+                action: SettingsAction::ScaleBar,
+            });
+            controls.push(SettingsControl {
+                rect: RectF {
+                    x: CONTENT_X + CONTENT_W - 14.0 - btn_w,
+                    y: bar_y,
+                    width: btn_w,
+                    height: btn_h,
+                },
+                label: "+",
+                subtitle: None,
+                active: false,
+                scroll_fixed: false,
+                kind: ControlKind::StepperBtn,
+                action: SettingsAction::ScaleDelta(5),
+            });
+
+            cards.push(SectionCard {
+                rect: RectF {
+                    x: CONTENT_X,
+                    y: size_y,
+                    width: CONTENT_W,
+                    height: size_h,
+                },
+                eyebrow: Some("SIZING & SCALE"),
+                dividers,
+                wells,
+            });
+            y += size_h;
         }
         SettingsTab::Behavior => {
-            let toggles: [(&'static str, bool, SettingsAction); 9] = [
+            // Group 1: SYSTEM & TASKBAR (`44 DIP` compact inset grouped rows).
+            y += EYEBROW_H + EYEBROW_GAP;
+            let group1: [(&'static str, &'static str, bool, SettingsAction); 3] = [
                 (
                     "Start with Windows",
+                    "Launch LimzShell automatically at sign-in",
                     autostart_enabled,
                     SettingsAction::ToggleAutostart,
                 ),
                 (
                     "Hide Windows Taskbar",
+                    "Keep the native taskbar hidden while running",
                     hide_taskbar,
                     SettingsAction::ToggleHideTaskbar,
                 ),
                 (
                     "Fullscreen Auto-Hide",
+                    "Hide overlays during fullscreen games and videos",
                     config.auto_hide_pill_in_fullscreen,
                     SettingsAction::ToggleFullscreenAutoHide,
                 ),
+            ];
+            let g1_h = (group1.len() as f32) * ROW_H;
+            let mut g1_divs = Vec::new();
+            for (i, (lbl, sub, on, act)) in group1.into_iter().enumerate() {
+                let ry = y + (i as f32) * ROW_H;
+                if i > 0 {
+                    g1_divs.push(ry);
+                }
+                controls.push(SettingsControl {
+                    rect: RectF {
+                        x: CONTENT_X + 4.0,
+                        y: ry + 2.0,
+                        width: CONTENT_W - 8.0,
+                        height: ROW_H - 4.0,
+                    },
+                    label: lbl,
+                    subtitle: Some(sub),
+                    active: on,
+                    scroll_fixed: false,
+                    kind: ControlKind::ToggleRow,
+                    action: act,
+                });
+            }
+            cards.push(SectionCard {
+                rect: RectF {
+                    x: CONTENT_X,
+                    y,
+                    width: CONTENT_W,
+                    height: g1_h,
+                },
+                eyebrow: Some("SYSTEM & TASKBAR"),
+                dividers: g1_divs,
+                wells: Vec::new(),
+            });
+            y += g1_h + 14.0;
+
+            // Group 2: HUD & NOTIFICATIONS.
+            y += EYEBROW_H + EYEBROW_GAP;
+            let group2: [(&'static str, &'static str, bool, SettingsAction); 4] = [
                 (
                     "Suppress Native Toasts",
+                    "Route desktop notifications into Top Pill",
                     config.suppress_native_toasts,
                     SettingsAction::ToggleSuppressToasts,
                 ),
                 (
                     "Hardware Volume/Brightness HUD",
+                    "Show compact HUD on volume or brightness changes",
                     config.hardware_hud_enabled,
                     SettingsAction::ToggleHardwareHud,
                 ),
                 (
                     "Show Idle Battery",
+                    "Display battery percentage on the resting Top Pill",
                     config.show_idle_battery,
                     SettingsAction::ToggleIdleBattery,
                 ),
                 (
                     "Pomodoro Chime",
+                    "Play a subtle chime when sessions finish",
                     config.pomodoro_chime_enabled,
                     SettingsAction::TogglePomodoroChime,
                 ),
-                (
-                    "Intercept Win Key (WinSearch)",
-                    intercept_win,
-                    SettingsAction::ToggleWinKeyHook,
-                ),
-                (
-                    "Intercept Alt+Tab (Window Switcher)",
-                    intercept_alt_tab,
-                    SettingsAction::ToggleAltTabHook,
-                ),
             ];
-            for (lbl, on, act) in toggles {
-                row_labels.push((
-                    RectF {
-                        x: 18.0,
-                        y,
-                        width: SETTINGS_W - 110.0,
-                        height: 28.0,
-                    },
-                    lbl,
-                ));
+            let g2_h = (group2.len() as f32 + 1.0) * ROW_H;
+            let mut g2_divs = Vec::new();
+            let mut g2_wells = Vec::new();
+            for (i, (lbl, sub, on, act)) in group2.into_iter().enumerate() {
+                let ry = y + (i as f32) * ROW_H;
+                if i > 0 {
+                    g2_divs.push(ry);
+                }
                 controls.push(SettingsControl {
                     rect: RectF {
-                        x: SETTINGS_W - 84.0,
-                        y,
-                        width: 66.0,
-                        height: 26.0,
+                        x: CONTENT_X + 4.0,
+                        y: ry + 2.0,
+                        width: CONTENT_W - 8.0,
+                        height: ROW_H - 4.0,
                     },
-                    label: if on { "On" } else { "Off" },
+                    label: lbl,
+                    subtitle: Some(sub),
                     active: on,
+                    scroll_fixed: false,
+                    kind: ControlKind::ToggleRow,
                     action: act,
                 });
-                y += 35.0;
             }
-            y += 6.0;
-            push_pill_row_into(
+            let chime_y = y + (group2.len() as f32) * ROW_H;
+            g2_divs.push(chime_y);
+            push_segmented_row(
                 &mut controls,
-                &mut row_labels,
-                y,
-                "Pomodoro Chime Volume",
+                &mut labels,
+                &mut g2_wells,
+                chime_y,
+                "Chime Volume",
                 &[
                     (
                         "Low",
@@ -583,51 +799,166 @@ fn build_tab_controls(
                     ),
                 ],
             );
-            y += 66.0;
-            updater_section_y = y;
-            row_labels.push((
-                RectF {
-                    x: 18.0,
+            cards.push(SectionCard {
+                rect: RectF {
+                    x: CONTENT_X,
                     y,
-                    width: SETTINGS_W - 200.0,
-                    height: 18.0,
+                    width: CONTENT_W,
+                    height: g2_h,
                 },
-                "Updates & About",
-            ));
+                eyebrow: Some("HUD & NOTIFICATIONS"),
+                dividers: g2_divs,
+                wells: g2_wells,
+            });
+            y += g2_h + 14.0;
+
+            // Group 3: KEYBOARD HOOKS.
+            y += EYEBROW_H + EYEBROW_GAP;
+            let group3: [(&'static str, &'static str, bool, SettingsAction); 2] = [
+                (
+                    "Intercept Win Key (WinSearch)",
+                    "Expand unified WinSearch on solo Windows key tap",
+                    intercept_win,
+                    SettingsAction::ToggleWinKeyHook,
+                ),
+                (
+                    "Intercept Alt+Tab (Window Switcher)",
+                    "Expand unified horizontal switcher on Alt+Tab",
+                    intercept_alt_tab,
+                    SettingsAction::ToggleAltTabHook,
+                ),
+            ];
+            let g3_h = (group3.len() as f32) * ROW_H;
+            let mut g3_divs = Vec::new();
+            for (i, (lbl, sub, on, act)) in group3.into_iter().enumerate() {
+                let ry = y + (i as f32) * ROW_H;
+                if i > 0 {
+                    g3_divs.push(ry);
+                }
+                controls.push(SettingsControl {
+                    rect: RectF {
+                        x: CONTENT_X + 4.0,
+                        y: ry + 2.0,
+                        width: CONTENT_W - 8.0,
+                        height: ROW_H - 4.0,
+                    },
+                    label: lbl,
+                    subtitle: Some(sub),
+                    active: on,
+                    scroll_fixed: false,
+                    kind: ControlKind::ToggleRow,
+                    action: act,
+                });
+            }
+            cards.push(SectionCard {
+                rect: RectF {
+                    x: CONTENT_X,
+                    y,
+                    width: CONTENT_W,
+                    height: g3_h,
+                },
+                eyebrow: Some("KEYBOARD HOOKS"),
+                dividers: g3_divs,
+                wells: Vec::new(),
+            });
+            y += g3_h;
+        }
+        SettingsTab::Updates => {
+            y += EYEBROW_H + EYEBROW_GAP;
+            let hero_h = 196.0;
+            let hero = RectF {
+                x: CONTENT_X,
+                y,
+                width: CONTENT_W,
+                height: hero_h,
+            };
+            updates_hero_rect = Some(hero);
+            cards.push(SectionCard {
+                rect: hero,
+                eyebrow: Some("SOFTWARE & VERSION"),
+                dividers: vec![hero.y + 68.0],
+                wells: Vec::new(),
+            });
+
             let (btn_label, btn_active) = match updater_phase {
                 UpdaterPhase::Checking => ("Checking...", false),
                 UpdaterPhase::UpdateAvailable { .. } => ("Download & Install", true),
                 UpdaterPhase::Downloading { .. } => ("Downloading...", false),
                 UpdaterPhase::ReadyToInstall { .. } => ("Install & Restart", true),
                 UpdaterPhase::Idle | UpdaterPhase::UpToDate | UpdaterPhase::Error(_) => {
-                    ("Check for Updates", false)
+                    ("Check for Updates", true)
                 }
             };
             controls.push(SettingsControl {
                 rect: RectF {
-                    x: SETTINGS_W - 172.0,
-                    y: y + 12.0,
-                    width: 154.0,
-                    height: 30.0,
+                    x: hero.x + 16.0,
+                    y: hero.bottom() - 48.0,
+                    width: 178.0,
+                    height: 34.0,
                 },
                 label: btn_label,
+                subtitle: None,
                 active: btn_active,
+                scroll_fixed: false,
+                kind: ControlKind::PrimaryCta,
                 action: SettingsAction::UpdaterPrimaryAction,
             });
+            y += hero_h;
         }
     }
 
-    let max_bottom = controls
-        .iter()
-        .map(|c| c.rect.bottom())
-        .fold(0.0_f32, f32::max);
-    let height_dip = (max_bottom + SETTINGS_BOTTOM_PAD).ceil();
-    (controls, row_labels, height_dip, updater_section_y)
+    SettingsLayout {
+        controls,
+        cards,
+        labels,
+        preview_card,
+        scale_badge_rect,
+        updates_hero_rect,
+        content_height_dip: (y + SETTINGS_BOTTOM_PAD).ceil(),
+    }
+}
+
+struct SettingsFormats {
+    brand_title: IDWriteTextFormat,
+    header_title: IDWriteTextFormat,
+    eyebrow: IDWriteTextFormat,
+    row_label: IDWriteTextFormat,
+    row_subtitle: IDWriteTextFormat,
+    badge: IDWriteTextFormat,
+    pill: IDWriteTextFormat,
+    nav: IDWriteTextFormat,
+}
+
+struct SettingsState {
+    hwnd: HWND,
+    scale: f32,
+    visible: bool,
+    tab: SettingsTab,
+    scroll_y: f32,
+    config: ShellCustomizationConfig,
+    hide_taskbar: bool,
+    autostart_enabled: bool,
+    intercept_win: bool,
+    intercept_alt_tab: bool,
+    updater_status: UpdaterStatus,
+    palette: ThemePalette,
+    gpu: Rc<RefCell<SharedGraphicsDevice>>,
+    surface: WindowRenderSurface,
+    formats: SettingsFormats,
+    core: Rc<RefCell<CoreBridge>>,
+    layout: SettingsLayout,
+    hovered_idx: Option<usize>,
+    pending_broadcast: Option<ShellCustomizationConfig>,
+    dirty: bool,
 }
 
 impl SettingsState {
+    fn max_scroll(&self) -> f32 {
+        (self.layout.content_height_dip - SETTINGS_H).max(0.0)
+    }
+
     fn rebuild_controls(&mut self) {
-        let (controls, row_labels, next_h, updater_y) = build_tab_controls(
+        self.layout = build_settings_layout(
             self.tab,
             &self.config,
             self.hide_taskbar,
@@ -636,48 +967,27 @@ impl SettingsState {
             self.intercept_alt_tab,
             &self.updater_status.phase,
         );
-        self.controls = controls;
-        self.row_labels = row_labels;
-        self.updater_section_y = updater_y;
-        let height_changed = (self.window_height_dip - next_h).abs() > 0.5;
-        self.window_height_dip = next_h;
-        if height_changed {
-            self.resize_surface_to_current_height();
-        }
+        self.scroll_y = self.scroll_y.clamp(0.0, self.max_scroll());
         self.dirty = true;
     }
 
-    fn resize_surface_to_current_height(&mut self) {
-        let w_px = (SETTINGS_W * self.scale).round().max(1.0) as u32;
-        let h_px = (self.window_height_dip * self.scale).round().max(1.0) as u32;
-        if self.surface.width_px != w_px || self.surface.height_px != h_px {
-            let mut dev = self.gpu.borrow_mut();
-            let _ = self.surface.resize(&mut dev, w_px, h_px, self.scale);
-            drop(dev);
-            unsafe {
-                let _ = SetWindowPos(
-                    self.hwnd,
-                    HWND_TOPMOST,
-                    0,
-                    0,
-                    w_px as i32,
-                    h_px as i32,
-                    SWP_NOMOVE | SWP_NOACTIVATE,
-                );
-            }
-        }
+    fn hit_test_control(&self, lx: f32, ly: f32) -> Option<usize> {
+        hit_test_layout_at(&self.layout, self.scroll_y, lx, ly)
     }
 
-    fn apply_action(&mut self, action: SettingsAction) {
+    fn apply_action(&mut self, action: SettingsAction, click_x: f32) {
         match action {
             SettingsAction::Close => {
                 self.hide();
                 return;
             }
             SettingsAction::Tab(t) => {
-                self.tab = t;
-                self.hovered_idx = None;
-                self.rebuild_controls();
+                if self.tab != t {
+                    self.tab = t;
+                    self.scroll_y = 0.0;
+                    self.hovered_idx = None;
+                    self.rebuild_controls();
+                }
                 return;
             }
             SettingsAction::Theme(v) => self.config.surface_theme = v,
@@ -694,6 +1004,20 @@ impl SettingsState {
                 let next = (self.config.bottom_dock_scale_percent as i16 + d).clamp(75, 115) as u16;
                 self.config.top_pill_scale_percent = next;
                 self.config.bottom_dock_scale_percent = next;
+            }
+            SettingsAction::ScaleBar => {
+                if let Some(ctrl) = self
+                    .layout
+                    .controls
+                    .iter()
+                    .find(|c| c.action == SettingsAction::ScaleBar)
+                {
+                    let ratio = ((click_x - ctrl.rect.x) / ctrl.rect.width.max(1.0)).clamp(0.0, 1.0);
+                    let raw = 75.0 + ratio * 40.0;
+                    let snapped = ((raw / 5.0).round() as u16 * 5).clamp(75, 115);
+                    self.config.top_pill_scale_percent = snapped;
+                    self.config.bottom_dock_scale_percent = snapped;
+                }
             }
             SettingsAction::ToggleHideTaskbar => self.hide_taskbar = !self.hide_taskbar,
             SettingsAction::ToggleFullscreenAutoHide => {
@@ -782,10 +1106,15 @@ impl SettingsState {
         self.autostart_enabled = self.core.borrow().is_autostart_enabled();
         self.updater_status = self.core.borrow().updater_status_snapshot();
         self.rebuild_controls();
-        self.resize_surface_to_current_height();
 
         let w_px = (SETTINGS_W * scale).round() as i32;
-        let h_px = (self.window_height_dip * scale).round() as i32;
+        let h_px = (SETTINGS_H * scale).round() as i32;
+        if self.surface.width_px != w_px as u32 || self.surface.height_px != h_px as u32 {
+            let mut dev = self.gpu.borrow_mut();
+            let _ = self
+                .surface
+                .resize(&mut dev, w_px as u32, h_px as u32, scale);
+        }
         let x = mon_rect.left + ((mon_rect.right - mon_rect.left) - w_px) / 2;
         let y = mon_rect.top + ((mon_rect.bottom - mon_rect.top) - h_px) / 2;
 
@@ -863,25 +1192,72 @@ impl SettingsState {
                 x: 2.0,
                 y: 2.0,
                 width: SETTINGS_W - 4.0,
-                height: self.window_height_dip - 4.0,
+                height: SETTINGS_H - 4.0,
             };
             self.surface.solid_brush.SetColor(&p.surface_mid.to_d2d());
-            ctx.FillRoundedRectangle(&rr(shell, 18.0), &self.surface.solid_brush);
+            ctx.FillRoundedRectangle(&rr(shell, 16.0), &self.surface.solid_brush);
+
+            // Deeper left sidebar panel clipped to left column.
+            ctx.PushAxisAlignedClip(
+                &to_d2d_rect(RectF {
+                    x: 2.0,
+                    y: 2.0,
+                    width: SIDEBAR_W - 2.0,
+                    height: SETTINGS_H - 4.0,
+                }),
+                D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+            );
+            self.surface
+                .solid_brush
+                .SetColor(&p.surface_bottom.to_d2d());
+            ctx.FillRoundedRectangle(&rr(shell, 16.0), &self.surface.solid_brush);
+            ctx.PopAxisAlignedClip();
+
+            // Subtle 6% vertical hairline divider between sidebar and content pane.
+            let sidebar_div = if p.is_light {
+                Rgba::from_hex(0x0F172A, 0.08)
+            } else {
+                Rgba::from_hex(0xFFFFFF, 0.06)
+            };
+            self.surface.solid_brush.SetColor(&sidebar_div.to_d2d());
+            ctx.DrawLine(
+                D2D_POINT_2F {
+                    x: SIDEBAR_W,
+                    y: 2.0,
+                },
+                D2D_POINT_2F {
+                    x: SIDEBAR_W,
+                    y: SETTINGS_H - 2.0,
+                },
+                &self.surface.solid_brush,
+                1.0,
+                None,
+            );
+
+            // Top specular rim.
             self.surface.solid_brush.SetColor(&p.specular_top.to_d2d());
             ctx.DrawLine(
-                D2D_POINT_2F { x: 20.0, y: 3.0 },
+                D2D_POINT_2F { x: 18.0, y: 3.0 },
                 D2D_POINT_2F {
-                    x: SETTINGS_W - 20.0,
+                    x: SETTINGS_W - 18.0,
                     y: 3.0,
                 },
                 &self.surface.solid_brush,
                 1.0,
                 None,
             );
-            self.surface.solid_brush.SetColor(&p.border.to_d2d());
-            ctx.DrawRoundedRectangle(&rr(shell, 18.0), &self.surface.solid_brush, 1.0, None);
 
-            // Draggable header bar with Lucide Settings icon.
+            // Restrained sidebar brand header: calm 26x26 glass well (no neon accent box).
+            let brand_badge = RectF {
+                x: 14.0,
+                y: 16.0,
+                width: 26.0,
+                height: 26.0,
+            };
+            self.surface.solid_brush.SetColor(&p.well_bg.to_d2d());
+            ctx.FillRoundedRectangle(&rr(brand_badge, 7.0), &self.surface.solid_brush);
+            self.surface.solid_brush.SetColor(&sidebar_div.to_d2d());
+            ctx.DrawRoundedRectangle(&rr(brand_badge, 7.0), &self.surface.solid_brush, 1.0, None);
             {
                 let gpu = self.gpu.borrow();
                 draw_lucide_centered(
@@ -889,112 +1265,556 @@ impl SettingsState {
                     &gpu,
                     &self.surface.solid_brush,
                     LucideIcon::Settings,
-                    28.0,
-                    22.0,
-                    16.0,
+                    brand_badge.x + brand_badge.width * 0.5,
+                    brand_badge.y + brand_badge.height * 0.5,
+                    13.5,
                     p.text_secondary,
                 );
             }
-
             self.draw_text(
-                "LimzShell Settings",
-                &self.formats.title,
+                "LimzShell",
+                &self.formats.brand_title,
                 RectF {
-                    x: 44.0,
-                    y: 10.0,
-                    width: 240.0,
-                    height: 24.0,
+                    x: 48.0,
+                    y: 13.0,
+                    width: SIDEBAR_W - 56.0,
+                    height: 18.0,
                 },
                 p.text_primary,
             );
-            self.surface.solid_brush.SetColor(&p.divider.to_d2d());
+            self.draw_tabular_text(
+                current_app_version(),
+                &self.formats.row_subtitle,
+                RectF {
+                    x: 48.0,
+                    y: 31.0,
+                    width: SIDEBAR_W - 56.0,
+                    height: 14.0,
+                },
+                p.text_muted,
+            );
+
+            // Right header title + subtle hairline divider.
+            self.draw_text(
+                self.tab.title(),
+                &self.formats.header_title,
+                RectF {
+                    x: CONTENT_X,
+                    y: 13.0,
+                    width: 280.0,
+                    height: 22.0,
+                },
+                p.text_primary,
+            );
+            self.surface.solid_brush.SetColor(&sidebar_div.to_d2d());
             ctx.DrawLine(
-                D2D_POINT_2F { x: 18.0, y: 40.0 },
                 D2D_POINT_2F {
-                    x: SETTINGS_W - 18.0,
-                    y: 40.0,
+                    x: SIDEBAR_W + 1.0,
+                    y: HEADER_H,
+                },
+                D2D_POINT_2F {
+                    x: SETTINGS_W - 2.0,
+                    y: HEADER_H,
                 },
                 &self.surface.solid_brush,
                 1.0,
                 None,
             );
 
-            // Row & section labels.
-            for (r, text) in &self.row_labels {
-                self.draw_text(text, &self.formats.section, *r, p.text_secondary);
+            // Fixed chrome controls (sidebar tabs + close button).
+            for (idx, ctrl) in self.layout.controls.iter().enumerate() {
+                if ctrl.scroll_fixed {
+                    self.draw_control(idx, ctrl, p);
+                }
             }
 
-            // Live unified scale readout on Layout tab.
-            if self.tab == SettingsTab::Layout {
-                let scale_s = format!("{}%", self.config.bottom_dock_scale_percent);
-                self.draw_text(
-                    &scale_s,
-                    &self.formats.pill,
-                    RectF {
-                        x: SETTINGS_W - 110.0,
-                        y: LAYOUT_SCALE_ROW_Y,
-                        width: 56.0,
-                        height: 28.0,
-                    },
-                    p.text_primary,
-                );
+            // Scrollable right content pane.
+            ctx.PushAxisAlignedClip(
+                &to_d2d_rect(RectF {
+                    x: SIDEBAR_W + 1.0,
+                    y: HEADER_H + 1.0,
+                    width: SETTINGS_W - SIDEBAR_W - 3.0,
+                    height: SETTINGS_H - HEADER_H - 3.0,
+                }),
+                D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+            );
+            ctx.SetTransform(&Matrix3x2::translation(0.0, -self.scroll_y));
+
+            if let Some(pv) = self.layout.preview_card {
+                self.draw_live_bar_preview(pv, p);
             }
 
-            // Compact Updates & About status readout on Behavior tab.
-            if self.tab == SettingsTab::Behavior && self.updater_section_y > 0.0 {
-                let div_y = self.updater_section_y - 10.0;
-                self.surface.solid_brush.SetColor(&p.divider.to_d2d());
-                ctx.DrawLine(
-                    D2D_POINT_2F { x: 18.0, y: div_y },
-                    D2D_POINT_2F {
-                        x: SETTINGS_W - 18.0,
-                        y: div_y,
-                    },
-                    &self.surface.solid_brush,
-                    1.0,
-                    None,
-                );
-                let version_line = format!(
-                    "LimzShell v{}  |  {}",
-                    current_app_version(),
-                    format_updater_status_summary(&self.updater_status.phase)
-                );
-                let status_col = match self.updater_status.phase {
-                    UpdaterPhase::UpdateAvailable { .. } | UpdaterPhase::ReadyToInstall { .. } => {
-                        p.accent
-                    }
-                    UpdaterPhase::Error(_) => p.semantic_crimson,
-                    _ => p.text_secondary,
+            for card in &self.layout.cards {
+                if let Some(eyebrow) = card.eyebrow {
+                    self.draw_text(
+                        eyebrow,
+                        &self.formats.eyebrow,
+                        RectF {
+                            x: card.rect.x + 2.0,
+                            y: card.rect.y - EYEBROW_H - EYEBROW_GAP,
+                            width: card.rect.width - 4.0,
+                            height: EYEBROW_H,
+                        },
+                        p.text_muted,
+                    );
+                }
+                self.surface.solid_brush.SetColor(&p.card_bg.to_d2d());
+                ctx.FillRoundedRectangle(&rr(card.rect, 10.0), &self.surface.solid_brush);
+                self.surface.solid_brush.SetColor(&p.card_border.to_d2d());
+                ctx.DrawRoundedRectangle(&rr(card.rect, 10.0), &self.surface.solid_brush, 1.0, None);
+                for &div_y in &card.dividers {
+                    self.surface.solid_brush.SetColor(&p.divider.to_d2d());
+                    ctx.DrawLine(
+                        D2D_POINT_2F {
+                            x: card.rect.x + 14.0,
+                            y: div_y,
+                        },
+                        D2D_POINT_2F {
+                            x: card.rect.right() - 14.0,
+                            y: div_y,
+                        },
+                        &self.surface.solid_brush,
+                        1.0,
+                        None,
+                    );
+                }
+                for well in &card.wells {
+                    self.surface.solid_brush.SetColor(&p.well_bg.to_d2d());
+                    ctx.FillRoundedRectangle(&rr(*well, 7.0), &self.surface.solid_brush);
+                    self.surface.solid_brush.SetColor(&p.card_border.to_d2d());
+                    ctx.DrawRoundedRectangle(&rr(*well, 7.0), &self.surface.solid_brush, 1.0, None);
+                }
+            }
+
+            for item in &self.layout.labels {
+                let (fmt, col) = if item.is_subtitle {
+                    (&self.formats.row_subtitle, p.text_secondary)
+                } else {
+                    (&self.formats.row_label, p.text_primary)
                 };
-                self.draw_text(
-                    &version_line,
-                    &self.formats.section,
-                    RectF {
-                        x: 18.0,
-                        y: self.updater_section_y + 22.0,
-                        width: SETTINGS_W - 200.0,
-                        height: 20.0,
-                    },
-                    status_col,
+                self.draw_text(item.text, fmt, item.rect, col);
+            }
+
+            if let Some(badge_r) = self.layout.scale_badge_rect {
+                self.surface.solid_brush.SetColor(&p.well_bg.to_d2d());
+                ctx.FillRoundedRectangle(&rr(badge_r, 6.0), &self.surface.solid_brush);
+                self.surface.solid_brush.SetColor(&p.card_border.to_d2d());
+                ctx.DrawRoundedRectangle(&rr(badge_r, 6.0), &self.surface.solid_brush, 1.0, None);
+                let scale_s = format!("{}%", self.config.bottom_dock_scale_percent);
+                self.draw_tabular_text(&scale_s, &self.formats.badge, badge_r, p.text_primary);
+            }
+
+            if let Some(hero) = self.layout.updates_hero_rect {
+                self.draw_updates_hero_content(hero, p);
+            }
+
+            for (idx, ctrl) in self.layout.controls.iter().enumerate() {
+                if !ctrl.scroll_fixed {
+                    self.draw_control(idx, ctrl, p);
+                }
+            }
+
+            ctx.SetTransform(&Matrix3x2::identity());
+            ctx.PopAxisAlignedClip();
+
+            // Subtle scroll indicator thumb when content exceeds viewport.
+            let max_s = self.max_scroll();
+            if max_s > 1.0 {
+                let track_h = SETTINGS_H - HEADER_H - 20.0;
+                let ratio = ((SETTINGS_H - HEADER_H) / self.layout.content_height_dip).clamp(0.2, 0.9);
+                let thumb_h = (track_h * ratio).max(28.0);
+                let progress = (self.scroll_y / max_s).clamp(0.0, 1.0);
+                let thumb_y = HEADER_H + 10.0 + progress * (track_h - thumb_h);
+                let thumb = RectF {
+                    x: SETTINGS_W - 8.0,
+                    y: thumb_y,
+                    width: 3.0,
+                    height: thumb_h,
+                };
+                self.surface.solid_brush.SetColor(&p.text_muted.to_d2d());
+                ctx.FillRoundedRectangle(&rr(thumb, 1.5), &self.surface.solid_brush);
+            }
+
+            // Crisp outer border over everything.
+            self.surface.solid_brush.SetColor(&p.border.to_d2d());
+            ctx.DrawRoundedRectangle(&rr(shell, 16.0), &self.surface.solid_brush, 1.0, None);
+
+            ctx.EndDraw(None, None)?;
+            let hr = self.surface.swap_chain.Present(0, DXGI_PRESENT(0));
+            if hr.is_err() {
+                return Err(windows::core::Error::from(hr));
+            }
+        }
+        Ok(())
+    }
+
+    fn draw_live_bar_preview(&self, rect: RectF, p: ThemePalette) {
+        let ctx = &self.surface.d2d_ctx;
+        let pos = BarPosition::from_config(&self.config);
+        let cap_r = match self.config.shape_profile {
+            ShellShapeProfile::Pill => 7.0,
+            ShellShapeProfile::Squircle => 5.0,
+            ShellShapeProfile::Sharp => 2.5,
+        };
+        let border_w = if self.config.border_style == ShellBorderStyle::Crisp {
+            1.3
+        } else {
+            0.9
+        };
+        unsafe {
+            // Miniature desktop backdrop inside rounded card.
+            let backdrop_bg = if p.is_light {
+                Rgba::from_hex(0xDCE5F2, 1.0)
+            } else {
+                p.well_bg
+            };
+            self.surface.solid_brush.SetColor(&backdrop_bg.to_d2d());
+            ctx.FillRoundedRectangle(&rr(rect, 12.0), &self.surface.solid_brush);
+            self.surface.solid_brush.SetColor(&p.card_border.to_d2d());
+            ctx.DrawRoundedRectangle(&rr(rect, 12.0), &self.surface.solid_brush, 1.0, None);
+
+            // Subtle label in opposite vertical corner.
+            let label_y = match pos {
+                BarPosition::Top => rect.bottom() - 22.0,
+                BarPosition::Bottom => rect.y + 8.0,
+            };
+            self.draw_text(
+                "Live Preview",
+                &self.formats.row_subtitle,
+                RectF {
+                    x: rect.x + 12.0,
+                    y: label_y,
+                    width: 120.0,
+                    height: 14.0,
+                },
+                p.text_muted,
+            );
+
+            // 6 modular Floating Split Bar capsules: Stats | Weather | Pill | Apps | Controls | Settings.
+            let widths = [52.0_f32, 30.0, 62.0, 92.0, 56.0, 16.0];
+            let gap = 5.0;
+            let bar_h = 15.0;
+            let total_w: f32 = widths.iter().sum::<f32>() + gap * 5.0;
+            let mut x = rect.x + (rect.width - total_w) * 0.5;
+            let bar_y = match pos {
+                BarPosition::Top => rect.y + 12.0,
+                BarPosition::Bottom => rect.bottom() - 12.0 - bar_h,
+            };
+
+            for (i, w) in widths.into_iter().enumerate() {
+                let cap = RectF {
+                    x,
+                    y: bar_y,
+                    width: w,
+                    height: bar_h,
+                };
+                self.surface.solid_brush.SetColor(&p.surface_mid.to_d2d());
+                ctx.FillRoundedRectangle(&rr(cap, cap_r), &self.surface.solid_brush);
+                self.surface.solid_brush.SetColor(&p.border.to_d2d());
+                ctx.DrawRoundedRectangle(&rr(cap, cap_r), &self.surface.solid_brush, border_w, None);
+
+                // Minimal interior cues per capsule.
+                let cy = cap.y + cap.height * 0.5;
+                match i {
+                    0 => {
+                        self.surface.solid_brush.SetColor(&p.text_secondary.to_d2d());
+                        ctx.FillRoundedRectangle(
+                            &rr(
+                                RectF {
+                                    x: cap.x + 7.0,
+                                    y: cy - 1.5,
+                                    width: 16.0,
+                                    height: 3.0,
+                                },
+                                1.5,
+                            ),
+                            &self.surface.solid_brush,
+                        );
+                        ctx.FillRoundedRectangle(
+                            &rr(
+                                RectF {
+                                    x: cap.x + 28.0,
+                                    y: cy - 1.5,
+                                    width: 14.0,
+                                    height: 3.0,
+                                },
+                                1.5,
+                            ),
+                            &self.surface.solid_brush,
+                        );
+                    }
+                    1 => {
+                        self.surface.solid_brush.SetColor(&p.brightness_fill.to_d2d());
+                        ctx.FillEllipse(
+                            &D2D1_ELLIPSE {
+                                point: D2D_POINT_2F { x: cap.x + 9.0, y: cy },
+                                radiusX: 2.5,
+                                radiusY: 2.5,
+                            },
+                            &self.surface.solid_brush,
+                        );
+                        self.surface.solid_brush.SetColor(&p.text_primary.to_d2d());
+                        ctx.FillRoundedRectangle(
+                            &rr(
+                                RectF {
+                                    x: cap.x + 15.0,
+                                    y: cy - 1.5,
+                                    width: 9.0,
+                                    height: 3.0,
+                                },
+                                1.5,
+                            ),
+                            &self.surface.solid_brush,
+                        );
+                    }
+                    2 => {
+                        self.surface.solid_brush.SetColor(&p.text_primary.to_d2d());
+                        ctx.FillRoundedRectangle(
+                            &rr(
+                                RectF {
+                                    x: cap.x + 15.0,
+                                    y: cy - 2.0,
+                                    width: 32.0,
+                                    height: 4.0,
+                                },
+                                2.0,
+                            ),
+                            &self.surface.solid_brush,
+                        );
+                    }
+                    3 => {
+                        // Tiny Search glyph cue + hairline divider + 4 pinned app tiles.
+                        {
+                            let gpu = self.gpu.borrow();
+                            draw_lucide_centered(
+                                ctx,
+                                &gpu,
+                                &self.surface.solid_brush,
+                                LucideIcon::Search,
+                                cap.x + 9.0,
+                                cy,
+                                6.5,
+                                p.text_secondary,
+                            );
+                        }
+                        self.surface.solid_brush.SetColor(&p.divider.to_d2d());
+                        ctx.DrawLine(
+                            D2D_POINT_2F {
+                                x: cap.x + 16.0,
+                                y: cap.y + 3.5,
+                            },
+                            D2D_POINT_2F {
+                                x: cap.x + 16.0,
+                                y: cap.bottom() - 3.5,
+                            },
+                            &self.surface.solid_brush,
+                            0.8,
+                            None,
+                        );
+                        for k in 0..4 {
+                            let col = if k == 1 { p.accent } else { p.text_secondary };
+                            self.surface.solid_brush.SetColor(&col.to_d2d());
+                            let ix = cap.x + 21.0 + (k as f32) * 16.5;
+                            ctx.FillRoundedRectangle(
+                                &rr(
+                                    RectF {
+                                        x: ix,
+                                        y: cy - 3.5,
+                                        width: 7.0,
+                                        height: 7.0,
+                                    },
+                                    2.0,
+                                ),
+                                &self.surface.solid_brush,
+                            );
+                        }
+                    }
+                    4 => {
+                        self.surface.solid_brush.SetColor(&p.text_secondary.to_d2d());
+                        ctx.FillRoundedRectangle(
+                            &rr(
+                                RectF {
+                                    x: cap.x + 8.0,
+                                    y: cy - 1.5,
+                                    width: 18.0,
+                                    height: 3.0,
+                                },
+                                1.5,
+                            ),
+                            &self.surface.solid_brush,
+                        );
+                        ctx.FillRoundedRectangle(
+                            &rr(
+                                RectF {
+                                    x: cap.x + 32.0,
+                                    y: cy - 1.5,
+                                    width: 16.0,
+                                    height: 3.0,
+                                },
+                                1.5,
+                            ),
+                            &self.surface.solid_brush,
+                        );
+                    }
+                    5 => {
+                        self.surface.solid_brush.SetColor(&p.accent.to_d2d());
+                        ctx.FillEllipse(
+                            &D2D1_ELLIPSE {
+                                point: D2D_POINT_2F {
+                                    x: cap.x + cap.width * 0.5,
+                                    y: cy,
+                                },
+                                radiusX: 2.6,
+                                radiusY: 2.6,
+                            },
+                            &self.surface.solid_brush,
+                        );
+                    }
+                    _ => {}
+                }
+                x += w + gap;
+            }
+        }
+    }
+
+    fn draw_updates_hero_content(&self, hero: RectF, p: ThemePalette) {
+        let ctx = &self.surface.d2d_ctx;
+        unsafe {
+            let icon_box = RectF {
+                x: hero.x + 16.0,
+                y: hero.y + 16.0,
+                width: 36.0,
+                height: 36.0,
+            };
+            self.surface.solid_brush.SetColor(&p.well_bg.to_d2d());
+            ctx.FillRoundedRectangle(&rr(icon_box, 9.0), &self.surface.solid_brush);
+            self.surface.solid_brush.SetColor(&p.card_border.to_d2d());
+            ctx.DrawRoundedRectangle(&rr(icon_box, 9.0), &self.surface.solid_brush, 1.0, None);
+            {
+                let gpu = self.gpu.borrow();
+                draw_lucide_centered(
+                    ctx,
+                    &gpu,
+                    &self.surface.solid_brush,
+                    LucideIcon::Settings,
+                    icon_box.x + icon_box.width * 0.5,
+                    icon_box.y + icon_box.height * 0.5,
+                    17.0,
+                    p.text_secondary,
                 );
             }
 
-            // Interactive controls with real swatches, capsule switches, and Lucide close icon.
-            for (idx, ctrl) in self.controls.iter().enumerate() {
-                let hov = self.hovered_idx == Some(idx);
+            self.draw_text(
+                "LimzShell",
+                &self.formats.header_title,
+                RectF {
+                    x: icon_box.right() + 12.0,
+                    y: hero.y + 16.0,
+                    width: 110.0,
+                    height: 22.0,
+                },
+                p.text_primary,
+            );
+            let ver_badge = RectF {
+                x: icon_box.right() + 100.0,
+                y: hero.y + 17.0,
+                width: 56.0,
+                height: 20.0,
+            };
+            self.surface.solid_brush.SetColor(&p.well_bg.to_d2d());
+            ctx.FillRoundedRectangle(&rr(ver_badge, 6.0), &self.surface.solid_brush);
+            self.surface.solid_brush.SetColor(&p.card_border.to_d2d());
+            ctx.DrawRoundedRectangle(&rr(ver_badge, 6.0), &self.surface.solid_brush, 1.0, None);
+            let ver_str = format!("v{}", current_app_version());
+            self.draw_tabular_text(&ver_str, &self.formats.badge, ver_badge, p.text_primary);
 
-                if ctrl.action == SettingsAction::Close {
+            let eng_pill = RectF {
+                x: icon_box.right() + 12.0,
+                y: hero.y + 42.0,
+                width: 214.0,
+                height: 18.0,
+            };
+            self.draw_text(
+                "Rust + Direct2D + DirectComposition",
+                &self.formats.row_subtitle,
+                eng_pill,
+                p.text_secondary,
+            );
+
+            // Live updater status line with semantic tone.
+            let status_text = format_updater_status_summary(&self.updater_status.phase);
+            let status_col = match self.updater_status.phase {
+                UpdaterPhase::UpdateAvailable { .. } | UpdaterPhase::ReadyToInstall { .. } => {
+                    p.accent
+                }
+                UpdaterPhase::UpToDate => p.semantic_emerald,
+                UpdaterPhase::Error(_) => p.semantic_crimson,
+                _ => p.text_secondary,
+            };
+            self.draw_text(
+                "Software Update",
+                &self.formats.row_label,
+                RectF {
+                    x: hero.x + 16.0,
+                    y: hero.y + 82.0,
+                    width: hero.width - 32.0,
+                    height: 18.0,
+                },
+                p.text_primary,
+            );
+            self.draw_text(
+                &status_text,
+                &self.formats.row_subtitle,
+                RectF {
+                    x: hero.x + 16.0,
+                    y: hero.y + 104.0,
+                    width: hero.width - 32.0,
+                    height: 18.0,
+                },
+                status_col,
+            );
+
+            // Progress bar while downloading.
+            if let UpdaterPhase::Downloading { percent, .. } = self.updater_status.phase {
+                let track = RectF {
+                    x: hero.x + 16.0,
+                    y: hero.y + 130.0,
+                    width: hero.width - 32.0,
+                    height: 6.0,
+                };
+                self.surface.solid_brush.SetColor(&p.well_bg.to_d2d());
+                ctx.FillRoundedRectangle(&rr(track, 3.0), &self.surface.solid_brush);
+                let fill_w = (track.width * (percent.min(100) as f32 / 100.0)).max(6.0);
+                self.surface.solid_brush.SetColor(&p.accent.to_d2d());
+                ctx.FillRoundedRectangle(
+                    &rr(
+                        RectF {
+                            x: track.x,
+                            y: track.y,
+                            width: fill_w,
+                            height: track.height,
+                        },
+                        3.0,
+                    ),
+                    &self.surface.solid_brush,
+                );
+            }
+        }
+    }
+
+    fn draw_control(&self, idx: usize, ctrl: &SettingsControl, p: ThemePalette) {
+        let ctx = &self.surface.d2d_ctx;
+        let hov = self.hovered_idx == Some(idx);
+
+        unsafe {
+            match ctrl.kind {
+                ControlKind::Close => {
+                    // Ghost close button: 100% transparent at rest, subtle neutral fill on hover.
                     if hov {
-                        self.surface
-                            .solid_brush
-                            .SetColor(&p.semantic_crimson_soft.to_d2d());
+                        self.surface.solid_brush.SetColor(&p.hover_bg.to_d2d());
                         ctx.FillRoundedRectangle(&rr(ctrl.rect, 7.0), &self.surface.solid_brush);
                     }
-                    let col = if hov {
-                        p.semantic_crimson
-                    } else {
-                        p.text_secondary
-                    };
+                    let col = if hov { p.text_primary } else { p.text_muted };
                     let gpu = self.gpu.borrow();
                     draw_lucide_centered(
                         ctx,
@@ -1006,261 +1826,524 @@ impl SettingsState {
                         13.0,
                         col,
                     );
-                    continue;
                 }
-
-                if is_toggle_action(ctrl.action) {
-                    // Modern capsule toggle switch (pill track + sliding circular knob).
-                    let sw_w = 38.0;
-                    let sw_h = 20.0;
-                    let sw_r = RectF {
-                        x: ctrl.rect.right() - sw_w,
-                        y: ctrl.rect.y + (ctrl.rect.height - sw_h) * 0.5,
-                        width: sw_w,
-                        height: sw_h,
+                ControlKind::SidebarNav(icon) => {
+                    // Neutral translucent active pill (no neon accent block, no vertical left stripe).
+                    let active_bg = if p.is_light {
+                        Rgba::from_hex(0x0F172A, 0.07)
+                    } else {
+                        Rgba::from_hex(0xFFFFFF, 0.08)
                     };
-                    let track_bg = if ctrl.active {
-                        p.accent
+                    let subtle_hov = if p.is_light {
+                        Rgba::from_hex(0x0F172A, 0.04)
+                    } else {
+                        Rgba::from_hex(0xFFFFFF, 0.04)
+                    };
+                    if ctrl.active {
+                        self.surface.solid_brush.SetColor(&active_bg.to_d2d());
+                        ctx.FillRoundedRectangle(&rr(ctrl.rect, 8.0), &self.surface.solid_brush);
+                    } else if hov {
+                        self.surface.solid_brush.SetColor(&subtle_hov.to_d2d());
+                        ctx.FillRoundedRectangle(&rr(ctrl.rect, 8.0), &self.surface.solid_brush);
+                    }
+                    let fg = if ctrl.active || hov {
+                        p.text_primary
+                    } else {
+                        p.text_secondary
+                    };
+                    {
+                        let gpu = self.gpu.borrow();
+                        draw_lucide_centered(
+                            ctx,
+                            &gpu,
+                            &self.surface.solid_brush,
+                            icon,
+                            ctrl.rect.x + 16.0,
+                            ctrl.rect.y + ctrl.rect.height * 0.5,
+                            13.5,
+                            fg,
+                        );
+                    }
+                    self.draw_text(
+                        ctrl.label,
+                        &self.formats.nav,
+                        RectF {
+                            x: ctrl.rect.x + 32.0,
+                            y: ctrl.rect.y + 7.0,
+                            width: ctrl.rect.width - 38.0,
+                            height: 18.0,
+                        },
+                        fg,
+                    );
+                }
+                ControlKind::ThemeCard(preset) => {
+                    let (sw_bg, sw_bdr, sw_ink) = theme_swatch_preview(preset);
+                    let card_bg = if ctrl.active {
+                        p.tile_active_bg
                     } else if hov {
                         p.hover_bg
                     } else {
                         p.well_bg
                     };
-                    let track_bdr = if ctrl.active { p.accent } else { p.card_border };
-                    self.surface.solid_brush.SetColor(&track_bg.to_d2d());
-                    ctx.FillRoundedRectangle(&rr(sw_r, sw_h * 0.5), &self.surface.solid_brush);
-                    self.surface.solid_brush.SetColor(&track_bdr.to_d2d());
+                    let card_bdr = if ctrl.active {
+                        p.accent
+                    } else {
+                        p.card_border
+                    };
+                    self.surface.solid_brush.SetColor(&card_bg.to_d2d());
+                    ctx.FillRoundedRectangle(&rr(ctrl.rect, 10.0), &self.surface.solid_brush);
+                    self.surface.solid_brush.SetColor(&card_bdr.to_d2d());
                     ctx.DrawRoundedRectangle(
-                        &rr(sw_r, sw_h * 0.5),
+                        &rr(ctrl.rect, 10.0),
                         &self.surface.solid_brush,
-                        1.0,
+                        if ctrl.active { 1.4 } else { 1.0 },
                         None,
                     );
-                    let knob_x = if ctrl.active {
-                        sw_r.right() - 10.0
-                    } else {
-                        sw_r.x + 10.0
+
+                    // Mini surface preview inside card (`R_inner = 6.0`).
+                    let swatch = RectF {
+                        x: ctrl.rect.x + 6.0,
+                        y: ctrl.rect.y + 6.0,
+                        width: ctrl.rect.width - 12.0,
+                        height: 28.0,
                     };
-                    let knob_col = if ctrl.active {
-                        p.text_on_accent
-                    } else {
-                        p.text_secondary
-                    };
-                    self.surface.solid_brush.SetColor(&knob_col.to_d2d());
+                    self.surface.solid_brush.SetColor(&sw_bg.to_d2d());
+                    ctx.FillRoundedRectangle(&rr(swatch, 6.0), &self.surface.solid_brush);
+                    self.surface.solid_brush.SetColor(&sw_bdr.to_d2d());
+                    ctx.DrawRoundedRectangle(&rr(swatch, 6.0), &self.surface.solid_brush, 1.0, None);
+                    self.surface.solid_brush.SetColor(&sw_ink.to_d2d());
+                    ctx.FillRoundedRectangle(
+                        &rr(
+                            RectF {
+                                x: swatch.x + 8.0,
+                                y: swatch.y + 12.0,
+                                width: 22.0,
+                                height: 3.5,
+                            },
+                            1.75,
+                        ),
+                        &self.surface.solid_brush,
+                    );
+                    self.surface.solid_brush.SetColor(&p.accent.to_d2d());
                     ctx.FillEllipse(
                         &D2D1_ELLIPSE {
                             point: D2D_POINT_2F {
-                                x: knob_x,
-                                y: sw_r.y + sw_h * 0.5,
+                                x: swatch.right() - 10.0,
+                                y: swatch.y + 14.0,
                             },
-                            radiusX: 6.5,
-                            radiusY: 6.5,
+                            radiusX: 3.2,
+                            radiusY: 3.2,
                         },
                         &self.surface.solid_brush,
                     );
-                    continue;
+
+                    if ctrl.active {
+                        let gpu = self.gpu.borrow();
+                        draw_lucide_centered(
+                            ctx,
+                            &gpu,
+                            &self.surface.solid_brush,
+                            LucideIcon::Check,
+                            ctrl.rect.right() - 12.0,
+                            ctrl.rect.bottom() - 12.0,
+                            10.0,
+                            p.accent,
+                        );
+                    }
+
+                    let lbl_r = RectF {
+                        x: ctrl.rect.x + 4.0,
+                        y: swatch.bottom() + 4.0,
+                        width: ctrl.rect.width - if ctrl.active { 20.0 } else { 8.0 },
+                        height: 16.0,
+                    };
+                    self.draw_text(
+                        ctrl.label,
+                        &self.formats.badge,
+                        lbl_r,
+                        if ctrl.active || hov {
+                            p.text_primary
+                        } else {
+                            p.text_body
+                        },
+                    );
                 }
-
-                let bg = if ctrl.active {
-                    p.tile_active_bg
-                } else if hov {
-                    p.hover_bg
-                } else {
-                    p.card_bg
-                };
-                let border = if ctrl.active {
-                    p.tile_active_border
-                } else {
-                    p.card_border
-                };
-                let fg = if ctrl.active || hov {
-                    p.text_primary
-                } else {
-                    p.text_body
-                };
-                self.surface.solid_brush.SetColor(&bg.to_d2d());
-                ctx.FillRoundedRectangle(&rr(ctrl.rect, 8.0), &self.surface.solid_brush);
-                self.surface.solid_brush.SetColor(&border.to_d2d());
-                ctx.DrawRoundedRectangle(&rr(ctrl.rect, 8.0), &self.surface.solid_brush, 1.0, None);
-
-                match ctrl.action {
-                    SettingsAction::Tab(_) => {
-                        self.draw_text(ctrl.label, &self.formats.pill, ctrl.rect, fg);
-                        if ctrl.active {
-                            let ind = RectF {
-                                x: ctrl.rect.x + 16.0,
-                                y: ctrl.rect.bottom() - 2.0,
-                                width: ctrl.rect.width - 32.0,
-                                height: 2.0,
-                            };
-                            self.surface.solid_brush.SetColor(&p.accent.to_d2d());
-                            ctx.FillRoundedRectangle(&rr(ind, 1.0), &self.surface.solid_brush);
-                        }
+                ControlKind::AccentSwatch(preset) => {
+                    if hov {
+                        self.surface.solid_brush.SetColor(&p.hover_bg.to_d2d());
+                        ctx.FillRoundedRectangle(&rr(ctrl.rect, 7.0), &self.surface.solid_brush);
                     }
-                    SettingsAction::Theme(preset) => {
-                        // Visual theme swatch chip + label.
-                        let (sw_bg, sw_bdr, sw_ink) = theme_swatch_preview(preset);
-                        let chip = RectF {
-                            x: ctrl.rect.x + 7.0,
-                            y: ctrl.rect.y + 8.0,
-                            width: 14.0,
-                            height: 14.0,
+                    let dot_col = accent_swatch_rgba(preset);
+                    let dot_cx = ctrl.rect.x + 15.0;
+                    let dot_cy = ctrl.rect.y + ctrl.rect.height * 0.5;
+                    self.surface.solid_brush.SetColor(&dot_col.to_d2d());
+                    ctx.FillEllipse(
+                        &D2D1_ELLIPSE {
+                            point: D2D_POINT_2F {
+                                x: dot_cx,
+                                y: dot_cy,
+                            },
+                            radiusX: 7.0,
+                            radiusY: 7.0,
+                        },
+                        &self.surface.solid_brush,
+                    );
+                    if ctrl.active {
+                        let ring_col = if p.is_light {
+                            Rgba::from_hex(0x0F172A, 0.45)
+                        } else {
+                            Rgba::from_hex(0xFFFFFF, 0.65)
                         };
-                        self.surface.solid_brush.SetColor(&sw_bg.to_d2d());
-                        ctx.FillRoundedRectangle(&rr(chip, 4.0), &self.surface.solid_brush);
-                        self.surface.solid_brush.SetColor(&sw_bdr.to_d2d());
-                        ctx.DrawRoundedRectangle(
-                            &rr(chip, 4.0),
-                            &self.surface.solid_brush,
-                            1.0,
-                            None,
-                        );
-                        self.surface.solid_brush.SetColor(&sw_ink.to_d2d());
-                        ctx.FillEllipse(
-                            &D2D1_ELLIPSE {
-                                point: D2D_POINT_2F {
-                                    x: chip.x + 7.0,
-                                    y: chip.y + 7.0,
-                                },
-                                radiusX: 2.2,
-                                radiusY: 2.2,
-                            },
-                            &self.surface.solid_brush,
-                        );
-                        self.draw_text(
-                            ctrl.label,
-                            &self.formats.pill,
-                            RectF {
-                                x: chip.right() + 2.0,
-                                y: ctrl.rect.y,
-                                width: ctrl.rect.width - 25.0,
-                                height: ctrl.rect.height,
-                            },
-                            fg,
-                        );
-                    }
-                    SettingsAction::Accent(preset) => {
-                        // Real circular accent color dot + label.
-                        let dot_col = accent_swatch_rgba(preset);
-                        let dot_cx = ctrl.rect.x + 14.0;
-                        let dot_cy = ctrl.rect.y + ctrl.rect.height * 0.5;
-                        self.surface.solid_brush.SetColor(&dot_col.to_d2d());
-                        ctx.FillEllipse(
+                        self.surface.solid_brush.SetColor(&ring_col.to_d2d());
+                        ctx.DrawEllipse(
                             &D2D1_ELLIPSE {
                                 point: D2D_POINT_2F {
                                     x: dot_cx,
                                     y: dot_cy,
                                 },
-                                radiusX: 5.0,
-                                radiusY: 5.0,
+                                radiusX: 9.5,
+                                radiusY: 9.5,
                             },
                             &self.surface.solid_brush,
-                        );
-                        if ctrl.active {
-                            self.surface.solid_brush.SetColor(&p.text_primary.to_d2d());
-                            ctx.DrawEllipse(
-                                &D2D1_ELLIPSE {
-                                    point: D2D_POINT_2F {
-                                        x: dot_cx,
-                                        y: dot_cy,
-                                    },
-                                    radiusX: 6.5,
-                                    radiusY: 6.5,
-                                },
-                                &self.surface.solid_brush,
-                                1.2,
-                                None,
-                            );
-                        }
-                        self.draw_text(
-                            ctrl.label,
-                            &self.formats.pill,
-                            RectF {
-                                x: ctrl.rect.x + 22.0,
-                                y: ctrl.rect.y,
-                                width: ctrl.rect.width - 24.0,
-                                height: ctrl.rect.height,
-                            },
-                            fg,
+                            1.3,
+                            None,
                         );
                     }
-                    SettingsAction::BarPos(pos) => {
-                        let icon = match pos {
-                            BarPosition::Top => LucideIcon::ChevronUp,
-                            BarPosition::Bottom => LucideIcon::ChevronDown,
+                    self.draw_text(
+                        ctrl.label,
+                        &self.formats.pill,
+                        RectF {
+                            x: ctrl.rect.x + 26.0,
+                            y: ctrl.rect.y,
+                            width: ctrl.rect.width - 28.0,
+                            height: ctrl.rect.height,
+                        },
+                        if ctrl.active || hov {
+                            p.text_primary
+                        } else {
+                            p.text_secondary
+                        },
+                    );
+                }
+                ControlKind::SegmentedItem => {
+                    if ctrl.active {
+                        let active_fill = if p.is_light {
+                            Rgba::from_hex(0xFFFFFF, 1.0)
+                        } else {
+                            Rgba::from_hex(0xFFFFFF, 0.10)
                         };
-                        let icon_col = if ctrl.active { p.accent } else { fg };
-                        let cx = ctrl.rect.x + ctrl.rect.width * 0.5 - 28.0;
-                        let cy = ctrl.rect.y + ctrl.rect.height * 0.5;
-                        {
-                            let gpu = self.gpu.borrow();
-                            draw_lucide_centered(
-                                ctx,
-                                &gpu,
-                                &self.surface.solid_brush,
-                                icon,
-                                cx,
-                                cy,
-                                13.0,
-                                icon_col,
-                            );
-                        }
-                        self.draw_text(
-                            ctrl.label,
-                            &self.formats.pill,
-                            RectF {
-                                x: ctrl.rect.x + 12.0,
-                                y: ctrl.rect.y,
-                                width: ctrl.rect.width - 12.0,
-                                height: ctrl.rect.height,
-                            },
-                            fg,
-                        );
-                    }
-                    SettingsAction::UpdaterPrimaryAction => {
-                        let icon = match self.updater_status.phase {
-                            UpdaterPhase::ReadyToInstall { .. } => LucideIcon::Check,
-                            _ => LucideIcon::RefreshCw,
+                        let top_spec = if p.is_light {
+                            Rgba::from_hex(0x0F172A, 0.08)
+                        } else {
+                            Rgba::from_hex(0xFFFFFF, 0.14)
                         };
-                        let icon_col = if ctrl.active { p.accent } else { fg };
-                        {
-                            let gpu = self.gpu.borrow();
-                            draw_lucide_centered(
-                                ctx,
-                                &gpu,
-                                &self.surface.solid_brush,
-                                icon,
-                                ctrl.rect.x + 16.0,
-                                ctrl.rect.y + ctrl.rect.height * 0.5,
-                                13.0,
-                                icon_col,
-                            );
-                        }
-                        self.draw_text(
-                            ctrl.label,
-                            &self.formats.pill,
-                            RectF {
-                                x: ctrl.rect.x + 22.0,
-                                y: ctrl.rect.y,
-                                width: ctrl.rect.width - 26.0,
-                                height: ctrl.rect.height,
+                        self.surface.solid_brush.SetColor(&active_fill.to_d2d());
+                        ctx.FillRoundedRectangle(&rr(ctrl.rect, 5.0), &self.surface.solid_brush);
+                        self.surface.solid_brush.SetColor(&top_spec.to_d2d());
+                        ctx.DrawLine(
+                            D2D_POINT_2F {
+                                x: ctrl.rect.x + 5.0,
+                                y: ctrl.rect.y + 0.5,
                             },
+                            D2D_POINT_2F {
+                                x: ctrl.rect.right() - 5.0,
+                                y: ctrl.rect.y + 0.5,
+                            },
+                            &self.surface.solid_brush,
+                            1.0,
+                            None,
+                        );
+                    } else if hov {
+                        self.surface.solid_brush.SetColor(&p.hover_bg.to_d2d());
+                        ctx.FillRoundedRectangle(&rr(ctrl.rect, 5.0), &self.surface.solid_brush);
+                    }
+                    self.draw_text(
+                        ctrl.label,
+                        &self.formats.pill,
+                        ctrl.rect,
+                        if ctrl.active || hov {
+                            p.text_primary
+                        } else {
+                            p.text_secondary
+                        },
+                    );
+                }
+                ControlKind::MonitorCard(target_pos) => {
+                    let bg = if ctrl.active {
+                        p.tile_active_bg
+                    } else if hov {
+                        p.hover_bg
+                    } else {
+                        p.well_bg
+                    };
+                    let bdr = if ctrl.active {
+                        p.accent
+                    } else {
+                        p.card_border
+                    };
+                    self.surface.solid_brush.SetColor(&bg.to_d2d());
+                    ctx.FillRoundedRectangle(&rr(ctrl.rect, 10.0), &self.surface.solid_brush);
+                    self.surface.solid_brush.SetColor(&bdr.to_d2d());
+                    ctx.DrawRoundedRectangle(
+                        &rr(ctrl.rect, 10.0),
+                        &self.surface.solid_brush,
+                        if ctrl.active { 1.4 } else { 1.0 },
+                        None,
+                    );
+
+                    // Mini monitor screen bezel inside card.
+                    let mon = RectF {
+                        x: ctrl.rect.x + 14.0,
+                        y: ctrl.rect.y + 10.0,
+                        width: ctrl.rect.width - 28.0,
+                        height: 46.0,
+                    };
+                    self.surface
+                        .solid_brush
+                        .SetColor(&p.surface_bottom.to_d2d());
+                    ctx.FillRoundedRectangle(&rr(mon, 6.0), &self.surface.solid_brush);
+                    self.surface.solid_brush.SetColor(&p.border.to_d2d());
+                    ctx.DrawRoundedRectangle(&rr(mon, 6.0), &self.surface.solid_brush, 1.0, None);
+
+                    // Mini bar anchored at top or bottom of mini monitor.
+                    let bar_y = match target_pos {
+                        BarPosition::Top => mon.y + 5.0,
+                        BarPosition::Bottom => mon.bottom() - 11.0,
+                    };
+                    let bar_col = if ctrl.active {
+                        p.accent
+                    } else {
+                        p.text_secondary
+                    };
+                    self.surface.solid_brush.SetColor(&bar_col.to_d2d());
+                    ctx.FillRoundedRectangle(
+                        &rr(
+                            RectF {
+                                x: mon.x + 18.0,
+                                y: bar_y,
+                                width: mon.width - 36.0,
+                                height: 6.0,
+                            },
+                            3.0,
+                        ),
+                        &self.surface.solid_brush,
+                    );
+
+                    if ctrl.active {
+                        let gpu = self.gpu.borrow();
+                        draw_lucide_centered(
+                            ctx,
+                            &gpu,
+                            &self.surface.solid_brush,
+                            LucideIcon::Check,
+                            ctrl.rect.right() - 16.0,
+                            ctrl.rect.bottom() - 14.0,
+                            12.0,
+                            p.accent,
+                        );
+                    }
+                    self.draw_text(
+                        ctrl.label,
+                        &self.formats.pill,
+                        RectF {
+                            x: ctrl.rect.x,
+                            y: mon.bottom() + 6.0,
+                            width: ctrl.rect.width,
+                            height: 18.0,
+                        },
+                        if ctrl.active || hov {
+                            p.text_primary
+                        } else {
+                            p.text_body
+                        },
+                    );
+                }
+                ControlKind::StepperBtn => {
+                    let bg = if hov { p.hover_bg } else { p.well_bg };
+                    self.surface.solid_brush.SetColor(&bg.to_d2d());
+                    ctx.FillRoundedRectangle(&rr(ctrl.rect, 7.0), &self.surface.solid_brush);
+                    self.surface.solid_brush.SetColor(&p.card_border.to_d2d());
+                    ctx.DrawRoundedRectangle(&rr(ctrl.rect, 7.0), &self.surface.solid_brush, 1.0, None);
+                    self.draw_text(ctrl.label, &self.formats.pill, ctrl.rect, p.text_primary);
+                }
+                ControlKind::ScaleTrack => {
+                    let ratio = ((self.config.bottom_dock_scale_percent.clamp(75, 115) as f32
+                        - 75.0)
+                        / 40.0)
+                        .clamp(0.0, 1.0);
+                    let cy = ctrl.rect.y + ctrl.rect.height * 0.5;
+                    let track = RectF {
+                        x: ctrl.rect.x,
+                        y: cy - 3.0,
+                        width: ctrl.rect.width,
+                        height: 6.0,
+                    };
+                    self.surface
+                        .solid_brush
+                        .SetColor(&p.slider_track_bg.to_d2d());
+                    ctx.FillRoundedRectangle(&rr(track, 3.0), &self.surface.solid_brush);
+                    let fill_w = (track.width * ratio).max(6.0);
+                    self.surface.solid_brush.SetColor(&p.accent.to_d2d());
+                    ctx.FillRoundedRectangle(
+                        &rr(
+                            RectF {
+                                x: track.x,
+                                y: track.y,
+                                width: fill_w,
+                                height: track.height,
+                            },
+                            3.0,
+                        ),
+                        &self.surface.solid_brush,
+                    );
+                    let knob_x = track.x + track.width * ratio;
+                    self.surface.solid_brush.SetColor(&p.text_primary.to_d2d());
+                    ctx.FillEllipse(
+                        &D2D1_ELLIPSE {
+                            point: D2D_POINT_2F { x: knob_x, y: cy },
+                            radiusX: if hov { 6.5 } else { 5.5 },
+                            radiusY: if hov { 6.5 } else { 5.5 },
+                        },
+                        &self.surface.solid_brush,
+                    );
+                }
+                ControlKind::ToggleRow => {
+                    if hov {
+                        self.surface.solid_brush.SetColor(&p.hover_bg.to_d2d());
+                        ctx.FillRoundedRectangle(&rr(ctrl.rect, 7.0), &self.surface.solid_brush);
+                    }
+                    self.draw_text(
+                        ctrl.label,
+                        &self.formats.row_label,
+                        RectF {
+                            x: ctrl.rect.x + 10.0,
+                            y: ctrl.rect.y + 4.0,
+                            width: ctrl.rect.width - 60.0,
+                            height: 17.0,
+                        },
+                        p.text_primary,
+                    );
+                    if let Some(sub) = ctrl.subtitle {
+                        self.draw_text(
+                            sub,
+                            &self.formats.row_subtitle,
+                            RectF {
+                                x: ctrl.rect.x + 10.0,
+                                y: ctrl.rect.y + 21.0,
+                                width: ctrl.rect.width - 60.0,
+                                height: 15.0,
+                            },
+                            p.text_muted,
+                        );
+                    }
+
+                    // Precision native toggle switch (`32 x 18 DIP`, radius `9.0`, white knob when ON).
+                    let sw_w = 32.0;
+                    let sw_h = 18.0;
+                    let sw_r = RectF {
+                        x: ctrl.rect.right() - 10.0 - sw_w,
+                        y: ctrl.rect.y + (ctrl.rect.height - sw_h) * 0.5,
+                        width: sw_w,
+                        height: sw_h,
+                    };
+                    let track_off = if p.is_light {
+                        Rgba::from_hex(0x0F172A, 0.14)
+                    } else {
+                        Rgba::from_hex(0xFFFFFF, 0.12)
+                    };
+                    let track_bg = if ctrl.active {
+                        if p.is_light {
+                            p.accent
+                        } else {
+                            p.accent.with_alpha(0.88)
+                        }
+                    } else {
+                        track_off
+                    };
+                    self.surface.solid_brush.SetColor(&track_bg.to_d2d());
+                    ctx.FillRoundedRectangle(&rr(sw_r, 9.0), &self.surface.solid_brush);
+                    if !ctrl.active {
+                        self.surface.solid_brush.SetColor(&p.card_border.to_d2d());
+                        ctx.DrawRoundedRectangle(
+                            &rr(sw_r, 9.0),
+                            &self.surface.solid_brush,
+                            1.0,
+                            None,
+                        );
+                    }
+                    let knob_x = if ctrl.active {
+                        sw_r.right() - 9.0
+                    } else {
+                        sw_r.x + 9.0
+                    };
+                    let knob_col = if ctrl.active || p.is_light {
+                        Rgba::from_hex(0xFFFFFF, 1.0)
+                    } else {
+                        Rgba::from_hex(0xD4D8E1, 1.0)
+                    };
+                    let knob_ellipse = D2D1_ELLIPSE {
+                        point: D2D_POINT_2F {
+                            x: knob_x,
+                            y: sw_r.y + sw_h * 0.5,
+                        },
+                        radiusX: 7.0,
+                        radiusY: 7.0,
+                    };
+                    self.surface.solid_brush.SetColor(&knob_col.to_d2d());
+                    ctx.FillEllipse(&knob_ellipse, &self.surface.solid_brush);
+                    self.surface
+                        .solid_brush
+                        .SetColor(&Rgba::from_hex(0x000000, 0.12).to_d2d());
+                    ctx.DrawEllipse(&knob_ellipse, &self.surface.solid_brush, 0.75, None);
+                }
+                ControlKind::PrimaryCta => {
+                    let bg = if ctrl.active {
+                        if hov {
+                            p.accent.with_alpha(0.90)
+                        } else {
+                            p.accent
+                        }
+                    } else {
+                        p.tile_active_bg
+                    };
+                    let fg = if ctrl.active {
+                        p.text_on_accent
+                    } else {
+                        p.text_secondary
+                    };
+                    self.surface.solid_brush.SetColor(&bg.to_d2d());
+                    ctx.FillRoundedRectangle(&rr(ctrl.rect, 8.0), &self.surface.solid_brush);
+                    let icon = match self.updater_status.phase {
+                        UpdaterPhase::ReadyToInstall { .. } => LucideIcon::Check,
+                        _ => LucideIcon::RefreshCw,
+                    };
+                    {
+                        let gpu = self.gpu.borrow();
+                        draw_lucide_centered(
+                            ctx,
+                            &gpu,
+                            &self.surface.solid_brush,
+                            icon,
+                            ctrl.rect.x + 20.0,
+                            ctrl.rect.y + ctrl.rect.height * 0.5,
+                            13.5,
                             fg,
                         );
                     }
-                    _ => {
-                        self.draw_text(ctrl.label, &self.formats.pill, ctrl.rect, fg);
-                    }
+                    self.draw_text(
+                        ctrl.label,
+                        &self.formats.pill,
+                        RectF {
+                            x: ctrl.rect.x + 24.0,
+                            y: ctrl.rect.y,
+                            width: ctrl.rect.width - 30.0,
+                            height: ctrl.rect.height,
+                        },
+                        fg,
+                    );
                 }
             }
-
-            ctx.EndDraw(None, None)?;
-            let hr = self.surface.swap_chain.Present(0, DXGI_PRESENT(0));
-            if hr.is_err() {
-                return Err(windows::core::Error::from(hr));
-            }
         }
-        Ok(())
     }
 
     fn draw_text(&self, text: &str, fmt: &IDWriteTextFormat, rect: RectF, color: Rgba) {
@@ -1274,6 +2357,39 @@ impl SettingsState {
                 &self.surface.solid_brush,
                 D2D1_DRAW_TEXT_OPTIONS_CLIP,
                 windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
+            );
+        }
+    }
+
+    fn draw_tabular_text(&self, text: &str, fmt: &IDWriteTextFormat, rect: RectF, color: Rgba) {
+        if text.is_empty() || rect.width <= 1.0 || rect.height <= 1.0 {
+            return;
+        }
+        let wide: Vec<u16> = text.encode_utf16().collect();
+        let dev = self.gpu.borrow();
+        let Ok(layout) = (unsafe {
+            dev.dwrite
+                .CreateTextLayout(&wide, fmt, rect.width.max(1.0), rect.height.max(1.0))
+        }) else {
+            return;
+        };
+        unsafe {
+            let _ = layout.SetTypography(
+                &dev.tabular,
+                DWRITE_TEXT_RANGE {
+                    startPosition: 0,
+                    length: wide.len() as u32,
+                },
+            );
+            self.surface.solid_brush.SetColor(&color.to_d2d());
+            self.surface.d2d_ctx.DrawTextLayout(
+                D2D_POINT_2F {
+                    x: rect.x,
+                    y: rect.y,
+                },
+                &layout,
+                &self.surface.solid_brush,
+                D2D1_DRAW_TEXT_OPTIONS_CLIP,
             );
         }
     }
@@ -1310,7 +2426,7 @@ impl SettingsHost {
         let autostart_enabled = core.borrow().is_autostart_enabled();
         let updater_status = core.borrow().updater_status_snapshot();
         let (intercept_win, intercept_alt_tab) = core.borrow().hook_flags();
-        let (_, _, initial_h_dip, _) = build_tab_controls(
+        let initial_layout = build_settings_layout(
             SettingsTab::Appearance,
             &config,
             hide_taskbar,
@@ -1322,7 +2438,7 @@ impl SettingsHost {
 
         let (_, scale) = primary_monitor_rect_and_scale();
         let w_px = (SETTINGS_W * scale).round().max(1.0) as u32;
-        let h_px = (initial_h_dip * scale).round().max(1.0) as u32;
+        let h_px = (SETTINGS_H * scale).round().max(1.0) as u32;
 
         let hwnd = unsafe {
             CreateWindowExW(
@@ -1346,20 +2462,45 @@ impl SettingsHost {
             let dev = gpu.borrow();
             let surf = dev.create_window_surface(hwnd, w_px, h_px, scale)?;
             let fmts = SettingsFormats {
-                title: dev.build_text_format(
+                brand_title: dev.build_text_format(
                     DWRITE_FONT_WEIGHT_SEMI_BOLD,
-                    14.0,
+                    13.5,
                     DWRITE_TEXT_ALIGNMENT_LEADING,
                 )?,
-                section: dev.build_text_format(
-                    DWRITE_FONT_WEIGHT_MEDIUM,
-                    11.5,
+                header_title: dev.build_text_format(
+                    DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                    15.0,
                     DWRITE_TEXT_ALIGNMENT_LEADING,
+                )?,
+                eyebrow: dev.build_text_format(
+                    DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                    10.5,
+                    DWRITE_TEXT_ALIGNMENT_LEADING,
+                )?,
+                row_label: dev.build_text_format(
+                    DWRITE_FONT_WEIGHT_MEDIUM,
+                    12.5,
+                    DWRITE_TEXT_ALIGNMENT_LEADING,
+                )?,
+                row_subtitle: dev.build_text_format(
+                    DWRITE_FONT_WEIGHT_NORMAL,
+                    11.0,
+                    DWRITE_TEXT_ALIGNMENT_LEADING,
+                )?,
+                badge: dev.build_text_format(
+                    DWRITE_FONT_WEIGHT_MEDIUM,
+                    11.0,
+                    DWRITE_TEXT_ALIGNMENT_CENTER,
                 )?,
                 pill: dev.build_text_format(
                     DWRITE_FONT_WEIGHT_MEDIUM,
                     11.5,
                     DWRITE_TEXT_ALIGNMENT_CENTER,
+                )?,
+                nav: dev.build_text_format(
+                    DWRITE_FONT_WEIGHT_MEDIUM,
+                    12.0,
+                    DWRITE_TEXT_ALIGNMENT_LEADING,
                 )?,
             };
             (surf, fmts)
@@ -1371,32 +2512,29 @@ impl SettingsHost {
             config.border_style,
         );
 
-        let mut boxed = Box::new(SettingsState {
+        let boxed = Box::new(SettingsState {
             hwnd,
             scale,
-            window_height_dip: initial_h_dip,
             visible: false,
             tab: SettingsTab::Appearance,
+            scroll_y: 0.0,
             config,
             hide_taskbar,
             autostart_enabled,
             intercept_win,
             intercept_alt_tab,
             updater_status,
-            updater_section_y: 0.0,
             palette,
             gpu,
             surface,
             formats,
             core,
-            controls: Vec::new(),
-            row_labels: Vec::new(),
+            layout: initial_layout,
             hovered_idx: None,
             pending_broadcast: None,
             dirty: false,
         });
         boxed.core.borrow().register_settings_hwnd(hwnd);
-        boxed.rebuild_controls();
 
         let state_ptr = Box::into_raw(boxed);
         unsafe {
@@ -1430,7 +2568,8 @@ impl SettingsHost {
     pub fn open_and_check_updates(&self) {
         unsafe {
             let st = &mut *self.state;
-            st.tab = SettingsTab::Behavior;
+            st.tab = SettingsTab::Updates;
+            st.scroll_y = 0.0;
             st.hovered_idx = None;
             st.show();
             st.core.borrow().check_for_updates_async();
@@ -1495,8 +2634,7 @@ unsafe extern "system" fn settings_wnd_proc(
             if ScreenToClient(hwnd, &mut pt).as_bool() {
                 let lx = pt.x as f32 / st.scale;
                 let ly = pt.y as f32 / st.scale;
-                // Draggable header bar (excluding close button on far right).
-                if ly <= 40.0 && lx < SETTINGS_W - 44.0 {
+                if ly <= HEADER_H && lx < SETTINGS_W - 44.0 {
                     return LRESULT(HTCAPTION as isize);
                 }
             }
@@ -1512,7 +2650,7 @@ unsafe extern "system" fn settings_wnd_proc(
             let (cx, cy) = decode_lparam_coords(lparam);
             let lx = cx as f32 / st.scale;
             let ly = cy as f32 / st.scale;
-            let hit = st.controls.iter().position(|c| c.rect.contains(lx, ly));
+            let hit = st.hit_test_control(lx, ly);
             if hit != st.hovered_idx {
                 st.hovered_idx = hit;
                 st.dirty = true;
@@ -1523,13 +2661,22 @@ unsafe extern "system" fn settings_wnd_proc(
             let (cx, cy) = decode_lparam_coords(lparam);
             let lx = cx as f32 / st.scale;
             let ly = cy as f32 / st.scale;
-            if let Some(action) = st
-                .controls
-                .iter()
-                .find(|c| c.rect.contains(lx, ly))
-                .map(|c| c.action)
-            {
-                st.apply_action(action);
+            if let Some(idx) = st.hit_test_control(lx, ly) {
+                let action = st.layout.controls[idx].action;
+                st.apply_action(action, lx);
+            }
+            LRESULT(0)
+        }
+        WM_MOUSEWHEEL => {
+            let max_s = st.max_scroll();
+            if max_s > 0.0 {
+                let delta = ((wparam.0 >> 16) as u16) as i16;
+                let step = if delta < 0 { 36.0 } else { -36.0 };
+                let next = (st.scroll_y + step).clamp(0.0, max_s);
+                if (next - st.scroll_y).abs() > 0.5 {
+                    st.scroll_y = next;
+                    st.dirty = true;
+                }
             }
             LRESULT(0)
         }
@@ -1547,15 +2694,15 @@ unsafe extern "system" fn settings_wnd_proc(
 
 fn format_updater_status_summary(phase: &UpdaterPhase) -> String {
     match phase {
-        UpdaterPhase::Idle => String::from("Ready to check"),
-        UpdaterPhase::Checking => String::from("Checking GitHub..."),
-        UpdaterPhase::UpToDate => String::from("Up to date"),
+        UpdaterPhase::Idle => String::from("Ready to check for updates"),
+        UpdaterPhase::Checking => String::from("Checking GitHub releases..."),
+        UpdaterPhase::UpToDate => String::from("You are on the latest version"),
         UpdaterPhase::UpdateAvailable { latest_version, .. } => {
-            format!("v{latest_version} available")
+            format!("Version v{latest_version} is available")
         }
-        UpdaterPhase::Downloading { percent, .. } => format!("Downloading {percent}%"),
+        UpdaterPhase::Downloading { percent, .. } => format!("Downloading update ({percent}%)"),
         UpdaterPhase::ReadyToInstall { latest_version, .. } => {
-            format!("v{latest_version} verified")
+            format!("Version v{latest_version} verified and ready to install")
         }
         UpdaterPhase::Error(msg) => msg.clone(),
     }
@@ -1582,10 +2729,99 @@ fn rr(r: RectF, radius: f32) -> D2D1_ROUNDED_RECT {
 mod tests {
     use super::*;
 
+    fn rects_overlap(a: RectF, b: RectF) -> bool {
+        a.x < b.right() - 0.5
+            && a.right() > b.x + 0.5
+            && a.y < b.bottom() - 0.5
+            && a.bottom() > b.y + 0.5
+    }
+
     #[test]
-    fn layout_tab_only_exposes_bar_position_size_and_scale_with_zero_dead_space() {
+    fn all_four_tabs_have_non_overlapping_controls_in_bounds_and_zero_dead_space() {
         let cfg = ShellCustomizationConfig::default();
-        let (controls, labels, h_dip, _) = build_tab_controls(
+
+        for tab in [
+            SettingsTab::Appearance,
+            SettingsTab::Layout,
+            SettingsTab::Behavior,
+            SettingsTab::Updates,
+        ] {
+            let lay = build_settings_layout(
+                tab,
+                &cfg,
+                true,
+                false,
+                true,
+                true,
+                &UpdaterPhase::Idle,
+            );
+
+            // Every control stays inside its column bounds.
+            for ctrl in &lay.controls {
+                if ctrl.action == SettingsAction::Close {
+                    assert!(ctrl.rect.right() <= SETTINGS_W);
+                    assert!(ctrl.rect.bottom() <= HEADER_H);
+                } else if ctrl.scroll_fixed {
+                    assert!(ctrl.rect.x >= 0.0 && ctrl.rect.right() <= SIDEBAR_W);
+                } else {
+                    assert!(
+                        ctrl.rect.x >= CONTENT_X - 0.5
+                            && ctrl.rect.right() <= CONTENT_X + CONTENT_W + 0.5,
+                        "{tab:?} control '{}' out of content X bounds: {:?}",
+                        ctrl.label,
+                        ctrl.rect
+                    );
+                    assert!(
+                        ctrl.rect.y >= HEADER_H,
+                        "{tab:?} control '{}' intrudes into header: {:?}",
+                        ctrl.label,
+                        ctrl.rect
+                    );
+                }
+            }
+
+            // Pairwise non-overlap across all controls in the tab.
+            for i in 0..lay.controls.len() {
+                for j in (i + 1)..lay.controls.len() {
+                    let a = &lay.controls[i];
+                    let b = &lay.controls[j];
+                    assert!(
+                        !rects_overlap(a.rect, b.rect),
+                        "{tab:?} controls '{}' and '{}' overlap: {:?} vs {:?}",
+                        a.label,
+                        b.label,
+                        a.rect,
+                        b.rect
+                    );
+                }
+            }
+
+            // Cards must never overlap each other and bottom padding must be tight (zero dead space).
+            for i in 0..lay.cards.len() {
+                for j in (i + 1)..lay.cards.len() {
+                    assert!(
+                        !rects_overlap(lay.cards[i].rect, lay.cards[j].rect),
+                        "{tab:?} section cards {i} and {j} overlap"
+                    );
+                }
+            }
+            let max_card_bottom = lay
+                .cards
+                .iter()
+                .map(|c| c.rect.bottom())
+                .fold(0.0_f32, f32::max);
+            let dead_space = lay.content_height_dip - max_card_bottom;
+            assert!(
+                (14.0..=24.0).contains(&dead_space),
+                "{tab:?} bottom dead space out of range: {dead_space}"
+            );
+        }
+    }
+
+    #[test]
+    fn layout_tab_exposes_preview_bar_position_size_and_scale_without_legacy_modes() {
+        let cfg = ShellCustomizationConfig::default();
+        let lay = build_settings_layout(
             SettingsTab::Layout,
             &cfg,
             true,
@@ -1594,14 +2830,18 @@ mod tests {
             true,
             &UpdaterPhase::Idle,
         );
+        assert!(lay.preview_card.is_some());
+        assert!(lay.scale_badge_rect.is_some());
 
-        let all_labels: Vec<&str> = controls
+        let all_labels: Vec<&str> = lay
+            .controls
             .iter()
             .map(|c| c.label)
-            .chain(labels.iter().map(|(_, l)| *l))
+            .chain(lay.labels.iter().map(|t| t.text))
+            .chain(lay.cards.iter().filter_map(|c| c.eyebrow))
             .collect();
 
-        assert!(all_labels.contains(&"Bar Position"));
+        assert!(all_labels.contains(&"BAR POSITION"));
         assert!(all_labels.contains(&"Top"));
         assert!(all_labels.contains(&"Bottom"));
         assert!(all_labels.contains(&"Size Preset"));
@@ -1613,24 +2853,90 @@ mod tests {
                 "Legacy layout control should not exist: {legacy}"
             );
         }
+    }
 
-        for tab in [
+    #[test]
+    fn appearance_and_behavior_and_updates_tabs_match_expected_structure() {
+        let cfg = ShellCustomizationConfig::default();
+        let app = build_settings_layout(
             SettingsTab::Appearance,
-            SettingsTab::Layout,
+            &cfg,
+            true,
+            false,
+            true,
+            true,
+            &UpdaterPhase::Idle,
+        );
+        assert!(app.preview_card.is_some());
+        assert_eq!(app.cards.len(), 3);
+
+        let beh = build_settings_layout(
             SettingsTab::Behavior,
-        ] {
-            let (ctrls, _, tab_h, _) =
-                build_tab_controls(tab, &cfg, true, false, true, true, &UpdaterPhase::Idle);
-            let max_bottom = ctrls
-                .iter()
-                .map(|c| c.rect.bottom())
-                .fold(0.0_f32, f32::max);
-            let dead_space = tab_h - max_bottom;
-            assert!(
-                (16.0..=24.0).contains(&dead_space),
-                "{tab:?} dead space out of bounds: {dead_space}"
-            );
-        }
-        assert!(h_dip < 320.0, "Layout tab should stay compact: {h_dip}");
+            &cfg,
+            true,
+            false,
+            true,
+            true,
+            &UpdaterPhase::Idle,
+        );
+        assert_eq!(beh.cards.len(), 3);
+        let toggle_count = beh
+            .controls
+            .iter()
+            .filter(|c| c.kind == ControlKind::ToggleRow)
+            .count();
+        assert_eq!(toggle_count, 9);
+
+        let upd = build_settings_layout(
+            SettingsTab::Updates,
+            &cfg,
+            true,
+            false,
+            true,
+            true,
+            &UpdaterPhase::Downloading {
+                latest_version: String::from("2.1.0"),
+                percent: 42,
+            },
+        );
+        assert!(upd.updates_hero_rect.is_some());
+        assert!(upd
+            .controls
+            .iter()
+            .any(|c| c.action == SettingsAction::UpdaterPrimaryAction));
+    }
+
+    #[test]
+    fn scroll_offset_hit_testing_maps_scrolled_behavior_controls_and_clips_header() {
+        let cfg = ShellCustomizationConfig::default();
+        let lay = build_settings_layout(
+            SettingsTab::Behavior,
+            &cfg,
+            true,
+            false,
+            true,
+            true,
+            &UpdaterPhase::Idle,
+        );
+        let max_scroll = (lay.content_height_dip - SETTINGS_H).max(0.0);
+        assert!(max_scroll > 0.0, "Behavior tab should scroll cleanly");
+
+        // Last toggle row ("Intercept Alt+Tab") should be reachable when scrolled to bottom.
+        let (last_idx, last_ctrl) = lay
+            .controls
+            .iter()
+            .enumerate()
+            .rev()
+            .find(|(_, c)| c.action == SettingsAction::ToggleAltTabHook)
+            .expect("Alt+Tab hook toggle");
+        let click_x = last_ctrl.rect.x + 20.0;
+        let viewport_y = last_ctrl.rect.y + 10.0 - max_scroll;
+        assert!((HEADER_H..=SETTINGS_H - 2.0).contains(&viewport_y));
+        assert_eq!(
+            hit_test_layout_at(&lay, max_scroll, click_x, viewport_y),
+            Some(last_idx)
+        );
+        // Clicks inside header area must never hit scrolled content rows.
+        assert_eq!(hit_test_layout_at(&lay, max_scroll, click_x, HEADER_H - 10.0), None);
     }
 }

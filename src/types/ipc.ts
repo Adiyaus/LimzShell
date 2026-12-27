@@ -12,6 +12,7 @@ export type {
   AppUpdateInfo,
   AppUpdateProgressEvent,
   AudioOutputDevice,
+  AudioOutputKind,
   AudioSessionVolume,
   BatteryDevice,
   BatterySourceKind,

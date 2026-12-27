@@ -35,7 +35,9 @@ export type WindowPreview = { hwnd: number, title: string, isMinimized: boolean,
 
 export type QuickControlsState = { volumePercent: number, isMuted: boolean, brightnessSupported: boolean, brightnessPercent: number | null, wifiConnected: boolean, wifiEnabled: boolean, bluetoothEnabled: boolean, networkLabel: string, };
 
-export type AudioOutputDevice = { id: string, name: string, isDefault: boolean, };
+export type AudioOutputKind = "speakers" | "headphones" | "headset" | "bluetooth" | "display" | "other";
+
+export type AudioOutputDevice = { id: string, name: string, isDefault: boolean, kind: AudioOutputKind, };
 
 export type AudioSessionVolume = { sessionId: string, pid: number, appKey: string, name: string, iconBase64: string | null, volumePercent: number, isMuted: boolean, isSystemSounds: boolean, };
 

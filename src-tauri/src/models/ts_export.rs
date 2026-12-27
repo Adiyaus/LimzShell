@@ -5,7 +5,7 @@ use ts_rs::{Config, TS};
 
 use super::{
     AccentColorPreset, AccurateLocation, AppLaunchStat, AppResourceUsage, AppUpdateInfo,
-    AppUpdateProgressEvent, AudioOutputDevice, AudioSessionVolume, BatteryDevice,
+    AppUpdateProgressEvent, AudioOutputDevice, AudioOutputKind, AudioSessionVolume, BatteryDevice,
     BatterySourceKind, BluetoothDeviceInfo, BottomDockLayoutMode, CaffeinePreset, CaffeineStatus,
     ClipboardItem, ClipboardItemKind, DockControlsOpenEvent, DockRect, DockVisibilityEvent,
     DropzoneActionResult, DropzoneImageFormat, DropzoneResizePreset, EdgeIndicatorMode,
@@ -66,6 +66,7 @@ pub fn render_ipc_bindings() -> String {
         exported_decl::<RunningApp>(&cfg),
         exported_decl::<WindowPreview>(&cfg),
         exported_decl::<QuickControlsState>(&cfg),
+        exported_decl::<AudioOutputKind>(&cfg),
         exported_decl::<AudioOutputDevice>(&cfg),
         exported_decl::<AudioSessionVolume>(&cfg),
         exported_decl::<MicrophoneStatus>(&cfg),

@@ -14,6 +14,7 @@ use limzshell_core::models::{
 };
 use limzshell_core::services::dropzone::is_supported_dropzone_image_ext;
 use limzshell_core::services::media::{format_mm_ss, progress_ratio, MediaAction};
+use limzshell_core::services::updater::UpdaterPhase;
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{BOOL, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DwmGetCompositionTimingInfo, DWM_TIMING_INFO};
@@ -50,7 +51,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use crate::bridge::{
     CoreBridge, CORE_EVENT_BATTERY, CORE_EVENT_CLIPBOARD, CORE_EVENT_DROPZONE_FEEDBACK,
     CORE_EVENT_FULLSCREEN, CORE_EVENT_HARDWARE_HUD, CORE_EVENT_INCOMING_NOTIFICATION,
-    CORE_EVENT_MEDIA, CORE_EVENT_NOTIFICATIONS, CORE_EVENT_STASH, WM_APP_CORE_EVENT,
+    CORE_EVENT_MEDIA, CORE_EVENT_NOTIFICATIONS, CORE_EVENT_STASH, CORE_EVENT_UPDATER,
+    WM_APP_CORE_EVENT,
 };
 use crate::dock_state::{dock_resting_height, BarPosition};
 use crate::drop_target::{
@@ -984,6 +986,22 @@ impl TopPillState {
         if action != TimerAction::None {
             self.apply_timer_action(action);
             self.recompute_layouts_and_targets(false);
+        }
+    }
+
+    fn handle_updater_from_bridge(&mut self) {
+        let status = self.core.borrow().updater_status_snapshot();
+        if let UpdaterPhase::UpdateAvailable { latest_version, .. } = status.phase {
+            let action = self.machine.receive_system_toast(PillToastPayload {
+                kind: PillToastKind::DropzoneAction,
+                title: format!("Update v{latest_version} Available"),
+                subtitle: String::from("Open Settings -> Behavior to install"),
+                percentage: None,
+            });
+            if action != TimerAction::None {
+                self.apply_timer_action(action);
+                self.recompute_layouts_and_targets(false);
+            }
         }
     }
 
@@ -1965,6 +1983,7 @@ unsafe extern "system" fn wnd_proc(
         WM_ENDSESSION => {
             if wparam.0 != 0 {
                 state.core.borrow_mut().shutdown();
+                PostQuitMessage(0);
             }
             LRESULT(0)
         }
@@ -2080,6 +2099,7 @@ unsafe extern "system" fn wnd_proc(
                 CORE_EVENT_HARDWARE_HUD => state.handle_hardware_hud_from_bridge(),
                 CORE_EVENT_DROPZONE_FEEDBACK => state.handle_dropzone_feedback_from_bridge(),
                 CORE_EVENT_FULLSCREEN => state.handle_fullscreen_from_bridge(),
+                CORE_EVENT_UPDATER => state.handle_updater_from_bridge(),
                 _ => {}
             }
             LRESULT(0)

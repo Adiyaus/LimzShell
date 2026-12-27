@@ -1,0 +1,110 @@
+name: Release v2 Native
+
+on:
+  push:
+    tags:
+      - "v2.*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release-v2-windows:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "crates -> target"
+
+      - name: Verify v2 workspace version parity
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $manifests = @(
+            "crates/limzshell-core/Cargo.toml",
+            "crates/limzshell-native/Cargo.toml",
+            "crates/limzshell-watchdog/Cargo.toml"
+          )
+          $versions = @()
+          foreach ($m in $manifests) {
+            $raw = Get-Content -LiteralPath $m -Raw
+            if ($raw -notmatch '(?ms)\[package\].*?^\s*version\s*=\s*"([^"]+)"') {
+              throw "Unable to read version from $m"
+            }
+            $versions += $Matches[1]
+          }
+          if (($versions | Select-Object -Unique).Count -ne 1) {
+            throw "Workspace version mismatch: $($versions -join ', ')"
+          }
+          $ver = $versions[0]
+          if ($env:GITHUB_REF_TYPE -eq "tag" -and $env:GITHUB_REF_NAME -ne "v$ver") {
+            throw "Git tag mismatch: expected v$ver, got $($env:GITHUB_REF_NAME)"
+          }
+          Write-Host "Version parity verified: v$ver"
+          "APP_VERSION=$ver" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Check Rust formatting
+        run: cargo fmt --manifest-path crates/Cargo.toml -- --check
+
+      - name: Run Rust Clippy lints
+        run: cargo clippy --manifest-path crates/Cargo.toml --all-targets -- -D warnings
+
+      - name: Run Rust unit tests
+        run: cargo test --manifest-path crates/Cargo.toml
+
+      - name: Build release binaries
+        run: cargo build --release --manifest-path crates/Cargo.toml -p limzshell-native -p limzshell-watchdog
+
+      - name: Build Portable ZIP, NSIS Installer & SHA256SUMS
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $version = $env:APP_VERSION
+          $distDir = Join-Path (Get-Location).Path "dist-v2"
+          New-Item -ItemType Directory -Path $distDir -Force | Out-Null
+
+          $staging = Join-Path $distDir "portable-staging"
+          New-Item -ItemType Directory -Path $staging -Force | Out-Null
+          Copy-Item "crates/target/release/limzshell-native.exe" $staging
+          Copy-Item "crates/target/release/limzshell-watchdog.exe" $staging
+          Set-Content -Path (Join-Path $staging "README-portable.txt") -Encoding UTF8 -Value @"
+LimzShell v$version Native (Portable x64)
+Extract both executables into the same folder and run limzshell-native.exe.
+Use System Tray -> Restore Taskbar & Quit or Ctrl+Alt+Q to exit cleanly.
+"@
+          $zipPath = Join-Path $distDir "LimzShell_${version}_x64_portable.zip"
+          Compress-Archive -Path (Join-Path $staging "*") -DestinationPath $zipPath -CompressionLevel Optimal
+          Remove-Item $staging -Recurse -Force
+
+          $setupPath = Join-Path $distDir "LimzShell_${version}_x64-setup.exe"
+          makensis "/DAPP_VERSION=$version" "/DOUT_FILE=$setupPath" "windows/installer/limzshell-v2.nsi"
+          if ($LASTEXITCODE -ne 0) {
+            throw "makensis failed with exit code $LASTEXITCODE"
+          }
+
+          $lines = foreach ($f in @($setupPath, $zipPath)) {
+            $h = (Get-FileHash -LiteralPath $f -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$h  $([System.IO.Path]::GetFileName($f))"
+          }
+          [System.IO.File]::WriteAllLines((Join-Path $distDir "SHA256SUMS.txt"), $lines, [System.Text.UTF8Encoding]::new($false))
+
+      - name: Publish v2 release artifacts to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist-v2/LimzShell_*_x64-setup.exe
+            dist-v2/LimzShell_*_x64_portable.zip
+            dist-v2/SHA256SUMS.txt
+          body_path: docs/releases/v2.0.0.md
+          fail_on_unmatched_files: true

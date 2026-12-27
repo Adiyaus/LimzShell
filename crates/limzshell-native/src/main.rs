@@ -14,9 +14,12 @@ mod icons;
 mod layout;
 mod pomodoro;
 mod settings_window;
+mod single_instance;
 mod spring;
 mod state_machine;
 mod theme;
+mod tray;
+mod watchdog;
 mod win_search;
 mod window;
 
@@ -38,6 +41,9 @@ use crate::bridge::CoreBridge;
 use crate::dock_window::{primary_monitor_rect_and_scale, BottomDockHost};
 use crate::gpu::SharedGraphicsDevice;
 use crate::settings_window::SettingsHost;
+use crate::single_instance::SingleInstanceGuard;
+use crate::tray::{TrayCommand, TrayHost};
+use crate::watchdog::WatchdogGuard;
 use crate::win_search::WinSearchHost;
 use crate::window::TopPillHost;
 
@@ -69,6 +75,14 @@ fn main() {
 }
 
 fn run() -> Result<(), String> {
+    let Some(_single_instance) = SingleInstanceGuard::acquire_or_signal_existing()? else {
+        return Ok(());
+    };
+    let _log_guard = if std::env::args().any(|a| a == "--debug-log") {
+        limzshell_core::os::diagnostics::init_logging()
+    } else {
+        None
+    };
     let _com = ComStaGuard::init();
 
     let mut live_config = CoreBridge::load_startup_customization();
@@ -82,6 +96,8 @@ fn run() -> Result<(), String> {
         Some(primary_bounds),
         primary_scale,
     )));
+    let mut watchdog = WatchdogGuard::spawn_if_present();
+    let tray = TrayHost::create()?;
 
     let top_pill = TopPillHost::create(Rc::clone(&gpu), Rc::clone(&core), live_config.clone())?;
     let bottom_dock =
@@ -104,6 +120,7 @@ fn run() -> Result<(), String> {
             &win_search,
             &alt_tab,
             &settings,
+            &tray,
         );
 
         let any_animating = top_pill.is_animating()
@@ -132,6 +149,7 @@ fn run() -> Result<(), String> {
                 &win_search,
                 &alt_tab,
                 &settings,
+                &tray,
             );
             let top_rendered = top_pill.step_and_render();
             bottom_dock.step_animation();
@@ -192,6 +210,7 @@ fn run() -> Result<(), String> {
 
     // Explicit fail-safe teardown restores taskbar, flyouts, keyboard hooks, and background watchers.
     core.borrow_mut().shutdown();
+    watchdog.signal_clean_exit();
     Ok(())
 }
 
@@ -240,6 +259,7 @@ fn sync_overlay_and_pill_lockstep(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn sync_cross_window_commands(
     live_config: &mut ShellCustomizationConfig,
     top_pill: &TopPillHost,
@@ -247,7 +267,18 @@ fn sync_cross_window_commands(
     win_search: &WinSearchHost,
     alt_tab: &AltTabSwitcherHost,
     settings: &SettingsHost,
+    tray: &TrayHost,
 ) {
+    let mut toggle_bar_pos = top_pill.take_pending_dock_layout_cycle();
+    while let Some(cmd) = tray.poll_command() {
+        match cmd {
+            TrayCommand::ToggleSettings => settings.toggle(),
+            TrayCommand::OpenSettings => settings.open(),
+            TrayCommand::ToggleBarPosition => toggle_bar_pos = true,
+            TrayCommand::CheckForUpdates => settings.open_and_check_updates(),
+            TrayCommand::Quit => {}
+        }
+    }
     if let Some(theme) = top_pill.take_pending_theme_sync() {
         live_config.surface_theme = theme;
         bottom_dock.apply_theme_live(theme);
@@ -255,7 +286,7 @@ fn sync_cross_window_commands(
         alt_tab.apply_theme_live(theme, live_config);
         settings.sync_external_config(live_config);
     }
-    if top_pill.take_pending_dock_layout_cycle() {
+    if toggle_bar_pos {
         win_search.force_hide_immediate();
         alt_tab.force_hide_immediate();
         let _ = win_search.take_ready_to_restore_dock();

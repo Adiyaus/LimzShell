@@ -12,4 +12,5 @@ pub mod search;
 pub mod stash;
 pub mod stats;
 pub mod switcher;
+pub mod updater;
 pub mod weather;

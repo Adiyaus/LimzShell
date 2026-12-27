@@ -1,0 +1,20 @@
+[package]
+name = "limzshell-watchdog"
+version = "2.0.0"
+description = "Detached zero-CPU fail-safe watchdog for LimzShell v2.0 Native"
+edition = "2021"
+
+[dependencies]
+limzshell-core = { path = "../limzshell-core" }
+windows-core = { workspace = true }
+
+[dependencies.windows]
+workspace = true
+features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_Security",
+    "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
+]

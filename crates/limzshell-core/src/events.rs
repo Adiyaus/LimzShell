@@ -3,6 +3,7 @@ use crate::models::{
     NotificationsState, PrivacyIndicatorState, QuickControlsState, RunningApp,
     ShellCustomizationConfig, ShellNotification, StashItem, SystemStats,
 };
+use crate::services::updater::UpdaterStatus;
 
 /// Hardware HUD source category for native volume/mute and brightness morphs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,6 +67,7 @@ pub enum ShellEvent {
     AudioSessionsUpdated(Vec<AudioSessionVolume>),
     NetworkRadioUpdated(QuickControlsState),
     SettingsUpdated(ShellCustomizationConfig),
+    UpdateStatusUpdated(UpdaterStatus),
 }
 
 /// Host-provided sink receiving core domain events (Tauri IPC emitter or Win32 `PostMessageW`).

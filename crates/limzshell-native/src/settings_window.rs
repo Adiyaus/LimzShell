@@ -7,6 +7,7 @@ use limzshell_core::models::{
     AccentColorPreset, PomodoroChimeVolume, ShellAnimationStyle, ShellBorderStyle,
     ShellCustomizationConfig, ShellShapeProfile, ShellSizePreset, SurfaceThemePreset,
 };
+use limzshell_core::services::updater::{current_app_version, UpdaterPhase, UpdaterStatus};
 use windows::core::{w, HSTRING, PCWSTR};
 use windows::Foundation::Numerics::Matrix3x2;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
@@ -24,14 +25,14 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetWindowLongPtrW, LoadCursorW,
-    RegisterClassExW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow,
-    GWLP_USERDATA, HTCAPTION, HTCLIENT, HWND_TOPMOST, IDC_ARROW, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_SHOWWINDOW, SW_HIDE, SW_SHOW, WM_DESTROY, WM_KEYDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
-    WM_NCHITTEST, WNDCLASSEXW, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_POPUP,
+    PostQuitMessage, RegisterClassExW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos,
+    ShowWindow, GWLP_USERDATA, HTCAPTION, HTCLIENT, HWND_TOPMOST, IDC_ARROW, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOW, WM_DESTROY, WM_KEYDOWN, WM_LBUTTONUP,
+    WM_MOUSEMOVE, WM_NCHITTEST, WNDCLASSEXW, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_POPUP,
 };
 
-use crate::bridge::CoreBridge;
+use crate::bridge::{CoreBridge, CORE_EVENT_UPDATER, WM_APP_CORE_EVENT};
 use crate::dock_state::BarPosition;
 use crate::dock_window::primary_monitor_rect_and_scale;
 use crate::gpu::{is_device_lost, SharedGraphicsDevice, WindowRenderSurface};
@@ -74,6 +75,8 @@ enum SettingsAction {
     ChimeVolume(PomodoroChimeVolume),
     ToggleWinKeyHook,
     ToggleAltTabHook,
+    ToggleAutostart,
+    UpdaterPrimaryAction,
 }
 
 #[derive(Debug, Clone)]
@@ -95,6 +98,7 @@ fn is_toggle_action(action: SettingsAction) -> bool {
             | SettingsAction::TogglePomodoroChime
             | SettingsAction::ToggleWinKeyHook
             | SettingsAction::ToggleAltTabHook
+            | SettingsAction::ToggleAutostart
     )
 }
 
@@ -152,8 +156,11 @@ struct SettingsState {
     tab: SettingsTab,
     config: ShellCustomizationConfig,
     hide_taskbar: bool,
+    autostart_enabled: bool,
     intercept_win: bool,
     intercept_alt_tab: bool,
+    updater_status: UpdaterStatus,
+    updater_section_y: f32,
     palette: ThemePalette,
     gpu: Rc<RefCell<SharedGraphicsDevice>>,
     surface: WindowRenderSurface,
@@ -245,9 +252,11 @@ fn build_tab_controls(
     tab: SettingsTab,
     config: &ShellCustomizationConfig,
     hide_taskbar: bool,
+    autostart_enabled: bool,
     intercept_win: bool,
     intercept_alt_tab: bool,
-) -> (Vec<SettingsControl>, Vec<(RectF, &'static str)>, f32) {
+    updater_phase: &UpdaterPhase,
+) -> (Vec<SettingsControl>, Vec<(RectF, &'static str)>, f32, f32) {
     let mut controls = Vec::with_capacity(24);
     let mut row_labels = Vec::with_capacity(12);
 
@@ -288,6 +297,7 @@ fn build_tab_controls(
     }
 
     let mut y = 96.0;
+    let mut updater_section_y = 0.0_f32;
     match tab {
         SettingsTab::Appearance => {
             push_pill_row_into(
@@ -479,7 +489,12 @@ fn build_tab_controls(
             );
         }
         SettingsTab::Behavior => {
-            let toggles: [(&'static str, bool, SettingsAction); 8] = [
+            let toggles: [(&'static str, bool, SettingsAction); 9] = [
+                (
+                    "Start with Windows",
+                    autostart_enabled,
+                    SettingsAction::ToggleAutostart,
+                ),
                 (
                     "Hide Windows Taskbar",
                     hide_taskbar,
@@ -568,6 +583,37 @@ fn build_tab_controls(
                     ),
                 ],
             );
+            y += 66.0;
+            updater_section_y = y;
+            row_labels.push((
+                RectF {
+                    x: 18.0,
+                    y,
+                    width: SETTINGS_W - 200.0,
+                    height: 18.0,
+                },
+                "Updates & About",
+            ));
+            let (btn_label, btn_active) = match updater_phase {
+                UpdaterPhase::Checking => ("Checking...", false),
+                UpdaterPhase::UpdateAvailable { .. } => ("Download & Install", true),
+                UpdaterPhase::Downloading { .. } => ("Downloading...", false),
+                UpdaterPhase::ReadyToInstall { .. } => ("Install & Restart", true),
+                UpdaterPhase::Idle | UpdaterPhase::UpToDate | UpdaterPhase::Error(_) => {
+                    ("Check for Updates", false)
+                }
+            };
+            controls.push(SettingsControl {
+                rect: RectF {
+                    x: SETTINGS_W - 172.0,
+                    y: y + 12.0,
+                    width: 154.0,
+                    height: 30.0,
+                },
+                label: btn_label,
+                active: btn_active,
+                action: SettingsAction::UpdaterPrimaryAction,
+            });
         }
     }
 
@@ -576,20 +622,23 @@ fn build_tab_controls(
         .map(|c| c.rect.bottom())
         .fold(0.0_f32, f32::max);
     let height_dip = (max_bottom + SETTINGS_BOTTOM_PAD).ceil();
-    (controls, row_labels, height_dip)
+    (controls, row_labels, height_dip, updater_section_y)
 }
 
 impl SettingsState {
     fn rebuild_controls(&mut self) {
-        let (controls, row_labels, next_h) = build_tab_controls(
+        let (controls, row_labels, next_h, updater_y) = build_tab_controls(
             self.tab,
             &self.config,
             self.hide_taskbar,
+            self.autostart_enabled,
             self.intercept_win,
             self.intercept_alt_tab,
+            &self.updater_status.phase,
         );
         self.controls = controls;
         self.row_labels = row_labels;
+        self.updater_section_y = updater_y;
         let height_changed = (self.window_height_dip - next_h).abs() > 0.5;
         self.window_height_dip = next_h;
         if height_changed {
@@ -680,6 +729,31 @@ impl SettingsState {
                 self.rebuild_controls();
                 return;
             }
+            SettingsAction::ToggleAutostart => {
+                let target = !self.autostart_enabled;
+                self.autostart_enabled = self.core.borrow().set_autostart_enabled(target);
+                self.rebuild_controls();
+                return;
+            }
+            SettingsAction::UpdaterPrimaryAction => {
+                match self.updater_status.phase {
+                    UpdaterPhase::Idle | UpdaterPhase::UpToDate | UpdaterPhase::Error(_) => {
+                        self.core.borrow().check_for_updates_async();
+                    }
+                    UpdaterPhase::UpdateAvailable { .. } => {
+                        self.core.borrow().download_update_async();
+                    }
+                    UpdaterPhase::ReadyToInstall { .. } => {
+                        if self.core.borrow().install_downloaded_update().is_ok() {
+                            unsafe {
+                                PostQuitMessage(0);
+                            }
+                        }
+                    }
+                    UpdaterPhase::Checking | UpdaterPhase::Downloading { .. } => {}
+                }
+                return;
+            }
         }
 
         self.palette = ThemePalette::resolve(
@@ -705,6 +779,8 @@ impl SettingsState {
         self.intercept_win = iw;
         self.intercept_alt_tab = ia;
         self.hide_taskbar = self.core.borrow().taskbar_settings().hide_taskbar;
+        self.autostart_enabled = self.core.borrow().is_autostart_enabled();
+        self.updater_status = self.core.borrow().updater_status_snapshot();
         self.rebuild_controls();
         self.resize_surface_to_current_height();
 
@@ -861,6 +937,45 @@ impl SettingsState {
                         height: 28.0,
                     },
                     p.text_primary,
+                );
+            }
+
+            // Compact Updates & About status readout on Behavior tab.
+            if self.tab == SettingsTab::Behavior && self.updater_section_y > 0.0 {
+                let div_y = self.updater_section_y - 10.0;
+                self.surface.solid_brush.SetColor(&p.divider.to_d2d());
+                ctx.DrawLine(
+                    D2D_POINT_2F { x: 18.0, y: div_y },
+                    D2D_POINT_2F {
+                        x: SETTINGS_W - 18.0,
+                        y: div_y,
+                    },
+                    &self.surface.solid_brush,
+                    1.0,
+                    None,
+                );
+                let version_line = format!(
+                    "LimzShell v{}  |  {}",
+                    current_app_version(),
+                    format_updater_status_summary(&self.updater_status.phase)
+                );
+                let status_col = match self.updater_status.phase {
+                    UpdaterPhase::UpdateAvailable { .. } | UpdaterPhase::ReadyToInstall { .. } => {
+                        p.accent
+                    }
+                    UpdaterPhase::Error(_) => p.semantic_crimson,
+                    _ => p.text_secondary,
+                };
+                self.draw_text(
+                    &version_line,
+                    &self.formats.section,
+                    RectF {
+                        x: 18.0,
+                        y: self.updater_section_y + 22.0,
+                        width: SETTINGS_W - 200.0,
+                        height: 20.0,
+                    },
+                    status_col,
                 );
             }
 
@@ -1102,6 +1217,37 @@ impl SettingsState {
                             fg,
                         );
                     }
+                    SettingsAction::UpdaterPrimaryAction => {
+                        let icon = match self.updater_status.phase {
+                            UpdaterPhase::ReadyToInstall { .. } => LucideIcon::Check,
+                            _ => LucideIcon::RefreshCw,
+                        };
+                        let icon_col = if ctrl.active { p.accent } else { fg };
+                        {
+                            let gpu = self.gpu.borrow();
+                            draw_lucide_centered(
+                                ctx,
+                                &gpu,
+                                &self.surface.solid_brush,
+                                icon,
+                                ctrl.rect.x + 16.0,
+                                ctrl.rect.y + ctrl.rect.height * 0.5,
+                                13.0,
+                                icon_col,
+                            );
+                        }
+                        self.draw_text(
+                            ctrl.label,
+                            &self.formats.pill,
+                            RectF {
+                                x: ctrl.rect.x + 22.0,
+                                y: ctrl.rect.y,
+                                width: ctrl.rect.width - 26.0,
+                                height: ctrl.rect.height,
+                            },
+                            fg,
+                        );
+                    }
                     _ => {
                         self.draw_text(ctrl.label, &self.formats.pill, ctrl.rect, fg);
                     }
@@ -1161,13 +1307,17 @@ impl SettingsHost {
         }
 
         let hide_taskbar = core.borrow().taskbar_settings().hide_taskbar;
+        let autostart_enabled = core.borrow().is_autostart_enabled();
+        let updater_status = core.borrow().updater_status_snapshot();
         let (intercept_win, intercept_alt_tab) = core.borrow().hook_flags();
-        let (_, _, initial_h_dip) = build_tab_controls(
+        let (_, _, initial_h_dip, _) = build_tab_controls(
             SettingsTab::Appearance,
             &config,
             hide_taskbar,
+            autostart_enabled,
             intercept_win,
             intercept_alt_tab,
+            &updater_status.phase,
         );
 
         let (_, scale) = primary_monitor_rect_and_scale();
@@ -1229,8 +1379,11 @@ impl SettingsHost {
             tab: SettingsTab::Appearance,
             config,
             hide_taskbar,
+            autostart_enabled,
             intercept_win,
             intercept_alt_tab,
+            updater_status,
+            updater_section_y: 0.0,
             palette,
             gpu,
             surface,
@@ -1242,6 +1395,7 @@ impl SettingsHost {
             pending_broadcast: None,
             dirty: false,
         });
+        boxed.core.borrow().register_settings_hwnd(hwnd);
         boxed.rebuild_controls();
 
         let state_ptr = Box::into_raw(boxed);
@@ -1270,6 +1424,16 @@ impl SettingsHost {
     pub fn open(&self) {
         unsafe {
             (*self.state).show();
+        }
+    }
+
+    pub fn open_and_check_updates(&self) {
+        unsafe {
+            let st = &mut *self.state;
+            st.tab = SettingsTab::Behavior;
+            st.hovered_idx = None;
+            st.show();
+            st.core.borrow().check_for_updates_async();
         }
     }
 
@@ -1369,8 +1533,31 @@ unsafe extern "system" fn settings_wnd_proc(
             }
             LRESULT(0)
         }
+        WM_APP_CORE_EVENT => {
+            if wparam.0 == CORE_EVENT_UPDATER {
+                st.updater_status = st.core.borrow().updater_status_snapshot();
+                st.rebuild_controls();
+            }
+            LRESULT(0)
+        }
         WM_DESTROY => LRESULT(0),
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+fn format_updater_status_summary(phase: &UpdaterPhase) -> String {
+    match phase {
+        UpdaterPhase::Idle => String::from("Ready to check"),
+        UpdaterPhase::Checking => String::from("Checking GitHub..."),
+        UpdaterPhase::UpToDate => String::from("Up to date"),
+        UpdaterPhase::UpdateAvailable { latest_version, .. } => {
+            format!("v{latest_version} available")
+        }
+        UpdaterPhase::Downloading { percent, .. } => format!("Downloading {percent}%"),
+        UpdaterPhase::ReadyToInstall { latest_version, .. } => {
+            format!("v{latest_version} verified")
+        }
+        UpdaterPhase::Error(msg) => msg.clone(),
     }
 }
 
@@ -1398,8 +1585,15 @@ mod tests {
     #[test]
     fn layout_tab_only_exposes_bar_position_size_and_scale_with_zero_dead_space() {
         let cfg = ShellCustomizationConfig::default();
-        let (controls, labels, h_dip) =
-            build_tab_controls(SettingsTab::Layout, &cfg, true, true, true);
+        let (controls, labels, h_dip, _) = build_tab_controls(
+            SettingsTab::Layout,
+            &cfg,
+            true,
+            false,
+            true,
+            true,
+            &UpdaterPhase::Idle,
+        );
 
         let all_labels: Vec<&str> = controls
             .iter()
@@ -1425,7 +1619,8 @@ mod tests {
             SettingsTab::Layout,
             SettingsTab::Behavior,
         ] {
-            let (ctrls, _, tab_h) = build_tab_controls(tab, &cfg, true, true, true);
+            let (ctrls, _, tab_h, _) =
+                build_tab_controls(tab, &cfg, true, false, true, true, &UpdaterPhase::Idle);
             let max_bottom = ctrls
                 .iter()
                 .map(|c| c.rect.bottom())

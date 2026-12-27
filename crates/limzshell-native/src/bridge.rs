@@ -10,6 +10,10 @@ use limzshell_core::models::{
     PrivacyIndicatorState, ProcessUsage, QuickControlsState, RunningApp, ShellCustomizationConfig,
     ShellNotification, StashItem, SystemStats, TaskbarSettings, WifiNetwork, WindowsPinnedApp,
 };
+use limzshell_core::os::autostart::{
+    is_autostart_enabled as os_is_autostart_enabled,
+    set_autostart_enabled as os_set_autostart_enabled, sync_autostart_path_if_enabled,
+};
 use limzshell_core::os::caffeine::{
     init_caffeine_subsystem, set_caffeine_preset, shutdown_caffeine,
 };
@@ -76,6 +80,10 @@ use limzshell_core::services::stats::{
     format_clean_app_name, normalize_app_key, rank_top_processes, SystemSharedState,
 };
 use limzshell_core::services::switcher::collect_switcher_windows_core;
+use limzshell_core::services::updater::{
+    check_latest_release_blocking, current_app_version, download_and_verify_installer_blocking,
+    launch_verified_installer, UpdaterPhase, UpdaterStatus,
+};
 use limzshell_core::services::weather::{
     start_weather_watcher, stop_weather_watcher, trigger_weather_refresh,
 };
@@ -108,6 +116,7 @@ pub const CORE_EVENT_ALT_TAB_STEP: usize = 22;
 pub const CORE_EVENT_ALT_TAB_COMMIT: usize = 23;
 pub const CORE_EVENT_ALT_TAB_CANCEL: usize = 24;
 pub const CORE_EVENT_INSTALLED_APPS: usize = 25;
+pub const CORE_EVENT_UPDATER: usize = 26;
 
 const NATIVE_ALBUM_ART_MAX_DIM: u32 = 112;
 const STATS_POLL_INTERVAL: Duration = Duration::from_secs(2);
@@ -117,6 +126,7 @@ struct NativeEventSink {
     bottom_dock_hwnd: Arc<AtomicIsize>,
     win_search_hwnd: Arc<AtomicIsize>,
     alt_tab_hwnd: Arc<AtomicIsize>,
+    settings_hwnd: Arc<AtomicIsize>,
     latest_media: Arc<Mutex<MediaState>>,
     latest_batteries: Arc<Mutex<Vec<BatteryDevice>>>,
     latest_caffeine: Arc<Mutex<CaffeineStatus>>,
@@ -134,6 +144,7 @@ struct NativeEventSink {
     latest_fullscreen: Arc<Mutex<FullscreenEvent>>,
     latest_audio_sessions: Arc<Mutex<Vec<AudioSessionVolume>>>,
     latest_network: Arc<Mutex<QuickControlsState>>,
+    latest_updater: Arc<Mutex<UpdaterStatus>>,
     stats_paused: Arc<AtomicBool>,
 }
 
@@ -283,6 +294,16 @@ impl ShellEventSink for NativeEventSink {
                 Self::post_to(&self.bottom_dock_hwnd, CORE_EVENT_NETWORK_RADIO);
             }
             ShellEvent::SettingsUpdated(_) => {}
+            ShellEvent::UpdateStatusUpdated(status) => {
+                let notify_pill = matches!(status.phase, UpdaterPhase::UpdateAvailable { .. });
+                if let Ok(mut guard) = self.latest_updater.lock() {
+                    *guard = status;
+                }
+                Self::post_to(&self.settings_hwnd, CORE_EVENT_UPDATER);
+                if notify_pill {
+                    Self::post_to(&self.top_pill_hwnd, CORE_EVENT_UPDATER);
+                }
+            }
         }
     }
 }
@@ -298,6 +319,7 @@ pub struct CoreBridge {
     bottom_dock_hwnd: Arc<AtomicIsize>,
     win_search_hwnd: Arc<AtomicIsize>,
     alt_tab_hwnd: Arc<AtomicIsize>,
+    settings_hwnd: Arc<AtomicIsize>,
     media_shared: Arc<MediaSharedState>,
     battery_shared: BatterySharedState,
     notifications_shared: Arc<NotificationsSharedState>,
@@ -326,6 +348,8 @@ pub struct CoreBridge {
     latest_wifi_list: Arc<Mutex<Vec<WifiNetwork>>>,
     latest_bt_list: Arc<Mutex<Vec<BluetoothDeviceInfo>>>,
     latest_mic: Arc<Mutex<MicrophoneStatus>>,
+    latest_updater: Arc<Mutex<UpdaterStatus>>,
+    updater_busy: Arc<AtomicBool>,
     installed_apps: Arc<Mutex<Vec<InstalledApp>>>,
     installed_icon_hints: Arc<Mutex<std::collections::HashMap<String, AppIconHint>>>,
     launch_stats: Arc<Mutex<Vec<AppLaunchStat>>>,
@@ -349,11 +373,13 @@ impl CoreBridge {
         primary_scale: f32,
     ) -> Self {
         install_core_panic_restore_hook();
+        sync_autostart_path_if_enabled();
 
         let top_pill_hwnd = Arc::new(AtomicIsize::new(0));
         let bottom_dock_hwnd = Arc::new(AtomicIsize::new(0));
         let win_search_hwnd = Arc::new(AtomicIsize::new(0));
         let alt_tab_hwnd = Arc::new(AtomicIsize::new(0));
+        let settings_hwnd = Arc::new(AtomicIsize::new(0));
         let media_shared = Arc::new(MediaSharedState::new_native_rgba(NATIVE_ALBUM_ART_MAX_DIM));
         let battery_shared = BatterySharedState::default();
         let notifications_shared = Arc::new(NotificationsSharedState::default());
@@ -393,6 +419,8 @@ impl CoreBridge {
         let latest_wifi_list = Arc::new(Mutex::new(Vec::new()));
         let latest_bt_list = Arc::new(Mutex::new(Vec::new()));
         let latest_mic = Arc::new(Mutex::new(read_microphone_status_core()));
+        let latest_updater = Arc::new(Mutex::new(UpdaterStatus::default()));
+        let updater_busy = Arc::new(AtomicBool::new(false));
         let installed_apps = Arc::new(Mutex::new(Vec::new()));
         let installed_icon_hints = Arc::new(Mutex::new(std::collections::HashMap::new()));
         let initial_launch_stats = resolve_default_launch_stats_path()
@@ -410,6 +438,7 @@ impl CoreBridge {
             bottom_dock_hwnd: Arc::clone(&bottom_dock_hwnd),
             win_search_hwnd: Arc::clone(&win_search_hwnd),
             alt_tab_hwnd: Arc::clone(&alt_tab_hwnd),
+            settings_hwnd: Arc::clone(&settings_hwnd),
             latest_media: Arc::clone(&latest_media),
             latest_batteries: Arc::clone(&latest_batteries),
             latest_caffeine: Arc::clone(&latest_caffeine),
@@ -427,6 +456,7 @@ impl CoreBridge {
             latest_fullscreen: Arc::clone(&latest_fullscreen),
             latest_audio_sessions: Arc::clone(&latest_audio_sessions),
             latest_network: Arc::clone(&latest_network),
+            latest_updater: Arc::clone(&latest_updater),
             stats_paused: Arc::clone(&stats_paused),
         });
 
@@ -533,6 +563,7 @@ impl CoreBridge {
             bottom_dock_hwnd,
             win_search_hwnd,
             alt_tab_hwnd,
+            settings_hwnd,
             media_shared,
             battery_shared,
             notifications_shared,
@@ -561,6 +592,8 @@ impl CoreBridge {
             latest_wifi_list,
             latest_bt_list,
             latest_mic,
+            latest_updater,
+            updater_busy,
             installed_apps,
             installed_icon_hints,
             launch_stats,
@@ -672,6 +705,121 @@ impl CoreBridge {
 
     pub fn register_alt_tab_hwnd(&self, hwnd: HWND) {
         self.alt_tab_hwnd.store(hwnd.0 as isize, Ordering::Release);
+    }
+
+    pub fn register_settings_hwnd(&self, hwnd: HWND) {
+        self.settings_hwnd.store(hwnd.0 as isize, Ordering::Release);
+    }
+
+    pub fn is_autostart_enabled(&self) -> bool {
+        os_is_autostart_enabled().unwrap_or(false)
+    }
+
+    pub fn set_autostart_enabled(&self, enabled: bool) -> bool {
+        os_set_autostart_enabled(enabled).unwrap_or_else(|_| self.is_autostart_enabled())
+    }
+
+    pub fn updater_status_snapshot(&self) -> UpdaterStatus {
+        self.latest_updater
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn check_for_updates_async(&self) {
+        if self.updater_busy.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let sink = Arc::clone(&self.sink);
+        let busy = Arc::clone(&self.updater_busy);
+        sink.emit(ShellEvent::UpdateStatusUpdated(UpdaterStatus {
+            current_version: current_app_version().to_string(),
+            phase: UpdaterPhase::Checking,
+        }));
+        let _ = std::thread::Builder::new()
+            .name(String::from("limzshell-updater-check"))
+            .spawn(move || {
+                let next_phase = match check_latest_release_blocking() {
+                    Ok(Some(info)) => UpdaterPhase::UpdateAvailable {
+                        latest_version: info.version,
+                        installer_name: info.installer_name,
+                        installer_url: info.installer_url,
+                        checksums_url: info.checksums_url,
+                    },
+                    Ok(None) => UpdaterPhase::UpToDate,
+                    Err(err) => UpdaterPhase::Error(err),
+                };
+                sink.emit(ShellEvent::UpdateStatusUpdated(UpdaterStatus {
+                    current_version: current_app_version().to_string(),
+                    phase: next_phase,
+                }));
+                busy.store(false, Ordering::Release);
+            });
+    }
+
+    pub fn download_update_async(&self) {
+        let current = self.updater_status_snapshot();
+        let UpdaterPhase::UpdateAvailable {
+            latest_version,
+            installer_name,
+            installer_url,
+            checksums_url,
+        } = current.phase
+        else {
+            return;
+        };
+        if self.updater_busy.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let sink = Arc::clone(&self.sink);
+        let busy = Arc::clone(&self.updater_busy);
+        sink.emit(ShellEvent::UpdateStatusUpdated(UpdaterStatus {
+            current_version: current_app_version().to_string(),
+            phase: UpdaterPhase::Downloading {
+                latest_version: latest_version.clone(),
+                percent: 0,
+            },
+        }));
+        let _ = std::thread::Builder::new()
+            .name(String::from("limzshell-updater-dl"))
+            .spawn(move || {
+                let sink_prog = Arc::clone(&sink);
+                let ver_prog = latest_version.clone();
+                let res = download_and_verify_installer_blocking(
+                    &installer_name,
+                    &installer_url,
+                    checksums_url.as_deref(),
+                    move |percent| {
+                        sink_prog.emit(ShellEvent::UpdateStatusUpdated(UpdaterStatus {
+                            current_version: current_app_version().to_string(),
+                            phase: UpdaterPhase::Downloading {
+                                latest_version: ver_prog.clone(),
+                                percent,
+                            },
+                        }));
+                    },
+                );
+                let next_phase = match res {
+                    Ok(installer_path) => UpdaterPhase::ReadyToInstall {
+                        latest_version,
+                        installer_path,
+                    },
+                    Err(err) => UpdaterPhase::Error(err),
+                };
+                sink.emit(ShellEvent::UpdateStatusUpdated(UpdaterStatus {
+                    current_version: current_app_version().to_string(),
+                    phase: next_phase,
+                }));
+                busy.store(false, Ordering::Release);
+            });
+    }
+
+    pub fn install_downloaded_update(&self) -> Result<(), String> {
+        let status = self.updater_status_snapshot();
+        let UpdaterPhase::ReadyToInstall { installer_path, .. } = status.phase else {
+            return Err(String::from("No verified update ready to install."));
+        };
+        launch_verified_installer(&installer_path)
     }
 
     pub fn taskbar_settings(&self) -> TaskbarSettings {
@@ -1617,6 +1765,7 @@ mod tests {
             bottom_dock_hwnd: Arc::new(AtomicIsize::new(0)),
             win_search_hwnd: Arc::new(AtomicIsize::new(0)),
             alt_tab_hwnd: Arc::new(AtomicIsize::new(0)),
+            settings_hwnd: Arc::new(AtomicIsize::new(0)),
             latest_media: Arc::new(Mutex::new(MediaState::default())),
             latest_batteries: Arc::new(Mutex::new(Vec::new())),
             latest_caffeine: Arc::new(Mutex::new(CaffeineStatus::default())),
@@ -1634,6 +1783,7 @@ mod tests {
             latest_fullscreen: Arc::clone(&latest_fullscreen),
             latest_audio_sessions: Arc::new(Mutex::new(Vec::new())),
             latest_network: Arc::new(Mutex::new(QuickControlsState::default())),
+            latest_updater: Arc::new(Mutex::new(UpdaterStatus::default())),
             stats_paused: Arc::clone(&stats_paused),
         };
 

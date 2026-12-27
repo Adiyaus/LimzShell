@@ -70,7 +70,8 @@ impl ShellEventSink for TauriEventSink {
             | ShellEvent::AltTabCancel
             | ShellEvent::AudioSessionsUpdated(_)
             | ShellEvent::NetworkRadioUpdated(_)
-            | ShellEvent::SettingsUpdated(_) => {}
+            | ShellEvent::SettingsUpdated(_)
+            | ShellEvent::UpdateStatusUpdated(_) => {}
         }
     }
 }

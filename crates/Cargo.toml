@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "limzshell-core",
     "limzshell-native",
+    "limzshell-watchdog",
 ]
 
 [workspace.dependencies]

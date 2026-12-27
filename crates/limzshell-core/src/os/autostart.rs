@@ -1,0 +1,475 @@
+use std::env;
+use std::os::windows::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use windows::core::{w, PCWSTR};
+use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
+use windows::Win32::System::Registry::{
+    RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
+    HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE, REG_BINARY, REG_OPTION_NON_VOLATILE, REG_SZ,
+    REG_VALUE_TYPE,
+};
+use windows::Win32::System::Threading::CREATE_NO_WINDOW;
+
+use crate::os::wic::to_wide_null;
+
+const AUTOSTART_RUN_SUBKEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
+const AUTOSTART_APPROVED_SUBKEY: PCWSTR =
+    w!("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run");
+const AUTOSTART_VALUE_NAME: PCWSTR = w!("LimzShell");
+const LEGACY_TASK_NAME: &str = "LimzShellAutoStart";
+const AUTOSTART_ARG: &str = "--autostart";
+const STARTUP_APPROVED_ENABLED_BYTES: [u8; 12] = [0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+
+struct RegKeyGuard(HKEY);
+
+impl Drop for RegKeyGuard {
+    fn drop(&mut self) {
+        if !self.0.is_invalid() {
+            unsafe {
+                let _ = RegCloseKey(self.0);
+            }
+        }
+    }
+}
+
+pub fn strip_verbatim_prefix(raw: &str) -> String {
+    if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{unc}")
+    } else if let Some(stripped) = raw.strip_prefix(r"\\?\") {
+        stripped.to_string()
+    } else {
+        raw.to_string()
+    }
+}
+
+pub fn clean_executable_path(exe_path: &Path) -> PathBuf {
+    PathBuf::from(strip_verbatim_prefix(&exe_path.to_string_lossy()))
+}
+
+pub fn format_autostart_command(exe_path: &Path) -> String {
+    let clean = clean_executable_path(exe_path);
+    format!("\"{}\" {AUTOSTART_ARG}", clean.display())
+}
+
+pub fn parse_autostart_exe_path(command: &str) -> Option<PathBuf> {
+    let trimmed = command.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let raw_exe = if let Some(rest) = trimmed.strip_prefix('"') {
+        let end = rest.find('"')?;
+        &rest[..end]
+    } else {
+        let lower = trimmed.to_ascii_lowercase();
+        if let Some(idx) = lower.find(".exe") {
+            &trimmed[..idx + 4]
+        } else {
+            trimmed.split_whitespace().next()?
+        }
+    };
+    let clean = strip_verbatim_prefix(raw_exe);
+    if clean.is_empty() {
+        None
+    } else {
+        Some(PathBuf::from(clean))
+    }
+}
+
+pub fn is_startup_approved_bytes_enabled(bytes: &[u8]) -> bool {
+    match bytes.first().copied() {
+        None => true,
+        Some(first) => matches!(first, 0x00 | 0x02 | 0x06),
+    }
+}
+
+fn wide_buf_to_string(buf: &[u16]) -> String {
+    let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    String::from_utf16_lossy(&buf[..len]).trim().to_string()
+}
+
+fn autostart_utf16_bytes(command: &str) -> Vec<u8> {
+    to_wide_null(command)
+        .into_iter()
+        .flat_map(u16::to_le_bytes)
+        .collect()
+}
+
+fn read_run_autostart_command() -> Result<Option<String>, String> {
+    let mut hkey = HKEY::default();
+    let open_err = unsafe {
+        RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            AUTOSTART_RUN_SUBKEY,
+            0,
+            KEY_READ,
+            &mut hkey,
+        )
+    };
+    if open_err == ERROR_FILE_NOT_FOUND {
+        return Ok(None);
+    }
+    if open_err != ERROR_SUCCESS {
+        return Err(format!("Failed to open Windows Run key: {open_err:?}"));
+    }
+    let guard = RegKeyGuard(hkey);
+
+    let mut val_type = REG_VALUE_TYPE::default();
+    let mut byte_len: u32 = 0;
+    let query_err = unsafe {
+        RegQueryValueExW(
+            guard.0,
+            AUTOSTART_VALUE_NAME,
+            None,
+            Some(&mut val_type),
+            None,
+            Some(&mut byte_len),
+        )
+    };
+    if query_err == ERROR_FILE_NOT_FOUND || byte_len < 2 {
+        return Ok(None);
+    }
+    if query_err != ERROR_SUCCESS {
+        return Err(format!(
+            "Failed to query LimzShell Run entry: {query_err:?}"
+        ));
+    }
+
+    let mut buf = vec![0u16; (byte_len as usize).div_ceil(2)];
+    let mut read_bytes = byte_len;
+    let read_err = unsafe {
+        RegQueryValueExW(
+            guard.0,
+            AUTOSTART_VALUE_NAME,
+            None,
+            Some(&mut val_type),
+            Some(buf.as_mut_ptr().cast::<u8>()),
+            Some(&mut read_bytes),
+        )
+    };
+    if read_err == ERROR_FILE_NOT_FOUND {
+        return Ok(None);
+    }
+    if read_err != ERROR_SUCCESS {
+        return Err(format!("Failed to read LimzShell Run entry: {read_err:?}"));
+    }
+
+    let raw = wide_buf_to_string(&buf);
+    if raw.is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some(raw))
+    }
+}
+
+fn is_autostart_approved_in_registry() -> Result<bool, String> {
+    let mut hkey = HKEY::default();
+    let open_err = unsafe {
+        RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            AUTOSTART_APPROVED_SUBKEY,
+            0,
+            KEY_READ,
+            &mut hkey,
+        )
+    };
+    if open_err == ERROR_FILE_NOT_FOUND {
+        return Ok(true);
+    }
+    if open_err != ERROR_SUCCESS {
+        return Err(format!(
+            "Failed to open StartupApproved Run key: {open_err:?}"
+        ));
+    }
+    let guard = RegKeyGuard(hkey);
+
+    let mut val_type = REG_VALUE_TYPE::default();
+    let mut byte_len: u32 = 0;
+    let query_err = unsafe {
+        RegQueryValueExW(
+            guard.0,
+            AUTOSTART_VALUE_NAME,
+            None,
+            Some(&mut val_type),
+            None,
+            Some(&mut byte_len),
+        )
+    };
+    if query_err == ERROR_FILE_NOT_FOUND || byte_len == 0 {
+        return Ok(true);
+    }
+    if query_err != ERROR_SUCCESS {
+        return Err(format!(
+            "Failed to query StartupApproved LimzShell entry: {query_err:?}"
+        ));
+    }
+
+    let mut buf = vec![0u8; byte_len as usize];
+    let mut read_bytes = byte_len;
+    let read_err = unsafe {
+        RegQueryValueExW(
+            guard.0,
+            AUTOSTART_VALUE_NAME,
+            None,
+            Some(&mut val_type),
+            Some(buf.as_mut_ptr()),
+            Some(&mut read_bytes),
+        )
+    };
+    if read_err == ERROR_FILE_NOT_FOUND {
+        return Ok(true);
+    }
+    if read_err != ERROR_SUCCESS {
+        return Err(format!(
+            "Failed to read StartupApproved LimzShell entry: {read_err:?}"
+        ));
+    }
+    Ok(is_startup_approved_bytes_enabled(
+        &buf[..read_bytes as usize],
+    ))
+}
+
+fn write_run_autostart_command(command: &str) -> Result<(), String> {
+    let bytes = autostart_utf16_bytes(command);
+    let mut hkey = HKEY::default();
+    let create_err = unsafe {
+        RegCreateKeyExW(
+            HKEY_CURRENT_USER,
+            AUTOSTART_RUN_SUBKEY,
+            0,
+            None,
+            REG_OPTION_NON_VOLATILE,
+            KEY_SET_VALUE,
+            None,
+            &mut hkey,
+            None,
+        )
+    };
+    if create_err != ERROR_SUCCESS {
+        return Err(format!(
+            "Failed to open/create Windows Run key: {create_err:?}"
+        ));
+    }
+    let guard = RegKeyGuard(hkey);
+    let set_err = unsafe { RegSetValueExW(guard.0, AUTOSTART_VALUE_NAME, 0, REG_SZ, Some(&bytes)) };
+    if set_err != ERROR_SUCCESS {
+        return Err(format!("Failed to write LimzShell Run entry: {set_err:?}"));
+    }
+    Ok(())
+}
+
+fn set_startup_approved_enabled(enabled: bool) -> Result<(), String> {
+    if enabled {
+        let mut hkey = HKEY::default();
+        let create_err = unsafe {
+            RegCreateKeyExW(
+                HKEY_CURRENT_USER,
+                AUTOSTART_APPROVED_SUBKEY,
+                0,
+                None,
+                REG_OPTION_NON_VOLATILE,
+                KEY_SET_VALUE,
+                None,
+                &mut hkey,
+                None,
+            )
+        };
+        if create_err != ERROR_SUCCESS {
+            return Err(format!(
+                "Failed to open/create StartupApproved Run key: {create_err:?}"
+            ));
+        }
+        let guard = RegKeyGuard(hkey);
+        let set_err = unsafe {
+            RegSetValueExW(
+                guard.0,
+                AUTOSTART_VALUE_NAME,
+                0,
+                REG_BINARY,
+                Some(&STARTUP_APPROVED_ENABLED_BYTES),
+            )
+        };
+        if set_err != ERROR_SUCCESS {
+            return Err(format!(
+                "Failed to update StartupApproved LimzShell entry: {set_err:?}"
+            ));
+        }
+        return Ok(());
+    }
+
+    let mut hkey = HKEY::default();
+    let open_err = unsafe {
+        RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            AUTOSTART_APPROVED_SUBKEY,
+            0,
+            KEY_SET_VALUE,
+            &mut hkey,
+        )
+    };
+    if open_err == ERROR_FILE_NOT_FOUND {
+        return Ok(());
+    }
+    if open_err != ERROR_SUCCESS {
+        return Err(format!(
+            "Failed to open StartupApproved Run key: {open_err:?}"
+        ));
+    }
+    let guard = RegKeyGuard(hkey);
+    let del_err = unsafe { RegDeleteValueW(guard.0, AUTOSTART_VALUE_NAME) };
+    if del_err == ERROR_SUCCESS || del_err == ERROR_FILE_NOT_FOUND {
+        Ok(())
+    } else {
+        Err(format!(
+            "Failed to clear StartupApproved LimzShell entry: {del_err:?}"
+        ))
+    }
+}
+
+fn delete_run_entry() -> Result<(), String> {
+    let mut hkey = HKEY::default();
+    let open_err = unsafe {
+        RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            AUTOSTART_RUN_SUBKEY,
+            0,
+            KEY_SET_VALUE,
+            &mut hkey,
+        )
+    };
+    if open_err != ERROR_FILE_NOT_FOUND {
+        if open_err != ERROR_SUCCESS {
+            return Err(format!("Failed to open Windows Run key: {open_err:?}"));
+        }
+        let guard = RegKeyGuard(hkey);
+        let del_err = unsafe { RegDeleteValueW(guard.0, AUTOSTART_VALUE_NAME) };
+        if del_err != ERROR_SUCCESS && del_err != ERROR_FILE_NOT_FOUND {
+            return Err(format!("Failed to delete LimzShell Run entry: {del_err:?}"));
+        }
+    }
+    let _ = set_startup_approved_enabled(false);
+    Ok(())
+}
+
+/// Removes any legacy v1.7.x `LimzShellAutoStart` Scheduled Task so upgrades never double-launch.
+fn cleanup_legacy_scheduled_task() {
+    let schtasks = env::var_os("SystemRoot")
+        .map(|root| PathBuf::from(root).join("System32").join("schtasks.exe"))
+        .filter(|p| p.is_file())
+        .unwrap_or_else(|| PathBuf::from("schtasks.exe"));
+    let _ = Command::new(schtasks)
+        .args(["/Delete", "/TN", LEGACY_TASK_NAME, "/F"])
+        .creation_flags(CREATE_NO_WINDOW.0)
+        .output();
+}
+
+/// Returns true if LimzShell is registered and approved to start with Windows via `HKCU\Run`.
+pub fn is_autostart_enabled() -> Result<bool, String> {
+    let Some(command) = read_run_autostart_command()? else {
+        return Ok(false);
+    };
+    let Some(exe_path) = parse_autostart_exe_path(&command) else {
+        return Ok(false);
+    };
+    if !exe_path.is_file() {
+        return Ok(false);
+    }
+    is_autostart_approved_in_registry()
+}
+
+/// Enables or disables zero-UAC Windows sign-in autostart via `HKCU\Run` with a quoted exe path.
+pub fn set_autostart_enabled(enabled: bool) -> Result<bool, String> {
+    if enabled {
+        let exe_path = std::env::current_exe()
+            .map_err(|e| format!("Failed to resolve current executable: {e}"))?;
+        let clean_exe = clean_executable_path(&exe_path);
+        if !clean_exe.is_file() {
+            return Err(format!(
+                "Resolved executable does not exist: {}",
+                clean_exe.display()
+            ));
+        }
+        let command = format_autostart_command(&clean_exe);
+        write_run_autostart_command(&command)?;
+        set_startup_approved_enabled(true)?;
+        cleanup_legacy_scheduled_task();
+        return Ok(true);
+    }
+
+    delete_run_entry()?;
+    cleanup_legacy_scheduled_task();
+    Ok(false)
+}
+
+/// Repairs the `HKCU\Run` executable path on production launch if the user moved or upgraded LimzShell.
+pub fn sync_autostart_path_if_enabled() {
+    if cfg!(debug_assertions) {
+        return;
+    }
+    let Ok(Some(existing)) = read_run_autostart_command() else {
+        return;
+    };
+    if !is_autostart_approved_in_registry().unwrap_or(false) {
+        return;
+    }
+    let Ok(current_exe) = std::env::current_exe() else {
+        return;
+    };
+    let clean_exe = clean_executable_path(&current_exe);
+    if !clean_exe.is_file() {
+        return;
+    }
+    let expected = format_autostart_command(&clean_exe);
+    if existing != expected {
+        let _ = write_run_autostart_command(&expected);
+    }
+    cleanup_legacy_scheduled_task();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn format_autostart_command_quotes_spaces_and_strips_verbatim_prefix() {
+        let cmd = format_autostart_command(Path::new(
+            r"\\?\C:\Users\Dev User\AppData\Local\LimzShell\limzshell-native.exe",
+        ));
+        assert_eq!(
+            cmd,
+            r#""C:\Users\Dev User\AppData\Local\LimzShell\limzshell-native.exe" --autostart"#
+        );
+
+        let unc = format_autostart_command(Path::new(r"\\?\UNC\server\share\limzshell-native.exe"));
+        assert_eq!(unc, r#""\\server\share\limzshell-native.exe" --autostart"#);
+    }
+
+    #[test]
+    fn parse_autostart_exe_path_handles_quoted_and_unquoted_commands() {
+        assert_eq!(
+            parse_autostart_exe_path(
+                r#""C:\Users\Dev User\AppData\Local\LimzShell\limzshell-native.exe" --autostart"#
+            ),
+            Some(PathBuf::from(
+                r"C:\Users\Dev User\AppData\Local\LimzShell\limzshell-native.exe"
+            ))
+        );
+        assert_eq!(
+            parse_autostart_exe_path(r"\\?\C:\LimzShell\limzshell-native.exe --autostart"),
+            Some(PathBuf::from(r"C:\LimzShell\limzshell-native.exe"))
+        );
+        assert_eq!(parse_autostart_exe_path("   "), None);
+    }
+
+    #[test]
+    fn startup_approved_byte_flags_distinguish_enabled_and_disabled() {
+        assert!(is_startup_approved_bytes_enabled(&[]));
+        assert!(is_startup_approved_bytes_enabled(&[
+            0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+        ]));
+        assert!(!is_startup_approved_bytes_enabled(&[
+            0x03, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+        ]));
+    }
+}

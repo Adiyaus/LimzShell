@@ -6,6 +6,7 @@ node_modules/
 # Build outputs
 dist/
 dist-ssr/
+dist-v2/
 *.local
 
 # Rust / Tauri & Project-local Toolchain

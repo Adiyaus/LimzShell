@@ -1,18 +1,61 @@
 use std::collections::HashMap;
 
 use limzshell_core::models::{
-    BottomDockLayoutMode, RunningApp, ShellAnimationStyle, ShellShapeProfile, ShellSizePreset,
-    WindowsPinnedApp,
+    BottomDockLayoutMode, RunningApp, ShellAnimationStyle, ShellCustomizationConfig,
+    ShellShapeProfile, ShellSizePreset, TopPillLayoutMode, WindowsPinnedApp,
 };
 use limzshell_core::services::stats::format_clean_app_name;
 
 use crate::spring::SpringValue;
 
-pub const BOTTOM_DOCK_FLOATING_CANVAS_WIDTH: f32 = 1380.0;
 pub const BOTTOM_DOCK_CANVAS_HEIGHT: f32 = 440.0;
 pub const BOTTOM_DOCK_FLOATING_MARGIN_Y: f32 = 8.0;
-pub const ATTACHED_WING_WIDTH: f32 = 14.0;
-pub const ATTACHED_WING_HEIGHT: f32 = 14.0;
+
+/// Single source of truth for the unified Floating Split Bar position in `limzshell-native`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BarPosition {
+    Top,
+    #[default]
+    Bottom,
+}
+
+impl BarPosition {
+    pub fn from_dock_layout_mode(mode: BottomDockLayoutMode) -> Self {
+        match mode {
+            BottomDockLayoutMode::TopFloatingSplit => Self::Top,
+            BottomDockLayoutMode::Floating
+            | BottomDockLayoutMode::AttachedIsland
+            | BottomDockLayoutMode::FullWidthBar => Self::Bottom,
+        }
+    }
+
+    pub fn from_config(config: &ShellCustomizationConfig) -> Self {
+        Self::from_dock_layout_mode(config.bottom_dock_layout_mode)
+    }
+
+    pub fn to_dock_layout_mode(self) -> BottomDockLayoutMode {
+        match self {
+            Self::Top => BottomDockLayoutMode::TopFloatingSplit,
+            Self::Bottom => BottomDockLayoutMode::Floating,
+        }
+    }
+
+    pub fn apply_to_config(self, config: &mut ShellCustomizationConfig) {
+        config.bottom_dock_layout_mode = self.to_dock_layout_mode();
+        config.top_pill_layout_mode = TopPillLayoutMode::Floating;
+    }
+
+    pub fn toggle(self) -> Self {
+        match self {
+            Self::Top => Self::Bottom,
+            Self::Bottom => Self::Top,
+        }
+    }
+
+    pub fn unfolds_downward(self) -> bool {
+        self == Self::Top
+    }
+}
 
 pub const HOVER_PREVIEW_OPEN_MS: u32 = 180;
 pub const HOVER_PREVIEW_CLOSE_MS: u32 = 240;
@@ -110,95 +153,41 @@ impl DockAppSlot {
     }
 }
 
-pub fn cycle_dock_layout_mode(current: BottomDockLayoutMode) -> BottomDockLayoutMode {
-    match current {
-        BottomDockLayoutMode::Floating => BottomDockLayoutMode::AttachedIsland,
-        BottomDockLayoutMode::AttachedIsland => BottomDockLayoutMode::FullWidthBar,
-        BottomDockLayoutMode::FullWidthBar => BottomDockLayoutMode::TopFloatingSplit,
-        BottomDockLayoutMode::TopFloatingSplit => BottomDockLayoutMode::Floating,
-    }
-}
-
-pub fn dock_resting_height(
-    size: ShellSizePreset,
-    scale_percent: u16,
-    layout_mode: BottomDockLayoutMode,
-) -> f32 {
+pub fn dock_resting_height(size: ShellSizePreset, scale_percent: u16) -> f32 {
     let scale = (scale_percent.clamp(75, 115) as f32) / 100.0;
-    if layout_mode == BottomDockLayoutMode::TopFloatingSplit {
-        let base = match size {
-            ShellSizePreset::Compact => 34.0,
-            ShellSizePreset::Default => 38.0,
-            ShellSizePreset::Large => 42.0,
-        };
-        (base * scale).round().max(28.0)
-    } else {
-        let base = match size {
-            ShellSizePreset::Compact => 44.0,
-            ShellSizePreset::Default => 50.0,
-            ShellSizePreset::Large => 56.0,
-        };
-        (base * scale).round().max(36.0)
+    let base = match size {
+        ShellSizePreset::Compact => 34.0,
+        ShellSizePreset::Default => 38.0,
+        ShellSizePreset::Large => 42.0,
+    };
+    (base * scale).round().max(28.0)
+}
+
+pub fn dock_island_gap(size: ShellSizePreset) -> f32 {
+    match size {
+        ShellSizePreset::Compact => 6.0,
+        ShellSizePreset::Default => 8.0,
+        ShellSizePreset::Large => 10.0,
     }
 }
 
-pub fn dock_island_gap(size: ShellSizePreset, layout_mode: BottomDockLayoutMode) -> f32 {
-    if layout_mode == BottomDockLayoutMode::TopFloatingSplit {
-        match size {
-            ShellSizePreset::Compact => 6.0,
-            ShellSizePreset::Default => 8.0,
-            ShellSizePreset::Large => 10.0,
-        }
-    } else {
-        match size {
-            ShellSizePreset::Compact => 8.0,
-            ShellSizePreset::Default => 10.0,
-            ShellSizePreset::Large => 12.0,
-        }
-    }
-}
-
-pub fn dock_app_slot_and_icon_size(
-    size: ShellSizePreset,
-    scale_percent: u16,
-    layout_mode: BottomDockLayoutMode,
-) -> (f32, f32) {
+pub fn dock_app_slot_and_icon_size(size: ShellSizePreset, scale_percent: u16) -> (f32, f32) {
     let scale = (scale_percent.clamp(75, 115) as f32) / 100.0;
-    let (base_slot, base_icon) = if layout_mode == BottomDockLayoutMode::TopFloatingSplit {
-        match size {
-            ShellSizePreset::Compact => (28.0, 20.0),
-            ShellSizePreset::Default => (32.0, 22.0),
-            ShellSizePreset::Large => (36.0, 25.0),
-        }
-    } else {
-        match size {
-            ShellSizePreset::Compact => (32.0, 22.0),
-            ShellSizePreset::Default => (36.0, 25.0),
-            ShellSizePreset::Large => (42.0, 29.0),
-        }
+    let (base_slot, base_icon) = match size {
+        ShellSizePreset::Compact => (28.0, 20.0),
+        ShellSizePreset::Default => (32.0, 22.0),
+        ShellSizePreset::Large => (36.0, 25.0),
     };
     let slot = (base_slot * scale).round().max(24.0);
     let icon = (base_icon * scale).round().max(16.0).min(slot - 4.0);
     (slot, icon)
 }
 
-pub fn dock_island_radius(
-    height: f32,
-    shape: ShellShapeProfile,
-    layout_mode: BottomDockLayoutMode,
-) -> (f32, f32) {
-    if layout_mode == BottomDockLayoutMode::FullWidthBar {
-        return (0.0, 0.0);
-    }
-    let full = match shape {
+pub fn dock_island_radius(height: f32, shape: ShellShapeProfile) -> f32 {
+    match shape {
         ShellShapeProfile::Pill => height * 0.5,
         ShellShapeProfile::Squircle => (height * 0.34).min(16.0),
         ShellShapeProfile::Sharp => 8.0,
-    };
-    if layout_mode == BottomDockLayoutMode::AttachedIsland {
-        (full, 0.0)
-    } else {
-        (full, full)
     }
 }
 
@@ -576,81 +565,59 @@ mod tests {
     use super::*;
 
     #[test]
-    fn dock_resting_heights_and_gaps_match_design_spec() {
+    fn dock_resting_heights_and_gaps_match_unified_floating_split_spec() {
+        assert_eq!(dock_resting_height(ShellSizePreset::Compact, 100), 34.0);
+        assert_eq!(dock_resting_height(ShellSizePreset::Default, 100), 38.0);
+        assert_eq!(dock_resting_height(ShellSizePreset::Large, 100), 42.0);
+        assert_eq!(dock_resting_height(ShellSizePreset::Compact, 75), 28.0);
+        assert_eq!(dock_island_gap(ShellSizePreset::Compact), 6.0);
+        assert_eq!(dock_island_gap(ShellSizePreset::Default), 8.0);
+        assert_eq!(dock_island_gap(ShellSizePreset::Large), 10.0);
+    }
+
+    #[test]
+    fn bar_position_maps_legacy_modes_and_roundtrips_without_ipc_drift() {
         assert_eq!(
-            dock_resting_height(
-                ShellSizePreset::Compact,
-                100,
-                BottomDockLayoutMode::Floating
-            ),
-            44.0
+            BarPosition::from_dock_layout_mode(BottomDockLayoutMode::TopFloatingSplit),
+            BarPosition::Top
         );
         assert_eq!(
-            dock_resting_height(
-                ShellSizePreset::Default,
-                100,
-                BottomDockLayoutMode::Floating
-            ),
-            50.0
+            BarPosition::from_dock_layout_mode(BottomDockLayoutMode::Floating),
+            BarPosition::Bottom
         );
         assert_eq!(
-            dock_resting_height(ShellSizePreset::Large, 100, BottomDockLayoutMode::Floating),
-            56.0
+            BarPosition::from_dock_layout_mode(BottomDockLayoutMode::AttachedIsland),
+            BarPosition::Bottom
         );
         assert_eq!(
-            dock_resting_height(
-                ShellSizePreset::Compact,
-                100,
-                BottomDockLayoutMode::TopFloatingSplit
-            ),
-            34.0
+            BarPosition::from_dock_layout_mode(BottomDockLayoutMode::FullWidthBar),
+            BarPosition::Bottom
         );
+
+        let mut cfg = ShellCustomizationConfig {
+            top_pill_layout_mode: TopPillLayoutMode::Notch,
+            bottom_dock_layout_mode: BottomDockLayoutMode::AttachedIsland,
+            ..ShellCustomizationConfig::default()
+        };
+        assert_eq!(BarPosition::from_config(&cfg), BarPosition::Bottom);
+
+        BarPosition::Top.apply_to_config(&mut cfg);
         assert_eq!(
-            dock_resting_height(
-                ShellSizePreset::Default,
-                100,
-                BottomDockLayoutMode::TopFloatingSplit
-            ),
-            38.0
+            cfg.bottom_dock_layout_mode,
+            BottomDockLayoutMode::TopFloatingSplit
         );
-        assert_eq!(
-            dock_resting_height(
-                ShellSizePreset::Large,
-                100,
-                BottomDockLayoutMode::TopFloatingSplit
-            ),
-            42.0
-        );
-        // Floor guard at 75% scale in TopFloatingSplit.
-        assert_eq!(
-            dock_resting_height(
-                ShellSizePreset::Compact,
-                75,
-                BottomDockLayoutMode::TopFloatingSplit
-            ),
-            28.0
-        );
-        assert_eq!(
-            dock_island_gap(
-                ShellSizePreset::Compact,
-                BottomDockLayoutMode::TopFloatingSplit
-            ),
-            6.0
-        );
-        assert_eq!(
-            dock_island_gap(
-                ShellSizePreset::Default,
-                BottomDockLayoutMode::TopFloatingSplit
-            ),
-            8.0
-        );
-        assert_eq!(
-            dock_island_gap(
-                ShellSizePreset::Large,
-                BottomDockLayoutMode::TopFloatingSplit
-            ),
-            10.0
-        );
+        assert_eq!(cfg.top_pill_layout_mode, TopPillLayoutMode::Floating);
+        assert_eq!(BarPosition::from_config(&cfg), BarPosition::Top);
+
+        BarPosition::Bottom.apply_to_config(&mut cfg);
+        assert_eq!(cfg.bottom_dock_layout_mode, BottomDockLayoutMode::Floating);
+        assert_eq!(cfg.top_pill_layout_mode, TopPillLayoutMode::Floating);
+        assert_eq!(BarPosition::from_config(&cfg), BarPosition::Bottom);
+
+        assert_eq!(BarPosition::Top.toggle(), BarPosition::Bottom);
+        assert_eq!(BarPosition::Bottom.toggle(), BarPosition::Top);
+        assert!(BarPosition::Top.unfolds_downward());
+        assert!(!BarPosition::Bottom.unfolds_downward());
     }
 
     #[test]
@@ -730,18 +697,6 @@ mod tests {
         );
         assert!(preview.on_close_timer_fired());
         assert!(!preview.visible);
-    }
-
-    #[test]
-    fn cycle_dock_layout_mode_cycles_all_four_modes() {
-        let mut mode = BottomDockLayoutMode::Floating;
-        let mut seen = Vec::new();
-        for _ in 0..4 {
-            seen.push(mode);
-            mode = cycle_dock_layout_mode(mode);
-        }
-        assert_eq!(mode, BottomDockLayoutMode::Floating);
-        assert_eq!(seen.len(), 4);
     }
 
     #[test]

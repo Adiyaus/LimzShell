@@ -40,8 +40,6 @@ use crate::bridge::{
     CoreBridge, CORE_EVENT_ALT_TAB_CANCEL, CORE_EVENT_ALT_TAB_COMMIT, CORE_EVENT_ALT_TAB_STEP,
     CORE_EVENT_PREVIEW_READY, WM_APP_CORE_EVENT,
 };
-use crate::dock_graphics::build_attached_island_geometries_with_factory;
-use crate::dock_state::ATTACHED_WING_WIDTH;
 use crate::dock_window::primary_monitor_rect_and_scale;
 use crate::gpu::{is_device_lost, SharedGraphicsDevice, WindowRenderSurface};
 use crate::icons::{draw_lucide_centered, LucideIcon};
@@ -60,7 +58,7 @@ const ALTTAB_WINDOW_TITLE: PCWSTR = w!("LimzShell AltTab Switcher");
 const ALTTAB_EDGE_INSET_DIP: f32 = 2.0;
 const ALTTAB_MAX_BODY_WIDTH_DIP: f32 = 952.0;
 const ALTTAB_BODY_HEIGHT_DIP: f32 = 212.0;
-const ALTTAB_CANVAS_WIDTH_DIP: f32 = ALTTAB_MAX_BODY_WIDTH_DIP + ATTACHED_WING_WIDTH * 2.0;
+const ALTTAB_CANVAS_WIDTH_DIP: f32 = ALTTAB_MAX_BODY_WIDTH_DIP + 4.0;
 const ALTTAB_CANVAS_HEIGHT_DIP: f32 = ALTTAB_BODY_HEIGHT_DIP + 8.0;
 const MAX_VISIBLE_CARDS: usize = 5;
 const CARD_WIDTH_DIP: f32 = 176.0;
@@ -122,19 +120,10 @@ impl AltTabState {
 
     fn target_body_origin(&self) -> (f32, f32, f32) {
         let w = self.target_body_width();
-        let wing_pad = if self.morph.attached_bottom {
-            ATTACHED_WING_WIDTH
-        } else {
-            0.0
-        };
-        let x = (self.capsule_center_x - w * 0.5).clamp(
-            wing_pad,
-            (ALTTAB_CANVAS_WIDTH_DIP - w - wing_pad).max(wing_pad),
-        );
+        let x =
+            (self.capsule_center_x - w * 0.5).clamp(0.0, (ALTTAB_CANVAS_WIDTH_DIP - w).max(0.0));
         let y = if self.morph.unfold_downward {
             ALTTAB_EDGE_INSET_DIP
-        } else if self.morph.attached_bottom {
-            (ALTTAB_CANVAS_HEIGHT_DIP - ALTTAB_BODY_HEIGHT_DIP).max(0.0)
         } else {
             (ALTTAB_CANVAS_HEIGHT_DIP - ALTTAB_EDGE_INSET_DIP - ALTTAB_BODY_HEIGHT_DIP).max(0.0)
         };
@@ -179,12 +168,8 @@ impl AltTabState {
             ALTTAB_EDGE_INSET_DIP,
             self.capsule_center_x,
         );
-        let rects = compute_dock_overlay_region_rects(
-            capsule,
-            self.morph.radius.position,
-            self.morph.attached_bottom,
-            self.scale,
-        );
+        let rects =
+            compute_dock_overlay_region_rects(capsule, self.morph.radius.position, self.scale);
         apply_window_region(self.hwnd, &rects, &mut self.last_region_sig);
     }
 
@@ -497,7 +482,6 @@ impl AltTabState {
             .position
             .min(capsule.height * 0.5)
             .max(2.0);
-        let attached_bottom = self.morph.attached_bottom;
         let content_alpha = self.morph.content_alpha();
         let settle_y = self.morph.content_settle_y();
 
@@ -511,41 +495,31 @@ impl AltTabState {
                 a: 0.0,
             }));
 
-            let clip_geom = if attached_bottom {
-                let factory = &self.gpu.borrow().d2d_factory;
-                let (fill_geom, stroke_geom) =
-                    build_attached_island_geometries_with_factory(factory, capsule, rad)?;
-                self.surface.solid_brush.SetColor(&p.surface_mid.to_d2d());
-                ctx.FillGeometry(&fill_geom, &self.surface.solid_brush, None);
-                self.surface.solid_brush.SetColor(&p.border.to_d2d());
-                ctx.DrawGeometry(&stroke_geom, &self.surface.solid_brush, 1.0, None);
-                fill_geom.into()
-            } else {
-                let cap_rr = rr(capsule, rad);
-                self.surface.solid_brush.SetColor(&p.surface_mid.to_d2d());
-                ctx.FillRoundedRectangle(&cap_rr, &self.surface.solid_brush);
-                self.surface.solid_brush.SetColor(&p.specular_top.to_d2d());
-                ctx.DrawLine(
-                    D2D_POINT_2F {
-                        x: capsule.x + rad,
-                        y: capsule.y + 1.0,
-                    },
-                    D2D_POINT_2F {
-                        x: capsule.right() - rad,
-                        y: capsule.y + 1.0,
-                    },
-                    &self.surface.solid_brush,
-                    1.0,
-                    None,
-                );
-                self.surface.solid_brush.SetColor(&p.border.to_d2d());
-                ctx.DrawRoundedRectangle(&cap_rr, &self.surface.solid_brush, 1.0, None);
-                self.gpu
-                    .borrow()
-                    .d2d_factory
-                    .CreateRoundedRectangleGeometry(&cap_rr)?
-                    .into()
-            };
+            let cap_rr = rr(capsule, rad);
+            self.surface.solid_brush.SetColor(&p.surface_mid.to_d2d());
+            ctx.FillRoundedRectangle(&cap_rr, &self.surface.solid_brush);
+            self.surface.solid_brush.SetColor(&p.specular_top.to_d2d());
+            ctx.DrawLine(
+                D2D_POINT_2F {
+                    x: capsule.x + rad,
+                    y: capsule.y + 1.0,
+                },
+                D2D_POINT_2F {
+                    x: capsule.right() - rad,
+                    y: capsule.y + 1.0,
+                },
+                &self.surface.solid_brush,
+                1.0,
+                None,
+            );
+            self.surface.solid_brush.SetColor(&p.border.to_d2d());
+            ctx.DrawRoundedRectangle(&cap_rr, &self.surface.solid_brush, 1.0, None);
+            let clip_geom: windows::Win32::Graphics::Direct2D::ID2D1Geometry = self
+                .gpu
+                .borrow()
+                .d2d_factory
+                .CreateRoundedRectangleGeometry(&cap_rr)?
+                .into();
 
             if content_alpha > 0.02 && !self.windows.is_empty() {
                 let layer = D2D1_LAYER_PARAMETERS1 {

@@ -15,9 +15,8 @@ use windows::core::HSTRING;
 use windows::Foundation::Numerics::Matrix3x2;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Direct2D::Common::{
-    D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_BEZIER_SEGMENT, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED,
-    D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_CLOSED, D2D1_FIGURE_END_OPEN, D2D1_GRADIENT_STOP,
-    D2D1_PIXEL_FORMAT, D2D_POINT_2F, D2D_RECT_F, D2D_SIZE_F, D2D_SIZE_U,
+    D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_OPEN,
+    D2D1_GRADIENT_STOP, D2D1_PIXEL_FORMAT, D2D_POINT_2F, D2D_RECT_F, D2D_SIZE_F, D2D_SIZE_U,
 };
 use windows::Win32::Graphics::Direct2D::{
     ID2D1Bitmap1, ID2D1DeviceContext, ID2D1Factory1, ID2D1LinearGradientBrush, ID2D1PathGeometry1,
@@ -43,6 +42,7 @@ use windows::Win32::Graphics::Dxgi::{
     IDXGISurface, IDXGISwapChain1, DXGI_PRESENT, DXGI_SWAP_CHAIN_FLAG,
 };
 
+use crate::dock_state::BarPosition;
 use crate::gpu::{is_device_lost, SharedGraphicsDevice};
 use crate::icons::{draw_lucide_centered, draw_lucide_icon, LucideIcon};
 use crate::layout::{
@@ -52,8 +52,7 @@ use crate::layout::{
 use crate::pomodoro::{format_duration_secs, PomodoroEngine};
 use crate::state_machine::{
     format_byte_size, format_eta_minutes, format_relative_time, ActiveTab, PillToastKind,
-    PillToastPayload, PomodoroAlertPayload, StashFilter, TopPillMode, TOP_PILL_NOTCH_WING_HEIGHT,
-    TOP_PILL_NOTCH_WING_WIDTH,
+    PillToastPayload, PomodoroAlertPayload, StashFilter, TopPillMode,
 };
 use crate::theme::{Rgba, ThemePalette};
 
@@ -66,7 +65,7 @@ pub enum StashListEntry<'a> {
 pub struct RenderState<'a> {
     pub palette: ThemePalette,
     pub shape: ShellShapeProfile,
-    pub is_notch: bool,
+    pub bar_position: BarPosition,
     pub mode: TopPillMode,
     pub active_tab: ActiveTab,
     pub stash_filter: StashFilter,
@@ -158,7 +157,7 @@ pub struct GraphicsEngine {
     swap_chain: IDXGISwapChain1,
     d2d_factory: ID2D1Factory1,
     d2d_ctx: ID2D1DeviceContext,
-    _target_bitmap: ID2D1Bitmap1,
+    _target_bitmap: Option<ID2D1Bitmap1>,
     dwrite: IDWriteFactory,
     formats: TextFormats,
     _dcomp_target: IDCompositionTarget,
@@ -301,13 +300,22 @@ impl GraphicsEngine {
         } else {
             self.scale
         };
+        if self.width_px == w
+            && self.height_px == h
+            && (self.scale - safe_scale).abs() < 1e-4
+            && self._target_bitmap.is_some()
+        {
+            return Ok(());
+        }
         self.width_px = w;
         self.height_px = h;
         self.scale = safe_scale;
 
+        // Release both D2D target binding and owned bitmap COM ref before DXGI ResizeBuffers.
         unsafe {
             self.d2d_ctx.SetTarget(None);
         }
+        self._target_bitmap = None;
         let res = unsafe {
             self.swap_chain
                 .ResizeBuffers(0, w, h, DXGI_FORMAT_UNKNOWN, DXGI_SWAP_CHAIN_FLAG(0))
@@ -315,13 +323,16 @@ impl GraphicsEngine {
         if let Err(err) = res {
             if is_device_lost(err.code()) {
                 self.gpu.borrow_mut().recreate()?;
-                self.rebuild_for_current_device()?;
-                return Ok(());
             }
-            return Err(format!("ResizeBuffers failed: {err}"));
+            self.rebuild_for_current_device()?;
+            return Ok(());
         }
 
-        self._target_bitmap = bind_swapchain_target(&self.d2d_ctx, &self.swap_chain, safe_scale)?;
+        self._target_bitmap = Some(bind_swapchain_target(
+            &self.d2d_ctx,
+            &self.swap_chain,
+            safe_scale,
+        )?);
         let _ = self.gpu.borrow().commit();
         Ok(())
     }
@@ -377,64 +388,6 @@ impl GraphicsEngine {
         let pill = state.pill_rect;
         let palette = state.palette;
         let bg_brush = self.cached_surface_gradient(pill, palette)?;
-
-        if state.is_notch {
-            let br = state
-                .bottom_radius
-                .min((pill.height - TOP_PILL_NOTCH_WING_HEIGHT).max(0.0))
-                .max(1.0);
-            let fill_geom = self.build_notch_fill_geometry(pill, br)?;
-            let stroke_geom = self.build_notch_stroke_geometry(pill, br)?;
-
-            // Ground shadow directly behind notch body (skip top edge).
-            let shadow_pill = RectF {
-                x: pill.x - 1.0,
-                y: 0.0,
-                width: pill.width + 2.0,
-                height: pill.height + 4.0,
-            };
-            let shadow_geom = self.build_notch_fill_geometry(shadow_pill, br + 1.0)?;
-            let shadow_brush = self.solid_brush(palette.shadow_outer);
-            unsafe {
-                self.d2d_ctx.FillGeometry(&shadow_geom, shadow_brush, None);
-                self.d2d_ctx.FillGeometry(&fill_geom, &bg_brush, None);
-            }
-
-            let clip_bounds = RectF {
-                x: pill.x - TOP_PILL_NOTCH_WING_WIDTH,
-                y: 0.0,
-                width: pill.width + TOP_PILL_NOTCH_WING_WIDTH * 2.0,
-                height: pill.height,
-            };
-            let layer_params = D2D1_LAYER_PARAMETERS1 {
-                contentBounds: to_d2d_rect(clip_bounds),
-                geometricMask: ManuallyDrop::new(Some(fill_geom.into())),
-                maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-                maskTransform: Matrix3x2::identity(),
-                opacity: 1.0,
-                opacityBrush: ManuallyDrop::new(None),
-                layerOptions: D2D1_LAYER_OPTIONS1_NONE,
-            };
-            unsafe {
-                self.d2d_ctx.PushLayer(&layer_params, None);
-            }
-            let decor_res = self.paint_material_overlays(pill, palette);
-            let content_res = self.paint_interior(state);
-            unsafe {
-                self.d2d_ctx.PopLayer();
-                let _ = ManuallyDrop::into_inner(layer_params.geometricMask);
-                let _ = ManuallyDrop::into_inner(layer_params.opacityBrush);
-            }
-            decor_res?;
-            content_res?;
-
-            let rim_brush = self.solid_brush(palette.border);
-            unsafe {
-                self.d2d_ctx
-                    .DrawGeometry(&stroke_geom, rim_brush, 1.0, None);
-            }
-            return Ok(());
-        }
 
         let radius = state.bottom_radius.min(pill.height * 0.5).max(1.0);
         self.fill_rounded(
@@ -609,170 +562,21 @@ impl GraphicsEngine {
         Ok(())
     }
 
-    /// Unified closed Notch + left/right concave shoulder wings geometry (zero alpha overlap seam).
-    fn build_notch_fill_geometry(
-        &self,
-        pill: RectF,
-        bottom_radius: f32,
-    ) -> windows::core::Result<ID2D1PathGeometry1> {
-        let w = TOP_PILL_NOTCH_WING_WIDTH;
-        let h = TOP_PILL_NOTCH_WING_HEIGHT;
-        let br = bottom_radius.min((pill.height - h).max(0.0));
-        let cx = w * 0.62;
-        let cx_inv = w * 0.38;
-        let cy = h * 0.32;
-
-        let lx = pill.x;
-        let rx = pill.right();
-        let by = pill.bottom();
-
-        let geom: ID2D1PathGeometry1 = unsafe { self.d2d_factory.CreatePathGeometry()? };
-        let sink = unsafe { geom.Open()? };
-        unsafe {
-            sink.BeginFigure(D2D_POINT_2F { x: lx - w, y: 0.0 }, D2D1_FIGURE_BEGIN_FILLED);
-            sink.AddBezier(&D2D1_BEZIER_SEGMENT {
-                point1: D2D_POINT_2F {
-                    x: lx - w + cx,
-                    y: 0.0,
-                },
-                point2: D2D_POINT_2F { x: lx, y: cy },
-                point3: D2D_POINT_2F { x: lx, y: h },
-            });
-            sink.AddLine(D2D_POINT_2F { x: lx, y: by - br });
-            if br > 0.5 {
-                sink.AddArc(&D2D1_ARC_SEGMENT {
-                    point: D2D_POINT_2F { x: lx + br, y: by },
-                    size: D2D_SIZE_F {
-                        width: br,
-                        height: br,
-                    },
-                    rotationAngle: 0.0,
-                    sweepDirection:
-                        windows::Win32::Graphics::Direct2D::D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE,
-                    arcSize: D2D1_ARC_SIZE_SMALL,
-                });
-            }
-            sink.AddLine(D2D_POINT_2F { x: rx - br, y: by });
-            if br > 0.5 {
-                sink.AddArc(&D2D1_ARC_SEGMENT {
-                    point: D2D_POINT_2F { x: rx, y: by - br },
-                    size: D2D_SIZE_F {
-                        width: br,
-                        height: br,
-                    },
-                    rotationAngle: 0.0,
-                    sweepDirection:
-                        windows::Win32::Graphics::Direct2D::D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE,
-                    arcSize: D2D1_ARC_SIZE_SMALL,
-                });
-            }
-            sink.AddLine(D2D_POINT_2F { x: rx, y: h });
-            sink.AddBezier(&D2D1_BEZIER_SEGMENT {
-                point1: D2D_POINT_2F { x: rx, y: cy },
-                point2: D2D_POINT_2F {
-                    x: rx + cx_inv,
-                    y: 0.0,
-                },
-                point3: D2D_POINT_2F { x: rx + w, y: 0.0 },
-            });
-            sink.EndFigure(D2D1_FIGURE_END_CLOSED);
-            sink.Close()?;
-        }
-        Ok(geom)
-    }
-
-    fn build_notch_stroke_geometry(
-        &self,
-        pill: RectF,
-        bottom_radius: f32,
-    ) -> windows::core::Result<ID2D1PathGeometry1> {
-        let w = TOP_PILL_NOTCH_WING_WIDTH;
-        let h = TOP_PILL_NOTCH_WING_HEIGHT;
-        let br = (bottom_radius - 0.5)
-            .min((pill.height - h - 0.5).max(0.0))
-            .max(0.5);
-        let cx = w * 0.62;
-        let cx_inv = w * 0.38;
-        let cy = h * 0.32;
-
-        let lx = pill.x + 0.5;
-        let rx = pill.right() - 0.5;
-        let by = pill.bottom() - 0.5;
-
-        let geom: ID2D1PathGeometry1 = unsafe { self.d2d_factory.CreatePathGeometry()? };
-        let sink = unsafe { geom.Open()? };
-        unsafe {
-            sink.BeginFigure(
-                D2D_POINT_2F {
-                    x: pill.x - w,
-                    y: 0.5,
-                },
-                D2D1_FIGURE_BEGIN_HOLLOW,
-            );
-            sink.AddBezier(&D2D1_BEZIER_SEGMENT {
-                point1: D2D_POINT_2F {
-                    x: pill.x - w + cx,
-                    y: 0.5,
-                },
-                point2: D2D_POINT_2F { x: lx, y: cy },
-                point3: D2D_POINT_2F { x: lx, y: h },
-            });
-            sink.AddLine(D2D_POINT_2F { x: lx, y: by - br });
-            if br > 0.5 {
-                sink.AddArc(&D2D1_ARC_SEGMENT {
-                    point: D2D_POINT_2F { x: lx + br, y: by },
-                    size: D2D_SIZE_F {
-                        width: br,
-                        height: br,
-                    },
-                    rotationAngle: 0.0,
-                    sweepDirection:
-                        windows::Win32::Graphics::Direct2D::D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE,
-                    arcSize: D2D1_ARC_SIZE_SMALL,
-                });
-            }
-            sink.AddLine(D2D_POINT_2F { x: rx - br, y: by });
-            if br > 0.5 {
-                sink.AddArc(&D2D1_ARC_SEGMENT {
-                    point: D2D_POINT_2F { x: rx, y: by - br },
-                    size: D2D_SIZE_F {
-                        width: br,
-                        height: br,
-                    },
-                    rotationAngle: 0.0,
-                    sweepDirection:
-                        windows::Win32::Graphics::Direct2D::D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE,
-                    arcSize: D2D1_ARC_SIZE_SMALL,
-                });
-            }
-            sink.AddLine(D2D_POINT_2F { x: rx, y: h });
-            sink.AddBezier(&D2D1_BEZIER_SEGMENT {
-                point1: D2D_POINT_2F { x: rx, y: cy },
-                point2: D2D_POINT_2F {
-                    x: pill.right() + cx_inv,
-                    y: 0.5,
-                },
-                point3: D2D_POINT_2F {
-                    x: pill.right() + w,
-                    y: 0.5,
-                },
-            });
-            sink.EndFigure(D2D1_FIGURE_END_OPEN);
-            sink.Close()?;
-        }
-        Ok(geom)
-    }
-
     fn paint_interior(&self, state: &RenderState<'_>) -> windows::core::Result<()> {
         let p = state.expand_progress.clamp(0.0, 1.0);
+        let settle_dir = if state.bar_position.unfolds_downward() {
+            -1.0
+        } else {
+            1.0
+        };
         if p < 0.36 {
             let alpha = (1.0 - p / 0.36).clamp(0.0, 1.0);
-            let dy = -2.5 * (1.0 - alpha);
+            let dy = 2.5 * settle_dir * (1.0 - alpha);
             self.with_translation(0.0, dy, || self.paint_idle_content(state, alpha))?;
         }
         if p > 0.30 {
             let alpha = ((p - 0.30) / 0.70).clamp(0.0, 1.0);
-            let dy = 5.0 * (1.0 - alpha);
+            let dy = 5.0 * settle_dir * (1.0 - alpha);
             self.with_translation(0.0, dy, || match state.mode {
                 TopPillMode::DragOverActive => self.paint_drag_over(state, alpha),
                 TopPillMode::ManualExpanded { .. } => self.paint_expanded_content(state, alpha),
@@ -1038,7 +842,11 @@ impl GraphicsEngine {
             alpha,
             state.hover_t,
         )?;
-        self.draw_chevron_up(layout.close_btn, p.text_secondary.with_alpha(alpha))?;
+        self.draw_collapse_chevron(
+            layout.close_btn,
+            state.bar_position,
+            p.text_secondary.with_alpha(alpha),
+        )?;
 
         self.draw_horizontal_hairline(layout.header_divider, p.divider.with_alpha(alpha))?;
 
@@ -3104,13 +2912,23 @@ impl GraphicsEngine {
         Ok(())
     }
 
-    fn draw_chevron_up(&self, rect: RectF, color: Rgba) -> windows::core::Result<()> {
+    fn draw_collapse_chevron(
+        &self,
+        rect: RectF,
+        bar_position: BarPosition,
+        color: Rgba,
+    ) -> windows::core::Result<()> {
+        let icon = if bar_position.unfolds_downward() {
+            LucideIcon::ChevronUp
+        } else {
+            LucideIcon::ChevronDown
+        };
         let gpu = self.gpu.borrow();
         draw_lucide_centered(
             &self.d2d_ctx,
             &gpu,
             &self.solid_brush,
-            LucideIcon::ChevronUp,
+            icon,
             rect.x + rect.width * 0.5,
             rect.y + rect.height * 0.5,
             13.5,

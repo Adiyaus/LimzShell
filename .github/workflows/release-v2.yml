@@ -70,6 +70,20 @@ jobs:
       - name: Build release binaries
         run: cargo build --release --manifest-path crates/Cargo.toml -p limzshell-native -p limzshell-watchdog
 
+      - name: Install NSIS
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          if (-not (Get-Command makensis -ErrorAction SilentlyContinue) -and -not (Test-Path "C:\Program Files (x86)\NSIS\makensis.exe")) {
+            choco install nsis -y --no-progress
+            if ($LASTEXITCODE -ne 0) {
+              throw "choco install nsis failed with exit code $LASTEXITCODE"
+            }
+          }
+          if (Test-Path "C:\Program Files (x86)\NSIS") {
+            "C:\Program Files (x86)\NSIS" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          }
+
       - name: Build Portable ZIP, NSIS Installer & SHA256SUMS
         shell: pwsh
         run: |

@@ -68,6 +68,7 @@ impl ShellEventSink for TauriEventSink {
             | ShellEvent::AltTabStep { .. }
             | ShellEvent::AltTabCommit
             | ShellEvent::AltTabCancel
+            | ShellEvent::AltTabCloseSelected
             | ShellEvent::AudioSessionsUpdated(_)
             | ShellEvent::NetworkRadioUpdated(_)
             | ShellEvent::SettingsUpdated(_)

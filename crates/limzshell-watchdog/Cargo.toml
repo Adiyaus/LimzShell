@@ -1,6 +1,6 @@
 [package]
 name = "limzshell-watchdog"
-version = "2.0.3"
+version = "2.0.4"
 description = "Detached zero-CPU fail-safe watchdog for LimzShell v2.0 Native"
 edition = "2021"
 

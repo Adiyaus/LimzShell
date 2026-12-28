@@ -1253,15 +1253,15 @@ impl WinSearchState {
                     (
                         "Lock",
                         LucideIcon::Lock,
-                        p.semantic_emerald,
-                        p.semantic_emerald_soft,
+                        p.semantic_ice,
+                        p.semantic_ice_soft,
                         SearchHit::PowerLock,
                     ),
                     (
                         "Sleep",
                         LucideIcon::Moon,
-                        p.semantic_ice,
-                        p.semantic_ice_soft,
+                        p.semantic_violet,
+                        p.semantic_violet_soft,
                         SearchHit::PowerSleep,
                     ),
                     (
@@ -1284,7 +1284,7 @@ impl WinSearchState {
                     let hov = self.hovered == hit;
                     let bg = if hov { hover_tint } else { p.card_bg };
                     let bdr = if hov {
-                        tone.with_alpha(0.40)
+                        tone.with_alpha(0.45)
                     } else {
                         p.card_border
                     };
@@ -1300,7 +1300,7 @@ impl WinSearchState {
                         r.x + 12.0,
                         r.y + r.height * 0.5,
                         12.0,
-                        if hov { tone } else { p.text_secondary },
+                        if hov { tone } else { tone.with_alpha(0.82) },
                     );
                     self.draw_text(
                         label,
@@ -1315,10 +1315,16 @@ impl WinSearchState {
                     );
                 }
             } else {
-                let (prompt, tone) = match self.power_confirm {
-                    PendingPowerConfirm::Restart => ("Confirm Restart?", p.semantic_amber),
-                    PendingPowerConfirm::Shutdown => ("Confirm Shutdown?", p.semantic_crimson),
-                    PendingPowerConfirm::None => ("", p.text_primary),
+                let (prompt, tone, soft) = match self.power_confirm {
+                    PendingPowerConfirm::Restart => {
+                        ("Confirm Restart?", p.semantic_amber, p.semantic_amber_soft)
+                    }
+                    PendingPowerConfirm::Shutdown => (
+                        "Confirm Shutdown?",
+                        p.semantic_crimson,
+                        p.semantic_crimson_soft,
+                    ),
+                    PendingPowerConfirm::None => ("", p.text_primary, p.interactive_bg),
                 };
                 let cancel_r = RectF {
                     x: bx + w - 16.0 - 62.0,
@@ -1343,10 +1349,17 @@ impl WinSearchState {
                     },
                     tone,
                 );
+                let yes_bg = if self.hovered == SearchHit::PowerConfirmYes {
+                    tone.with_alpha(if p.is_light { 0.22 } else { 0.28 })
+                } else {
+                    soft
+                };
+                self.surface.solid_brush.SetColor(&yes_bg.to_d2d());
+                ctx.FillRoundedRectangle(&rr(yes_r, 7.0), &self.surface.solid_brush);
                 self.surface
                     .solid_brush
-                    .SetColor(&p.semantic_crimson_soft.to_d2d());
-                ctx.FillRoundedRectangle(&rr(yes_r, 7.0), &self.surface.solid_brush);
+                    .SetColor(&tone.with_alpha(0.50).to_d2d());
+                ctx.DrawRoundedRectangle(&rr(yes_r, 7.0), &self.surface.solid_brush, 1.0, None);
                 self.draw_text("Confirm", &self.formats.center_small, yes_r, tone);
 
                 self.surface

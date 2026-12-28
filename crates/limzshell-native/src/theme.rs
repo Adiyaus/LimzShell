@@ -81,6 +81,8 @@ pub struct ThemePalette {
     pub semantic_amber_soft: Rgba,
     pub semantic_crimson: Rgba,
     pub semantic_crimson_soft: Rgba,
+    pub semantic_violet: Rgba,
+    pub semantic_violet_soft: Rgba,
     pub shadow_outer: Rgba,
     pub shadow_inner: Rgba,
 }
@@ -161,6 +163,8 @@ impl ThemePalette {
             semantic_amber_soft,
             semantic_crimson,
             semantic_crimson_soft,
+            semantic_violet,
+            semantic_violet_soft,
         ) = if is_light {
             (
                 Rgba::from_hex(0x047857, 1.0),
@@ -171,6 +175,8 @@ impl ThemePalette {
                 Rgba::from_hex(0xB45309, 0.13),
                 Rgba::from_hex(0xB91C1C, 1.0),
                 Rgba::from_hex(0xB91C1C, 0.12),
+                Rgba::from_hex(0x6D28D9, 1.0),
+                Rgba::from_hex(0x6D28D9, 0.13),
             )
         } else {
             (
@@ -182,6 +188,8 @@ impl ThemePalette {
                 Rgba::from_hex(0xFBBF24, 0.16),
                 Rgba::from_hex(0xF87171, 1.0),
                 Rgba::from_hex(0xF87171, 0.16),
+                Rgba::from_hex(0xA78BFA, 1.0),
+                Rgba::from_hex(0xA78BFA, 0.16),
             )
         };
 
@@ -263,6 +271,8 @@ impl ThemePalette {
                 semantic_amber_soft,
                 semantic_crimson,
                 semantic_crimson_soft,
+                semantic_violet,
+                semantic_violet_soft,
                 shadow_outer: Rgba::from_hex(0x000000, 0.26),
                 shadow_inner: Rgba::from_hex(0x000000, 0.40),
             },
@@ -308,6 +318,8 @@ impl ThemePalette {
                 semantic_amber_soft,
                 semantic_crimson,
                 semantic_crimson_soft,
+                semantic_violet,
+                semantic_violet_soft,
                 shadow_outer: Rgba::from_hex(0x000000, 0.22),
                 shadow_inner: Rgba::from_hex(0x000000, 0.34),
             },
@@ -353,6 +365,8 @@ impl ThemePalette {
                 semantic_amber_soft,
                 semantic_crimson,
                 semantic_crimson_soft,
+                semantic_violet,
+                semantic_violet_soft,
                 shadow_outer: Rgba::from_hex(0x0F172A, 0.14),
                 shadow_inner: Rgba::from_hex(0x0F172A, 0.20),
             },
@@ -398,6 +412,8 @@ impl ThemePalette {
                 semantic_amber_soft,
                 semantic_crimson,
                 semantic_crimson_soft,
+                semantic_violet,
+                semantic_violet_soft,
                 shadow_outer: Rgba::from_hex(0x000000, 0.28),
                 shadow_inner: Rgba::from_hex(0x000000, 0.44),
             },
@@ -443,6 +459,8 @@ impl ThemePalette {
                 semantic_amber_soft,
                 semantic_crimson,
                 semantic_crimson_soft,
+                semantic_violet,
+                semantic_violet_soft,
                 shadow_outer: Rgba::from_hex(0x080502, 0.26),
                 shadow_inner: Rgba::from_hex(0x080502, 0.40),
             },
@@ -584,20 +602,28 @@ mod tests {
                     "{theme:?}/{accent:?} accent contrast below WCAG AA: {c_accent:.2}"
                 );
 
-                for (name, tone) in [
-                    ("focus-accent", p.accent),
-                    ("short-emerald", p.semantic_emerald),
-                    ("long-ice", p.semantic_ice),
-                    ("paused-amber", p.semantic_amber),
-                    ("brightness-fill", p.brightness_fill),
-                    ("load-low", p.load_fill(25.0)),
-                    ("load-warn", p.load_fill(75.0)),
-                    ("load-crit", p.load_fill(92.0)),
+                for (name, tone, soft) in [
+                    ("focus-accent", p.accent, p.accent_soft),
+                    ("short-emerald", p.semantic_emerald, p.semantic_emerald_soft),
+                    ("long-ice", p.semantic_ice, p.semantic_ice_soft),
+                    ("paused-amber", p.semantic_amber, p.semantic_amber_soft),
+                    ("crit-crimson", p.semantic_crimson, p.semantic_crimson_soft),
+                    ("sleep-violet", p.semantic_violet, p.semantic_violet_soft),
+                    ("brightness-fill", p.brightness_fill, p.semantic_amber_soft),
+                    ("load-low", p.load_fill(25.0), p.accent_soft),
+                    ("load-warn", p.load_fill(75.0), p.semantic_amber_soft),
+                    ("load-crit", p.load_fill(92.0), p.semantic_crimson_soft),
                 ] {
                     let c_tone = contrast_ratio(tone, p.surface_mid);
                     assert!(
                         c_tone >= 4.5,
                         "{theme:?}/{accent:?} {name} contrast below WCAG AA: {c_tone:.2}"
+                    );
+                    let badge_bg = composite_over(soft, p.surface_mid);
+                    let c_badge = contrast_ratio(tone, badge_bg);
+                    assert!(
+                        c_badge >= 3.5,
+                        "{theme:?}/{accent:?} {name} soft-badge icon contrast too low: {c_badge:.2}"
                     );
                     let cta_bg = composite_over(p.pomo_cta_fill(tone, false, false), p.surface_mid);
                     let c_cta = contrast_ratio(p.text_primary, cta_bg);

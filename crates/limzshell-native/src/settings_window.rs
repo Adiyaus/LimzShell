@@ -2181,6 +2181,13 @@ impl SettingsState {
                     } else {
                         p.text_secondary
                     };
+                    let icon_col = if ctrl.active {
+                        p.accent
+                    } else if hov {
+                        p.text_primary
+                    } else {
+                        p.text_secondary
+                    };
                     {
                         let gpu = self.gpu.borrow();
                         draw_lucide_centered(
@@ -2191,7 +2198,7 @@ impl SettingsState {
                             ctrl.rect.x + 16.0,
                             ctrl.rect.y + ctrl.rect.height * 0.5,
                             13.5,
-                            fg,
+                            icon_col,
                         );
                     }
                     self.draw_text(
@@ -2692,14 +2699,15 @@ impl SettingsState {
                     let pill_bg = if ctrl.active {
                         p.semantic_crimson
                     } else if hov {
-                        p.semantic_crimson.with_alpha(0.18)
+                        p.semantic_crimson
+                            .with_alpha(if p.is_light { 0.20 } else { 0.24 })
                     } else {
-                        p.well_bg
+                        p.semantic_crimson_soft
                     };
                     let pill_bdr = if ctrl.active {
                         p.semantic_crimson
                     } else {
-                        p.semantic_crimson.with_alpha(0.45)
+                        p.semantic_crimson.with_alpha(0.38)
                     };
                     let pill_fg = if ctrl.active {
                         Rgba::from_hex(0xFFFFFF, 1.0)

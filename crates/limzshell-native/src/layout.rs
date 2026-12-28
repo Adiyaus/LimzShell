@@ -345,7 +345,7 @@ pub fn compute_idle_width(
         0.0
     };
     let battery_w = if show_battery {
-        7.0 + 1.0 + 7.0 + 13.0 + 5.0 + 32.0
+        7.0 + 1.0 + 7.0 + 15.0 + 5.0 + 32.0
     } else {
         0.0
     };
@@ -445,7 +445,7 @@ pub fn compute_idle_layout(
 
     let battery_nodes = if show_battery {
         let sep = leaf(1.0, 13.0, 7.0)?;
-        let icon = leaf(13.0, 12.0, 7.0)?;
+        let icon = leaf(15.0, 15.0, 7.0)?;
         let label = leaf(32.0, 16.0, 5.0)?;
         children.extend_from_slice(&[sep, icon, label]);
         Some((sep, icon, label))
@@ -2172,6 +2172,49 @@ mod tests {
                 hit_test_tab_scroll_edge_zone(pill, pill.x + 10.0, pill.y - 1.0),
                 None
             );
+        }
+    }
+
+    #[test]
+    fn idle_battery_icon_is_square_and_proportionally_spaced() {
+        for preset in [
+            ShellSizePreset::Compact,
+            ShellSizePreset::Default,
+            ShellSizePreset::Large,
+        ] {
+            for scale in [75_u16, 100, 115] {
+                let m = get_top_pill_size_metrics(preset, scale);
+                let w = compute_idle_width(false, false, true, false, preset, scale);
+                let lay = compute_idle_layout(
+                    TOP_PILL_CANVAS_WIDTH,
+                    w,
+                    m.idle_height,
+                    false,
+                    false,
+                    true,
+                    false,
+                    BarPosition::Top,
+                )
+                .unwrap();
+                let icon = lay.battery_icon.expect("battery icon");
+                let label = lay.battery_label.expect("battery label");
+                assert!(
+                    (icon.width - icon.height).abs() < 0.01,
+                    "battery_icon must be square, got {}x{}",
+                    icon.width,
+                    icon.height
+                );
+                assert!(
+                    (14.0..=16.0).contains(&icon.width),
+                    "battery_icon size out of range: {}",
+                    icon.width
+                );
+                let gap = label.x - icon.right();
+                assert!(
+                    (4.0..=6.0).contains(&gap),
+                    "battery icon-to-label gap out of range: {gap}"
+                );
+            }
         }
     }
 }

@@ -730,14 +730,32 @@ pub fn compute_dock_layout(
         height: (row_height - 8.0).max(20.0),
     };
 
-    // Sub-rects inside Center Apps Dock: [WinSearch Btn | 1px divider | App Slots].
-    // Always anchored at `row_y` (0ms delay on open/close, never hidden).
-    let mut app_slots = Vec::with_capacity(visible_slots);
+    // Center [WinSearch Btn | divider | App Slots] symmetrically across resting and expanded widths.
+    let available_w = (center_island.width - pad_x * 2.0).max(0.0);
+    let mut fitted_slots = 0usize;
+    let mut strip_width = slot_size;
+    let mut cursor_w = slot_size + 9.0;
+    for idx in 0..visible_slots {
+        let extra_sep = if separator_idx == Some(idx) {
+            sep_w
+        } else {
+            0.0
+        };
+        if cursor_w + extra_sep + slot_size > available_w + 0.5 {
+            break;
+        }
+        cursor_w += extra_sep + slot_size;
+        strip_width = cursor_w;
+        fitted_slots += 1;
+        cursor_w += slot_gap;
+    }
+
+    let strip_start_x = center_island.x + ((center_island.width - strip_width) * 0.5).max(pad_x);
+    let mut app_slots = Vec::with_capacity(fitted_slots);
     let mut separator_x = None;
     let slot_y = row_y + (row_height - slot_size) * 0.5;
-    let max_slot_right = center_island.right() - pad_x;
     let win_search_btn = RectF {
-        x: center_island.x + pad_x,
+        x: strip_start_x,
         y: slot_y,
         width: slot_size,
         height: slot_size,
@@ -745,16 +763,10 @@ pub fn compute_dock_layout(
     let win_search_divider_x = win_search_btn.right() + 4.5;
     let mut sx = win_search_btn.right() + 9.0;
 
-    for idx in 0..visible_slots {
+    for idx in 0..fitted_slots {
         if separator_idx == Some(idx) {
-            if sx + sep_w + slot_size > max_slot_right + 0.5 {
-                break;
-            }
             separator_x = Some(sx + 5.0);
             sx += sep_w;
-        }
-        if sx + slot_size > max_slot_right + 0.5 {
-            break;
         }
         app_slots.push(RectF {
             x: sx,
@@ -3023,5 +3035,124 @@ mod tests {
             ),
             DockHitTarget::LeftSystemTaskManagerButton
         );
+    }
+
+    #[test]
+    fn center_pinned_apps_strip_centers_symmetrically_across_resting_and_expanded_modes() {
+        let base_morph = resting_morph(false);
+
+        for pos in [BarPosition::Top, BarPosition::Bottom] {
+            // Resting (center_expand == 0.0): strip fills capsule without clipping.
+            let rest_lay = compute_dock_layout(
+                1920.0,
+                BOTTOM_DOCK_CANVAS_HEIGHT,
+                ShellSizePreset::Default,
+                100,
+                ShellShapeProfile::Pill,
+                pos,
+                5,
+                Some(3),
+                false,
+                188.0,
+                None,
+                DockExpandMode::None,
+                CenterDockExpandMode::None,
+                ControlCenterSubView::Main,
+                PendingPowerConfirm::None,
+                0,
+                0,
+                false,
+                base_morph,
+                0.0,
+            );
+            assert_eq!(rest_lay.app_slots.len(), 5);
+            let rest_last = rest_lay.app_slots.last().expect("resting slots");
+            assert!(rest_lay.win_search_btn.x >= rest_lay.center_island.x + 9.5);
+            assert!(rest_last.right() <= rest_lay.center_island.right() - 9.5);
+            assert!(
+                ((rest_lay.win_search_btn.x - rest_lay.center_island.x)
+                    - (rest_lay.center_island.right() - rest_last.right()))
+                .abs()
+                    <= 1.0
+            );
+
+            // Expanded WinSearch & Alt+Tab (center_expand == 1.0): symmetric left/right margins <= 1.0 DIP.
+            for (mode, alttab_w) in [
+                (CenterDockExpandMode::WinSearch, 0.0_f32),
+                (CenterDockExpandMode::AltTab, 540.0_f32),
+            ] {
+                let (cw, ch, cr) = center_dock_target_metrics(
+                    mode,
+                    ShellSizePreset::Default,
+                    100,
+                    ShellShapeProfile::Pill,
+                    5,
+                    Some(3),
+                    alttab_w,
+                    1920.0,
+                    BOTTOM_DOCK_CANVAS_HEIGHT,
+                );
+                let mut morph = base_morph;
+                morph.center_expand = 1.0;
+                morph.center_width = cw;
+                morph.center_height = ch;
+                morph.center_radius = cr;
+
+                let lay = compute_dock_layout(
+                    1920.0,
+                    BOTTOM_DOCK_CANVAS_HEIGHT,
+                    ShellSizePreset::Default,
+                    100,
+                    ShellShapeProfile::Pill,
+                    pos,
+                    5,
+                    Some(3),
+                    false,
+                    188.0,
+                    None,
+                    DockExpandMode::None,
+                    mode,
+                    ControlCenterSubView::Main,
+                    PendingPowerConfirm::None,
+                    0,
+                    0,
+                    false,
+                    morph,
+                    0.0,
+                );
+
+                assert_eq!(lay.app_slots.len(), 5);
+                let last_slot = lay.app_slots.last().expect("expanded slots");
+                let left_margin = lay.win_search_btn.x - lay.center_island.x;
+                let right_margin = lay.center_island.right() - last_slot.right();
+                assert!(
+                    (left_margin - right_margin).abs() <= 1.0,
+                    "{mode:?} ({pos:?}) asymmetric strip margins: left={left_margin:.2}, right={right_margin:.2}"
+                );
+                assert!(
+                    (lay.win_search_divider_x - (lay.win_search_btn.right() + 4.5)).abs() < 0.01
+                );
+
+                // Hit-test accuracy at the new centered coordinates.
+                assert_eq!(
+                    hit_test_dock_point(
+                        &lay,
+                        lay.win_search_btn.x + lay.win_search_btn.width * 0.5,
+                        lay.win_search_btn.y + lay.win_search_btn.height * 0.5
+                    ),
+                    DockHitTarget::WinSearchButton
+                );
+                for (idx, slot) in lay.app_slots.iter().enumerate() {
+                    assert_eq!(
+                        hit_test_dock_point(
+                            &lay,
+                            slot.x + slot.width * 0.5,
+                            slot.y + slot.height * 0.5
+                        ),
+                        DockHitTarget::AppSlot(idx)
+                    );
+                }
+            }
+        }
     }
 }

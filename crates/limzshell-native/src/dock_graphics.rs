@@ -574,9 +574,7 @@ impl DockGraphicsEngine {
 
         let caff_hovered = state.hovered == DockHitTarget::LeftCaffeineHit;
         let caff_pressed = state.pressed == DockHitTarget::LeftCaffeineHit;
-        let caff_bg = if state.caffeine.active {
-            p.accent_soft
-        } else if caff_pressed {
+        let caff_bg = if caff_pressed {
             p.pressed_bg
         } else if caff_hovered {
             p.hover_bg
@@ -593,7 +591,7 @@ impl DockGraphicsEngine {
             }
         }
         let caff_color = if state.caffeine.active {
-            p.accent
+            p.semantic_amber
         } else if caff_hovered {
             p.text_primary
         } else {
@@ -638,12 +636,12 @@ impl DockGraphicsEngine {
             p.text_muted
         } else {
             match state.weather.icon_kind {
-                WeatherIconKind::Sun => p.brightness_fill,
-                WeatherIconKind::Moon => p.text_secondary,
-                WeatherIconKind::Rain | WeatherIconKind::Storm | WeatherIconKind::Snow => {
-                    p.text_primary
-                }
-                WeatherIconKind::Cloud => p.text_secondary,
+                WeatherIconKind::Sun => p.semantic_amber,
+                WeatherIconKind::Cloud
+                | WeatherIconKind::Rain
+                | WeatherIconKind::Storm
+                | WeatherIconKind::Snow
+                | WeatherIconKind::Moon => p.semantic_ice,
             }
         };
         self.draw_icon(
@@ -949,10 +947,8 @@ impl DockGraphicsEngine {
         }
         let spk_color = if state.volume_muted || state.volume_percent == 0 {
             p.semantic_crimson
-        } else if vol_hov {
-            p.text_primary
         } else {
-            p.text_secondary
+            p.semantic_ice
         };
         self.draw_icon(
             volume_lucide_icon(state.volume_percent, state.volume_muted),
@@ -998,10 +994,8 @@ impl DockGraphicsEngine {
         }
         let sun_color = if !state.brightness_supported {
             p.text_muted
-        } else if br_hov {
-            p.text_primary
         } else {
-            p.text_secondary
+            p.semantic_amber
         };
         self.draw_icon(
             LucideIcon::Sun,
@@ -1070,11 +1064,7 @@ impl DockGraphicsEngine {
             icon_cy,
             13.5,
             if state.network.wifi_enabled {
-                if st_hov {
-                    p.text_primary
-                } else {
-                    p.text_secondary
-                }
+                p.semantic_ice
             } else {
                 p.text_muted
             },
@@ -1085,11 +1075,7 @@ impl DockGraphicsEngine {
             icon_cy,
             13.5,
             if state.network.bluetooth_enabled {
-                if st_hov {
-                    p.text_primary
-                } else {
-                    p.text_secondary
-                }
+                p.semantic_ice
             } else {
                 p.text_muted
             },
@@ -1130,7 +1116,7 @@ impl DockGraphicsEngine {
         }
 
         let icon_color = if hov || prs {
-            p.accent
+            p.text_primary
         } else {
             p.text_secondary
         }
@@ -2004,14 +1990,16 @@ impl DockGraphicsEngine {
         // Row 2: Master Volume slider.
         let mute_hov = state.hovered == DockHitTarget::RightControlsMuteButton;
         let mute_prs = state.pressed == DockHitTarget::RightControlsMuteButton;
-        let mute_bg = if state.volume_muted {
+        let vol_muted_or_zero = state.volume_muted || state.volume_percent == 0;
+        let mute_bg = if vol_muted_or_zero {
             p.semantic_crimson_soft
         } else if mute_prs {
             p.pressed_bg
         } else if mute_hov {
-            p.hover_bg
+            p.semantic_ice
+                .with_alpha(if p.is_light { 0.20 } else { 0.24 })
         } else {
-            p.card_bg
+            p.semantic_ice_soft
         };
         unsafe {
             self.surface.solid_brush.SetColor(&mute_bg.to_d2d());
@@ -2025,10 +2013,10 @@ impl DockGraphicsEngine {
             ctrl.vol_mute_btn.x + ctrl.vol_mute_btn.width * 0.5,
             ctrl.vol_mute_btn.y + ctrl.vol_mute_btn.height * 0.5,
             14.0,
-            if state.volume_muted {
+            if vol_muted_or_zero {
                 p.semantic_crimson
             } else {
-                p.text_primary
+                p.semantic_ice
             },
         );
         self.draw_plain_text(
@@ -2079,24 +2067,40 @@ impl DockGraphicsEngine {
             );
         }
         let out_cy = ctrl.vol_output_chip.y + ctrl.vol_output_chip.height * 0.5;
+        let out_badge = RectF {
+            x: ctrl.vol_output_chip.x + 3.0,
+            y: out_cy - 7.5,
+            width: 15.0,
+            height: 15.0,
+        };
+        let out_has_dev = active_out.is_some();
+        let out_badge_bg = if out_has_dev {
+            p.semantic_ice_soft
+        } else {
+            p.interactive_bg
+        };
+        unsafe {
+            self.surface.solid_brush.SetColor(&out_badge_bg.to_d2d());
+            ctx.FillRoundedRectangle(&to_rounded_rect(out_badge, 4.5), &self.surface.solid_brush);
+        }
         self.draw_icon(
             audio_output_lucide_icon(out_kind),
-            ctrl.vol_output_chip.x + 10.0,
+            out_badge.x + out_badge.width * 0.5,
             out_cy,
-            11.0,
-            if out_hov || out_prs {
-                p.accent
+            10.5,
+            if out_has_dev {
+                p.semantic_ice
             } else {
-                p.text_secondary
+                p.text_muted
             },
         );
         self.draw_plain_text(
             &out_label,
             &self.formats.metric_label,
             RectF {
-                x: ctrl.vol_output_chip.x + 19.0,
+                x: ctrl.vol_output_chip.x + 21.0,
                 y: ctrl.vol_output_chip.y,
-                width: (ctrl.vol_output_chip.width - 33.0).max(24.0),
+                width: (ctrl.vol_output_chip.width - 35.0).max(24.0),
                 height: ctrl.vol_output_chip.height,
             },
             if out_hov || out_prs {
@@ -2153,8 +2157,13 @@ impl DockGraphicsEngine {
         );
 
         // Row 3: Display Brightness slider (aligned with Volume icon & track).
+        let bright_badge_bg = if state.brightness_supported {
+            p.semantic_amber_soft
+        } else {
+            p.card_bg
+        };
         unsafe {
-            self.surface.solid_brush.SetColor(&p.card_bg.to_d2d());
+            self.surface.solid_brush.SetColor(&bright_badge_bg.to_d2d());
             ctx.FillRoundedRectangle(
                 &to_rounded_rect(ctrl.bright_icon_rect, 7.0),
                 &self.surface.solid_brush,
@@ -2166,7 +2175,7 @@ impl DockGraphicsEngine {
             ctrl.bright_icon_rect.y + ctrl.bright_icon_rect.height * 0.5,
             14.0,
             if state.brightness_supported {
-                p.brightness_fill
+                p.semantic_amber
             } else {
                 p.text_muted
             },
@@ -2338,8 +2347,8 @@ impl DockGraphicsEngine {
                 ctrl.power_lock,
                 "Lock",
                 PowerGlyphKind::Lock,
-                p.semantic_emerald,
-                p.semantic_emerald_soft,
+                p.semantic_ice,
+                p.semantic_ice_soft,
                 state.hovered == DockHitTarget::CcPowerLock,
                 p,
             )?;
@@ -2347,8 +2356,8 @@ impl DockGraphicsEngine {
                 ctrl.power_sleep,
                 "Sleep",
                 PowerGlyphKind::Sleep,
-                p.semantic_ice,
-                p.semantic_ice_soft,
+                p.semantic_violet,
+                p.semantic_violet_soft,
                 state.hovered == DockHitTarget::CcPowerSleep,
                 p,
             )?;
@@ -2894,29 +2903,24 @@ impl DockGraphicsEngine {
             );
         }
 
-        // Circular icon badge on the left carrying the restrained accent.
         let badge_cx = main_r.x + 20.0;
         let badge_cy = main_r.y + main_r.height * 0.5;
         let badge_bg = if active {
-            p.accent_soft
+            p.semantic_ice_soft
         } else {
             p.interactive_bg
         };
+        let badge_rect = RectF {
+            x: badge_cx - 12.5,
+            y: badge_cy - 12.5,
+            width: 25.0,
+            height: 25.0,
+        };
         unsafe {
             self.surface.solid_brush.SetColor(&badge_bg.to_d2d());
-            ctx.FillEllipse(
-                &D2D1_ELLIPSE {
-                    point: D2D_POINT_2F {
-                        x: badge_cx,
-                        y: badge_cy,
-                    },
-                    radiusX: 12.5,
-                    radiusY: 12.5,
-                },
-                &self.surface.solid_brush,
-            );
+            ctx.FillRoundedRectangle(&to_rounded_rect(badge_rect, 8.0), &self.surface.solid_brush);
         }
-        let icon_col = if active { p.accent } else { p.text_secondary };
+        let icon_col = if active { p.semantic_ice } else { p.text_muted };
         let icon = match (is_wifi, active) {
             (true, true) => LucideIcon::Wifi,
             (true, false) => LucideIcon::WifiOff,
@@ -2999,7 +3003,7 @@ impl DockGraphicsEngine {
         }
         let icon_cx = rect.x + 12.0;
         let icon_cy = rect.y + rect.height * 0.5;
-        let icon_col = if hovered { tone } else { p.text_secondary };
+        let icon_col = if hovered { tone } else { tone.with_alpha(0.82) };
         let icon = match kind {
             PowerGlyphKind::Lock => LucideIcon::Lock,
             PowerGlyphKind::Sleep => LucideIcon::Moon,

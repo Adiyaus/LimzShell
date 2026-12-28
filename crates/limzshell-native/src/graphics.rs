@@ -682,7 +682,13 @@ impl GraphicsEngine {
         ) {
             self.draw_vertical_hairline(sep_b, p.divider_zone.with_alpha(alpha))?;
             let tone = battery_tone_color(pct, is_charging, p);
-            self.draw_mini_battery_glyph(bat_icon, pct, is_charging, tone.with_alpha(alpha))?;
+            self.draw_mini_battery_glyph(
+                bat_icon,
+                pct,
+                is_charging,
+                tone.with_alpha(alpha),
+                p.text_primary.with_alpha(0.16 * alpha),
+            )?;
             let pct_text = format!("{pct}%");
             self.draw_text(
                 &pct_text,
@@ -1508,6 +1514,7 @@ impl GraphicsEngine {
                 device.percentage,
                 device.is_charging,
                 tone.with_alpha(alpha),
+                p.text_primary.with_alpha(0.16 * alpha),
             )?;
 
             self.draw_text(
@@ -2533,16 +2540,18 @@ impl GraphicsEngine {
             layout.icon_badge.height * 0.5,
             soft.with_alpha(alpha),
         )?;
+        let ring_dim = 16.0;
         self.draw_mini_battery_glyph(
             RectF {
-                x: layout.icon_badge.x + 10.0,
-                y: layout.icon_badge.y + 11.0,
-                width: 14.0,
-                height: 12.0,
+                x: layout.icon_badge.x + (layout.icon_badge.width - ring_dim) * 0.5,
+                y: layout.icon_badge.y + (layout.icon_badge.height - ring_dim) * 0.5,
+                width: ring_dim,
+                height: ring_dim,
             },
             toast.percentage.unwrap_or(50),
             false,
             tone.with_alpha(alpha),
+            p.text_primary.with_alpha(0.16 * alpha),
         )?;
 
         self.draw_text(
@@ -2880,26 +2889,67 @@ impl GraphicsEngine {
     fn draw_mini_battery_glyph(
         &self,
         rect: RectF,
-        _percentage: u8,
+        percentage: u8,
         is_charging: bool,
         color: Rgba,
+        track_color: Rgba,
     ) -> windows::core::Result<()> {
-        let icon = if is_charging {
-            LucideIcon::BatteryCharging
-        } else {
-            LucideIcon::Battery
-        };
-        let gpu = self.gpu.borrow();
-        draw_lucide_centered(
-            &self.d2d_ctx,
-            &gpu,
-            &self.solid_brush,
-            icon,
-            rect.x + rect.width * 0.5,
-            rect.y + rect.height * 0.5,
-            15.0,
-            color,
-        );
+        let cx = rect.x + rect.width * 0.5;
+        let cy = rect.y + rect.height * 0.5;
+        let dim = rect.width.min(rect.height);
+        let stroke_w = (dim * 0.115).clamp(1.6, 1.85);
+        let radius = (dim * 0.5 - stroke_w * 0.5 - 0.4).max(3.5);
+
+        let track_brush = self.solid_brush(track_color);
+        unsafe {
+            self.d2d_ctx.DrawEllipse(
+                &D2D1_ELLIPSE {
+                    point: D2D_POINT_2F { x: cx, y: cy },
+                    radiusX: radius,
+                    radiusY: radius,
+                },
+                track_brush,
+                stroke_w,
+                None,
+            );
+        }
+
+        // Clockwise progress arc starting from 12 o'clock (-90 deg) with rounded cap.
+        let ratio = (percentage.min(100) as f32) / 100.0;
+        if ratio > 0.01 {
+            self.draw_progress_arc(cx, cy, radius, ratio, stroke_w, color)?;
+        }
+
+        if is_charging {
+            let s = (radius * 0.56).clamp(2.4, 4.2);
+            let bolt_stroke = (stroke_w * 0.72).clamp(1.1, 1.35);
+            let bolt_brush = self.solid_brush(color);
+            let p0 = D2D_POINT_2F {
+                x: cx + s * 0.18,
+                y: cy - s,
+            };
+            let p1 = D2D_POINT_2F {
+                x: cx - s * 0.45,
+                y: cy + s * 0.05,
+            };
+            let p2 = D2D_POINT_2F {
+                x: cx + s * 0.45,
+                y: cy - s * 0.05,
+            };
+            let p3 = D2D_POINT_2F {
+                x: cx - s * 0.18,
+                y: cy + s,
+            };
+            unsafe {
+                self.d2d_ctx
+                    .DrawLine(p0, p1, bolt_brush, bolt_stroke, &self.round_stroke);
+                self.d2d_ctx
+                    .DrawLine(p1, p2, bolt_brush, bolt_stroke, &self.round_stroke);
+                self.d2d_ctx
+                    .DrawLine(p2, p3, bolt_brush, bolt_stroke, &self.round_stroke);
+            }
+        }
+
         Ok(())
     }
 

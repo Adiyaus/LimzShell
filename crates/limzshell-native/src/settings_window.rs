@@ -2,6 +2,7 @@ use std::cell::RefCell;
 use std::mem::{size_of, ManuallyDrop};
 use std::ptr::null_mut;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use limzshell_core::models::{
     AccentColorPreset, PomodoroChimeVolume, ShellAnimationStyle, ShellBorderStyle,
@@ -26,12 +27,12 @@ use windows::Win32::Graphics::Gdi::ScreenToClient;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GetWindowLongPtrW, LoadCursorW,
-    PostQuitMessage, RegisterClassExW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos,
-    ShowWindow, GWLP_USERDATA, HTCAPTION, HTCLIENT, HWND_TOPMOST, IDC_ARROW, SWP_NOACTIVATE,
-    SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOW, WM_DESTROY, WM_KEYDOWN, WM_LBUTTONUP,
-    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST, WNDCLASSEXW, WS_EX_NOREDIRECTIONBITMAP,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetWindowLongPtrW, KillTimer, LoadCursorW,
+    PostQuitMessage, RegisterClassExW, SetForegroundWindow, SetTimer, SetWindowLongPtrW,
+    SetWindowPos, ShowWindow, GWLP_USERDATA, HTCAPTION, HTCLIENT, HWND_TOPMOST, IDC_ARROW,
+    SWP_NOACTIVATE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOW, WM_DESTROY, WM_KEYDOWN,
+    WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_TIMER, WNDCLASSEXW,
+    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 use crate::bridge::{CoreBridge, CORE_EVENT_UPDATER, WM_APP_CORE_EVENT};
@@ -58,6 +59,50 @@ const SETTINGS_BOTTOM_PAD: f32 = 18.0;
 const ROW_H: f32 = 44.0;
 const EYEBROW_H: f32 = 14.0;
 const EYEBROW_GAP: f32 = 7.0;
+const QUIT_CONFIRM_TIMEOUT_MS: u64 = 3000;
+const TIMER_QUIT_CONFIRM_ID: usize = 301;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum QuitConfirmOutcome {
+    Armed,
+    Confirmed,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct QuitConfirmState {
+    armed_at: Option<Instant>,
+}
+
+impl QuitConfirmState {
+    fn is_armed(&self, now: Instant) -> bool {
+        self.armed_at.is_some_and(|t| {
+            now.saturating_duration_since(t) < Duration::from_millis(QUIT_CONFIRM_TIMEOUT_MS)
+        })
+    }
+
+    fn on_click(&mut self, now: Instant) -> QuitConfirmOutcome {
+        if self.is_armed(now) {
+            self.armed_at = None;
+            QuitConfirmOutcome::Confirmed
+        } else {
+            self.armed_at = Some(now);
+            QuitConfirmOutcome::Armed
+        }
+    }
+
+    fn reset(&mut self) -> bool {
+        self.armed_at.take().is_some()
+    }
+
+    fn expire_if_elapsed(&mut self, now: Instant) -> bool {
+        if self.armed_at.is_some() && !self.is_armed(now) {
+            self.armed_at = None;
+            true
+        } else {
+            false
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SettingsTab {
@@ -113,6 +158,7 @@ enum SettingsAction {
     ToggleWinKeyHook,
     ToggleAltTabHook,
     ToggleAutostart,
+    QuitApp,
     UpdaterPrimaryAction,
 }
 
@@ -127,6 +173,7 @@ enum ControlKind {
     StepperBtn,
     ScaleTrack,
     ToggleRow,
+    DestructiveRow,
     PrimaryCta,
 }
 
@@ -287,6 +334,7 @@ fn build_settings_layout(
     autostart_subtitle: &'static str,
     intercept_win: bool,
     intercept_alt_tab: bool,
+    quit_armed: bool,
     updater_phase: &UpdaterPhase,
 ) -> SettingsLayout {
     let mut controls = Vec::with_capacity(28);
@@ -872,7 +920,40 @@ fn build_settings_layout(
                 dividers: g3_divs,
                 wells: Vec::new(),
             });
-            y += g3_h;
+            y += g3_h + 14.0;
+
+            // Group 4: SESSION (manual clean exit with 2-step confirmation).
+            y += EYEBROW_H + EYEBROW_GAP;
+            controls.push(SettingsControl {
+                rect: RectF {
+                    x: CONTENT_X + 4.0,
+                    y: y + 2.0,
+                    width: CONTENT_W - 8.0,
+                    height: ROW_H - 4.0,
+                },
+                label: if quit_armed {
+                    "Click again to quit"
+                } else {
+                    "Quit LimzShell"
+                },
+                subtitle: Some("Exit LimzShell and restore the Windows taskbar (Ctrl + Alt + Q)"),
+                active: quit_armed,
+                scroll_fixed: false,
+                kind: ControlKind::DestructiveRow,
+                action: SettingsAction::QuitApp,
+            });
+            cards.push(SectionCard {
+                rect: RectF {
+                    x: CONTENT_X,
+                    y,
+                    width: CONTENT_W,
+                    height: ROW_H,
+                },
+                eyebrow: Some("SESSION"),
+                dividers: Vec::new(),
+                wells: Vec::new(),
+            });
+            y += ROW_H;
         }
         SettingsTab::Updates => {
             y += EYEBROW_H + EYEBROW_GAP;
@@ -952,6 +1033,7 @@ struct SettingsState {
     autostart_subtitle: &'static str,
     intercept_win: bool,
     intercept_alt_tab: bool,
+    quit_confirm: QuitConfirmState,
     updater_status: UpdaterStatus,
     palette: ThemePalette,
     gpu: Rc<RefCell<SharedGraphicsDevice>>,
@@ -987,10 +1069,20 @@ impl SettingsState {
             self.autostart_subtitle,
             self.intercept_win,
             self.intercept_alt_tab,
+            self.quit_confirm.is_armed(Instant::now()),
             &self.updater_status.phase,
         );
         self.scroll_y = self.scroll_y.clamp(0.0, self.max_scroll());
         self.dirty = true;
+    }
+
+    fn reset_quit_confirm(&mut self) {
+        if self.quit_confirm.reset() {
+            unsafe {
+                let _ = KillTimer(self.hwnd, TIMER_QUIT_CONFIRM_ID);
+            }
+            self.rebuild_controls();
+        }
     }
 
     fn hit_test_control(&self, lx: f32, ly: f32) -> Option<usize> {
@@ -1008,6 +1100,11 @@ impl SettingsState {
                     self.tab = t;
                     self.scroll_y = 0.0;
                     self.hovered_idx = None;
+                    if self.quit_confirm.reset() {
+                        unsafe {
+                            let _ = KillTimer(self.hwnd, TIMER_QUIT_CONFIRM_ID);
+                        }
+                    }
                     self.rebuild_controls();
                 }
                 return;
@@ -1088,6 +1185,26 @@ impl SettingsState {
                 self.autostart_subtitle = core.autostart_status_note();
                 drop(core);
                 self.rebuild_controls();
+                return;
+            }
+            SettingsAction::QuitApp => {
+                match self.quit_confirm.on_click(Instant::now()) {
+                    QuitConfirmOutcome::Armed => {
+                        unsafe {
+                            let _ = SetTimer(
+                                self.hwnd,
+                                TIMER_QUIT_CONFIRM_ID,
+                                QUIT_CONFIRM_TIMEOUT_MS as u32,
+                                None,
+                            );
+                        }
+                        self.rebuild_controls();
+                    }
+                    QuitConfirmOutcome::Confirmed => unsafe {
+                        let _ = KillTimer(self.hwnd, TIMER_QUIT_CONFIRM_ID);
+                        PostQuitMessage(0);
+                    },
+                }
                 return;
             }
             SettingsAction::UpdaterPrimaryAction => {
@@ -1262,6 +1379,7 @@ impl SettingsState {
         if !self.visible {
             return;
         }
+        self.reset_quit_confirm();
         self.visible = false;
         if notify_dock && self.embedded_mode {
             self.pending_close_notify = true;
@@ -2510,6 +2628,118 @@ impl SettingsState {
                         .SetColor(&Rgba::from_hex(0x000000, 0.12).to_d2d());
                     ctx.DrawEllipse(&knob_ellipse, &self.surface.solid_brush, 0.75, None);
                 }
+                ControlKind::DestructiveRow => {
+                    let row_bg = if ctrl.active {
+                        p.semantic_crimson.with_alpha(if hov { 0.22 } else { 0.16 })
+                    } else if hov {
+                        p.hover_bg
+                    } else {
+                        Rgba::from_hex(0x000000, 0.0)
+                    };
+                    if row_bg.a > 0.001 {
+                        self.surface.solid_brush.SetColor(&row_bg.to_d2d());
+                        ctx.FillRoundedRectangle(&rr(ctrl.rect, 7.0), &self.surface.solid_brush);
+                    }
+                    if ctrl.active {
+                        self.surface
+                            .solid_brush
+                            .SetColor(&p.semantic_crimson.with_alpha(0.55).to_d2d());
+                        ctx.DrawRoundedRectangle(
+                            &rr(ctrl.rect, 7.0),
+                            &self.surface.solid_brush,
+                            1.0,
+                            None,
+                        );
+                    }
+                    let title_col = if ctrl.active {
+                        p.semantic_crimson
+                    } else {
+                        p.text_primary
+                    };
+                    self.draw_text(
+                        ctrl.label,
+                        &self.formats.row_label,
+                        RectF {
+                            x: ctrl.rect.x + 10.0,
+                            y: ctrl.rect.y + 4.0,
+                            width: ctrl.rect.width - 96.0,
+                            height: 17.0,
+                        },
+                        title_col,
+                    );
+                    if let Some(sub) = ctrl.subtitle {
+                        self.draw_text(
+                            sub,
+                            &self.formats.row_subtitle,
+                            RectF {
+                                x: ctrl.rect.x + 10.0,
+                                y: ctrl.rect.y + 21.0,
+                                width: ctrl.rect.width - 96.0,
+                                height: 15.0,
+                            },
+                            p.text_muted,
+                        );
+                    }
+
+                    let pill_w = 72.0;
+                    let pill_h = 24.0;
+                    let pill_r = RectF {
+                        x: ctrl.rect.right() - 10.0 - pill_w,
+                        y: ctrl.rect.y + (ctrl.rect.height - pill_h) * 0.5,
+                        width: pill_w,
+                        height: pill_h,
+                    };
+                    let pill_bg = if ctrl.active {
+                        p.semantic_crimson
+                    } else if hov {
+                        p.semantic_crimson.with_alpha(0.18)
+                    } else {
+                        p.well_bg
+                    };
+                    let pill_bdr = if ctrl.active {
+                        p.semantic_crimson
+                    } else {
+                        p.semantic_crimson.with_alpha(0.45)
+                    };
+                    let pill_fg = if ctrl.active {
+                        Rgba::from_hex(0xFFFFFF, 1.0)
+                    } else {
+                        p.semantic_crimson
+                    };
+                    self.surface.solid_brush.SetColor(&pill_bg.to_d2d());
+                    ctx.FillRoundedRectangle(&rr(pill_r, 6.0), &self.surface.solid_brush);
+                    self.surface.solid_brush.SetColor(&pill_bdr.to_d2d());
+                    ctx.DrawRoundedRectangle(
+                        &rr(pill_r, 6.0),
+                        &self.surface.solid_brush,
+                        1.0,
+                        None,
+                    );
+                    {
+                        let gpu = self.gpu.borrow();
+                        draw_lucide_centered(
+                            ctx,
+                            &gpu,
+                            &self.surface.solid_brush,
+                            LucideIcon::Power,
+                            pill_r.x + 14.0,
+                            pill_r.y + pill_r.height * 0.5,
+                            11.5,
+                            pill_fg,
+                        );
+                    }
+                    self.draw_text(
+                        if ctrl.active { "Confirm" } else { "Quit" },
+                        &self.formats.badge,
+                        RectF {
+                            x: pill_r.x + 22.0,
+                            y: pill_r.y + 4.0,
+                            width: pill_r.width - 26.0,
+                            height: 16.0,
+                        },
+                        pill_fg,
+                    );
+                }
                 ControlKind::PrimaryCta => {
                     let bg = if ctrl.active {
                         if hov {
@@ -2649,6 +2879,7 @@ impl SettingsHost {
             autostart_subtitle,
             intercept_win,
             intercept_alt_tab,
+            false,
             &updater_status.phase,
         );
 
@@ -2740,6 +2971,7 @@ impl SettingsHost {
             autostart_subtitle,
             intercept_win,
             intercept_alt_tab,
+            quit_confirm: QuitConfirmState::default(),
             updater_status,
             palette,
             gpu,
@@ -2841,6 +3073,7 @@ impl SettingsHost {
 impl Drop for SettingsHost {
     fn drop(&mut self) {
         unsafe {
+            let _ = KillTimer(self.hwnd, TIMER_QUIT_CONFIRM_ID);
             SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, 0);
             if !self.state.is_null() {
                 let _ = Box::from_raw(self.state);
@@ -2914,6 +3147,15 @@ unsafe extern "system" fn settings_wnd_proc(
                 if (next - st.scroll_y).abs() > 0.5 {
                     st.scroll_y = next;
                     st.dirty = true;
+                }
+            }
+            LRESULT(0)
+        }
+        WM_TIMER => {
+            if wparam.0 == TIMER_QUIT_CONFIRM_ID {
+                let _ = KillTimer(hwnd, TIMER_QUIT_CONFIRM_ID);
+                if st.quit_confirm.expire_if_elapsed(Instant::now()) {
+                    st.rebuild_controls();
                 }
             }
             LRESULT(0)
@@ -2992,6 +3234,7 @@ mod tests {
                 "Launch LimzShell automatically at sign-in",
                 true,
                 true,
+                false,
                 &UpdaterPhase::Idle,
             );
 
@@ -3068,6 +3311,7 @@ mod tests {
             "Launch LimzShell automatically at sign-in",
             true,
             true,
+            false,
             &UpdaterPhase::Idle,
         );
         assert!(lay.preview_card.is_some());
@@ -3106,6 +3350,7 @@ mod tests {
             "Launch LimzShell automatically at sign-in",
             true,
             true,
+            false,
             &UpdaterPhase::Idle,
         );
         assert!(app.preview_card.is_some());
@@ -3119,9 +3364,10 @@ mod tests {
             "Launch LimzShell automatically at sign-in",
             true,
             true,
+            false,
             &UpdaterPhase::Idle,
         );
-        assert_eq!(beh.cards.len(), 3);
+        assert_eq!(beh.cards.len(), 4);
         let toggle_count = beh
             .controls
             .iter()
@@ -3133,6 +3379,28 @@ mod tests {
             .iter()
             .any(|c| c.label == "Auto-Hide Bar When Idle"
                 && c.action == SettingsAction::ToggleIdleAutoHide));
+        assert!(beh
+            .controls
+            .iter()
+            .any(|c| c.label == "Quit LimzShell" && c.action == SettingsAction::QuitApp));
+
+        let beh_armed = build_settings_layout(
+            SettingsTab::Behavior,
+            &cfg,
+            true,
+            false,
+            "Launch LimzShell automatically at sign-in",
+            true,
+            true,
+            true,
+            &UpdaterPhase::Idle,
+        );
+        assert!(beh_armed
+            .controls
+            .iter()
+            .any(|c| c.label == "Click again to quit"
+                && c.active
+                && c.action == SettingsAction::QuitApp));
 
         let upd = build_settings_layout(
             SettingsTab::Updates,
@@ -3142,6 +3410,7 @@ mod tests {
             "Launch LimzShell automatically at sign-in",
             true,
             true,
+            false,
             &UpdaterPhase::Downloading {
                 latest_version: String::from("2.1.0"),
                 percent: 42,
@@ -3165,19 +3434,20 @@ mod tests {
             "Launch LimzShell automatically at sign-in",
             true,
             true,
+            false,
             &UpdaterPhase::Idle,
         );
         let max_scroll = (lay.content_height_dip - SETTINGS_H).max(0.0);
         assert!(max_scroll > 0.0, "Behavior tab should scroll cleanly");
 
-        // Last toggle row ("Intercept Alt+Tab") should be reachable when scrolled to bottom.
+        // Last row ("Quit LimzShell") should be reachable when scrolled to bottom.
         let (last_idx, last_ctrl) = lay
             .controls
             .iter()
             .enumerate()
             .rev()
-            .find(|(_, c)| c.action == SettingsAction::ToggleAltTabHook)
-            .expect("Alt+Tab hook toggle");
+            .find(|(_, c)| c.action == SettingsAction::QuitApp)
+            .expect("Quit LimzShell destructive row");
         let click_x = last_ctrl.rect.x + 20.0;
         let viewport_y = last_ctrl.rect.y + 10.0 - max_scroll;
         assert!((HEADER_H..=SETTINGS_H - 2.0).contains(&viewport_y));
@@ -3190,5 +3460,36 @@ mod tests {
             hit_test_layout_at(&lay, max_scroll, click_x, HEADER_H - 10.0),
             None
         );
+    }
+
+    #[test]
+    fn quit_confirm_state_machine_handles_two_step_timeout_and_reset() {
+        let t0 = Instant::now();
+        let mut qc = QuitConfirmState::default();
+        assert!(!qc.is_armed(t0));
+
+        // 1st click -> armed
+        assert_eq!(qc.on_click(t0), QuitConfirmOutcome::Armed);
+        assert!(qc.is_armed(t0 + Duration::from_millis(500)));
+
+        // 2nd click within timeout -> confirmed and disarmed
+        assert_eq!(
+            qc.on_click(t0 + Duration::from_millis(1200)),
+            QuitConfirmOutcome::Confirmed
+        );
+        assert!(!qc.is_armed(t0 + Duration::from_millis(1200)));
+
+        // Timeout auto-resets armed -> idle
+        assert_eq!(qc.on_click(t0), QuitConfirmOutcome::Armed);
+        let after_timeout = t0 + Duration::from_millis(QUIT_CONFIRM_TIMEOUT_MS + 10);
+        assert!(!qc.is_armed(after_timeout));
+        assert!(qc.expire_if_elapsed(after_timeout));
+        // Clicking again after timeout re-arms instead of quitting immediately
+        assert_eq!(qc.on_click(after_timeout), QuitConfirmOutcome::Armed);
+
+        // Tab switch / close resets armed -> idle
+        assert!(qc.reset());
+        assert!(!qc.is_armed(after_timeout));
+        assert!(!qc.reset());
     }
 }

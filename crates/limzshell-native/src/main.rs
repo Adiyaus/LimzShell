@@ -24,6 +24,7 @@ mod win_search;
 mod window;
 
 use std::cell::RefCell;
+use std::io::Write;
 use std::path::PathBuf;
 use std::ptr::null_mut;
 use std::rc::Rc;
@@ -73,32 +74,74 @@ impl Drop for ComStaGuard {
     }
 }
 
-const AUTOSTART_READY_TIMEOUT: Duration = Duration::from_secs(12);
-const AUTOSTART_INIT_RETRY_BUDGET: Duration = Duration::from_secs(12);
+const AUTOSTART_READY_TIMEOUT: Duration = Duration::from_secs(30);
+const AUTOSTART_INIT_RETRY_BUDGET: Duration = Duration::from_secs(30);
+const AUTOSTART_SHELL_SETTLE_DELAY: Duration = Duration::from_millis(1500);
 
-fn write_startup_error_log(err: &str) {
-    let Some(base) = std::env::var_os("LOCALAPPDATA") else {
-        return;
-    };
+fn startup_log_path() -> Option<PathBuf> {
+    let base = std::env::var_os("LOCALAPPDATA")?;
     let dir = PathBuf::from(base).join("LimzShell");
-    if std::fs::create_dir_all(&dir).is_err() {
-        return;
-    }
-    let path = dir.join("startup.log");
-    let ts = std::time::SystemTime::now()
+    std::fs::create_dir_all(&dir).ok()?;
+    Some(dir.join("startup.log"))
+}
+
+fn epoch_secs_now() -> u64 {
+    std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
-        .unwrap_or(0);
-    let _ = std::fs::write(
-        path,
-        format!("epoch={ts}\nlimzshell-native fatal error: {err}\n"),
-    );
+        .unwrap_or(0)
+}
+
+fn init_autostart_breadcrumb_log() {
+    let Some(path) = startup_log_path() else {
+        return;
+    };
+    let ts = epoch_secs_now();
+    let _ = std::fs::write(path, format!("epoch={ts} stage=boot_enter\n"));
+}
+
+fn log_autostart_breadcrumb(is_autostart: bool, stage: &str) {
+    if !is_autostart {
+        return;
+    }
+    let Some(path) = startup_log_path() else {
+        return;
+    };
+    let ts = epoch_secs_now();
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
+        let _ = writeln!(file, "epoch={ts} stage={stage}");
+    }
+}
+
+fn write_startup_error_log(is_autostart: bool, err: &str) {
+    let Some(path) = startup_log_path() else {
+        return;
+    };
+    let ts = epoch_secs_now();
+    let line = format!("epoch={ts} error=limzshell-native fatal error: {err}\n");
+    if is_autostart {
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+        {
+            let _ = file.write_all(line.as_bytes());
+            return;
+        }
+    }
+    let _ = std::fs::write(path, line);
 }
 
 fn wait_for_shell_ready_on_autostart() {
     let deadline = Instant::now() + AUTOSTART_READY_TIMEOUT;
     while Instant::now() < deadline {
         if unsafe { FindWindowW(w!("Shell_TrayWnd"), None) }.is_ok_and(|hwnd| !hwnd.0.is_null()) {
+            // Allow Explorer/DWM/Notification Area to settle after Shell_TrayWnd appears.
+            std::thread::sleep(AUTOSTART_SHELL_SETTLE_DELAY);
             return;
         }
         std::thread::sleep(Duration::from_millis(250));
@@ -130,17 +173,29 @@ where
 }
 
 fn main() {
-    if let Err(err) = run() {
-        write_startup_error_log(&err);
+    let is_autostart = std::env::args().any(|a| a == "--autostart");
+    if let Err(err) = run(is_autostart) {
+        write_startup_error_log(is_autostart, &err);
         eprintln!("limzshell-native fatal error: {err}");
     }
 }
 
-fn run() -> Result<(), String> {
-    let is_autostart = std::env::args().any(|a| a == "--autostart");
+fn run(is_autostart: bool) -> Result<(), String> {
+    if is_autostart {
+        init_autostart_breadcrumb_log();
+    }
+    if let Ok(exe_path) = std::env::current_exe() {
+        if let Some(parent) = exe_path.parent() {
+            let _ = std::env::set_current_dir(parent);
+        }
+    }
+    log_autostart_breadcrumb(is_autostart, "cwd_set");
+
     let Some(_single_instance) = SingleInstanceGuard::acquire_or_signal_existing()? else {
         return Ok(());
     };
+    log_autostart_breadcrumb(is_autostart, "single_instance_ok");
+
     let _log_guard = if std::env::args().any(|a| a == "--debug-log") {
         limzshell_core::os::diagnostics::init_logging()
     } else {
@@ -151,6 +206,7 @@ fn run() -> Result<(), String> {
     if is_autostart {
         // Early logon can run before Explorer/DWM finish initializing.
         wait_for_shell_ready_on_autostart();
+        log_autostart_breadcrumb(is_autostart, "shell_tray_ready");
     }
 
     let mut live_config = CoreBridge::load_startup_customization();
@@ -161,13 +217,18 @@ fn run() -> Result<(), String> {
     let gpu = Rc::new(RefCell::new(retry_if_autostart(is_autostart, || {
         SharedGraphicsDevice::new()
     })?));
+    log_autostart_breadcrumb(is_autostart, "gpu_ready");
+
     let core = Rc::new(RefCell::new(CoreBridge::start(
         &live_config,
         Some(primary_bounds),
         primary_scale,
     )));
     let mut watchdog = WatchdogGuard::spawn_if_present();
+    log_autostart_breadcrumb(is_autostart, "core_ready");
+
     let tray = retry_if_autostart(is_autostart, TrayHost::create)?;
+    log_autostart_breadcrumb(is_autostart, "tray_ready");
 
     let top_pill = retry_if_autostart(is_autostart, || {
         TopPillHost::create(Rc::clone(&gpu), Rc::clone(&core), live_config.clone())
@@ -184,9 +245,11 @@ fn run() -> Result<(), String> {
     let settings = retry_if_autostart(is_autostart, || {
         SettingsHost::create(Rc::clone(&gpu), Rc::clone(&core), live_config.clone())
     })?;
+    log_autostart_breadcrumb(is_autostart, "windows_ready");
 
     sync_overlay_and_pill_lockstep(&top_pill, &bottom_dock, &win_search, &alt_tab, &settings);
     let _ = gpu.borrow().commit();
+    log_autostart_breadcrumb(is_autostart, "event_loop_enter");
 
     let mut msg = MSG::default();
     let mut was_animating = false;
@@ -310,9 +373,10 @@ fn sync_overlay_and_pill_lockstep(
     alt_tab: &AltTabSwitcherHost,
     settings: &SettingsHost,
 ) {
+    top_pill.set_hardware_hud_suppressed(bottom_dock.should_suppress_hardware_hud());
     let pill_w = top_pill.current_live_width_dip();
     let pill_expanded = top_pill.is_expanded_or_banner();
-    if pill_expanded {
+    if top_pill.is_interactive_expanded() {
         bottom_dock.close_active_flyout();
     }
     let _ = bottom_dock.sync_pill_width(pill_w);

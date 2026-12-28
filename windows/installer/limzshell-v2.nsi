@@ -24,6 +24,7 @@ Unicode True
 !define WATCHDOG_EXE "limzshell-watchdog.exe"
 !define UNINSTALL_REG_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\LimzShell"
 !define AUTOSTART_REG_KEY "Software\Microsoft\Windows\CurrentVersion\Run"
+!define STARTUP_APPROVED_REG_KEY "Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run"
 
 Name "${APP_NAME} ${APP_VERSION}"
 OutFile "${OUT_FILE}"
@@ -125,9 +126,15 @@ Section "Desktop Shortcut" SecDesktop
   CreateShortCut "$DESKTOP\${APP_NAME}.lnk" "$INSTDIR\${APP_EXE}" "" "$INSTDIR\icon.ico" 0
 SectionEnd
 
+Section "Start LimzShell with Windows" SecAutostart
+  WriteRegStr HKCU "${AUTOSTART_REG_KEY}" "${APP_NAME}" '"$INSTDIR\${APP_EXE}" --autostart'
+  DeleteRegValue HKCU "${STARTUP_APPROVED_REG_KEY}" "${APP_NAME}"
+SectionEnd
+
 !insertmacro MUI_FUNCTION_DESCRIPTION_BEGIN
   !insertmacro MUI_DESCRIPTION_TEXT ${SecCore} "Installs LimzShell v${APP_VERSION} Native Shell and detached Watchdog."
   !insertmacro MUI_DESCRIPTION_TEXT ${SecDesktop} "Creates a Desktop shortcut to launch LimzShell."
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecAutostart} "Automatically starts LimzShell when you sign in to Windows."
 !insertmacro MUI_FUNCTION_DESCRIPTION_END
 
 Section "Uninstall"
@@ -136,7 +143,7 @@ Section "Uninstall"
 
   ; Remove autostart entries (HKCU Run + legacy v1.7.x Scheduled Task)
   DeleteRegValue HKCU "${AUTOSTART_REG_KEY}" "${APP_NAME}"
-  DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run" "${APP_NAME}"
+  DeleteRegValue HKCU "${STARTUP_APPROVED_REG_KEY}" "${APP_NAME}"
   nsExec::ExecToStack 'schtasks /Delete /TN LimzShellAutoStart /F'
   Pop $0
   Pop $1

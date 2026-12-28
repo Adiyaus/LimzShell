@@ -66,6 +66,7 @@ impl PomodoroEngine {
     }
 
     pub fn reset(&mut self) {
+        self.phase = PomodoroPhase::Idle;
         self.is_running = false;
         self.remaining_secs = self.total_secs;
     }
@@ -115,7 +116,7 @@ impl PomodoroEngine {
     }
 
     pub fn is_active_in_idle(&self) -> bool {
-        self.phase != PomodoroPhase::Idle
+        self.is_running || self.is_paused_mid_session()
     }
 
     pub fn is_paused_mid_session(&self) -> bool {
@@ -373,5 +374,43 @@ mod tests {
             p_low < p_med && p_med < p_high,
             "expected low < med < high, got {p_low}, {p_med}, {p_high}"
         );
+    }
+
+    #[test]
+    fn reset_returns_to_idle_and_hides_idle_pill_badge() {
+        let mut engine = PomodoroEngine::default();
+        assert_eq!(engine.phase, PomodoroPhase::Idle);
+        assert!(!engine.is_active_in_idle());
+
+        // Start -> active in idle
+        engine.toggle_run();
+        assert_eq!(engine.phase, PomodoroPhase::Focus);
+        assert!(engine.is_running);
+        assert!(engine.is_active_in_idle());
+
+        // Tick & pause mid-session -> still active in idle
+        assert!(engine.tick_one_sec().is_none());
+        engine.toggle_run();
+        assert!(!engine.is_running);
+        assert!(engine.is_paused_mid_session());
+        assert!(engine.is_active_in_idle());
+
+        // Reset/cancel -> back to Idle and hidden from idle pill
+        engine.reset();
+        assert_eq!(engine.phase, PomodoroPhase::Idle);
+        assert!(!engine.is_running);
+        assert_eq!(engine.remaining_secs, engine.total_secs);
+        assert!(!engine.is_paused_mid_session());
+        assert!(!engine.is_active_in_idle());
+    }
+
+    #[test]
+    fn selecting_preset_without_starting_does_not_show_idle_pill_badge() {
+        let mut engine = PomodoroEngine::default();
+        engine.select_preset(PomodoroPhase::ShortBreak, SHORT_BREAK_MINUTES);
+        assert_eq!(engine.phase, PomodoroPhase::ShortBreak);
+        assert!(!engine.is_running);
+        assert!(!engine.is_paused_mid_session());
+        assert!(!engine.is_active_in_idle());
     }
 }

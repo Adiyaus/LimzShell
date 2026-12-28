@@ -3,7 +3,9 @@ use std::mem::size_of;
 use std::ptr::null_mut;
 
 use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::Foundation::{
+    GetLastError, ERROR_CLASS_ALREADY_EXISTS, HWND, LPARAM, LRESULT, POINT, WPARAM,
+};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Shell::{
     Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
@@ -50,11 +52,9 @@ struct TrayState {
 }
 
 impl TrayState {
-    fn register_icon(&self) {
+    fn register_icon(&self) -> bool {
         let nid = build_notify_icon_data(self.hwnd, self.icon);
-        unsafe {
-            let _ = Shell_NotifyIconW(NIM_ADD, &nid);
-        }
+        unsafe { Shell_NotifyIconW(NIM_ADD, &nid).as_bool() }
     }
 
     fn unregister_icon(&self) {
@@ -163,7 +163,9 @@ impl TrayHost {
             lpszClassName: TRAY_CLASS_NAME,
             ..Default::default()
         };
-        if unsafe { RegisterClassExW(&wc) } == 0 {
+        if unsafe { RegisterClassExW(&wc) } == 0
+            && unsafe { GetLastError() } != ERROR_CLASS_ALREADY_EXISTS
+        {
             return Err(String::from("RegisterClassExW(Tray) failed"));
         }
 
@@ -197,7 +199,15 @@ impl TrayHost {
             activate_instance_msg,
             commands: VecDeque::new(),
         });
-        boxed.register_icon();
+        if !boxed.register_icon() {
+            unsafe {
+                if boxed.owns_icon && !boxed.icon.is_invalid() {
+                    let _ = DestroyIcon(boxed.icon);
+                }
+                let _ = DestroyWindow(hwnd);
+            }
+            return Err(String::from("Shell_NotifyIconW(NIM_ADD) failed"));
+        }
 
         let state_ptr = Box::into_raw(boxed);
         unsafe {
@@ -245,7 +255,7 @@ unsafe extern "system" fn tray_wnd_proc(
     let st = &mut *ptr;
 
     if st.taskbar_created_msg != 0 && msg == st.taskbar_created_msg {
-        st.register_icon();
+        let _ = st.register_icon();
         return LRESULT(0);
     }
     if st.activate_instance_msg != 0 && msg == st.activate_instance_msg {

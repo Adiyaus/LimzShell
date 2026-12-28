@@ -520,11 +520,39 @@ mod tests {
     fn startup_approved_byte_flags_distinguish_enabled_and_disabled() {
         assert!(is_startup_approved_bytes_enabled(&[]));
         assert!(is_startup_approved_bytes_enabled(&[
+            0x00, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+        ]));
+        assert!(is_startup_approved_bytes_enabled(&[
             0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+        ]));
+        assert!(is_startup_approved_bytes_enabled(&[
+            0x06, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+        ]));
+        assert!(!is_startup_approved_bytes_enabled(&[
+            0x01, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
         ]));
         assert!(!is_startup_approved_bytes_enabled(&[
             0x03, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
         ]));
+    }
+
+    #[test]
+    fn parse_and_clean_handle_unquoted_paths_with_spaces() {
+        let cleaned = clean_executable_path(Path::new(
+            r"\\?\C:\Program Files\Limz Shell\limzshell-native.exe",
+        ));
+        assert_eq!(
+            cleaned,
+            PathBuf::from(r"C:\Program Files\Limz Shell\limzshell-native.exe")
+        );
+        assert_eq!(
+            parse_autostart_exe_path(
+                r"C:\Program Files\Limz Shell\limzshell-native.exe --autostart"
+            ),
+            Some(PathBuf::from(
+                r"C:\Program Files\Limz Shell\limzshell-native.exe"
+            ))
+        );
     }
 
     #[test]

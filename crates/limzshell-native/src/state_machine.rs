@@ -14,6 +14,7 @@ pub const HOVER_EXPAND_DELAY_MS: u32 = 200;
 pub const HOVER_COLLAPSE_DELAY_MS: u32 = 360;
 pub const SYSTEM_TOAST_DURATION_MS: u32 = 3500;
 pub const HARDWARE_HUD_DURATION_MS: u32 = 1800;
+pub const CONTROL_CENTER_HUD_GRACE_MS: u64 = 400;
 pub const TAB_WHEEL_THRESHOLD: i32 = 120;
 pub const TAB_WHEEL_COOLDOWN_MS: u64 = 180;
 pub const TAB_WHEEL_IDLE_RESET_MS: u64 = 250;
@@ -206,6 +207,15 @@ impl TopPillStateMachine {
 
     pub fn is_expanded(&self) -> bool {
         self.manual_expanded && !self.drag_over_active
+    }
+
+    pub fn is_interactive_expanded(&self) -> bool {
+        matches!(
+            self.mode(),
+            TopPillMode::DragOverActive
+                | TopPillMode::ManualExpanded { .. }
+                | TopPillMode::PomodoroAlert
+        )
     }
 
     pub fn is_pinned_manual(&self) -> bool {
@@ -474,6 +484,20 @@ pub struct TopPillMorphTarget {
     pub height: f32,
     pub top_radius: f32,
     pub bottom_radius: f32,
+}
+
+pub fn should_suppress_hardware_hud(
+    control_center_open: bool,
+    slider_dragging: bool,
+    last_control_dispatch: Option<Instant>,
+    now: Instant,
+) -> bool {
+    if control_center_open || slider_dragging {
+        return true;
+    }
+    last_control_dispatch.is_some_and(|t| {
+        now.saturating_duration_since(t) < Duration::from_millis(CONTROL_CENTER_HUD_GRACE_MS)
+    })
 }
 
 pub fn resolve_idle_open_tab(
@@ -1271,5 +1295,68 @@ mod tests {
             acc.feed(90, true, t2 + std::time::Duration::from_millis(270)),
             0
         );
+    }
+
+    #[test]
+    fn hardware_hud_is_passive_and_does_not_close_dock_flyouts() {
+        let mut sm = TopPillStateMachine::default();
+        assert!(!sm.is_interactive_expanded());
+
+        let hud = HardwareHudEvent {
+            kind: HardwareHudKind::Volume,
+            level: 50,
+            muted: false,
+        };
+        assert_eq!(
+            sm.receive_hardware_hud(hud),
+            TimerAction::ArmHudExpire(HARDWARE_HUD_DURATION_MS)
+        );
+        assert_eq!(sm.mode(), TopPillMode::HardwareHud);
+        // HardwareHud is a transient passive banner, never interactive expansion.
+        assert!(!sm.is_interactive_expanded());
+
+        // Interactive modes MUST report true so dock flyouts close for mutual exclusion.
+        let _ = sm.toggle_manual_hotkey(false, PomodoroPhase::Idle, false);
+        assert!(sm.is_interactive_expanded());
+        assert!(sm.close_manual());
+
+        let alert = PomodoroAlertPayload {
+            finished_phase: PomodoroPhase::Focus,
+            completed_sessions: 1,
+        };
+        let _ = sm.trigger_pomodoro_alert(alert);
+        assert!(sm.is_interactive_expanded());
+        assert!(sm.resolve_pomodoro_alert());
+
+        assert!(sm.on_drag_enter());
+        assert!(sm.is_interactive_expanded());
+        assert!(sm.on_drag_leave());
+        assert!(!sm.is_interactive_expanded());
+    }
+
+    #[test]
+    fn hardware_hud_suppression_honors_control_center_state_and_grace_window() {
+        let t0 = Instant::now();
+
+        // Suppressed while Control Center is open.
+        assert!(should_suppress_hardware_hud(true, false, None, t0));
+        // Suppressed while actively dragging a slider.
+        assert!(should_suppress_hardware_hud(false, true, None, t0));
+        // Suppressed inside 400ms grace window after Control Center closes/releases slider.
+        assert!(should_suppress_hardware_hud(
+            false,
+            false,
+            Some(t0),
+            t0 + Duration::from_millis(CONTROL_CENTER_HUD_GRACE_MS - 1)
+        ));
+        // Allowed once grace window elapses and Control Center is closed.
+        assert!(!should_suppress_hardware_hud(
+            false,
+            false,
+            Some(t0),
+            t0 + Duration::from_millis(CONTROL_CENTER_HUD_GRACE_MS)
+        ));
+        // Allowed normally when Control Center is closed with no recent dispatch (hardware Fn keys).
+        assert!(!should_suppress_hardware_hud(false, false, None, t0));
     }
 }

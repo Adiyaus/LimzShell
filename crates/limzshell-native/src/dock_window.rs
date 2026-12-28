@@ -216,6 +216,7 @@ struct BottomDockState {
     pressed: DockHitTarget,
     slider_drag: ActiveSliderDrag,
     last_slider_dispatch: Instant,
+    last_cc_hud_dispatch: Option<Instant>,
     dirty: bool,
     animation_just_woke: bool,
     nominal_frame_dt: f32,
@@ -776,6 +777,7 @@ impl BottomDockState {
                     self.dirty = true;
                     if should_dispatch {
                         self.last_slider_dispatch = now;
+                        self.last_cc_hud_dispatch = Some(now);
                         self.core.borrow().set_master_volume_async(pct);
                     }
                 }
@@ -792,6 +794,7 @@ impl BottomDockState {
                     self.dirty = true;
                     if should_dispatch {
                         self.last_slider_dispatch = now;
+                        self.last_cc_hud_dispatch = Some(now);
                         self.core.borrow().set_brightness_async(pct);
                     }
                 }
@@ -1211,6 +1214,7 @@ impl BottomDockHost {
             pressed: DockHitTarget::Outside,
             slider_drag: ActiveSliderDrag::None,
             last_slider_dispatch: Instant::now(),
+            last_cc_hud_dispatch: None,
             dirty: true,
             animation_just_woke: false,
             nominal_frame_dt: query_nominal_frame_dt_secs(),
@@ -1311,6 +1315,18 @@ impl BottomDockHost {
 
     pub fn expand_mode(&self) -> DockExpandMode {
         unsafe { (*self.state).expand_mode }
+    }
+
+    pub fn should_suppress_hardware_hud(&self) -> bool {
+        unsafe {
+            let st = &*self.state;
+            crate::state_machine::should_suppress_hardware_hud(
+                st.expand_mode == DockExpandMode::RightControls,
+                st.slider_drag != ActiveSliderDrag::None,
+                st.last_cc_hud_dispatch,
+                Instant::now(),
+            )
+        }
     }
 
     /// Captures live screen-space geometry of Center Apps Dock for floating drawers (`WinSearch` & `Alt+Tab`).
@@ -1845,7 +1861,14 @@ unsafe extern "system" fn dock_wnd_proc(
             state.sync_idle_auto_hide();
 
             if state.slider_drag != ActiveSliderDrag::None {
+                let was_hud_slider = matches!(
+                    state.slider_drag,
+                    ActiveSliderDrag::Volume | ActiveSliderDrag::Brightness
+                );
                 state.handle_slider_value_at_x(lx, true);
+                if was_hud_slider {
+                    state.last_cc_hud_dispatch = Some(Instant::now());
+                }
                 state.slider_drag = ActiveSliderDrag::None;
                 state.pressed = DockHitTarget::Outside;
                 let _ = ReleaseCapture();
@@ -1937,6 +1960,7 @@ unsafe extern "system" fn dock_wnd_proc(
                         state.set_expand_mode(next);
                     }
                     DockHitTarget::RightControlsMuteButton => {
+                        state.last_cc_hud_dispatch = Some(Instant::now());
                         state.core.borrow().toggle_master_mute_async();
                     }
                     DockHitTarget::CcAudioOutputChip => {
@@ -2258,12 +2282,22 @@ unsafe extern "system" fn dock_wnd_proc(
                 state.hovered,
                 DockHitTarget::RightVolumeHit | DockHitTarget::RightControlsVolumeSlider
             ) {
+                if state.expand_mode == DockExpandMode::RightControls
+                    || state.hovered == DockHitTarget::RightControlsVolumeSlider
+                {
+                    state.last_cc_hud_dispatch = Some(Instant::now());
+                }
                 let step = if delta > 0 { 2 } else { -2 };
                 state.core.borrow().adjust_master_volume_delta_async(step);
             } else if matches!(
                 state.hovered,
                 DockHitTarget::RightBrightnessHit | DockHitTarget::RightControlsBrightnessSlider
             ) {
+                if state.expand_mode == DockExpandMode::RightControls
+                    || state.hovered == DockHitTarget::RightControlsBrightnessSlider
+                {
+                    state.last_cc_hud_dispatch = Some(Instant::now());
+                }
                 let step = if delta > 0 { 5 } else { -5 };
                 state.core.borrow().adjust_brightness_delta_async(step);
             } else if state.expand_mode == DockExpandMode::RightControls {

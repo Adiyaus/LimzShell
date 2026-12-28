@@ -458,6 +458,7 @@ struct TopPillState {
     last_window_pos: Option<(i32, i32)>,
     fullscreen_hidden: bool,
     idle_hidden: bool,
+    suppress_hardware_hud: bool,
     pending_theme_sync: Option<SurfaceThemePreset>,
     pending_dock_layout_cycle: bool,
     pending_toggle_search: bool,
@@ -999,7 +1000,7 @@ impl TopPillState {
         let Some(hud) = self.core.borrow().take_hardware_hud() else {
             return;
         };
-        if !self.config.hardware_hud_enabled {
+        if !self.config.hardware_hud_enabled || self.suppress_hardware_hud {
             return;
         }
         let was_same_hud = self
@@ -1569,6 +1570,7 @@ impl TopPillHost {
             last_window_pos: None,
             fullscreen_hidden: false,
             idle_hidden: false,
+            suppress_hardware_hud: false,
             pending_theme_sync: None,
             pending_dock_layout_cycle: false,
             pending_toggle_search: false,
@@ -1711,6 +1713,16 @@ impl TopPillHost {
 
     pub fn is_expanded_or_banner(&self) -> bool {
         unsafe { (*self.state).machine.mode() != TopPillMode::Idle }
+    }
+
+    pub fn is_interactive_expanded(&self) -> bool {
+        unsafe { (*self.state).machine.is_interactive_expanded() }
+    }
+
+    pub fn set_hardware_hud_suppressed(&self, suppressed: bool) {
+        unsafe {
+            (*self.state).suppress_hardware_hud = suppressed;
+        }
     }
 
     pub fn is_cursor_inside(&self) -> bool {

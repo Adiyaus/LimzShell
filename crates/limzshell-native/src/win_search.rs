@@ -13,6 +13,7 @@ use limzshell_core::services::controls::PowerAction;
 use limzshell_core::services::search::{
     compute_frecency_score, fuzzy_search_apps, group_apps_az, normalize_stat_app_key,
 };
+use limzshell_core::services::stash::copy_unicode_text_to_clipboard;
 use windows::core::{w, HSTRING, PCWSTR};
 use windows::Foundation::Numerics::Matrix3x2;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
@@ -29,6 +30,7 @@ use windows::Win32::Graphics::Direct2D::{
 use windows::Win32::Graphics::DirectWrite::{
     IDWriteTextFormat, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_FONT_WEIGHT_NORMAL,
     DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING,
+    DWRITE_TEXT_ALIGNMENT_TRAILING,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Dxgi::DXGI_PRESENT;
@@ -198,12 +200,332 @@ pub fn apply_query_insert_char(query: &mut String, cursor: &mut usize, ch: char)
     *cursor = cur + 1;
 }
 
+const MAX_CALC_INPUT_LEN: usize = 128;
+const MAX_CALC_DEPTH: usize = 32;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QuickCalcResult {
+    pub display: String,
+    pub plain: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum CalcTok {
+    Num(f64),
+    Plus,
+    Minus,
+    Mul,
+    Div,
+    Mod,
+    LParen,
+    RParen,
+}
+
+fn tokenize_quick_calc(input: &str) -> Option<Vec<CalcTok>> {
+    let trimmed = input.trim();
+    if trimmed.is_empty() || trimmed.len() > MAX_CALC_INPUT_LEN {
+        return None;
+    }
+    let chars: Vec<char> = trimmed.chars().collect();
+    let mut tokens = Vec::with_capacity(16);
+    let mut i = 0usize;
+    let mut binary_ops = 0usize;
+
+    while i < chars.len() {
+        let ch = chars[i];
+        if ch.is_whitespace() {
+            i += 1;
+            continue;
+        }
+        if ch.is_ascii_digit() || ch == '.' {
+            let start = i;
+            let mut has_dot = false;
+            let mut has_digit = false;
+            let mut buf = String::new();
+            while i < chars.len() {
+                let c = chars[i];
+                if c.is_ascii_digit() {
+                    has_digit = true;
+                    buf.push(c);
+                    i += 1;
+                } else if c == '.' && !has_dot {
+                    has_dot = true;
+                    buf.push(c);
+                    i += 1;
+                } else if c == ',' && has_digit && !has_dot {
+                    // Grouping comma only valid when followed by a digit.
+                    if chars.get(i + 1).is_some_and(|n| n.is_ascii_digit()) {
+                        i += 1;
+                    } else {
+                        return None;
+                    }
+                } else {
+                    break;
+                }
+            }
+            if !has_digit || i == start {
+                return None;
+            }
+            // Reject identifiers glued directly to numbers (e.g. "1Password") except shorthand 'x'/'X'.
+            if let Some(&next) = chars.get(i) {
+                if next.is_alphabetic() && next != 'x' && next != 'X' {
+                    return None;
+                }
+            }
+            let val: f64 = buf.parse().ok()?;
+            if !val.is_finite() {
+                return None;
+            }
+            tokens.push(CalcTok::Num(val));
+            continue;
+        }
+        match ch {
+            '+' => {
+                if matches!(tokens.last(), Some(CalcTok::Num(_) | CalcTok::RParen)) {
+                    binary_ops += 1;
+                }
+                tokens.push(CalcTok::Plus);
+                i += 1;
+            }
+            '-' | '\u{2212}' => {
+                if matches!(tokens.last(), Some(CalcTok::Num(_) | CalcTok::RParen)) {
+                    binary_ops += 1;
+                }
+                tokens.push(CalcTok::Minus);
+                i += 1;
+            }
+            '*' | '\u{00D7}' => {
+                binary_ops += 1;
+                tokens.push(CalcTok::Mul);
+                i += 1;
+            }
+            'x' | 'X' => {
+                // Treat 'x'/'X' as multiplication only between numeric/paren operands.
+                let prev_ok = matches!(tokens.last(), Some(CalcTok::Num(_) | CalcTok::RParen));
+                let mut look = i + 1;
+                while look < chars.len() && chars[look].is_whitespace() {
+                    look += 1;
+                }
+                let next_ok = chars
+                    .get(look)
+                    .is_some_and(|c| c.is_ascii_digit() || matches!(c, '.' | '(' | '+' | '-'));
+                if !prev_ok || !next_ok {
+                    return None;
+                }
+                binary_ops += 1;
+                tokens.push(CalcTok::Mul);
+                i += 1;
+            }
+            '/' | '\u{00F7}' => {
+                binary_ops += 1;
+                tokens.push(CalcTok::Div);
+                i += 1;
+            }
+            '%' => {
+                binary_ops += 1;
+                tokens.push(CalcTok::Mod);
+                i += 1;
+            }
+            '(' => {
+                tokens.push(CalcTok::LParen);
+                i += 1;
+            }
+            ')' => {
+                tokens.push(CalcTok::RParen);
+                i += 1;
+            }
+            _ => return None,
+        }
+    }
+
+    if binary_ops == 0 {
+        return None;
+    }
+    Some(tokens)
+}
+
+struct CalcParser<'a> {
+    tokens: &'a [CalcTok],
+    pos: usize,
+    depth: usize,
+}
+
+impl<'a> CalcParser<'a> {
+    fn peek(&self) -> Option<CalcTok> {
+        self.tokens.get(self.pos).copied()
+    }
+
+    fn parse_expr(&mut self) -> Option<f64> {
+        let mut lhs = self.parse_term()?;
+        while let Some(tok) = self.peek() {
+            match tok {
+                CalcTok::Plus => {
+                    self.pos += 1;
+                    lhs += self.parse_term()?;
+                }
+                CalcTok::Minus => {
+                    self.pos += 1;
+                    lhs -= self.parse_term()?;
+                }
+                _ => break,
+            }
+            if !lhs.is_finite() {
+                return None;
+            }
+        }
+        Some(lhs)
+    }
+
+    fn parse_term(&mut self) -> Option<f64> {
+        let mut lhs = self.parse_unary()?;
+        while let Some(tok) = self.peek() {
+            match tok {
+                CalcTok::Mul => {
+                    self.pos += 1;
+                    lhs *= self.parse_unary()?;
+                }
+                CalcTok::Div => {
+                    self.pos += 1;
+                    let rhs = self.parse_unary()?;
+                    if rhs == 0.0 {
+                        return None;
+                    }
+                    lhs /= rhs;
+                }
+                CalcTok::Mod => {
+                    self.pos += 1;
+                    let rhs = self.parse_unary()?;
+                    if rhs == 0.0 {
+                        return None;
+                    }
+                    lhs %= rhs;
+                }
+                _ => break,
+            }
+            if !lhs.is_finite() {
+                return None;
+            }
+        }
+        Some(lhs)
+    }
+
+    fn parse_unary(&mut self) -> Option<f64> {
+        if self.depth >= MAX_CALC_DEPTH {
+            return None;
+        }
+        match self.peek()? {
+            CalcTok::Plus => {
+                self.pos += 1;
+                self.depth += 1;
+                let v = self.parse_unary();
+                self.depth -= 1;
+                v
+            }
+            CalcTok::Minus => {
+                self.pos += 1;
+                self.depth += 1;
+                let v = self.parse_unary().map(|n| -n);
+                self.depth -= 1;
+                v
+            }
+            _ => self.parse_primary(),
+        }
+    }
+
+    fn parse_primary(&mut self) -> Option<f64> {
+        match self.peek()? {
+            CalcTok::Num(v) => {
+                self.pos += 1;
+                Some(v)
+            }
+            CalcTok::LParen => {
+                if self.depth >= MAX_CALC_DEPTH {
+                    return None;
+                }
+                self.pos += 1;
+                self.depth += 1;
+                let val = self.parse_expr()?;
+                self.depth -= 1;
+                if self.peek() != Some(CalcTok::RParen) {
+                    return None;
+                }
+                self.pos += 1;
+                Some(val)
+            }
+            _ => None,
+        }
+    }
+}
+
+fn format_grouped_int(int_part: &str) -> String {
+    let bytes = int_part.as_bytes();
+    let mut out = String::with_capacity(int_part.len() + int_part.len() / 3);
+    for (idx, &b) in bytes.iter().enumerate() {
+        if idx > 0 && (bytes.len() - idx).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(b as char);
+    }
+    out
+}
+
+fn format_calc_value(value: f64) -> Option<QuickCalcResult> {
+    if !value.is_finite() {
+        return None;
+    }
+    // Snap near-zero and near-integer floating artifacts (e.g. 1500 * 107.3 -> 160950.00000000003).
+    let clean = if value.abs() < 1e-12 {
+        0.0
+    } else {
+        (value * 1e9).round() / 1e9
+    };
+    if !clean.is_finite() || clean.abs() > 1e15 {
+        return None;
+    }
+    let neg = clean.is_sign_negative() && clean != 0.0;
+    let abs_v = clean.abs();
+    let raw = if (abs_v - abs_v.round()).abs() < 1e-9 {
+        format!("{}", abs_v.round() as i64)
+    } else {
+        let s = format!("{abs_v:.9}");
+        let trimmed = s.trim_end_matches('0').trim_end_matches('.');
+        trimmed.to_string()
+    };
+    let sign = if neg { "-" } else { "" };
+    let plain = format!("{sign}{raw}");
+    let grouped = if let Some((int_p, frac_p)) = raw.split_once('.') {
+        format!("{sign}{}.{frac_p}", format_grouped_int(int_p))
+    } else {
+        format!("{sign}{}", format_grouped_int(&raw))
+    };
+    Some(QuickCalcResult {
+        display: format!("= {grouped}"),
+        plain,
+    })
+}
+
+pub fn evaluate_quick_calc(query: &str) -> Option<QuickCalcResult> {
+    let tokens = tokenize_quick_calc(query)?;
+    let mut parser = CalcParser {
+        tokens: &tokens,
+        pos: 0,
+        depth: 0,
+    };
+    let val = parser.parse_expr()?;
+    if parser.pos != tokens.len() {
+        return None;
+    }
+    format_calc_value(val)
+}
+
 struct SearchFormats {
     input: IDWriteTextFormat,
     section: IDWriteTextFormat,
     item: IDWriteTextFormat,
     small: IDWriteTextFormat,
     center_small: IDWriteTextFormat,
+    trailing_small: IDWriteTextFormat,
+    calc_value: IDWriteTextFormat,
     rail: IDWriteTextFormat,
     monogram: IDWriteTextFormat,
 }
@@ -213,6 +535,7 @@ enum SearchHit {
     #[default]
     None,
     ClearBtn,
+    CalcResult,
     FreqApp(usize),
     ListRow(usize),
     AzLetter(usize),
@@ -239,6 +562,7 @@ struct WinSearchState {
     frequent_indices: Vec<usize>,
     flat_az: Vec<FlatAzEntry>,
     filtered_indices: Vec<usize>,
+    calc_result: Option<QuickCalcResult>,
     query: String,
     cursor_pos: usize,
     caret_visible: bool,
@@ -272,7 +596,9 @@ impl WinSearchState {
         self.flat_az = build_flat_az_list(&self.apps);
         if self.query.trim().is_empty() {
             self.filtered_indices.clear();
+            self.calc_result = None;
         } else {
+            self.calc_result = evaluate_quick_calc(&self.query);
             self.filtered_indices =
                 fuzzy_search_apps(&self.apps, &self.query, &self.launch_stats, 40);
         }
@@ -282,7 +608,7 @@ impl WinSearchState {
     }
 
     fn visible_list_capacity(&self) -> usize {
-        if self.query.trim().is_empty() {
+        if self.query.trim().is_empty() || self.calc_result.is_some() {
             10
         } else {
             12
@@ -293,7 +619,7 @@ impl WinSearchState {
         if self.query.trim().is_empty() {
             self.flat_az.len()
         } else {
-            self.filtered_indices.len()
+            self.filtered_indices.len() + usize::from(self.calc_result.is_some())
         }
     }
 
@@ -511,11 +837,24 @@ impl WinSearchState {
         self.begin_close(false);
     }
 
+    fn copy_calc_result_and_close(&mut self) {
+        if let Some(ref calc) = self.calc_result {
+            let _ = copy_unicode_text_to_clipboard(&calc.plain);
+            self.begin_close(true);
+        }
+    }
+
     fn launch_selected_row(&mut self) {
         if self.query.trim().is_empty() {
             if let Some(FlatAzEntry::App(idx)) = self.flat_az.get(self.selected_row) {
                 self.launch_app_by_index(*idx);
             } else if let Some(&idx) = self.frequent_indices.first() {
+                self.launch_app_by_index(idx);
+            }
+        } else if self.calc_result.is_some() {
+            if self.selected_row == 0 {
+                self.copy_calc_result_and_close();
+            } else if let Some(&idx) = self.filtered_indices.get(self.selected_row - 1) {
                 self.launch_app_by_index(idx);
             }
         } else if let Some(&idx) = self.filtered_indices.get(self.selected_row) {
@@ -631,9 +970,22 @@ impl WinSearchState {
                 return SearchHit::ListRow(row);
             }
         } else {
-            let list_y = by + 68.0;
+            let mut list_y = by + 68.0;
+            if self.calc_result.is_some() {
+                let calc_r = RectF {
+                    x: bx + 16.0,
+                    y: list_y,
+                    width: bw - 32.0,
+                    height: 46.0,
+                };
+                if calc_r.contains(lx, ly) {
+                    return SearchHit::CalcResult;
+                }
+                list_y += 54.0;
+            }
+            let cap = self.visible_list_capacity() as f32;
             let row_h = 36.0;
-            if lx >= bx + 16.0 && lx <= bx + bw - 16.0 && ly >= list_y && ly < list_y + 12.0 * row_h
+            if lx >= bx + 16.0 && lx <= bx + bw - 16.0 && ly >= list_y && ly < list_y + cap * row_h
             {
                 let row = ((ly - list_y) / row_h).floor() as usize;
                 return SearchHit::ListRow(row);
@@ -1106,9 +1458,72 @@ impl WinSearchState {
                     self.draw_text(&ch.to_string(), &self.formats.rail, lr, col);
                 }
             } else {
+                // Optional Quick Calculator Result card at top of query results.
+                let mut list_y = by + 68.0;
+                let has_calc = self.calc_result.is_some();
+                if let Some(ref calc) = self.calc_result {
+                    let calc_r = RectF {
+                        x: bx + 16.0,
+                        y: list_y,
+                        width: w - 32.0,
+                        height: 46.0,
+                    };
+                    let is_sel = self.selected_row == 0;
+                    let is_hov = self.hovered == SearchHit::CalcResult;
+                    let bg = if is_sel {
+                        p.tile_active_bg
+                    } else if is_hov {
+                        p.hover_bg
+                    } else {
+                        p.card_bg
+                    };
+                    let bdr = if is_sel { p.accent } else { p.card_border };
+                    self.surface.solid_brush.SetColor(&bg.to_d2d());
+                    ctx.FillRoundedRectangle(&rr(calc_r, 10.0), &self.surface.solid_brush);
+                    self.surface.solid_brush.SetColor(&bdr.to_d2d());
+                    ctx.DrawRoundedRectangle(
+                        &rr(calc_r, 10.0),
+                        &self.surface.solid_brush,
+                        1.0,
+                        None,
+                    );
+                    if is_sel {
+                        let bar_r = RectF {
+                            x: calc_r.x + 2.0,
+                            y: calc_r.y + 10.0,
+                            width: 2.5,
+                            height: 26.0,
+                        };
+                        self.surface.solid_brush.SetColor(&p.accent.to_d2d());
+                        ctx.FillRoundedRectangle(&rr(bar_r, 1.25), &self.surface.solid_brush);
+                    }
+                    self.draw_text(
+                        &calc.display,
+                        &self.formats.calc_value,
+                        RectF {
+                            x: calc_r.x + 14.0,
+                            y: calc_r.y,
+                            width: calc_r.width - 120.0,
+                            height: calc_r.height,
+                        },
+                        p.text_primary,
+                    );
+                    self.draw_text(
+                        "Enter to copy",
+                        &self.formats.trailing_small,
+                        RectF {
+                            x: calc_r.right() - 104.0,
+                            y: calc_r.y,
+                            width: 90.0,
+                            height: calc_r.height,
+                        },
+                        p.text_muted,
+                    );
+                    list_y += 54.0;
+                }
+
                 // Fuzzy search results list.
-                let list_y = by + 68.0;
-                if self.filtered_indices.is_empty() {
+                if self.filtered_indices.is_empty() && !has_calc {
                     self.draw_text(
                         "No matching apps found",
                         &self.formats.item,
@@ -1121,11 +1536,17 @@ impl WinSearchState {
                         p.text_muted,
                     );
                 } else {
+                    let app_scroll = if has_calc {
+                        self.scroll_offset.saturating_sub(1)
+                    } else {
+                        self.scroll_offset
+                    };
+                    let cap = self.visible_list_capacity();
                     for (vis_i, &app_idx) in self
                         .filtered_indices
                         .iter()
-                        .skip(self.scroll_offset)
-                        .take(12)
+                        .skip(app_scroll)
+                        .take(cap)
                         .enumerate()
                     {
                         let Some(app) = self.apps.get(app_idx) else {
@@ -1138,7 +1559,7 @@ impl WinSearchState {
                             width: w - 32.0,
                             height: 34.0,
                         };
-                        let abs_i = self.scroll_offset + vis_i;
+                        let abs_i = app_scroll + vis_i + usize::from(has_calc);
                         let is_sel = abs_i == self.selected_row;
                         let is_hov = self.hovered == SearchHit::ListRow(vis_i);
                         if is_sel || is_hov {
@@ -1500,6 +1921,16 @@ impl WinSearchHost {
                     10.5,
                     DWRITE_TEXT_ALIGNMENT_CENTER,
                 )?,
+                trailing_small: dev.build_text_format(
+                    DWRITE_FONT_WEIGHT_MEDIUM,
+                    11.0,
+                    DWRITE_TEXT_ALIGNMENT_TRAILING,
+                )?,
+                calc_value: dev.build_text_format(
+                    DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                    16.0,
+                    DWRITE_TEXT_ALIGNMENT_LEADING,
+                )?,
                 rail: dev.build_text_format(
                     DWRITE_FONT_WEIGHT_MEDIUM,
                     9.5,
@@ -1537,6 +1968,7 @@ impl WinSearchHost {
             frequent_indices: Vec::new(),
             flat_az: Vec::new(),
             filtered_indices: Vec::new(),
+            calc_result: None,
             query: String::new(),
             cursor_pos: 0,
             caret_visible: true,
@@ -1772,19 +2204,29 @@ unsafe extern "system" fn search_wnd_proc(
                         st.cursor_pos = 0;
                         st.rebuild_views();
                     }
+                    SearchHit::CalcResult => {
+                        st.copy_calc_result_and_close();
+                    }
                     SearchHit::FreqApp(i) => {
                         if let Some(&idx) = st.frequent_indices.get(i) {
                             st.launch_app_by_index(idx);
                         }
                     }
                     SearchHit::ListRow(vis_i) => {
-                        let abs_i = st.scroll_offset + vis_i;
                         if st.query.trim().is_empty() {
+                            let abs_i = st.scroll_offset + vis_i;
                             if let Some(FlatAzEntry::App(idx)) = st.flat_az.get(abs_i) {
                                 st.launch_app_by_index(*idx);
                             }
-                        } else if let Some(&idx) = st.filtered_indices.get(abs_i) {
-                            st.launch_app_by_index(idx);
+                        } else {
+                            let app_scroll = if st.calc_result.is_some() {
+                                st.scroll_offset.saturating_sub(1)
+                            } else {
+                                st.scroll_offset
+                            };
+                            if let Some(&idx) = st.filtered_indices.get(app_scroll + vis_i) {
+                                st.launch_app_by_index(idx);
+                            }
                         }
                     }
                     SearchHit::AzLetter(i) => {
@@ -1986,5 +2428,93 @@ mod tests {
         for pair in rects.windows(2) {
             assert!(pair[0].right() < pair[1].x, "Power buttons overlap");
         }
+    }
+
+    #[test]
+    fn quick_calc_evaluates_precedence_parens_decimals_unary_and_shorthand() {
+        assert_eq!(
+            evaluate_quick_calc("2 + 3 * 4"),
+            Some(QuickCalcResult {
+                display: String::from("= 14"),
+                plain: String::from("14"),
+            })
+        );
+        assert_eq!(
+            evaluate_quick_calc("(2 + 3) * 4"),
+            Some(QuickCalcResult {
+                display: String::from("= 20"),
+                plain: String::from("20"),
+            })
+        );
+        assert_eq!(
+            evaluate_quick_calc("((10.5 - 2.5) * 3) / 4"),
+            Some(QuickCalcResult {
+                display: String::from("= 6"),
+                plain: String::from("6"),
+            })
+        );
+        assert_eq!(
+            evaluate_quick_calc("-5 + 12"),
+            Some(QuickCalcResult {
+                display: String::from("= 7"),
+                plain: String::from("7"),
+            })
+        );
+        assert_eq!(
+            evaluate_quick_calc("-(3 + 4) * 2"),
+            Some(QuickCalcResult {
+                display: String::from("= -14"),
+                plain: String::from("-14"),
+            })
+        );
+        assert_eq!(
+            evaluate_quick_calc("17 % 5"),
+            Some(QuickCalcResult {
+                display: String::from("= 2"),
+                plain: String::from("2"),
+            })
+        );
+        assert_eq!(
+            evaluate_quick_calc("1,500 x 107.3"),
+            Some(QuickCalcResult {
+                display: String::from("= 160,950"),
+                plain: String::from("160950"),
+            })
+        );
+        assert_eq!(
+            evaluate_quick_calc("10 / 4"),
+            Some(QuickCalcResult {
+                display: String::from("= 2.5"),
+                plain: String::from("2.5"),
+            })
+        );
+    }
+
+    #[test]
+    fn quick_calc_rejects_app_names_bare_numbers_div_zero_and_abuse() {
+        for rejected in [
+            "7-Zip",
+            "1Password",
+            "2026",
+            "42",
+            "-42",
+            "100%",
+            "10 / 0",
+            "10 % 0",
+            "5 / (3 - 3)",
+            "notepad",
+            "1 +",
+            "",
+        ] {
+            assert_eq!(
+                evaluate_quick_calc(rejected),
+                None,
+                "expected None for query `{rejected}`"
+            );
+        }
+        let deep = format!("{}1+1{}", "(".repeat(40), ")".repeat(40));
+        assert_eq!(evaluate_quick_calc(&deep), None);
+        let huge = "999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999 * 10";
+        assert_eq!(evaluate_quick_calc(huge), None);
     }
 }

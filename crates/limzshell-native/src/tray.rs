@@ -31,6 +31,7 @@ const WM_APP_TRAY_ICON: u32 = WM_APP + 40;
 const MENU_OPEN_SETTINGS: usize = 1001;
 const MENU_TOGGLE_BAR_POS: usize = 1002;
 const MENU_CHECK_UPDATES: usize = 1003;
+const MENU_RESTART: usize = 1005;
 const MENU_RESTORE_AND_QUIT: usize = 1004;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,6 +40,7 @@ pub enum TrayCommand {
     OpenSettings,
     ToggleBarPosition,
     CheckForUpdates,
+    Restart,
     Quit,
 }
 
@@ -83,6 +85,7 @@ impl TrayState {
             );
             let _ = AppendMenuW(menu, MF_STRING, MENU_CHECK_UPDATES, w!("Check for Updates"));
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+            let _ = AppendMenuW(menu, MF_STRING, MENU_RESTART, w!("Restart LimzShell"));
             let _ = AppendMenuW(
                 menu,
                 MF_STRING,
@@ -283,6 +286,10 @@ unsafe extern "system" fn tray_wnd_proc(
                 MENU_OPEN_SETTINGS => st.commands.push_back(TrayCommand::OpenSettings),
                 MENU_TOGGLE_BAR_POS => st.commands.push_back(TrayCommand::ToggleBarPosition),
                 MENU_CHECK_UPDATES => st.commands.push_back(TrayCommand::CheckForUpdates),
+                MENU_RESTART => {
+                    st.commands.push_back(TrayCommand::Restart);
+                    PostQuitMessage(0);
+                }
                 MENU_RESTORE_AND_QUIT => {
                     st.commands.push_back(TrayCommand::Quit);
                     PostQuitMessage(0);

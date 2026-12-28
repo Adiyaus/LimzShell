@@ -345,7 +345,7 @@ pub fn compute_idle_width(
         0.0
     };
     let battery_w = if show_battery {
-        7.0 + 1.0 + 7.0 + 15.0 + 5.0 + 32.0
+        7.0 + 1.0 + 7.0 + 15.0 + 5.0 + 35.0
     } else {
         0.0
     };
@@ -446,7 +446,7 @@ pub fn compute_idle_layout(
     let battery_nodes = if show_battery {
         let sep = leaf(1.0, 13.0, 7.0)?;
         let icon = leaf(15.0, 15.0, 7.0)?;
-        let label = leaf(32.0, 16.0, 5.0)?;
+        let label = leaf(35.0, 16.0, 5.0)?;
         children.extend_from_slice(&[sep, icon, label]);
         Some((sep, icon, label))
     } else {

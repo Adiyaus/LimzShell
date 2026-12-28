@@ -35,8 +35,8 @@ use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Dxgi::DXGI_PRESENT;
 
 use crate::dock_layout::{
-    DockHitTarget, DockLayout, LeftSystemPanelLayout, LeftWeatherPanelLayout, PreviewCardLayout,
-    RightControlsPanelLayout,
+    DockHitTarget, DockLayout, DockTooltipSpec, LeftSystemPanelLayout, LeftWeatherPanelLayout,
+    PreviewCardLayout, RightControlsPanelLayout,
 };
 use crate::dock_state::{
     build_month_grid, format_full_date, format_month_year, format_short_date, ControlCenterSubView,
@@ -85,6 +85,7 @@ pub struct DockRenderState<'a> {
     pub idle_indicator_opacity: f32,
     /// Active pinned-app drag-reorder visual state: `(from_idx, target_idx, drag_offset_x_dip)`.
     pub pin_drag: Option<(usize, usize, f32)>,
+    pub tooltip: Option<DockTooltipSpec>,
 }
 
 struct DockTextFormats {
@@ -101,6 +102,7 @@ struct DockTextFormats {
     preview_title: IDWriteTextFormat,
     clock_center: IDWriteTextFormat,
     status_trailing: IDWriteTextFormat,
+    tooltip: IDWriteTextFormat,
 }
 
 struct CachedPreviewBitmap {
@@ -354,6 +356,8 @@ impl DockGraphicsEngine {
             if state.preview_opacity > 0.02 {
                 self.paint_preview_card(preview, state)?;
             }
+        } else if let Some(tooltip) = state.tooltip {
+            self.paint_resting_tooltip(tooltip, state.palette, state.shape)?;
         }
 
         if state.idle_indicator_opacity > 0.01 {
@@ -526,12 +530,12 @@ impl DockGraphicsEngine {
         }
 
         let cpu_val = format!(
-            "{:>2}%",
-            state.stats.cpu_usage_percent.round().clamp(0.0, 99.0) as u32
+            "{}%",
+            state.stats.cpu_usage_percent.round().clamp(0.0, 100.0) as u32
         );
         let ram_val = format!(
-            "{:>2}%",
-            state.stats.memory_usage_percent.round().clamp(0.0, 99.0) as u32
+            "{}%",
+            state.stats.memory_usage_percent.round().clamp(0.0, 100.0) as u32
         );
 
         self.draw_metric_pair(
@@ -1148,6 +1152,35 @@ impl DockGraphicsEngine {
             size,
             color,
         );
+    }
+
+    fn paint_resting_tooltip(
+        &self,
+        tooltip: DockTooltipSpec,
+        p: ThemePalette,
+        shape: ShellShapeProfile,
+    ) -> windows::core::Result<()> {
+        let r = ThemePalette::control_radius(shape).min(8.0);
+        let bg = p
+            .surface_mid
+            .with_alpha(if p.is_light { 0.96 } else { 0.94 });
+        let rr = to_rounded_rect(tooltip.rect, r);
+        unsafe {
+            self.surface.solid_brush.SetColor(&bg.to_d2d());
+            self.surface
+                .d2d_ctx
+                .FillRoundedRectangle(&rr, &self.surface.solid_brush);
+            self.surface.solid_brush.SetColor(&p.border.to_d2d());
+            self.surface
+                .d2d_ctx
+                .DrawRoundedRectangle(&rr, &self.surface.solid_brush, 1.0, None);
+        }
+        self.draw_plain_text(
+            tooltip.text,
+            &self.formats.tooltip,
+            tooltip.rect,
+            p.text_primary,
+        )
     }
 
     fn paint_left_system_panel(
@@ -3344,13 +3377,13 @@ impl DockGraphicsEngine {
         let label_rect = RectF {
             x: rect.x,
             y: rect.y,
-            width: 26.0,
+            width: 25.0,
             height: rect.height,
         };
         let val_rect = RectF {
-            x: rect.x + 26.0,
+            x: rect.x + 25.0,
             y: rect.y,
-            width: (rect.width - 26.0).max(24.0),
+            width: (rect.width - 25.0).max(34.0),
             height: rect.height,
         };
         self.draw_plain_text(label, &self.formats.metric_label, label_rect, label_col)?;
@@ -3568,6 +3601,11 @@ fn create_dock_formats(dev: &SharedGraphicsDevice) -> Result<DockTextFormats, St
             DWRITE_FONT_WEIGHT_NORMAL,
             11.0,
             DWRITE_TEXT_ALIGNMENT_TRAILING,
+        )?,
+        tooltip: dev.build_text_format(
+            DWRITE_FONT_WEIGHT_MEDIUM,
+            11.0,
+            DWRITE_TEXT_ALIGNMENT_CENTER,
         )?,
     })
 }

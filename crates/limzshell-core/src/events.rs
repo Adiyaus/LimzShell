@@ -64,6 +64,7 @@ pub enum ShellEvent {
     AltTabStep { reverse: bool },
     AltTabCommit,
     AltTabCancel,
+    AltTabCloseSelected,
     AudioSessionsUpdated(Vec<AudioSessionVolume>),
     NetworkRadioUpdated(QuickControlsState),
     SettingsUpdated(ShellCustomizationConfig),

@@ -50,8 +50,10 @@ use crate::bridge::{
 use crate::dock_graphics::{DockGraphicsEngine, DockRenderState};
 use crate::dock_layout::{
     center_dock_target_metrics, compute_dock_layout, compute_dock_region_rects,
-    dock_target_island_metrics, hit_test_dock_point, right_settings_target_metrics,
-    slider_ratio_from_x, DockHitTarget, DockLayout, IslandMorphState,
+    compute_dock_tooltip_rect, dock_target_island_metrics, dock_tooltip_target_rect,
+    hit_test_dock_point, resting_bar_tooltip_label, right_settings_target_metrics,
+    slider_ratio_from_x, DockHitTarget, DockLayout, DockTooltipSpec, DockTooltipState,
+    DockTooltipTimerAction, IslandMorphState,
 };
 use crate::dock_state::{
     build_dock_slots, dock_island_radius, dock_resting_height, local_today, step_calendar_month,
@@ -74,6 +76,7 @@ const TIMER_PREVIEW_CLOSE_ID: usize = 103;
 const TIMER_MIXER_POLL_ID: usize = 104;
 const TIMER_IDLE_HIDE_ID: usize = 105;
 const TIMER_IDLE_POLL_ID: usize = 106;
+const TIMER_TOOLTIP_DWELL_ID: usize = 107;
 const MIXER_POLL_INTERVAL_MS: u32 = 1500;
 const IDLE_POLL_INTERVAL_MS: u32 = 120;
 const WM_MOUSELEAVE: u32 = 0x02A3;
@@ -268,6 +271,7 @@ struct BottomDockState {
     search_open: bool,
     pin_drag_candidate: Option<(usize, f32)>,
     active_pin_drag: Option<ActivePinDrag>,
+    tooltip: DockTooltipState,
 }
 
 impl BottomDockState {
@@ -396,8 +400,9 @@ impl BottomDockState {
         self.subview_scroll = 0;
         let is_open = next.is_open();
 
-        // Mutual exclusion: close Hover Preview and request TopPill collapse when expanding an island.
+        // Mutual exclusion: close Hover Preview, dismiss tooltip, and request TopPill collapse when expanding an island.
         if is_open {
+            self.dismiss_tooltip();
             if next == DockExpandMode::LeftWeather {
                 let now_date = local_today();
                 self.today = now_date;
@@ -572,7 +577,7 @@ impl BottomDockState {
             && self.animator.hide_progress.position > 0.85;
         let preview_open = self.expand_mode == DockExpandMode::None
             && self.animator.preview_opacity.position > 0.01;
-        let rects = compute_dock_region_rects(
+        let mut rects = compute_dock_region_rects(
             &self.layout,
             self.config.shape_profile,
             fs_hidden,
@@ -580,7 +585,67 @@ impl BottomDockState {
             preview_open,
             self.scale,
         );
+        if let Some(tt) = self.active_tooltip_spec() {
+            if let Some(r) = RegionRect::from_logical(tt.rect, 2, 7.0, self.scale) {
+                rects.push(r);
+            }
+        }
         apply_window_region(self.hwnd, &rects, &mut self.last_region_sig);
+    }
+
+    fn is_tooltip_blocked(&self) -> bool {
+        self.expand_mode.is_open()
+            || self.center_expand_mode != CenterDockExpandMode::None
+            || self.search_open
+            || self.external_keep_visible
+            || self.preview.visible
+            || self.animator.preview_opacity.position > 0.02
+            || self.slider_drag != ActiveSliderDrag::None
+            || self.active_pin_drag.is_some()
+            || self.idle_hide.hidden
+            || self.fullscreen_hidden
+            || self.context_menu_open
+    }
+
+    fn apply_tooltip_timer_action(&self, action: DockTooltipTimerAction) {
+        unsafe {
+            match action {
+                DockTooltipTimerAction::None => {}
+                DockTooltipTimerAction::Arm(ms) => {
+                    let _ = SetTimer(self.hwnd, TIMER_TOOLTIP_DWELL_ID, ms, None);
+                }
+                DockTooltipTimerAction::Cancel => {
+                    let _ = KillTimer(self.hwnd, TIMER_TOOLTIP_DWELL_ID);
+                }
+            }
+        }
+    }
+
+    fn dismiss_tooltip(&mut self) {
+        if self.tooltip.dismiss() {
+            unsafe {
+                let _ = KillTimer(self.hwnd, TIMER_TOOLTIP_DWELL_ID);
+            }
+            self.dirty = true;
+            self.sync_window_region();
+        }
+    }
+
+    fn active_tooltip_spec(&self) -> Option<DockTooltipSpec> {
+        if self.is_tooltip_blocked() {
+            return None;
+        }
+        let target = self.tooltip.visible_target()?;
+        let text = resting_bar_tooltip_label(target, self.caffeine.active)?;
+        let target_rect = dock_tooltip_target_rect(&self.layout, target)?;
+        let rect = compute_dock_tooltip_rect(
+            target_rect,
+            text,
+            self.layout.bar_position,
+            self.logical_width,
+            self.logical_height,
+        );
+        Some(DockTooltipSpec { text, rect })
     }
 
     fn sync_click_outside_hook(&mut self) {
@@ -1090,6 +1155,7 @@ impl BottomDockState {
                     (d.current_x - d.start_x).clamp(-160.0, 160.0),
                 )
             }),
+            tooltip: self.active_tooltip_spec(),
         };
         self.graphics.render(&state).is_ok()
     }
@@ -1266,6 +1332,7 @@ impl BottomDockHost {
             search_open: false,
             pin_drag_candidate: None,
             active_pin_drag: None,
+            tooltip: DockTooltipState::default(),
         });
 
         boxed.sync_morph_targets(true);
@@ -1403,6 +1470,9 @@ impl BottomDockHost {
             let st = &mut *self.state;
             if st.search_open != open {
                 st.search_open = open;
+                if open {
+                    st.dismiss_tooltip();
+                }
                 st.dirty = true;
             }
         }
@@ -1729,6 +1799,7 @@ unsafe extern "system" fn dock_wnd_proc(
                         start_x,
                         current_x: lx,
                     });
+                    state.dismiss_tooltip();
                 }
             }
             if let Some(ref mut drag) = state.active_pin_drag {
@@ -1757,6 +1828,14 @@ unsafe extern "system" fn dock_wnd_proc(
                 state.animator.set_hover_slot_active(over_slot);
                 state.last_frame = Instant::now();
                 state.dirty = true;
+
+                let blocked = state.is_tooltip_blocked();
+                let had_tooltip = state.tooltip.visible_target().is_some();
+                let tt_action = state.tooltip.on_hover_changed(next_hit, blocked);
+                state.apply_tooltip_timer_action(tt_action);
+                if had_tooltip && state.tooltip.visible_target().is_none() {
+                    state.sync_window_region();
+                }
 
                 if !state.expand_mode.is_open() {
                     match resolve_dock_hover_action(next_hit) {
@@ -1797,6 +1876,7 @@ unsafe extern "system" fn dock_wnd_proc(
             state.hovered = DockHitTarget::Outside;
             state.pressed = DockHitTarget::Outside;
             state.animator.set_hover_slot_active(false);
+            state.dismiss_tooltip();
             let action = state.preview.on_hover_non_running_or_outside();
             state.apply_preview_action(action);
             state.sync_idle_auto_hide();
@@ -1804,6 +1884,7 @@ unsafe extern "system" fn dock_wnd_proc(
             LRESULT(0)
         }
         WM_LBUTTONDOWN => {
+            state.dismiss_tooltip();
             let (cx, cy) = decode_lparam_coords(lparam);
             let lx = cx as f32 / state.scale;
             let ly = cy as f32 / state.scale;
@@ -2355,6 +2436,7 @@ unsafe extern "system" fn dock_wnd_proc(
                     let _ = KillTimer(hwnd, TIMER_PREVIEW_OPEN_ID);
                     if !state.expand_mode.is_open() {
                         if let Some(target_hwnd) = state.preview.on_open_timer_fired() {
+                            state.dismiss_tooltip();
                             state.animator.set_preview_visible(
                                 true,
                                 state.preview.anchor_center_x,
@@ -2406,6 +2488,14 @@ unsafe extern "system" fn dock_wnd_proc(
                         }
                     } else {
                         state.sync_idle_auto_hide();
+                    }
+                }
+                TIMER_TOOLTIP_DWELL_ID => {
+                    let _ = KillTimer(hwnd, TIMER_TOOLTIP_DWELL_ID);
+                    let blocked = state.is_tooltip_blocked();
+                    if state.tooltip.on_timer_fired(blocked) {
+                        state.dirty = true;
+                        state.sync_window_region();
                     }
                 }
                 _ => {}

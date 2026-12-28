@@ -276,22 +276,161 @@ pub fn dock_expanded_capsule_radius(shape: ShellShapeProfile) -> f32 {
     }
 }
 
+pub const DOCK_TOOLTIP_DWELL_MS: u32 = 350;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DockTooltipTimerAction {
+    None,
+    Arm(u32),
+    Cancel,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DockTooltipSpec {
+    pub text: &'static str,
+    pub rect: RectF,
+}
+
+#[derive(Debug, Default)]
+pub struct DockTooltipState {
+    candidate: DockHitTarget,
+    visible: Option<DockHitTarget>,
+}
+
+impl DockTooltipState {
+    pub fn visible_target(&self) -> Option<DockHitTarget> {
+        self.visible
+    }
+
+    pub fn on_hover_changed(
+        &mut self,
+        target: DockHitTarget,
+        blocked: bool,
+    ) -> DockTooltipTimerAction {
+        if blocked || resting_bar_tooltip_label(target, false).is_none() {
+            let had_any = self.candidate != DockHitTarget::Outside || self.visible.is_some();
+            self.candidate = DockHitTarget::Outside;
+            self.visible = None;
+            return if had_any {
+                DockTooltipTimerAction::Cancel
+            } else {
+                DockTooltipTimerAction::None
+            };
+        }
+        if self.candidate == target {
+            return DockTooltipTimerAction::None;
+        }
+        self.candidate = target;
+        self.visible = None;
+        DockTooltipTimerAction::Arm(DOCK_TOOLTIP_DWELL_MS)
+    }
+
+    pub fn on_timer_fired(&mut self, blocked: bool) -> bool {
+        if blocked || resting_bar_tooltip_label(self.candidate, false).is_none() {
+            let changed = self.visible.is_some();
+            self.candidate = DockHitTarget::Outside;
+            self.visible = None;
+            return changed;
+        }
+        if self.visible == Some(self.candidate) {
+            return false;
+        }
+        self.visible = Some(self.candidate);
+        true
+    }
+
+    pub fn dismiss(&mut self) -> bool {
+        let had = self.candidate != DockHitTarget::Outside || self.visible.is_some();
+        self.candidate = DockHitTarget::Outside;
+        self.visible = None;
+        had
+    }
+}
+
+pub fn resting_bar_tooltip_label(
+    target: DockHitTarget,
+    caffeine_active: bool,
+) -> Option<&'static str> {
+    match target {
+        DockHitTarget::LeftCaffeineHit => Some(if caffeine_active {
+            "Caffeine: On"
+        } else {
+            "Caffeine: Off"
+        }),
+        DockHitTarget::WinSearchButton => Some("Search Apps (Win)"),
+        DockHitTarget::OpenSettings => Some("Settings"),
+        DockHitTarget::LeftCpuRamHit => Some("System Monitor"),
+        DockHitTarget::RightVolumeHit => Some("Scroll to adjust volume"),
+        DockHitTarget::RightBrightnessHit => Some("Scroll to adjust brightness"),
+        DockHitTarget::RightStatusHit => Some("Control Center"),
+        _ => None,
+    }
+}
+
+pub fn dock_tooltip_target_rect(layout: &DockLayout, target: DockHitTarget) -> Option<RectF> {
+    match target {
+        DockHitTarget::LeftCaffeineHit => Some(layout.caffeine_btn),
+        DockHitTarget::WinSearchButton => Some(layout.win_search_btn),
+        DockHitTarget::OpenSettings => Some(layout.right_settings_island),
+        DockHitTarget::LeftCpuRamHit => Some(layout.left_cpu_ram_hit),
+        DockHitTarget::RightVolumeHit => Some(layout.volume_btn),
+        DockHitTarget::RightBrightnessHit => Some(layout.brightness_btn),
+        DockHitTarget::RightStatusHit => Some(layout.right_status_btn),
+        _ => None,
+    }
+}
+
+pub fn compute_dock_tooltip_rect(
+    target_rect: RectF,
+    text: &str,
+    bar_position: BarPosition,
+    canvas_width: f32,
+    canvas_height: f32,
+) -> RectF {
+    let edge_margin = 8.0_f32;
+    let height = 24.0_f32;
+    let width = ((text.chars().count() as f32) * 6.4 + 18.0)
+        .clamp(56.0, 210.0)
+        .min((canvas_width - edge_margin * 2.0).max(56.0));
+    let centered_x = target_rect.x + (target_rect.width - width) * 0.5;
+    let max_x = (canvas_width - edge_margin - width).max(edge_margin);
+    let x = centered_x.clamp(edge_margin, max_x);
+    let gap = 6.0_f32;
+    let y = match bar_position {
+        BarPosition::Top => {
+            (target_rect.bottom() + gap).min((canvas_height - height - 4.0).max(4.0))
+        }
+        BarPosition::Bottom => (target_rect.y - gap - height).max(4.0),
+    };
+    RectF {
+        x,
+        y,
+        width,
+        height,
+    }
+}
+
+pub const RESTING_CPU_METRIC_WIDTH: f32 = 60.0;
+pub const RESTING_RAM_METRIC_WIDTH: f32 = 60.0;
+pub const RESTING_VOLUME_WIDTH: f32 = 60.0;
+pub const RESTING_BRIGHTNESS_WIDTH: f32 = 58.0;
+
 /// Returns resting capsule widths in DIPs for the 4 modular side capsules.
 pub fn dock_resting_island_widths(
     row_height: f32,
     has_privacy_active: bool,
 ) -> RestingCapsuleWidths {
     let pad_x = 10.0;
-    let cpu_w = 54.0;
-    let ram_w = 54.0;
+    let cpu_w = RESTING_CPU_METRIC_WIDTH;
+    let ram_w = RESTING_RAM_METRIC_WIDTH;
     let privacy_w = if has_privacy_active { 14.0 } else { 0.0 };
     let caff_w = 26.0;
     let stats_w = pad_x * 2.0 + cpu_w + 4.0 + ram_w + privacy_w + 6.0 + caff_w;
 
     let weather_w = pad_x * 2.0 + 108.0;
 
-    let vol_w = 58.0;
-    let bright_w = 56.0;
+    let vol_w = RESTING_VOLUME_WIDTH;
+    let bright_w = RESTING_BRIGHTNESS_WIDTH;
     let status_icons_w = 38.0;
     let controls_w = pad_x * 2.0 + vol_w + bright_w + status_icons_w + 12.0;
 
@@ -667,8 +806,8 @@ pub fn compute_dock_layout(
     };
 
     // Resting sub-rects inside Left Stats capsule (`CPU + RAM + Privacy + Caffeine`).
-    let cpu_w = 54.0;
-    let ram_w = 54.0;
+    let cpu_w = RESTING_CPU_METRIC_WIDTH;
+    let ram_w = RESTING_RAM_METRIC_WIDTH;
     let privacy_w = if has_privacy_active { 14.0 } else { 0.0 };
     let caff_w = 26.0;
     let rest_stats_y = if unfold_down {
@@ -829,8 +968,8 @@ pub fn compute_dock_layout(
     };
     let ctrl_h = (row_height - 10.0).clamp(22.0, 30.0);
     let ctrl_y = rest_right_y + (row_height - ctrl_h) * 0.5;
-    let vol_w = 58.0;
-    let bright_w = 56.0;
+    let vol_w = RESTING_VOLUME_WIDTH;
+    let bright_w = RESTING_BRIGHTNESS_WIDTH;
     let status_icons_w = 38.0;
 
     let volume_btn = RectF {
@@ -3152,6 +3291,176 @@ mod tests {
                         DockHitTarget::AppSlot(idx)
                     );
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn dock_tooltip_dwell_transitions_and_auto_dismiss_when_blocked() {
+        let mut tt = DockTooltipState::default();
+        assert_eq!(tt.visible_target(), None);
+
+        // Hovering an informative target arms the 350ms dwell timer.
+        assert_eq!(
+            tt.on_hover_changed(DockHitTarget::LeftCaffeineHit, false),
+            DockTooltipTimerAction::Arm(DOCK_TOOLTIP_DWELL_MS)
+        );
+        assert_eq!(tt.visible_target(), None);
+
+        // Firing the timer reveals the tooltip for that target.
+        assert!(tt.on_timer_fired(false));
+        assert_eq!(tt.visible_target(), Some(DockHitTarget::LeftCaffeineHit));
+        assert_eq!(
+            resting_bar_tooltip_label(DockHitTarget::LeftCaffeineHit, true),
+            Some("Caffeine: On")
+        );
+        assert_eq!(
+            resting_bar_tooltip_label(DockHitTarget::LeftCaffeineHit, false),
+            Some("Caffeine: Off")
+        );
+        assert_eq!(
+            resting_bar_tooltip_label(DockHitTarget::WinSearchButton, false),
+            Some("Search Apps (Win)")
+        );
+        assert_eq!(
+            resting_bar_tooltip_label(DockHitTarget::OpenSettings, false),
+            Some("Settings")
+        );
+        assert_eq!(
+            resting_bar_tooltip_label(DockHitTarget::LeftCpuRamHit, false),
+            Some("System Monitor")
+        );
+        assert_eq!(
+            resting_bar_tooltip_label(DockHitTarget::RightVolumeHit, false),
+            Some("Scroll to adjust volume")
+        );
+        assert_eq!(
+            resting_bar_tooltip_label(DockHitTarget::RightBrightnessHit, false),
+            Some("Scroll to adjust brightness")
+        );
+        assert_eq!(
+            resting_bar_tooltip_label(DockHitTarget::RightStatusHit, false),
+            Some("Control Center")
+        );
+
+        // When an overlay/flyout opens (blocked = true), tooltip auto-dismisses.
+        assert_eq!(
+            tt.on_hover_changed(DockHitTarget::LeftCaffeineHit, true),
+            DockTooltipTimerAction::Cancel
+        );
+        assert_eq!(tt.visible_target(), None);
+
+        // Timer firing while blocked never shows tooltip.
+        assert_eq!(
+            tt.on_hover_changed(DockHitTarget::WinSearchButton, false),
+            DockTooltipTimerAction::Arm(DOCK_TOOLTIP_DWELL_MS)
+        );
+        assert!(!tt.on_timer_fired(true));
+        assert_eq!(tt.visible_target(), None);
+
+        // Moving to Outside cancels dwell and clears visibility.
+        assert_eq!(
+            tt.on_hover_changed(DockHitTarget::RightVolumeHit, false),
+            DockTooltipTimerAction::Arm(DOCK_TOOLTIP_DWELL_MS)
+        );
+        assert!(tt.on_timer_fired(false));
+        assert_eq!(
+            tt.on_hover_changed(DockHitTarget::Outside, false),
+            DockTooltipTimerAction::Cancel
+        );
+        assert_eq!(tt.visible_target(), None);
+    }
+
+    #[test]
+    fn dock_tooltip_rect_clamps_horizontally_and_anchors_inside_screen() {
+        let canvas_w = 1280.0_f32;
+        let canvas_h = BOTTOM_DOCK_CANVAS_HEIGHT;
+
+        // Top bar near left edge: tooltip sits below target and clamps >= 8.0.
+        let left_edge_target = RectF {
+            x: 2.0,
+            y: 6.0,
+            width: 26.0,
+            height: 36.0,
+        };
+        let top_left = compute_dock_tooltip_rect(
+            left_edge_target,
+            "Scroll to adjust brightness",
+            BarPosition::Top,
+            canvas_w,
+            canvas_h,
+        );
+        assert!(top_left.x >= 8.0, "left clamp failed: {}", top_left.x);
+        assert!(
+            top_left.y >= left_edge_target.bottom() + 4.0,
+            "Top bar tooltip must sit below capsule: y={}",
+            top_left.y
+        );
+
+        // Bottom bar near right edge: tooltip sits above target and clamps <= canvas_w - 8.0.
+        let right_edge_target = RectF {
+            x: canvas_w - 28.0,
+            y: canvas_h - 44.0,
+            width: 24.0,
+            height: 38.0,
+        };
+        let bot_right = compute_dock_tooltip_rect(
+            right_edge_target,
+            "Scroll to adjust brightness",
+            BarPosition::Bottom,
+            canvas_w,
+            canvas_h,
+        );
+        assert!(
+            bot_right.right() <= canvas_w - 8.0 + 0.01,
+            "right clamp failed: right={} canvas_w={}",
+            bot_right.right(),
+            canvas_w
+        );
+        assert!(
+            bot_right.bottom() <= right_edge_target.y - 4.0,
+            "Bottom bar tooltip must sit above capsule: bottom={} target_y={}",
+            bot_right.bottom(),
+            right_edge_target.y
+        );
+    }
+
+    #[test]
+    fn resting_bar_numeric_boxes_fit_100_percent_without_clipping() {
+        for preset in [
+            ShellSizePreset::Compact,
+            ShellSizePreset::Default,
+            ShellSizePreset::Large,
+        ] {
+            for scale in [75u16, 100, 115] {
+                let lay = compute_dock_layout(
+                    1920.0,
+                    BOTTOM_DOCK_CANVAS_HEIGHT,
+                    preset,
+                    scale,
+                    ShellShapeProfile::Pill,
+                    BarPosition::Bottom,
+                    4,
+                    None,
+                    false,
+                    188.0,
+                    None,
+                    DockExpandMode::None,
+                    CenterDockExpandMode::None,
+                    ControlCenterSubView::Main,
+                    PendingPowerConfirm::None,
+                    0,
+                    0,
+                    false,
+                    IslandMorphState::default(),
+                    0.0,
+                );
+                // CPU/RAM value slot = width - 25.0 >= 34.0 DIP (fits "100%" in 11.5pt tabular SemiBold).
+                assert!(lay.cpu_rect.width - 25.0 >= 34.0);
+                assert!(lay.ram_rect.width - 25.0 >= 34.0);
+                // Volume & Brightness value slots >= 35.0 DIP (fits "100%" / "Mute").
+                assert!(lay.volume_btn.width - 23.0 >= 35.0);
+                assert!(lay.brightness_btn.width - 22.0 >= 35.0);
             }
         }
     }

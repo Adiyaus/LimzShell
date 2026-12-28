@@ -191,7 +191,7 @@ fn run(is_autostart: bool) -> Result<(), String> {
     }
     log_autostart_breadcrumb(is_autostart, "cwd_set");
 
-    let Some(_single_instance) = SingleInstanceGuard::acquire_or_signal_existing()? else {
+    let Some(single_instance) = SingleInstanceGuard::acquire_or_signal_existing()? else {
         return Ok(());
     };
     log_autostart_breadcrumb(is_autostart, "single_instance_ok");
@@ -253,6 +253,7 @@ fn run(is_autostart: bool) -> Result<(), String> {
 
     let mut msg = MSG::default();
     let mut was_animating = false;
+    let mut restart_requested = false;
 
     'event_loop: loop {
         sync_cross_window_commands(
@@ -263,6 +264,7 @@ fn run(is_autostart: bool) -> Result<(), String> {
             &alt_tab,
             &settings,
             &tray,
+            &mut restart_requested,
         );
 
         let any_animating = top_pill.is_animating()
@@ -292,6 +294,7 @@ fn run(is_autostart: bool) -> Result<(), String> {
                 &alt_tab,
                 &settings,
                 &tray,
+                &mut restart_requested,
             );
             let top_rendered = top_pill.step_and_render();
             bottom_dock.step_animation();
@@ -360,9 +363,31 @@ fn run(is_autostart: bool) -> Result<(), String> {
         }
     }
 
+    // Drain any final tray command (e.g. Restart posted right before PostQuitMessage).
+    while let Some(cmd) = tray.poll_command() {
+        if cmd == TrayCommand::Restart {
+            restart_requested = true;
+        }
+    }
+
     // Explicit fail-safe teardown restores taskbar, flyouts, keyboard hooks, and background watchers.
     core.borrow_mut().shutdown();
     watchdog.signal_clean_exit();
+
+    // Release UI hosts and SingleInstanceGuard mutex BEFORE respawning on Restart.
+    drop(settings);
+    drop(alt_tab);
+    drop(win_search);
+    drop(bottom_dock);
+    drop(top_pill);
+    drop(tray);
+    drop(single_instance);
+
+    if restart_requested {
+        if let Ok(exe_path) = std::env::current_exe() {
+            let _ = std::process::Command::new(exe_path).spawn();
+        }
+    }
     Ok(())
 }
 
@@ -476,6 +501,7 @@ fn sync_cross_window_commands(
     alt_tab: &AltTabSwitcherHost,
     settings: &SettingsHost,
     tray: &TrayHost,
+    restart_requested: &mut bool,
 ) {
     let mut toggle_bar_pos = top_pill.take_pending_dock_layout_cycle();
     while let Some(cmd) = tray.poll_command() {
@@ -489,6 +515,9 @@ fn sync_cross_window_commands(
             TrayCommand::ToggleBarPosition => toggle_bar_pos = true,
             TrayCommand::CheckForUpdates => {
                 open_settings_embedded(top_pill, bottom_dock, win_search, alt_tab, settings, true);
+            }
+            TrayCommand::Restart => {
+                *restart_requested = true;
             }
             TrayCommand::Quit => {}
         }

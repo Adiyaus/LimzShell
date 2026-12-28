@@ -120,6 +120,7 @@ pub const CORE_EVENT_WIN_SEARCH_TOGGLE: usize = 21;
 pub const CORE_EVENT_ALT_TAB_STEP: usize = 22;
 pub const CORE_EVENT_ALT_TAB_COMMIT: usize = 23;
 pub const CORE_EVENT_ALT_TAB_CANCEL: usize = 24;
+pub const CORE_EVENT_ALT_TAB_CLOSE_SELECTED: usize = 28;
 pub const CORE_EVENT_INSTALLED_APPS: usize = 25;
 pub const CORE_EVENT_UPDATER: usize = 26;
 pub const CORE_EVENT_AUDIO_OUTPUTS: usize = 27;
@@ -287,6 +288,9 @@ impl ShellEventSink for NativeEventSink {
             }
             ShellEvent::AltTabCancel => {
                 Self::post_to(&self.alt_tab_hwnd, CORE_EVENT_ALT_TAB_CANCEL);
+            }
+            ShellEvent::AltTabCloseSelected => {
+                Self::post_to(&self.alt_tab_hwnd, CORE_EVENT_ALT_TAB_CLOSE_SELECTED);
             }
             ShellEvent::AudioSessionsUpdated(sessions) => {
                 if let Ok(mut guard) = self.latest_audio_sessions.lock() {

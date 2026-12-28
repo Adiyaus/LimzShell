@@ -26,12 +26,13 @@ use windows::Win32::Graphics::Dxgi::DXGI_PRESENT;
 use windows::Win32::Graphics::Gdi::ScreenToClient;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
+use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetWindowLongPtrW, KillTimer, LoadCursorW,
     PostQuitMessage, RegisterClassExW, SetForegroundWindow, SetTimer, SetWindowLongPtrW,
     SetWindowPos, ShowWindow, GWLP_USERDATA, HTCAPTION, HTCLIENT, HWND_TOPMOST, IDC_ARROW,
-    SWP_NOACTIVATE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOW, WM_DESTROY, WM_KEYDOWN,
-    WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_TIMER, WNDCLASSEXW,
+    SWP_NOACTIVATE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOW, SW_SHOWNORMAL, WM_DESTROY,
+    WM_KEYDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_TIMER, WNDCLASSEXW,
     WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
@@ -61,6 +62,7 @@ const EYEBROW_H: f32 = 14.0;
 const EYEBROW_GAP: f32 = 7.0;
 const QUIT_CONFIRM_TIMEOUT_MS: u64 = 3000;
 const TIMER_QUIT_CONFIRM_ID: usize = 301;
+const TIMER_RESET_CONFIRM_ID: usize = 302;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum QuitConfirmOutcome {
@@ -158,8 +160,10 @@ enum SettingsAction {
     ToggleWinKeyHook,
     ToggleAltTabHook,
     ToggleAutostart,
+    ResetAppearanceDefaults,
     QuitApp,
     UpdaterPrimaryAction,
+    OpenLogsFolder,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -174,7 +178,9 @@ enum ControlKind {
     ScaleTrack,
     ToggleRow,
     DestructiveRow,
+    ResetRow,
     PrimaryCta,
+    SecondaryButton,
 }
 
 #[derive(Debug, Clone)]
@@ -205,10 +211,18 @@ struct TextItem {
 }
 
 #[derive(Debug, Clone)]
+struct ShortcutRowItem {
+    rect: RectF,
+    action: &'static str,
+    keys: &'static str,
+}
+
+#[derive(Debug, Clone)]
 struct SettingsLayout {
     controls: Vec<SettingsControl>,
     cards: Vec<SectionCard>,
     labels: Vec<TextItem>,
+    shortcut_rows: Vec<ShortcutRowItem>,
     preview_card: Option<RectF>,
     scale_badge_rect: Option<RectF>,
     updates_hero_rect: Option<RectF>,
@@ -340,6 +354,7 @@ fn build_settings_layout(
     let mut controls = Vec::with_capacity(28);
     let mut cards = Vec::with_capacity(6);
     let mut labels = Vec::with_capacity(16);
+    let mut shortcut_rows = Vec::new();
     let mut preview_card = None;
     let mut scale_badge_rect = None;
     let mut updates_hero_rect = None;
@@ -556,7 +571,40 @@ fn build_settings_layout(
                 dividers,
                 wells,
             });
-            y += geom_h;
+            y += geom_h + 14.0;
+
+            // Group 4: RESET APPEARANCE (2-step inline confirmation).
+            y += EYEBROW_H + EYEBROW_GAP;
+            controls.push(SettingsControl {
+                rect: RectF {
+                    x: CONTENT_X + 4.0,
+                    y: y + 2.0,
+                    width: CONTENT_W - 8.0,
+                    height: ROW_H - 4.0,
+                },
+                label: if quit_armed {
+                    "Click again to reset"
+                } else {
+                    "Reset Appearance to Defaults"
+                },
+                subtitle: Some("Restore default theme, accent, geometry, and motion settings"),
+                active: quit_armed,
+                scroll_fixed: false,
+                kind: ControlKind::ResetRow,
+                action: SettingsAction::ResetAppearanceDefaults,
+            });
+            cards.push(SectionCard {
+                rect: RectF {
+                    x: CONTENT_X,
+                    y,
+                    width: CONTENT_W,
+                    height: ROW_H,
+                },
+                eyebrow: Some("RESET"),
+                dividers: Vec::new(),
+                wells: Vec::new(),
+            });
+            y += ROW_H;
         }
         SettingsTab::Layout => {
             let pv = RectF {
@@ -922,7 +970,48 @@ fn build_settings_layout(
             });
             y += g3_h + 14.0;
 
-            // Group 4: SESSION (manual clean exit with 2-step confirmation).
+            // Group 4: KEYBOARD & GESTURES cheatsheet (2-column compact card).
+            y += EYEBROW_H + EYEBROW_GAP;
+            const SHORTCUTS: [(&str, &str); 5] = [
+                ("Open App Search", "Win"),
+                ("Window Switcher", "Alt + Tab"),
+                ("Quit LimzShell", "Ctrl + Alt + Q"),
+                ("Adjust Volume / Brightness", "Scroll on Bar"),
+                ("Switch Top Pill Tabs", "Scroll on Pill"),
+            ];
+            let sc_row_h = 30.0_f32;
+            let sc_h = sc_row_h * (SHORTCUTS.len() as f32);
+            let mut sc_divs = Vec::with_capacity(SHORTCUTS.len().saturating_sub(1));
+            for (i, (act, keys)) in SHORTCUTS.into_iter().enumerate() {
+                let ry = y + (i as f32) * sc_row_h;
+                if i > 0 {
+                    sc_divs.push(ry);
+                }
+                shortcut_rows.push(ShortcutRowItem {
+                    rect: RectF {
+                        x: CONTENT_X,
+                        y: ry,
+                        width: CONTENT_W,
+                        height: sc_row_h,
+                    },
+                    action: act,
+                    keys,
+                });
+            }
+            cards.push(SectionCard {
+                rect: RectF {
+                    x: CONTENT_X,
+                    y,
+                    width: CONTENT_W,
+                    height: sc_h,
+                },
+                eyebrow: Some("KEYBOARD & GESTURES"),
+                dividers: sc_divs,
+                wells: Vec::new(),
+            });
+            y += sc_h + 14.0;
+
+            // Group 5: SESSION (manual clean exit with 2-step confirmation).
             y += EYEBROW_H + EYEBROW_GAP;
             controls.push(SettingsControl {
                 rect: RectF {
@@ -995,6 +1084,20 @@ fn build_settings_layout(
                 kind: ControlKind::PrimaryCta,
                 action: SettingsAction::UpdaterPrimaryAction,
             });
+            controls.push(SettingsControl {
+                rect: RectF {
+                    x: hero.x + 16.0 + 178.0 + 10.0,
+                    y: hero.bottom() - 48.0,
+                    width: 152.0,
+                    height: 34.0,
+                },
+                label: "Open Logs Folder",
+                subtitle: None,
+                active: true,
+                scroll_fixed: false,
+                kind: ControlKind::SecondaryButton,
+                action: SettingsAction::OpenLogsFolder,
+            });
             y += hero_h;
         }
     }
@@ -1003,6 +1106,7 @@ fn build_settings_layout(
         controls,
         cards,
         labels,
+        shortcut_rows,
         preview_card,
         scale_badge_rect,
         updates_hero_rect,
@@ -1034,6 +1138,7 @@ struct SettingsState {
     intercept_win: bool,
     intercept_alt_tab: bool,
     quit_confirm: QuitConfirmState,
+    reset_confirm: QuitConfirmState,
     updater_status: UpdaterStatus,
     palette: ThemePalette,
     gpu: Rc<RefCell<SharedGraphicsDevice>>,
@@ -1061,6 +1166,11 @@ impl SettingsState {
     }
 
     fn rebuild_controls(&mut self) {
+        let now = Instant::now();
+        let armed = match self.tab {
+            SettingsTab::Appearance => self.reset_confirm.is_armed(now),
+            _ => self.quit_confirm.is_armed(now),
+        };
         self.layout = build_settings_layout(
             self.tab,
             &self.config,
@@ -1069,7 +1179,7 @@ impl SettingsState {
             self.autostart_subtitle,
             self.intercept_win,
             self.intercept_alt_tab,
-            self.quit_confirm.is_armed(Instant::now()),
+            armed,
             &self.updater_status.phase,
         );
         self.scroll_y = self.scroll_y.clamp(0.0, self.max_scroll());
@@ -1077,10 +1187,20 @@ impl SettingsState {
     }
 
     fn reset_quit_confirm(&mut self) {
+        let mut changed = false;
         if self.quit_confirm.reset() {
             unsafe {
                 let _ = KillTimer(self.hwnd, TIMER_QUIT_CONFIRM_ID);
             }
+            changed = true;
+        }
+        if self.reset_confirm.reset() {
+            unsafe {
+                let _ = KillTimer(self.hwnd, TIMER_RESET_CONFIRM_ID);
+            }
+            changed = true;
+        }
+        if changed {
             self.rebuild_controls();
         }
     }
@@ -1103,6 +1223,11 @@ impl SettingsState {
                     if self.quit_confirm.reset() {
                         unsafe {
                             let _ = KillTimer(self.hwnd, TIMER_QUIT_CONFIRM_ID);
+                        }
+                    }
+                    if self.reset_confirm.reset() {
+                        unsafe {
+                            let _ = KillTimer(self.hwnd, TIMER_RESET_CONFIRM_ID);
                         }
                     }
                     self.rebuild_controls();
@@ -1185,6 +1310,32 @@ impl SettingsState {
                 self.autostart_subtitle = core.autostart_status_note();
                 drop(core);
                 self.rebuild_controls();
+                return;
+            }
+            SettingsAction::ResetAppearanceDefaults => {
+                match self.reset_confirm.on_click(Instant::now()) {
+                    QuitConfirmOutcome::Armed => {
+                        unsafe {
+                            let _ = SetTimer(
+                                self.hwnd,
+                                TIMER_RESET_CONFIRM_ID,
+                                QUIT_CONFIRM_TIMEOUT_MS as u32,
+                                None,
+                            );
+                        }
+                        self.rebuild_controls();
+                        return;
+                    }
+                    QuitConfirmOutcome::Confirmed => {
+                        unsafe {
+                            let _ = KillTimer(self.hwnd, TIMER_RESET_CONFIRM_ID);
+                        }
+                        self.config = ShellCustomizationConfig::default();
+                    }
+                }
+            }
+            SettingsAction::OpenLogsFolder => {
+                open_limzshell_logs_folder();
                 return;
             }
             SettingsAction::QuitApp => {
@@ -1700,6 +1851,33 @@ impl SettingsState {
                     (&self.formats.row_label, p.text_primary)
                 };
                 self.draw_text(item.text, fmt, item.rect, col);
+            }
+
+            for sc in &self.layout.shortcut_rows {
+                let key_w = ((sc.keys.chars().count() as f32) * 6.5 + 18.0).clamp(44.0, 128.0);
+                let key_h = 20.0_f32;
+                let key_r = RectF {
+                    x: sc.rect.right() - 14.0 - key_w,
+                    y: sc.rect.y + (sc.rect.height - key_h) * 0.5,
+                    width: key_w,
+                    height: key_h,
+                };
+                self.draw_text(
+                    sc.action,
+                    &self.formats.row_label,
+                    RectF {
+                        x: sc.rect.x + 14.0,
+                        y: sc.rect.y + (sc.rect.height - 16.0) * 0.5,
+                        width: (key_r.x - sc.rect.x - 24.0).max(40.0),
+                        height: 16.0,
+                    },
+                    p.text_body,
+                );
+                self.surface.solid_brush.SetColor(&p.well_bg.to_d2d());
+                ctx.FillRoundedRectangle(&rr(key_r, 5.0), &self.surface.solid_brush);
+                self.surface.solid_brush.SetColor(&p.card_border.to_d2d());
+                ctx.DrawRoundedRectangle(&rr(key_r, 5.0), &self.surface.solid_brush, 1.0, None);
+                self.draw_text(sc.keys, &self.formats.badge, key_r, p.text_primary);
             }
 
             if let Some(badge_r) = self.layout.scale_badge_rect {
@@ -2748,6 +2926,161 @@ impl SettingsState {
                         pill_fg,
                     );
                 }
+                ControlKind::ResetRow => {
+                    let row_bg = if ctrl.active {
+                        p.semantic_amber.with_alpha(if hov { 0.22 } else { 0.16 })
+                    } else if hov {
+                        p.hover_bg
+                    } else {
+                        Rgba::from_hex(0x000000, 0.0)
+                    };
+                    if row_bg.a > 0.001 {
+                        self.surface.solid_brush.SetColor(&row_bg.to_d2d());
+                        ctx.FillRoundedRectangle(&rr(ctrl.rect, 7.0), &self.surface.solid_brush);
+                    }
+                    if ctrl.active {
+                        self.surface
+                            .solid_brush
+                            .SetColor(&p.semantic_amber.with_alpha(0.55).to_d2d());
+                        ctx.DrawRoundedRectangle(
+                            &rr(ctrl.rect, 7.0),
+                            &self.surface.solid_brush,
+                            1.0,
+                            None,
+                        );
+                    }
+                    let title_col = if ctrl.active {
+                        p.semantic_amber
+                    } else {
+                        p.text_primary
+                    };
+                    self.draw_text(
+                        ctrl.label,
+                        &self.formats.row_label,
+                        RectF {
+                            x: ctrl.rect.x + 10.0,
+                            y: ctrl.rect.y + 4.0,
+                            width: ctrl.rect.width - 96.0,
+                            height: 17.0,
+                        },
+                        title_col,
+                    );
+                    if let Some(sub) = ctrl.subtitle {
+                        self.draw_text(
+                            sub,
+                            &self.formats.row_subtitle,
+                            RectF {
+                                x: ctrl.rect.x + 10.0,
+                                y: ctrl.rect.y + 21.0,
+                                width: ctrl.rect.width - 96.0,
+                                height: 15.0,
+                            },
+                            p.text_muted,
+                        );
+                    }
+
+                    let pill_w = 78.0;
+                    let pill_h = 24.0;
+                    let pill_r = RectF {
+                        x: ctrl.rect.right() - 10.0 - pill_w,
+                        y: ctrl.rect.y + (ctrl.rect.height - pill_h) * 0.5,
+                        width: pill_w,
+                        height: pill_h,
+                    };
+                    let pill_bg = if ctrl.active {
+                        p.semantic_amber
+                    } else if hov {
+                        p.hover_bg
+                    } else {
+                        p.well_bg
+                    };
+                    let pill_bdr = if ctrl.active {
+                        p.semantic_amber
+                    } else {
+                        p.card_border
+                    };
+                    let pill_fg = if ctrl.active {
+                        Rgba::from_hex(0x0B0D12, 1.0)
+                    } else if hov {
+                        p.text_primary
+                    } else {
+                        p.text_secondary
+                    };
+                    self.surface.solid_brush.SetColor(&pill_bg.to_d2d());
+                    ctx.FillRoundedRectangle(&rr(pill_r, 6.0), &self.surface.solid_brush);
+                    self.surface.solid_brush.SetColor(&pill_bdr.to_d2d());
+                    ctx.DrawRoundedRectangle(
+                        &rr(pill_r, 6.0),
+                        &self.surface.solid_brush,
+                        1.0,
+                        None,
+                    );
+                    {
+                        let gpu = self.gpu.borrow();
+                        draw_lucide_centered(
+                            ctx,
+                            &gpu,
+                            &self.surface.solid_brush,
+                            LucideIcon::RotateCw,
+                            pill_r.x + 14.0,
+                            pill_r.y + pill_r.height * 0.5,
+                            11.5,
+                            pill_fg,
+                        );
+                    }
+                    self.draw_text(
+                        if ctrl.active { "Confirm" } else { "Reset" },
+                        &self.formats.badge,
+                        RectF {
+                            x: pill_r.x + 22.0,
+                            y: pill_r.y + 4.0,
+                            width: pill_r.width - 26.0,
+                            height: 16.0,
+                        },
+                        pill_fg,
+                    );
+                }
+                ControlKind::SecondaryButton => {
+                    let bg = if hov { p.hover_bg } else { p.well_bg };
+                    let fg = if hov { p.text_primary } else { p.text_body };
+                    self.surface.solid_brush.SetColor(&bg.to_d2d());
+                    ctx.FillRoundedRectangle(&rr(ctrl.rect, 8.0), &self.surface.solid_brush);
+                    self.surface.solid_brush.SetColor(&p.card_border.to_d2d());
+                    ctx.DrawRoundedRectangle(
+                        &rr(ctrl.rect, 8.0),
+                        &self.surface.solid_brush,
+                        1.0,
+                        None,
+                    );
+                    {
+                        let gpu = self.gpu.borrow();
+                        draw_lucide_centered(
+                            ctx,
+                            &gpu,
+                            &self.surface.solid_brush,
+                            LucideIcon::Folder,
+                            ctrl.rect.x + 18.0,
+                            ctrl.rect.y + ctrl.rect.height * 0.5,
+                            13.5,
+                            if hov {
+                                p.text_primary
+                            } else {
+                                p.text_secondary
+                            },
+                        );
+                    }
+                    self.draw_text(
+                        ctrl.label,
+                        &self.formats.pill,
+                        RectF {
+                            x: ctrl.rect.x + 24.0,
+                            y: ctrl.rect.y,
+                            width: ctrl.rect.width - 30.0,
+                            height: ctrl.rect.height,
+                        },
+                        fg,
+                    );
+                }
                 ControlKind::PrimaryCta => {
                     let bg = if ctrl.active {
                         if hov {
@@ -2980,6 +3313,7 @@ impl SettingsHost {
             intercept_win,
             intercept_alt_tab,
             quit_confirm: QuitConfirmState::default(),
+            reset_confirm: QuitConfirmState::default(),
             updater_status,
             palette,
             gpu,
@@ -3082,6 +3416,7 @@ impl Drop for SettingsHost {
     fn drop(&mut self) {
         unsafe {
             let _ = KillTimer(self.hwnd, TIMER_QUIT_CONFIRM_ID);
+            let _ = KillTimer(self.hwnd, TIMER_RESET_CONFIRM_ID);
             SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, 0);
             if !self.state.is_null() {
                 let _ = Box::from_raw(self.state);
@@ -3165,6 +3500,11 @@ unsafe extern "system" fn settings_wnd_proc(
                 if st.quit_confirm.expire_if_elapsed(Instant::now()) {
                     st.rebuild_controls();
                 }
+            } else if wparam.0 == TIMER_RESET_CONFIRM_ID {
+                let _ = KillTimer(hwnd, TIMER_RESET_CONFIRM_ID);
+                if st.reset_confirm.expire_if_elapsed(Instant::now()) {
+                    st.rebuild_controls();
+                }
             }
             LRESULT(0)
         }
@@ -3177,6 +3517,25 @@ unsafe extern "system" fn settings_wnd_proc(
         }
         WM_DESTROY => LRESULT(0),
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+fn open_limzshell_logs_folder() {
+    let Some(base) = std::env::var_os("LOCALAPPDATA") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(base).join("LimzShell");
+    let _ = std::fs::create_dir_all(&dir);
+    let wide = HSTRING::from(dir.as_os_str());
+    unsafe {
+        let _ = ShellExecuteW(
+            HWND::default(),
+            w!("open"),
+            PCWSTR(wide.as_ptr()),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        );
     }
 }
 
@@ -3362,7 +3721,11 @@ mod tests {
             &UpdaterPhase::Idle,
         );
         assert!(app.preview_card.is_some());
-        assert_eq!(app.cards.len(), 3);
+        assert_eq!(app.cards.len(), 4);
+        assert!(app.controls.iter().any(|c| {
+            c.label == "Reset Appearance to Defaults"
+                && c.action == SettingsAction::ResetAppearanceDefaults
+        }));
 
         let beh = build_settings_layout(
             SettingsTab::Behavior,
@@ -3375,7 +3738,8 @@ mod tests {
             false,
             &UpdaterPhase::Idle,
         );
-        assert_eq!(beh.cards.len(), 4);
+        assert_eq!(beh.cards.len(), 5);
+        assert_eq!(beh.shortcut_rows.len(), 5);
         let toggle_count = beh
             .controls
             .iter()
@@ -3429,6 +3793,10 @@ mod tests {
             .controls
             .iter()
             .any(|c| c.action == SettingsAction::UpdaterPrimaryAction));
+        assert!(upd
+            .controls
+            .iter()
+            .any(|c| c.label == "Open Logs Folder" && c.action == SettingsAction::OpenLogsFolder));
     }
 
     #[test]

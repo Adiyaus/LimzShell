@@ -12,9 +12,9 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS,
-    KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_CONTROL, VK_ESCAPE, VK_LCONTROL,
-    VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT,
-    VK_TAB,
+    KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_CONTROL, VK_DELETE, VK_ESCAPE,
+    VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN,
+    VK_SHIFT, VK_TAB,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, DispatchMessageW, GetMessageW, PostThreadMessageW, SetWindowsHookExW,
@@ -105,6 +105,7 @@ pub enum CoreHookAction {
     },
     AltTabCommit,
     AltTabCancel,
+    AltTabCloseSelected,
     HardwareOsdSweep,
     Shutdown,
 }
@@ -233,6 +234,18 @@ pub fn evaluate_core_key_event(
                 );
             }
             if is_up && state.swallow_next_tab_up.swap(false, Ordering::SeqCst) {
+                return (CoreHookDecision::Swallow, None);
+            }
+        }
+
+        if vk == VK_DELETE.0 as u32 && state.switcher_active.load(Ordering::SeqCst) {
+            if is_down {
+                return (
+                    CoreHookDecision::Swallow,
+                    Some(CoreHookAction::AltTabCloseSelected),
+                );
+            }
+            if is_up {
                 return (CoreHookDecision::Swallow, None);
             }
         }
@@ -438,6 +451,9 @@ pub fn install_keyboard_hook_core(
                     CoreHookAction::AltTabCancel => {
                         send_mask_tap(MASK_VK_BENIGN);
                         sink.emit(ShellEvent::AltTabCancel);
+                    }
+                    CoreHookAction::AltTabCloseSelected => {
+                        sink.emit(ShellEvent::AltTabCloseSelected);
                     }
                     CoreHookAction::HardwareOsdSweep => {
                         crate::os::flyout_cloak::record_hardware_osd_trigger();

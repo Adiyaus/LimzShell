@@ -15,7 +15,7 @@ use windows::Foundation::Numerics::Matrix3x2;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{D2D1_COLOR_F, D2D_RECT_F};
 use windows::Win32::Graphics::Direct2D::{
-    ID2D1Bitmap1, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_DRAW_TEXT_OPTIONS_CLIP,
+    ID2D1Bitmap1, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE,
     D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, D2D1_LAYER_OPTIONS1_NONE, D2D1_LAYER_PARAMETERS1,
     D2D1_ROUNDED_RECT,
 };
@@ -26,22 +26,25 @@ use windows::Win32::Graphics::DirectWrite::{
 };
 use windows::Win32::Graphics::Dxgi::DXGI_PRESENT;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Input::KeyboardAndMouse::VK_DELETE;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GetWindowLongPtrW, LoadCursorW,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetWindowLongPtrW, LoadCursorW, PostMessageW,
     RegisterClassExW, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWLP_USERDATA, HWND_TOPMOST,
-    IDC_ARROW, SWP_NOACTIVATE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNOACTIVATE, WM_DESTROY,
-    WM_LBUTTONUP, WM_MOUSEMOVE, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    IDC_ARROW, SWP_NOACTIVATE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNOACTIVATE, WM_CLOSE,
+    WM_DESTROY, WM_KEYDOWN, WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEMOVE, WNDCLASSEXW,
+    WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 use crate::bridge::{
-    CoreBridge, CORE_EVENT_ALT_TAB_CANCEL, CORE_EVENT_ALT_TAB_COMMIT, CORE_EVENT_ALT_TAB_STEP,
-    CORE_EVENT_PREVIEW_READY, WM_APP_CORE_EVENT,
+    CoreBridge, CORE_EVENT_ALT_TAB_CANCEL, CORE_EVENT_ALT_TAB_CLOSE_SELECTED,
+    CORE_EVENT_ALT_TAB_COMMIT, CORE_EVENT_ALT_TAB_STEP, CORE_EVENT_PREVIEW_READY,
+    WM_APP_CORE_EVENT,
 };
 use crate::dock_graphics::{create_bitmap_from_pbgra, create_bitmap_from_rgba};
 use crate::dock_state::{CENTER_ALTTAB_BODY_HEIGHT, CENTER_ALTTAB_MAX_BODY_WIDTH};
 use crate::dock_window::{primary_monitor_rect_and_scale, EmbeddedBodySnapshot};
 use crate::gpu::{is_device_lost, SharedGraphicsDevice, WindowRenderSurface};
+use crate::icons::{draw_lucide_centered, LucideIcon};
 use crate::layout::RectF;
 use crate::spring::{
     compute_dock_overlay_window_pos, DockCenterAnchorSnapshot, OverlayMorphPhase,
@@ -78,6 +81,34 @@ pub fn compute_alttab_target_body_width(window_count: usize) -> f32 {
     let cards_w =
         (visible as f32) * CARD_WIDTH_DIP + ((visible.saturating_sub(1)) as f32) * CARD_GAP_DIP;
     (cards_w + DECK_PAD_X_DIP * 2.0).clamp(260.0, ALTTAB_MAX_BODY_WIDTH_DIP)
+}
+
+pub fn remove_switcher_item<T>(
+    items: &mut Vec<T>,
+    selected_idx: &mut usize,
+    remove_idx: usize,
+) -> Option<T> {
+    if remove_idx >= items.len() {
+        return None;
+    }
+    let removed = items.remove(remove_idx);
+    if items.is_empty() {
+        *selected_idx = 0;
+    } else if remove_idx < *selected_idx {
+        *selected_idx = selected_idx.saturating_sub(1);
+    } else {
+        *selected_idx = (*selected_idx).min(items.len() - 1);
+    }
+    Some(removed)
+}
+
+fn card_close_button_rect(card: RectF) -> RectF {
+    RectF {
+        x: card.right() - 22.0,
+        y: card.y + 6.0,
+        width: 16.0,
+        height: 16.0,
+    }
 }
 
 pub fn compute_horizontal_deck_layout(
@@ -154,6 +185,7 @@ struct AltTabState {
     windows: Vec<RunningApp>,
     selected_idx: usize,
     hovered_card: Option<usize>,
+    hovered_close_card: Option<usize>,
     highlight_x: SpringValue,
     scroll_x: SpringValue,
     morph: OverlayMorphState,
@@ -342,6 +374,7 @@ impl AltTabState {
             0
         };
         self.hovered_card = None;
+        self.hovered_close_card = None;
         self.preview_bitmaps.clear();
 
         let scale = if anchor.scale.is_finite() && anchor.scale > 0.25 {
@@ -411,6 +444,37 @@ impl AltTabState {
         self.dirty = true;
     }
 
+    fn close_window_at(&mut self, idx: usize) {
+        if !self.morph.is_open_or_opening() {
+            return;
+        }
+        let Some(removed) = remove_switcher_item(&mut self.windows, &mut self.selected_idx, idx)
+        else {
+            return;
+        };
+        // Non-blocking WM_CLOSE so apps with "Save changes?" prompts handle dismissal safely.
+        unsafe {
+            let _ = PostMessageW(
+                HWND(removed.hwnd as *mut c_void),
+                WM_CLOSE,
+                WPARAM(0),
+                LPARAM(0),
+            );
+        }
+        self.preview_bitmaps.remove(&removed.hwnd);
+        self.icon_bitmaps.remove(&removed.hwnd);
+        self.hovered_card = None;
+        self.hovered_close_card = None;
+        if self.windows.is_empty() {
+            self.begin_close();
+        } else {
+            self.sync_selection_springs(false);
+            self.request_nearby_previews();
+            self.last_frame = Instant::now();
+            self.dirty = true;
+        }
+    }
+
     fn on_commit(&mut self) {
         if !self.morph.is_open_or_opening() {
             return;
@@ -428,6 +492,7 @@ impl AltTabState {
             return;
         }
         self.hovered_card = None;
+        self.hovered_close_card = None;
         self.core.borrow().set_switcher_active(false);
         self.morph.begin_close(false);
         self.last_frame = Instant::now();
@@ -448,6 +513,7 @@ impl AltTabState {
 
     fn finish_hide_cleanup(&mut self) {
         self.hovered_card = None;
+        self.hovered_close_card = None;
         self.preview_bitmaps.clear();
         self.icon_bitmaps.clear();
         self.windows.clear();
@@ -627,7 +693,7 @@ impl AltTabState {
         self.draw_text(&counter, &self.formats.header, header_r, p.text_secondary);
         if avail_w >= 340.0 {
             self.draw_text(
-                "Tab / \u{2190} \u{2192} \u{00B7} Esc",
+                "Tab / \u{2190} \u{2192} \u{00B7} Del Close \u{00B7} Esc",
                 &self.formats.hint,
                 header_r,
                 p.text_muted,
@@ -710,10 +776,11 @@ impl AltTabState {
                     self.draw_text(&initial, &self.formats.badge, icon_r, p.text_secondary);
                 }
 
+                let is_hovered = self.hovered_card == Some(abs_i);
                 let title_r = RectF {
                     x: card.x + 28.0,
                     y: card.y + 7.0,
-                    width: (card.width - 36.0).max(20.0),
+                    width: (card.width - if is_hovered { 54.0 } else { 36.0 }).max(20.0),
                     height: 17.0,
                 };
                 self.draw_text(
@@ -726,6 +793,50 @@ impl AltTabState {
                         p.text_body
                     },
                 );
+
+                if is_hovered {
+                    let close_r = card_close_button_rect(card);
+                    let close_hov = self.hovered_close_card == Some(abs_i);
+                    let close_bg = if close_hov {
+                        p.semantic_crimson_soft
+                    } else {
+                        p.hover_bg
+                    };
+                    let close_fg = if close_hov {
+                        p.semantic_crimson
+                    } else {
+                        p.text_secondary
+                    };
+                    let cx = close_r.x + close_r.width * 0.5;
+                    let cy = close_r.y + close_r.height * 0.5;
+                    let circle = D2D1_ELLIPSE {
+                        point: windows::Win32::Graphics::Direct2D::Common::D2D_POINT_2F {
+                            x: cx,
+                            y: cy,
+                        },
+                        radiusX: close_r.width * 0.5,
+                        radiusY: close_r.height * 0.5,
+                    };
+                    self.surface.solid_brush.SetColor(&close_bg.to_d2d());
+                    ctx.FillEllipse(&circle, &self.surface.solid_brush);
+                    if close_hov {
+                        self.surface
+                            .solid_brush
+                            .SetColor(&p.semantic_crimson.with_alpha(0.55).to_d2d());
+                        ctx.DrawEllipse(&circle, &self.surface.solid_brush, 1.0, None);
+                    }
+                    let gpu = self.gpu.borrow();
+                    draw_lucide_centered(
+                        ctx,
+                        &gpu,
+                        &self.surface.solid_brush,
+                        LucideIcon::X,
+                        cx,
+                        cy,
+                        9.5,
+                        close_fg,
+                    );
+                }
 
                 // Rounded-clipped thumbnail frame (concentric R_inner = 12 - 6 = 6).
                 let thumb_r = RectF {
@@ -893,6 +1004,7 @@ impl AltTabSwitcherHost {
             windows: Vec::new(),
             selected_idx: 0,
             hovered_card: None,
+            hovered_close_card: None,
             highlight_x: SpringValue::new(0.0, 520.0, 38.0, 0.75),
             scroll_x: SpringValue::new(0.0, 420.0, 36.0, 0.80),
             morph: OverlayMorphState::default(),
@@ -1020,6 +1132,12 @@ unsafe extern "system" fn alttab_wnd_proc(
                 CORE_EVENT_ALT_TAB_CANCEL => {
                     st.begin_close();
                 }
+                CORE_EVENT_ALT_TAB_CLOSE_SELECTED => {
+                    if st.morph.is_open_or_opening() {
+                        let idx = st.selected_idx;
+                        st.close_window_at(idx);
+                    }
+                }
                 CORE_EVENT_PREVIEW_READY => {
                     let frame = st.core.borrow().take_ready_preview();
                     if let Some(frame) = frame {
@@ -1030,17 +1148,27 @@ unsafe extern "system" fn alttab_wnd_proc(
             }
             LRESULT(0)
         }
+        WM_KEYDOWN => {
+            if wparam.0 as u16 == VK_DELETE.0 && st.morph.is_open_or_opening() {
+                let idx = st.selected_idx;
+                st.close_window_at(idx);
+            }
+            LRESULT(0)
+        }
         WM_MOUSEMOVE => {
             let (cx, cy) = decode_lparam_coords(lparam);
             let lx = cx as f32 / st.scale;
             let ly = cy as f32 / st.scale;
-            let hit = st
+            let hit_card = st
                 .visible_card_rects()
                 .into_iter()
-                .find(|(_, r)| r.contains(lx, ly))
-                .map(|(i, _)| i);
-            if hit != st.hovered_card {
-                st.hovered_card = hit;
+                .find(|(_, r)| r.contains(lx, ly));
+            let next_card = hit_card.map(|(i, _)| i);
+            let next_close =
+                hit_card.and_then(|(i, r)| card_close_button_rect(r).contains(lx, ly).then_some(i));
+            if next_card != st.hovered_card || next_close != st.hovered_close_card {
+                st.hovered_card = next_card;
+                st.hovered_close_card = next_close;
                 st.dirty = true;
             }
             LRESULT(0)
@@ -1049,13 +1177,30 @@ unsafe extern "system" fn alttab_wnd_proc(
             let (cx, cy) = decode_lparam_coords(lparam);
             let lx = cx as f32 / st.scale;
             let ly = cy as f32 / st.scale;
+            if let Some((abs_i, card_r)) = st
+                .visible_card_rects()
+                .into_iter()
+                .find(|(_, r)| r.contains(lx, ly))
+            {
+                if card_close_button_rect(card_r).contains(lx, ly) {
+                    st.close_window_at(abs_i);
+                } else {
+                    st.selected_idx = abs_i;
+                    st.on_commit();
+                }
+            }
+            LRESULT(0)
+        }
+        WM_MBUTTONUP => {
+            let (cx, cy) = decode_lparam_coords(lparam);
+            let lx = cx as f32 / st.scale;
+            let ly = cy as f32 / st.scale;
             if let Some((abs_i, _)) = st
                 .visible_card_rects()
                 .into_iter()
                 .find(|(_, r)| r.contains(lx, ly))
             {
-                st.selected_idx = abs_i;
-                st.on_commit();
+                st.close_window_at(abs_i);
             }
             LRESULT(0)
         }
@@ -1145,5 +1290,34 @@ mod tests {
         assert!(w5 > w3);
         assert!((w5 - ALTTAB_MAX_BODY_WIDTH_DIP).abs() < 0.01);
         assert!((w9 - ALTTAB_MAX_BODY_WIDTH_DIP).abs() < 0.01);
+    }
+
+    #[test]
+    fn remove_switcher_item_clamps_and_recalculates_selected_index() {
+        // Remove first element while selected is middle -> selected shifts left by 1.
+        let mut items = vec![10, 20, 30, 40];
+        let mut sel = 2usize;
+        assert_eq!(remove_switcher_item(&mut items, &mut sel, 0), Some(10));
+        assert_eq!(items, vec![20, 30, 40]);
+        assert_eq!(sel, 1);
+
+        // Remove middle (currently selected) -> selected stays at same index (now 40).
+        assert_eq!(remove_switcher_item(&mut items, &mut sel, 1), Some(30));
+        assert_eq!(items, vec![20, 40]);
+        assert_eq!(sel, 1);
+
+        // Remove last (currently selected) -> selected clamps to new last index (0).
+        assert_eq!(remove_switcher_item(&mut items, &mut sel, 1), Some(40));
+        assert_eq!(items, vec![20]);
+        assert_eq!(sel, 0);
+
+        // Remove final remaining item -> list becomes empty, selected stays 0.
+        assert_eq!(remove_switcher_item(&mut items, &mut sel, 0), Some(20));
+        assert!(items.is_empty());
+        assert_eq!(sel, 0);
+
+        // Out-of-bounds remove is a safe no-op.
+        assert_eq!(remove_switcher_item(&mut items, &mut sel, 0), None);
+        assert_eq!(sel, 0);
     }
 }

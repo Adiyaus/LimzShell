@@ -5,7 +5,7 @@ Set-Location $repoRoot
 
 . .\use-env.ps1
 
-$version = "2.0.4"
+$version = "2.0.5"
 $distDir = Join-Path $repoRoot "dist-v2"
 $releaseDir = Join-Path $repoRoot "crates\target\release"
 

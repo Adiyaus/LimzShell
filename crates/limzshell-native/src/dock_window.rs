@@ -33,10 +33,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SetWindowsHookExW, ShowWindow, SystemParametersInfoW, TrackPopupMenu, UnhookWindowsHookEx,
     GWLP_USERDATA, HHOOK, HTCLIENT, HTTRANSPARENT, HWND_TOPMOST, IDC_ARROW, IDC_HAND,
     MA_NOACTIVATE, MF_GRAYED, MF_SEPARATOR, MF_STRING, MSLLHOOKSTRUCT, SPI_GETCLIENTAREAANIMATION,
-    SWP_NOACTIVATE, SW_SHOWNOACTIVATE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, TPM_LEFTALIGN,
-    TPM_NONOTIFY, TPM_RETURNCMD, WH_MOUSE_LL, WM_APP, WM_CAPTURECHANGED, WM_DESTROY, WM_DPICHANGED,
-    WM_ENDSESSION, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP,
-    WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_QUERYENDSESSION,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_SHOWNOACTIVATE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+    TPM_LEFTALIGN, TPM_NONOTIFY, TPM_RETURNCMD, WH_MOUSE_LL, WM_APP, WM_CAPTURECHANGED, WM_DESTROY,
+    WM_DPICHANGED, WM_ENDSESSION, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN,
+    WM_MBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_QUERYENDSESSION,
     WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSEXW,
     WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
@@ -169,6 +169,49 @@ enum DockHoverAction {
     InspectAppSlot(usize),
     KeepPreviewOpen,
     ClosePreview,
+}
+
+fn has_fullscreen_override_for(
+    center_expand_mode: CenterDockExpandMode,
+    search_open: bool,
+    expand_mode: DockExpandMode,
+) -> bool {
+    center_expand_mode.is_open() || search_open || expand_mode == DockExpandMode::RightSettings
+}
+
+fn effective_fullscreen_hidden_for(
+    fullscreen_hidden: bool,
+    center_expand_mode: CenterDockExpandMode,
+    search_open: bool,
+    expand_mode: DockExpandMode,
+) -> bool {
+    fullscreen_hidden && !has_fullscreen_override_for(center_expand_mode, search_open, expand_mode)
+}
+
+fn effective_hidden_for(
+    fullscreen_hidden: bool,
+    idle_hidden: bool,
+    center_expand_mode: CenterDockExpandMode,
+    search_open: bool,
+    expand_mode: DockExpandMode,
+) -> bool {
+    if has_fullscreen_override_for(center_expand_mode, search_open, expand_mode) {
+        false
+    } else {
+        fullscreen_hidden || idle_hidden
+    }
+}
+
+fn apply_idle_hide_timer_tick(
+    idle_hide: &mut IdleAutoHideState,
+    fullscreen_hidden: bool,
+    keep_visible: bool,
+) -> bool {
+    if fullscreen_hidden {
+        idle_hide.timer_armed = false;
+        return false;
+    }
+    idle_hide.on_hide_timer_fired(keep_visible)
 }
 
 fn resolve_dock_hover_action(target: DockHitTarget) -> DockHoverAction {
@@ -363,6 +406,21 @@ impl BottomDockState {
             .sync_center_morph(self.center_expand_mode.is_open(), cw, ch, cr, snap);
     }
 
+    fn reassert_topmost_and_region(&mut self) {
+        unsafe {
+            let _ = SetWindowPos(
+                self.hwnd,
+                HWND_TOPMOST,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE,
+            );
+        }
+        self.last_region_sig.clear();
+    }
+
     fn set_center_expand_mode(&mut self, mode: CenterDockExpandMode, alttab_body_w: f32) {
         let changed = self.center_expand_mode != mode
             || (mode == CenterDockExpandMode::AltTab
@@ -375,6 +433,8 @@ impl BottomDockState {
             self.alttab_body_width_dip = alttab_body_w;
         }
         if mode.is_open() {
+            self.dismiss_tooltip();
+            self.pending_collapse_top_pill = true;
             if self.expand_mode.is_open() {
                 self.set_expand_mode(DockExpandMode::None);
             }
@@ -383,16 +443,27 @@ impl BottomDockState {
                     .set_preview_visible(false, self.preview.anchor_center_x, true);
                 self.graphics.clear_preview_bitmap();
             }
+            if self.fullscreen_hidden || self.idle_hide.hidden {
+                let act = self.idle_hide.force_reveal();
+                self.apply_idle_timer_action(act);
+                // Snap hide_progress before anchor snapshot so WinSearch/Alt+Tab opens at on-screen Y.
+                self.animator.hide_progress.snap_to(0.0);
+                self.reassert_topmost_and_region();
+            }
+        } else if self.fullscreen_hidden {
+            self.animator.set_fullscreen_hidden(self.effective_hidden());
         }
         self.sync_morph_targets(self.reduced_motion);
         self.last_frame = Instant::now();
         self.recompute_layout();
+        self.sync_idle_auto_hide();
     }
 
     fn set_expand_mode(&mut self, next: DockExpandMode) {
         if self.expand_mode == next {
             return;
         }
+        let prev = self.expand_mode;
         self.expand_mode = next;
         self.cc_subview = ControlCenterSubView::Main;
         self.power_confirm = PendingPowerConfirm::None;
@@ -415,6 +486,16 @@ impl BottomDockState {
                     .set_preview_visible(false, self.preview.anchor_center_x, true);
                 self.graphics.clear_preview_bitmap();
             }
+            if next == DockExpandMode::RightSettings
+                && (self.fullscreen_hidden || self.idle_hide.hidden)
+            {
+                let act = self.idle_hide.force_reveal();
+                self.apply_idle_timer_action(act);
+                self.animator.hide_progress.snap_to(0.0);
+                self.reassert_topmost_and_region();
+            }
+        } else if prev == DockExpandMode::RightSettings && self.fullscreen_hidden {
+            self.animator.set_fullscreen_hidden(self.effective_hidden());
         }
 
         // Enable sysinfo process enumeration ONLY while LeftSystem is open.
@@ -453,8 +534,27 @@ impl BottomDockState {
         self.sync_idle_auto_hide();
     }
 
+    fn has_active_fullscreen_override(&self) -> bool {
+        has_fullscreen_override_for(self.center_expand_mode, self.search_open, self.expand_mode)
+    }
+
+    fn effective_fullscreen_hidden(&self) -> bool {
+        effective_fullscreen_hidden_for(
+            self.fullscreen_hidden,
+            self.center_expand_mode,
+            self.search_open,
+            self.expand_mode,
+        )
+    }
+
     fn effective_hidden(&self) -> bool {
-        self.fullscreen_hidden || self.idle_hide.hidden
+        effective_hidden_for(
+            self.fullscreen_hidden,
+            self.idle_hide.hidden,
+            self.center_expand_mode,
+            self.search_open,
+            self.expand_mode,
+        )
     }
 
     fn current_hide_offset_y_dip(&self) -> f32 {
@@ -546,6 +646,9 @@ impl BottomDockState {
     }
 
     fn sync_idle_auto_hide(&mut self) {
+        if self.fullscreen_hidden {
+            return;
+        }
         let was_hidden = self.effective_hidden();
         let keep_visible = self.should_keep_visible_for_idle_hide();
         let action = self.idle_hide.sync_activity(keep_visible);
@@ -571,8 +674,10 @@ impl BottomDockState {
     }
 
     fn sync_window_region(&mut self) {
-        let fs_hidden = self.fullscreen_hidden && self.animator.hide_progress.position > 0.85;
-        let idle_hidden = !self.fullscreen_hidden
+        let fs_hidden =
+            self.effective_fullscreen_hidden() && self.animator.hide_progress.position > 0.85;
+        let idle_hidden = !self.effective_fullscreen_hidden()
+            && !self.has_active_fullscreen_override()
             && self.idle_hide.hidden
             && self.animator.hide_progress.position > 0.85;
         let preview_open = self.expand_mode == DockExpandMode::None
@@ -916,6 +1021,12 @@ impl BottomDockState {
                 self.weather = self.core.borrow().weather_snapshot();
                 let now_date = local_today();
                 if now_date != self.today {
+                    if self.calendar_view_year == self.today.year
+                        && self.calendar_view_month == self.today.month
+                    {
+                        self.calendar_view_year = now_date.year;
+                        self.calendar_view_month = now_date.month;
+                    }
                     self.today = now_date;
                 }
                 self.dirty = true;
@@ -951,6 +1062,11 @@ impl BottomDockState {
                 if self.fullscreen_hidden != next_hidden {
                     self.fullscreen_hidden = next_hidden;
                     if next_hidden {
+                        // Cancel pending idle countdown so it cannot latch idle_hide.hidden during fullscreen.
+                        unsafe {
+                            let _ = KillTimer(self.hwnd, TIMER_IDLE_HIDE_ID);
+                        }
+                        self.idle_hide.timer_armed = false;
                         self.set_expand_mode(DockExpandMode::None);
                         if self.preview.force_close() {
                             self.animator.set_preview_visible(
@@ -960,10 +1076,17 @@ impl BottomDockState {
                             );
                             self.graphics.clear_preview_bitmap();
                         }
+                    } else {
+                        let act = self.idle_hide.force_reveal();
+                        self.apply_idle_timer_action(act);
+                        self.reassert_topmost_and_region();
                     }
                     self.animator.set_fullscreen_hidden(self.effective_hidden());
                     self.last_frame = Instant::now();
                     self.recompute_layout();
+                    if !next_hidden {
+                        self.sync_idle_auto_hide();
+                    }
                     self.sync_idle_poll_timer();
                 }
             }
@@ -1066,6 +1189,12 @@ impl BottomDockState {
     fn toggle_bar_position_live(&mut self) -> BarPosition {
         let next = BarPosition::from_config(&self.config).toggle();
         next.apply_to_config(&mut self.config);
+        self.dismiss_tooltip();
+        self.hovered = DockHitTarget::Outside;
+        self.pressed = DockHitTarget::Outside;
+        self.slider_drag = ActiveSliderDrag::None;
+        self.active_pin_drag = None;
+        self.pin_drag_candidate = None;
         self.set_expand_mode(DockExpandMode::None);
         if self.preview.force_close() {
             self.animator
@@ -1472,6 +1601,8 @@ impl BottomDockHost {
                 st.search_open = open;
                 if open {
                     st.dismiss_tooltip();
+                } else if st.fullscreen_hidden {
+                    st.animator.set_fullscreen_hidden(st.effective_hidden());
                 }
                 st.dirty = true;
             }
@@ -1567,6 +1698,21 @@ impl BottomDockHost {
                 st.config.border_style,
             );
             st.animator.set_animation_style(st.config.animation_style);
+            let fs = st.core.borrow().fullscreen_snapshot();
+            let next_fs_hidden = st.config.auto_hide_pill_in_fullscreen && fs.is_fullscreen;
+            if st.fullscreen_hidden != next_fs_hidden {
+                st.fullscreen_hidden = next_fs_hidden;
+                if next_fs_hidden {
+                    let _ = KillTimer(st.hwnd, TIMER_IDLE_HIDE_ID);
+                    st.idle_hide.timer_armed = false;
+                } else {
+                    let act = st.idle_hide.force_reveal();
+                    st.apply_idle_timer_action(act);
+                    st.reassert_topmost_and_region();
+                }
+                st.animator.set_fullscreen_hidden(st.effective_hidden());
+                st.last_frame = Instant::now();
+            }
             if idle_hide_changed {
                 let act = st.idle_hide.set_enabled(config.bottom_dock_idle_auto_hide);
                 st.apply_idle_timer_action(act);
@@ -1627,6 +1773,7 @@ impl Drop for BottomDockHost {
                 TIMER_MIXER_POLL_ID,
                 TIMER_IDLE_HIDE_ID,
                 TIMER_IDLE_POLL_ID,
+                TIMER_TOOLTIP_DWELL_ID,
             ] {
                 let _ = KillTimer(self.hwnd, id);
             }
@@ -1656,7 +1803,7 @@ unsafe extern "system" fn dock_wnd_proc(
 
     match msg {
         WM_NCHITTEST => {
-            if state.fullscreen_hidden && state.animator.hide_progress.position > 0.85 {
+            if state.effective_fullscreen_hidden() && state.animator.hide_progress.position > 0.85 {
                 return LRESULT(HTTRANSPARENT as isize);
             }
             let (sx, sy) = decode_lparam_coords(lparam);
@@ -1666,7 +1813,10 @@ unsafe extern "system" fn dock_wnd_proc(
             }
             let lx = pt.x as f32 / state.scale;
             let ly = pt.y as f32 / state.scale;
-            if state.idle_hide.hidden && state.animator.hide_progress.position > 0.85 {
+            if !state.has_active_fullscreen_override()
+                && state.idle_hide.hidden
+                && state.animator.hide_progress.position > 0.85
+            {
                 return if state.layout.idle_reveal_strip.contains(lx, ly) {
                     LRESULT(HTCLIENT as isize)
                 } else {
@@ -2465,8 +2615,16 @@ unsafe extern "system" fn dock_wnd_proc(
                 }
                 TIMER_IDLE_HIDE_ID => {
                     let _ = KillTimer(hwnd, TIMER_IDLE_HIDE_ID);
+                    if state.fullscreen_hidden {
+                        state.idle_hide.timer_armed = false;
+                        return LRESULT(0);
+                    }
                     let keep_visible = state.should_keep_visible_for_idle_hide();
-                    if state.idle_hide.on_hide_timer_fired(keep_visible) {
+                    if apply_idle_hide_timer_tick(
+                        &mut state.idle_hide,
+                        state.fullscreen_hidden,
+                        keep_visible,
+                    ) {
                         state
                             .animator
                             .set_fullscreen_hidden(state.effective_hidden());
@@ -2644,6 +2802,100 @@ mod tests {
             resolve_dock_hover_action(DockHitTarget::PreviewCloseButton),
             DockHoverAction::KeepPreviewOpen
         );
+    }
+
+    #[test]
+    fn fullscreen_override_bypasses_hidden_for_search_alttab_and_settings_and_restores_on_close() {
+        // Without override in fullscreen, both effective flags stay hidden.
+        assert!(effective_fullscreen_hidden_for(
+            true,
+            CenterDockExpandMode::None,
+            false,
+            DockExpandMode::None,
+        ));
+        assert!(effective_hidden_for(
+            true,
+            true,
+            CenterDockExpandMode::None,
+            false,
+            DockExpandMode::None,
+        ));
+
+        // WinSearch active overrides fullscreen + idle hide.
+        assert!(!effective_fullscreen_hidden_for(
+            true,
+            CenterDockExpandMode::WinSearch,
+            true,
+            DockExpandMode::None,
+        ));
+        assert!(!effective_hidden_for(
+            true,
+            true,
+            CenterDockExpandMode::WinSearch,
+            true,
+            DockExpandMode::None,
+        ));
+
+        // AltTab active overrides fullscreen + idle hide.
+        assert!(!effective_fullscreen_hidden_for(
+            true,
+            CenterDockExpandMode::AltTab,
+            false,
+            DockExpandMode::None,
+        ));
+        assert!(!effective_hidden_for(
+            true,
+            true,
+            CenterDockExpandMode::AltTab,
+            false,
+            DockExpandMode::None,
+        ));
+
+        // Embedded RightSettings active overrides fullscreen + idle hide.
+        assert!(!effective_fullscreen_hidden_for(
+            true,
+            CenterDockExpandMode::None,
+            false,
+            DockExpandMode::RightSettings,
+        ));
+        assert!(!effective_hidden_for(
+            true,
+            true,
+            CenterDockExpandMode::None,
+            false,
+            DockExpandMode::RightSettings,
+        ));
+
+        // Closing back to None in fullscreen restores hidden state.
+        assert!(effective_fullscreen_hidden_for(
+            true,
+            CenterDockExpandMode::None,
+            false,
+            DockExpandMode::None,
+        ));
+        assert!(effective_hidden_for(
+            true,
+            false,
+            CenterDockExpandMode::None,
+            false,
+            DockExpandMode::None,
+        ));
+    }
+
+    #[test]
+    fn idle_hide_timer_guard_ignores_fire_during_fullscreen() {
+        let mut idle = IdleAutoHideState::new(true);
+        assert_eq!(
+            idle.sync_activity(false),
+            IdleHideTimerAction::ArmHide(crate::dock_state::IDLE_AUTO_HIDE_DELAY_MS)
+        );
+        // Timer firing while fullscreen must not latch idle_hide.hidden = true.
+        assert!(!apply_idle_hide_timer_tick(&mut idle, true, false));
+        assert!(!idle.hidden);
+
+        // Outside fullscreen, firing the timer hides as expected.
+        assert!(apply_idle_hide_timer_tick(&mut idle, false, false));
+        assert!(idle.hidden);
     }
 
     #[test]

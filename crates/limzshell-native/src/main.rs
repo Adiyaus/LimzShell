@@ -275,6 +275,8 @@ fn run(is_autostart: bool) -> Result<(), String> {
             if !was_animating {
                 top_pill.on_animation_wakeup();
                 bottom_dock.on_animation_wakeup();
+                win_search.on_animation_wakeup();
+                alt_tab.on_animation_wakeup();
                 was_animating = true;
             }
             while unsafe { PeekMessageW(&mut msg, HWND(null_mut()), 0, 0, PM_REMOVE) }.as_bool() {
@@ -549,7 +551,13 @@ fn sync_cross_window_commands(
             if alt_tab.is_visible() {
                 alt_tab.force_hide_immediate();
             }
+            if settings.is_visible() {
+                settings.close_embedded();
+            }
+            top_pill.collapse_if_expanded();
             bottom_dock.close_active_flyout();
+            bottom_dock.set_search_open(true);
+            bottom_dock.set_center_expand_mode(CenterDockExpandMode::WinSearch, 0.0);
             let anchor = bottom_dock.center_dock_anchor_snapshot();
             win_search.open_from_dock(anchor);
             sync_overlay_and_pill_lockstep(top_pill, bottom_dock, win_search, alt_tab, settings);
@@ -559,10 +567,20 @@ fn sync_cross_window_commands(
         if win_search.is_visible() {
             win_search.force_hide_immediate();
         }
+        if settings.is_visible() {
+            settings.close_embedded();
+        }
+        top_pill.collapse_if_expanded();
         bottom_dock.close_active_flyout();
+        bottom_dock.set_center_expand_mode(
+            CenterDockExpandMode::AltTab,
+            alt_tab.target_body_width_dip(),
+        );
         let anchor = bottom_dock.center_dock_anchor_snapshot();
         if alt_tab.open_from_dock(anchor, reverse) {
             sync_overlay_and_pill_lockstep(top_pill, bottom_dock, win_search, alt_tab, settings);
+        } else {
+            bottom_dock.set_center_expand_mode(CenterDockExpandMode::None, 0.0);
         }
     }
     if top_pill.take_pending_toggle_settings() || bottom_dock.take_pending_open_settings() {

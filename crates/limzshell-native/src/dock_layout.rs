@@ -6,10 +6,10 @@ use crate::dock_state::{
     DockExpandMode, PendingPowerConfirm, BOTTOM_DOCK_FLOATING_MARGIN_Y, CENTER_ALTTAB_BODY_HEIGHT,
     CENTER_ALTTAB_MAX_BODY_WIDTH, CENTER_WINSEARCH_BODY_HEIGHT, CENTER_WINSEARCH_BODY_WIDTH,
     FLYOUT_GAP_Y, HOVER_PREVIEW_CARD_HEIGHT, HOVER_PREVIEW_CARD_WIDTH, IDLE_INDICATOR_HEIGHT_DIP,
-    IDLE_INDICATOR_WIDTH_DIP, IDLE_REVEAL_STRIP_HEIGHT_DIP, IDLE_REVEAL_STRIP_WIDTH_DIP,
-    LEFT_SYSTEM_EXPAND_HEIGHT, LEFT_SYSTEM_EXPAND_WIDTH, LEFT_WEATHER_EXPAND_HEIGHT,
-    LEFT_WEATHER_EXPAND_WIDTH, MORPH_CONTENT_SETTLE_DIP, RIGHT_CONTROLS_EXPAND_WIDTH,
-    RIGHT_CONTROLS_MIXER_ROW_HEIGHT, RIGHT_SETTINGS_EXPAND_HEIGHT, RIGHT_SETTINGS_EXPAND_WIDTH,
+    IDLE_INDICATOR_WIDTH_DIP, IDLE_REVEAL_STRIP_HEIGHT_DIP, LEFT_SYSTEM_EXPAND_HEIGHT,
+    LEFT_SYSTEM_EXPAND_WIDTH, LEFT_WEATHER_EXPAND_HEIGHT, LEFT_WEATHER_EXPAND_WIDTH,
+    MORPH_CONTENT_SETTLE_DIP, RIGHT_CONTROLS_EXPAND_WIDTH, RIGHT_CONTROLS_MIXER_ROW_HEIGHT,
+    RIGHT_SETTINGS_EXPAND_HEIGHT, RIGHT_SETTINGS_EXPAND_WIDTH,
 };
 use crate::layout::RectF;
 use crate::window::{RegionRect, WINDOW_REGION_MARGIN_PX};
@@ -1704,13 +1704,13 @@ pub fn compute_dock_layout(
         height: IDLE_INDICATOR_HEIGHT_DIP,
     };
     let idle_reveal_strip = RectF {
-        x: ((canvas_width - IDLE_REVEAL_STRIP_WIDTH_DIP) * 0.5).max(0.0),
+        x: 0.0,
         y: if unfold_down {
             0.0
         } else {
             (canvas_height - IDLE_REVEAL_STRIP_HEIGHT_DIP).max(0.0)
         },
-        width: IDLE_REVEAL_STRIP_WIDTH_DIP.min(canvas_width),
+        width: canvas_width,
         height: IDLE_REVEAL_STRIP_HEIGHT_DIP,
     };
 
@@ -2892,14 +2892,17 @@ mod tests {
                 morph,
                 0.0,
             );
-            // Idle hidden outside fullscreen exposes only the centered edge reveal strip.
+            // Idle hidden outside fullscreen exposes the full-width edge reveal strip while keeping the visual indicator centered.
             let idle_rects =
                 compute_dock_region_rects(&lay, ShellShapeProfile::Pill, false, true, false, 1.0);
             assert_eq!(idle_rects.len(), 1);
+            assert_eq!(lay.idle_reveal_strip.x, 0.0);
+            assert!((lay.idle_reveal_strip.width - 1920.0).abs() < 0.5);
             let ind_cx = (lay.idle_indicator_rect.x + lay.idle_indicator_rect.width * 0.5) as i32;
             let ind_cy = (lay.idle_indicator_rect.y + lay.idle_indicator_rect.height * 0.5) as i32;
             assert!(idle_rects[0].contains_px(ind_cx, ind_cy));
-            assert!(!idle_rects[0].contains_px(20, ind_cy));
+            assert!(idle_rects[0].contains_px(20, ind_cy));
+            assert!(idle_rects[0].contains_px(1900, ind_cy));
 
             // Fullscreen hidden always returns empty (zero edge indicator).
             let fs_rects =

@@ -1676,6 +1676,7 @@ impl TopPillHost {
             let pos_changed = st.bar_position != next_pos;
             st.bar_position = next_pos;
             st.config = config.clone();
+            st.handle_fullscreen_from_bridge();
             st.palette = ThemePalette::resolve(
                 st.config.surface_theme,
                 st.config.accent_color,

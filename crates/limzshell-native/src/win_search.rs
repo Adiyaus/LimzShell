@@ -57,7 +57,8 @@ use crate::gpu::{is_device_lost, SharedGraphicsDevice, WindowRenderSurface};
 use crate::icons::{draw_lucide_centered, LucideIcon};
 use crate::layout::RectF;
 use crate::spring::{
-    compute_dock_overlay_window_pos, DockCenterAnchorSnapshot, OverlayMorphPhase, OverlayMorphState,
+    compute_dock_overlay_window_pos, DockCenterAnchorSnapshot, OverlayMorphPhase,
+    OverlayMorphState, MAX_DT_SECS,
 };
 use crate::theme::{Rgba, ThemePalette};
 use crate::window::{
@@ -995,12 +996,19 @@ impl WinSearchState {
         SearchHit::None
     }
 
+    fn on_animation_wakeup(&mut self) {
+        self.last_frame = Instant::now();
+    }
+
     fn step_animation(&mut self) {
         if !self.morph.is_visible() {
             return;
         }
         let now = Instant::now();
-        let dt = now.saturating_duration_since(self.last_frame).as_secs_f32();
+        let dt = now
+            .saturating_duration_since(self.last_frame)
+            .as_secs_f32()
+            .min(MAX_DT_SECS);
         self.last_frame = now;
         if self.morph.step(dt, false) {
             self.dirty = true;
@@ -2036,6 +2044,10 @@ impl WinSearchHost {
             st.pending_toggle_request = false;
             req
         }
+    }
+
+    pub fn on_animation_wakeup(&self) {
+        unsafe { (*self.state).on_animation_wakeup() };
     }
 
     pub fn step_animation(&self) {

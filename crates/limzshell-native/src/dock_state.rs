@@ -73,7 +73,6 @@ pub const IDLE_AUTO_HIDE_DELAY_MS: u32 = 1200;
 pub const IDLE_REVEAL_DWELL_MS: u64 = 75;
 pub const IDLE_INDICATOR_WIDTH_DIP: f32 = 68.0;
 pub const IDLE_INDICATOR_HEIGHT_DIP: f32 = 4.5;
-pub const IDLE_REVEAL_STRIP_WIDTH_DIP: f32 = 220.0;
 pub const IDLE_REVEAL_STRIP_HEIGHT_DIP: f32 = 10.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

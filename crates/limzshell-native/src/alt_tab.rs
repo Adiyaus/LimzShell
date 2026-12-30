@@ -48,7 +48,7 @@ use crate::icons::{draw_lucide_centered, LucideIcon};
 use crate::layout::RectF;
 use crate::spring::{
     compute_dock_overlay_window_pos, DockCenterAnchorSnapshot, OverlayMorphPhase,
-    OverlayMorphState, SpringValue,
+    OverlayMorphState, SpringValue, MAX_DT_SECS,
 };
 use crate::theme::{Rgba, ThemePalette};
 use crate::window::{
@@ -544,12 +544,19 @@ impl AltTabState {
                 && (!self.highlight_x.is_settled(0.4, 1.0) || !self.scroll_x.is_settled(0.4, 1.0)))
     }
 
+    fn on_animation_wakeup(&mut self) {
+        self.last_frame = Instant::now();
+    }
+
     fn step_animation(&mut self) {
         if !self.morph.is_visible() {
             return;
         }
         let now = Instant::now();
-        let dt = now.saturating_duration_since(self.last_frame).as_secs_f32();
+        let dt = now
+            .saturating_duration_since(self.last_frame)
+            .as_secs_f32()
+            .min(MAX_DT_SECS);
         self.last_frame = now;
         if self.morph.step(dt, false) {
             self.dirty = true;
@@ -1064,6 +1071,10 @@ impl AltTabSwitcherHost {
 
     pub fn is_visible(&self) -> bool {
         unsafe { (*self.state).morph.is_visible() }
+    }
+
+    pub fn on_animation_wakeup(&self) {
+        unsafe { (*self.state).on_animation_wakeup() };
     }
 
     pub fn step_animation(&self) {

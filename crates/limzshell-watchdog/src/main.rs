@@ -6,21 +6,68 @@ use std::fs;
 use std::mem::size_of;
 use std::path::{Path, PathBuf};
 
-use limzshell_core::os::flyout_cloak::RectBounds;
-use limzshell_core::os::taskbar::{apply_work_area_rect, show_all_taskbar_windows};
-use windows::core::HSTRING;
-use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, WAIT_OBJECT_0};
+use windows::core::{w, HSTRING, PCWSTR};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, RECT, WAIT_OBJECT_0};
 use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_CLOAK};
 use windows::Win32::Graphics::Gdi::{SetWindowRgn, HRGN};
 use windows::Win32::System::Threading::{
     CreateEventW, OpenProcess, WaitForSingleObject, INFINITE, PROCESS_SYNCHRONIZE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetClassNameW, GetWindowTextW, IsWindow, SetWindowPos, ShowWindowAsync, SWP_ASYNCWINDOWPOS,
-    SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SW_SHOWNA,
+    FindWindowExW, GetClassNameW, GetWindowTextW, IsWindow, SetWindowPos, ShowWindow,
+    ShowWindowAsync, SystemParametersInfoW, SPIF_SENDCHANGE, SPI_SETWORKAREA, SWP_ASYNCWINDOWPOS,
+    SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SW_SHOW, SW_SHOWNA,
 };
 
 const OFFSCREEN_THRESHOLD: i32 = -10000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct RectBounds {
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+}
+
+fn show_all_taskbar_windows() {
+    for class_name in [w!("Shell_TrayWnd"), w!("Shell_SecondaryTrayWnd")] {
+        let mut after = HWND::default();
+        for _ in 0..32 {
+            let found =
+                unsafe { FindWindowExW(HWND::default(), after, class_name, PCWSTR::null()) };
+            match found {
+                Ok(hwnd) if !hwnd.0.is_null() => {
+                    unsafe {
+                        let _ = ShowWindow(hwnd, SW_SHOW);
+                    }
+                    after = hwnd;
+                }
+                _ => break,
+            }
+        }
+    }
+}
+
+fn apply_work_area_rect(bounds: RectBounds) -> bool {
+    if bounds.right <= bounds.left || bounds.bottom <= bounds.top {
+        return false;
+    }
+    let mut rect = RECT {
+        left: bounds.left,
+        top: bounds.top,
+        right: bounds.right,
+        bottom: bounds.bottom,
+    };
+    unsafe {
+        SystemParametersInfoW(
+            SPI_SETWORKAREA,
+            0,
+            Some((&mut rect as *mut RECT).cast::<c_void>()),
+            SPIF_SENDCHANGE,
+        )
+        .is_ok()
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct WatchdogConfig {
@@ -425,5 +472,21 @@ mod tests {
             "Windows.UI.Core.CoreWindow",
             "Quick settings"
         ));
+    }
+
+    #[test]
+    fn apply_work_area_rect_rejects_degenerate_bounds() {
+        assert!(!apply_work_area_rect(RectBounds {
+            left: 100,
+            top: 0,
+            right: 100,
+            bottom: 800,
+        }));
+        assert!(!apply_work_area_rect(RectBounds {
+            left: 0,
+            top: 900,
+            right: 1920,
+            bottom: 800,
+        }));
     }
 }

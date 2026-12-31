@@ -63,3 +63,32 @@ jobs:
 
       - name: Verify Rust binary targets
         run: cargo check --manifest-path src-tauri/Cargo.toml --bins
+
+  verify-v2:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - name: Cache Rust v2 dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "crates -> target"
+
+      - name: Check Rust v2 formatting
+        run: cargo fmt --manifest-path crates/Cargo.toml -- --check
+
+      - name: Run Rust v2 Clippy lints
+        run: cargo clippy --manifest-path crates/Cargo.toml --all-targets -- -D warnings
+
+      - name: Run Rust v2 tests
+        run: cargo test --manifest-path crates/Cargo.toml
+
+      - name: Verify Rust v2 binary targets
+        run: cargo check --manifest-path crates/Cargo.toml --bins

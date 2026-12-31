@@ -11,7 +11,9 @@ use limzshell_core::models::{
 use limzshell_core::services::updater::{current_app_version, UpdaterPhase, UpdaterStatus};
 use windows::core::{w, HSTRING, PCWSTR};
 use windows::Foundation::Numerics::Matrix3x2;
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::Foundation::{
+    GetLastError, ERROR_CLASS_ALREADY_EXISTS, HWND, LPARAM, LRESULT, POINT, WPARAM,
+};
 use windows::Win32::Graphics::Direct2D::Common::{D2D1_COLOR_F, D2D_POINT_2F, D2D_RECT_F};
 use windows::Win32::Graphics::Direct2D::{
     D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE,
@@ -32,14 +34,16 @@ use windows::Win32::UI::WindowsAndMessaging::{
     PostQuitMessage, RegisterClassExW, SetForegroundWindow, SetTimer, SetWindowLongPtrW,
     SetWindowPos, ShowWindow, GWLP_USERDATA, HTCAPTION, HTCLIENT, HWND_TOPMOST, IDC_ARROW,
     SWP_NOACTIVATE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOW, SW_SHOWNORMAL, WM_DESTROY,
-    WM_KEYDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_TIMER, WNDCLASSEXW,
-    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    WM_DPICHANGED, WM_KEYDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_TIMER,
+    WNDCLASSEXW, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 use crate::bridge::{CoreBridge, CORE_EVENT_UPDATER, WM_APP_CORE_EVENT};
 use crate::dock_state::BarPosition;
 use crate::dock_window::{primary_monitor_rect_and_scale, EmbeddedBodySnapshot};
-use crate::gpu::{is_device_lost, SharedGraphicsDevice, WindowRenderSurface};
+use crate::gpu::{
+    ensure_lazy_window_surface, is_device_lost, SharedGraphicsDevice, WindowRenderSurface,
+};
 use crate::icons::{draw_lucide_centered, LucideIcon};
 use crate::layout::RectF;
 use crate::theme::{Rgba, ThemePalette};
@@ -48,6 +52,7 @@ use crate::window::{
 };
 
 const SETTINGS_CLASS_NAME: PCWSTR = w!("LimzShellNativeSettings");
+const WM_DISPLAYCHANGE: u32 = 0x007E;
 const SETTINGS_WINDOW_TITLE: PCWSTR = w!("LimzShell Settings");
 const SETTINGS_W: f32 = 700.0;
 const SETTINGS_H: f32 = 540.0;
@@ -1142,7 +1147,7 @@ struct SettingsState {
     updater_status: UpdaterStatus,
     palette: ThemePalette,
     gpu: Rc<RefCell<SharedGraphicsDevice>>,
-    surface: WindowRenderSurface,
+    surface: Option<WindowRenderSurface>,
     formats: SettingsFormats,
     core: Rc<RefCell<CoreBridge>>,
     layout: SettingsLayout,
@@ -1437,10 +1442,15 @@ impl SettingsState {
 
         let w_px = (SETTINGS_W * scale).round() as u32;
         let h_px = (SETTINGS_H * scale).round() as u32;
-        if self.surface.width_px != w_px || self.surface.height_px != h_px {
-            let mut dev = self.gpu.borrow_mut();
-            let _ = self.surface.resize(&mut dev, w_px, h_px, scale);
-        }
+        ensure_lazy_window_surface(
+            &mut self.surface,
+            &self.gpu,
+            self.hwnd,
+            true,
+            w_px,
+            h_px,
+            scale,
+        );
     }
 
     fn open_embedded(&mut self, body: Option<EmbeddedBodySnapshot>) {
@@ -1550,29 +1560,34 @@ impl SettingsState {
             return false;
         }
         self.dirty = false;
-        if self.surface.generation != self.gpu.borrow().generation() {
-            let dev = self.gpu.borrow();
-            if let Ok(surf) = dev.create_window_surface(
-                self.hwnd,
-                self.surface.width_px,
-                self.surface.height_px,
-                self.scale,
-            ) {
-                self.surface = surf;
-            }
+        let w_px = (SETTINGS_W * self.scale).round().max(1.0) as u32;
+        let h_px = (SETTINGS_H * self.scale).round().max(1.0) as u32;
+        ensure_lazy_window_surface(
+            &mut self.surface,
+            &self.gpu,
+            self.hwnd,
+            true,
+            w_px,
+            h_px,
+            self.scale,
+        );
+        if self.surface.is_none() {
+            return false;
         }
         let res = self.draw_frame();
         if let Err(err) = res {
             if is_device_lost(err.code()) {
+                self.surface = None;
                 let _ = self.gpu.borrow_mut().recreate();
-                let dev = self.gpu.borrow();
-                if let Ok(surf) = dev.create_window_surface(
+                if ensure_lazy_window_surface(
+                    &mut self.surface,
+                    &self.gpu,
                     self.hwnd,
-                    self.surface.width_px,
-                    self.surface.height_px,
+                    true,
+                    w_px,
+                    h_px,
                     self.scale,
                 ) {
-                    self.surface = surf;
                     let _ = self.draw_frame();
                 }
             }
@@ -1581,7 +1596,10 @@ impl SettingsState {
     }
 
     fn draw_frame(&self) -> windows::core::Result<()> {
-        let ctx = &self.surface.d2d_ctx;
+        let Some(surface) = self.surface.as_ref() else {
+            return Ok(());
+        };
+        let ctx = &surface.d2d_ctx;
         let p = self.palette;
 
         unsafe {
@@ -1647,8 +1665,8 @@ impl SettingsState {
                 None
             };
 
-            self.surface.solid_brush.SetColor(&p.surface_mid.to_d2d());
-            ctx.FillRoundedRectangle(&rr(shell, shell_r), &self.surface.solid_brush);
+            surface.solid_brush.SetColor(&p.surface_mid.to_d2d());
+            ctx.FillRoundedRectangle(&rr(shell, shell_r), &surface.solid_brush);
 
             // Deeper left sidebar panel clipped to left column.
             ctx.PushAxisAlignedClip(
@@ -1660,10 +1678,8 @@ impl SettingsState {
                 }),
                 D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
             );
-            self.surface
-                .solid_brush
-                .SetColor(&p.surface_bottom.to_d2d());
-            ctx.FillRoundedRectangle(&rr(shell, shell_r), &self.surface.solid_brush);
+            surface.solid_brush.SetColor(&p.surface_bottom.to_d2d());
+            ctx.FillRoundedRectangle(&rr(shell, shell_r), &surface.solid_brush);
             ctx.PopAxisAlignedClip();
 
             // Subtle 6% vertical hairline divider between sidebar and content pane.
@@ -1672,7 +1688,7 @@ impl SettingsState {
             } else {
                 Rgba::from_hex(0xFFFFFF, 0.06)
             };
-            self.surface.solid_brush.SetColor(&sidebar_div.to_d2d());
+            surface.solid_brush.SetColor(&sidebar_div.to_d2d());
             ctx.DrawLine(
                 D2D_POINT_2F {
                     x: SIDEBAR_W,
@@ -1682,20 +1698,20 @@ impl SettingsState {
                     x: SIDEBAR_W,
                     y: SETTINGS_H - 2.0,
                 },
-                &self.surface.solid_brush,
+                &surface.solid_brush,
                 1.0,
                 None,
             );
 
             // Top specular rim.
-            self.surface.solid_brush.SetColor(&p.specular_top.to_d2d());
+            surface.solid_brush.SetColor(&p.specular_top.to_d2d());
             ctx.DrawLine(
                 D2D_POINT_2F { x: 18.0, y: 3.0 },
                 D2D_POINT_2F {
                     x: SETTINGS_W - 18.0,
                     y: 3.0,
                 },
-                &self.surface.solid_brush,
+                &surface.solid_brush,
                 1.0,
                 None,
             );
@@ -1707,16 +1723,16 @@ impl SettingsState {
                 width: 26.0,
                 height: 26.0,
             };
-            self.surface.solid_brush.SetColor(&p.well_bg.to_d2d());
-            ctx.FillRoundedRectangle(&rr(brand_badge, 7.0), &self.surface.solid_brush);
-            self.surface.solid_brush.SetColor(&sidebar_div.to_d2d());
-            ctx.DrawRoundedRectangle(&rr(brand_badge, 7.0), &self.surface.solid_brush, 1.0, None);
+            surface.solid_brush.SetColor(&p.well_bg.to_d2d());
+            ctx.FillRoundedRectangle(&rr(brand_badge, 7.0), &surface.solid_brush);
+            surface.solid_brush.SetColor(&sidebar_div.to_d2d());
+            ctx.DrawRoundedRectangle(&rr(brand_badge, 7.0), &surface.solid_brush, 1.0, None);
             {
                 let gpu = self.gpu.borrow();
                 draw_lucide_centered(
                     ctx,
                     &gpu,
-                    &self.surface.solid_brush,
+                    &surface.solid_brush,
                     LucideIcon::Settings,
                     brand_badge.x + brand_badge.width * 0.5,
                     brand_badge.y + brand_badge.height * 0.5,
@@ -1759,7 +1775,7 @@ impl SettingsState {
                 },
                 p.text_primary,
             );
-            self.surface.solid_brush.SetColor(&sidebar_div.to_d2d());
+            surface.solid_brush.SetColor(&sidebar_div.to_d2d());
             ctx.DrawLine(
                 D2D_POINT_2F {
                     x: SIDEBAR_W + 1.0,
@@ -1769,7 +1785,7 @@ impl SettingsState {
                     x: SETTINGS_W - 2.0,
                     y: HEADER_H,
                 },
-                &self.surface.solid_brush,
+                &surface.solid_brush,
                 1.0,
                 None,
             );
@@ -1811,17 +1827,12 @@ impl SettingsState {
                         p.text_muted,
                     );
                 }
-                self.surface.solid_brush.SetColor(&p.card_bg.to_d2d());
-                ctx.FillRoundedRectangle(&rr(card.rect, 10.0), &self.surface.solid_brush);
-                self.surface.solid_brush.SetColor(&p.card_border.to_d2d());
-                ctx.DrawRoundedRectangle(
-                    &rr(card.rect, 10.0),
-                    &self.surface.solid_brush,
-                    1.0,
-                    None,
-                );
+                surface.solid_brush.SetColor(&p.card_bg.to_d2d());
+                ctx.FillRoundedRectangle(&rr(card.rect, 10.0), &surface.solid_brush);
+                surface.solid_brush.SetColor(&p.card_border.to_d2d());
+                ctx.DrawRoundedRectangle(&rr(card.rect, 10.0), &surface.solid_brush, 1.0, None);
                 for &div_y in &card.dividers {
-                    self.surface.solid_brush.SetColor(&p.divider.to_d2d());
+                    surface.solid_brush.SetColor(&p.divider.to_d2d());
                     ctx.DrawLine(
                         D2D_POINT_2F {
                             x: card.rect.x + 14.0,
@@ -1831,16 +1842,16 @@ impl SettingsState {
                             x: card.rect.right() - 14.0,
                             y: div_y,
                         },
-                        &self.surface.solid_brush,
+                        &surface.solid_brush,
                         1.0,
                         None,
                     );
                 }
                 for well in &card.wells {
-                    self.surface.solid_brush.SetColor(&p.well_bg.to_d2d());
-                    ctx.FillRoundedRectangle(&rr(*well, 7.0), &self.surface.solid_brush);
-                    self.surface.solid_brush.SetColor(&p.card_border.to_d2d());
-                    ctx.DrawRoundedRectangle(&rr(*well, 7.0), &self.surface.solid_brush, 1.0, None);
+                    surface.solid_brush.SetColor(&p.well_bg.to_d2d());
+                    ctx.FillRoundedRectangle(&rr(*well, 7.0), &surface.solid_brush);
+                    surface.solid_brush.SetColor(&p.card_border.to_d2d());
+                    ctx.DrawRoundedRectangle(&rr(*well, 7.0), &surface.solid_brush, 1.0, None);
                 }
             }
 
@@ -1873,18 +1884,18 @@ impl SettingsState {
                     },
                     p.text_body,
                 );
-                self.surface.solid_brush.SetColor(&p.well_bg.to_d2d());
-                ctx.FillRoundedRectangle(&rr(key_r, 5.0), &self.surface.solid_brush);
-                self.surface.solid_brush.SetColor(&p.card_border.to_d2d());
-                ctx.DrawRoundedRectangle(&rr(key_r, 5.0), &self.surface.solid_brush, 1.0, None);
+                surface.solid_brush.SetColor(&p.well_bg.to_d2d());
+                ctx.FillRoundedRectangle(&rr(key_r, 5.0), &surface.solid_brush);
+                surface.solid_brush.SetColor(&p.card_border.to_d2d());
+                ctx.DrawRoundedRectangle(&rr(key_r, 5.0), &surface.solid_brush, 1.0, None);
                 self.draw_text(sc.keys, &self.formats.badge, key_r, p.text_primary);
             }
 
             if let Some(badge_r) = self.layout.scale_badge_rect {
-                self.surface.solid_brush.SetColor(&p.well_bg.to_d2d());
-                ctx.FillRoundedRectangle(&rr(badge_r, 6.0), &self.surface.solid_brush);
-                self.surface.solid_brush.SetColor(&p.card_border.to_d2d());
-                ctx.DrawRoundedRectangle(&rr(badge_r, 6.0), &self.surface.solid_brush, 1.0, None);
+                surface.solid_brush.SetColor(&p.well_bg.to_d2d());
+                ctx.FillRoundedRectangle(&rr(badge_r, 6.0), &surface.solid_brush);
+                surface.solid_brush.SetColor(&p.card_border.to_d2d());
+                ctx.DrawRoundedRectangle(&rr(badge_r, 6.0), &surface.solid_brush, 1.0, None);
                 let scale_s = format!("{}%", self.config.bottom_dock_scale_percent);
                 self.draw_tabular_text(&scale_s, &self.formats.badge, badge_r, p.text_primary);
             }
@@ -1917,14 +1928,14 @@ impl SettingsState {
                     width: 3.0,
                     height: thumb_h,
                 };
-                self.surface.solid_brush.SetColor(&p.text_muted.to_d2d());
-                ctx.FillRoundedRectangle(&rr(thumb, 1.5), &self.surface.solid_brush);
+                surface.solid_brush.SetColor(&p.text_muted.to_d2d());
+                ctx.FillRoundedRectangle(&rr(thumb, 1.5), &surface.solid_brush);
             }
 
             // Crisp outer border only in standalone mode; embedded mode reuses BottomDockHost's shell border.
             if !self.embedded_mode {
-                self.surface.solid_brush.SetColor(&p.border.to_d2d());
-                ctx.DrawRoundedRectangle(&rr(shell, shell_r), &self.surface.solid_brush, 1.0, None);
+                surface.solid_brush.SetColor(&p.border.to_d2d());
+                ctx.DrawRoundedRectangle(&rr(shell, shell_r), &surface.solid_brush, 1.0, None);
             }
 
             if let Some(layer_params) = embedded_layer {
@@ -1934,7 +1945,7 @@ impl SettingsState {
             }
 
             ctx.EndDraw(None, None)?;
-            let hr = self.surface.swap_chain.Present(0, DXGI_PRESENT(0));
+            let hr = surface.swap_chain.Present(0, DXGI_PRESENT(0));
             if hr.is_err() {
                 return Err(windows::core::Error::from(hr));
             }
@@ -1943,7 +1954,10 @@ impl SettingsState {
     }
 
     fn draw_live_bar_preview(&self, rect: RectF, p: ThemePalette) {
-        let ctx = &self.surface.d2d_ctx;
+        let Some(surface) = self.surface.as_ref() else {
+            return;
+        };
+        let ctx = &surface.d2d_ctx;
         let pos = BarPosition::from_config(&self.config);
         let cap_r = match self.config.shape_profile {
             ShellShapeProfile::Pill => 7.0,
@@ -1962,10 +1976,10 @@ impl SettingsState {
             } else {
                 p.well_bg
             };
-            self.surface.solid_brush.SetColor(&backdrop_bg.to_d2d());
-            ctx.FillRoundedRectangle(&rr(rect, 12.0), &self.surface.solid_brush);
-            self.surface.solid_brush.SetColor(&p.card_border.to_d2d());
-            ctx.DrawRoundedRectangle(&rr(rect, 12.0), &self.surface.solid_brush, 1.0, None);
+            surface.solid_brush.SetColor(&backdrop_bg.to_d2d());
+            ctx.FillRoundedRectangle(&rr(rect, 12.0), &surface.solid_brush);
+            surface.solid_brush.SetColor(&p.card_border.to_d2d());
+            ctx.DrawRoundedRectangle(&rr(rect, 12.0), &surface.solid_brush, 1.0, None);
 
             // Subtle label in opposite vertical corner.
             let label_y = match pos {
@@ -2002,23 +2016,16 @@ impl SettingsState {
                     width: w,
                     height: bar_h,
                 };
-                self.surface.solid_brush.SetColor(&p.surface_mid.to_d2d());
-                ctx.FillRoundedRectangle(&rr(cap, cap_r), &self.surface.solid_brush);
-                self.surface.solid_brush.SetColor(&p.border.to_d2d());
-                ctx.DrawRoundedRectangle(
-                    &rr(cap, cap_r),
-                    &self.surface.solid_brush,
-                    border_w,
-                    None,
-                );
+                surface.solid_brush.SetColor(&p.surface_mid.to_d2d());
+                ctx.FillRoundedRectangle(&rr(cap, cap_r), &surface.solid_brush);
+                surface.solid_brush.SetColor(&p.border.to_d2d());
+                ctx.DrawRoundedRectangle(&rr(cap, cap_r), &surface.solid_brush, border_w, None);
 
                 // Minimal interior cues per capsule.
                 let cy = cap.y + cap.height * 0.5;
                 match i {
                     0 => {
-                        self.surface
-                            .solid_brush
-                            .SetColor(&p.text_secondary.to_d2d());
+                        surface.solid_brush.SetColor(&p.text_secondary.to_d2d());
                         ctx.FillRoundedRectangle(
                             &rr(
                                 RectF {
@@ -2029,7 +2036,7 @@ impl SettingsState {
                                 },
                                 1.5,
                             ),
-                            &self.surface.solid_brush,
+                            &surface.solid_brush,
                         );
                         ctx.FillRoundedRectangle(
                             &rr(
@@ -2041,13 +2048,11 @@ impl SettingsState {
                                 },
                                 1.5,
                             ),
-                            &self.surface.solid_brush,
+                            &surface.solid_brush,
                         );
                     }
                     1 => {
-                        self.surface
-                            .solid_brush
-                            .SetColor(&p.brightness_fill.to_d2d());
+                        surface.solid_brush.SetColor(&p.brightness_fill.to_d2d());
                         ctx.FillEllipse(
                             &D2D1_ELLIPSE {
                                 point: D2D_POINT_2F {
@@ -2057,9 +2062,9 @@ impl SettingsState {
                                 radiusX: 2.5,
                                 radiusY: 2.5,
                             },
-                            &self.surface.solid_brush,
+                            &surface.solid_brush,
                         );
-                        self.surface.solid_brush.SetColor(&p.text_primary.to_d2d());
+                        surface.solid_brush.SetColor(&p.text_primary.to_d2d());
                         ctx.FillRoundedRectangle(
                             &rr(
                                 RectF {
@@ -2070,11 +2075,11 @@ impl SettingsState {
                                 },
                                 1.5,
                             ),
-                            &self.surface.solid_brush,
+                            &surface.solid_brush,
                         );
                     }
                     2 => {
-                        self.surface.solid_brush.SetColor(&p.text_primary.to_d2d());
+                        surface.solid_brush.SetColor(&p.text_primary.to_d2d());
                         ctx.FillRoundedRectangle(
                             &rr(
                                 RectF {
@@ -2085,7 +2090,7 @@ impl SettingsState {
                                 },
                                 2.0,
                             ),
-                            &self.surface.solid_brush,
+                            &surface.solid_brush,
                         );
                     }
                     3 => {
@@ -2095,7 +2100,7 @@ impl SettingsState {
                             draw_lucide_centered(
                                 ctx,
                                 &gpu,
-                                &self.surface.solid_brush,
+                                &surface.solid_brush,
                                 LucideIcon::Search,
                                 cap.x + 9.0,
                                 cy,
@@ -2103,7 +2108,7 @@ impl SettingsState {
                                 p.text_secondary,
                             );
                         }
-                        self.surface.solid_brush.SetColor(&p.divider.to_d2d());
+                        surface.solid_brush.SetColor(&p.divider.to_d2d());
                         ctx.DrawLine(
                             D2D_POINT_2F {
                                 x: cap.x + 16.0,
@@ -2113,13 +2118,13 @@ impl SettingsState {
                                 x: cap.x + 16.0,
                                 y: cap.bottom() - 3.5,
                             },
-                            &self.surface.solid_brush,
+                            &surface.solid_brush,
                             0.8,
                             None,
                         );
                         for k in 0..4 {
                             let col = if k == 1 { p.accent } else { p.text_secondary };
-                            self.surface.solid_brush.SetColor(&col.to_d2d());
+                            surface.solid_brush.SetColor(&col.to_d2d());
                             let ix = cap.x + 21.0 + (k as f32) * 16.5;
                             ctx.FillRoundedRectangle(
                                 &rr(
@@ -2131,14 +2136,12 @@ impl SettingsState {
                                     },
                                     2.0,
                                 ),
-                                &self.surface.solid_brush,
+                                &surface.solid_brush,
                             );
                         }
                     }
                     4 => {
-                        self.surface
-                            .solid_brush
-                            .SetColor(&p.text_secondary.to_d2d());
+                        surface.solid_brush.SetColor(&p.text_secondary.to_d2d());
                         ctx.FillRoundedRectangle(
                             &rr(
                                 RectF {
@@ -2149,7 +2152,7 @@ impl SettingsState {
                                 },
                                 1.5,
                             ),
-                            &self.surface.solid_brush,
+                            &surface.solid_brush,
                         );
                         ctx.FillRoundedRectangle(
                             &rr(
@@ -2161,11 +2164,11 @@ impl SettingsState {
                                 },
                                 1.5,
                             ),
-                            &self.surface.solid_brush,
+                            &surface.solid_brush,
                         );
                     }
                     5 => {
-                        self.surface.solid_brush.SetColor(&p.accent.to_d2d());
+                        surface.solid_brush.SetColor(&p.accent.to_d2d());
                         ctx.FillEllipse(
                             &D2D1_ELLIPSE {
                                 point: D2D_POINT_2F {
@@ -2175,7 +2178,7 @@ impl SettingsState {
                                 radiusX: 2.6,
                                 radiusY: 2.6,
                             },
-                            &self.surface.solid_brush,
+                            &surface.solid_brush,
                         );
                     }
                     _ => {}
@@ -2186,7 +2189,10 @@ impl SettingsState {
     }
 
     fn draw_updates_hero_content(&self, hero: RectF, p: ThemePalette) {
-        let ctx = &self.surface.d2d_ctx;
+        let Some(surface) = self.surface.as_ref() else {
+            return;
+        };
+        let ctx = &surface.d2d_ctx;
         unsafe {
             let icon_box = RectF {
                 x: hero.x + 16.0,
@@ -2194,16 +2200,16 @@ impl SettingsState {
                 width: 36.0,
                 height: 36.0,
             };
-            self.surface.solid_brush.SetColor(&p.well_bg.to_d2d());
-            ctx.FillRoundedRectangle(&rr(icon_box, 9.0), &self.surface.solid_brush);
-            self.surface.solid_brush.SetColor(&p.card_border.to_d2d());
-            ctx.DrawRoundedRectangle(&rr(icon_box, 9.0), &self.surface.solid_brush, 1.0, None);
+            surface.solid_brush.SetColor(&p.well_bg.to_d2d());
+            ctx.FillRoundedRectangle(&rr(icon_box, 9.0), &surface.solid_brush);
+            surface.solid_brush.SetColor(&p.card_border.to_d2d());
+            ctx.DrawRoundedRectangle(&rr(icon_box, 9.0), &surface.solid_brush, 1.0, None);
             {
                 let gpu = self.gpu.borrow();
                 draw_lucide_centered(
                     ctx,
                     &gpu,
-                    &self.surface.solid_brush,
+                    &surface.solid_brush,
                     LucideIcon::Settings,
                     icon_box.x + icon_box.width * 0.5,
                     icon_box.y + icon_box.height * 0.5,
@@ -2229,10 +2235,10 @@ impl SettingsState {
                 width: 56.0,
                 height: 20.0,
             };
-            self.surface.solid_brush.SetColor(&p.well_bg.to_d2d());
-            ctx.FillRoundedRectangle(&rr(ver_badge, 6.0), &self.surface.solid_brush);
-            self.surface.solid_brush.SetColor(&p.card_border.to_d2d());
-            ctx.DrawRoundedRectangle(&rr(ver_badge, 6.0), &self.surface.solid_brush, 1.0, None);
+            surface.solid_brush.SetColor(&p.well_bg.to_d2d());
+            ctx.FillRoundedRectangle(&rr(ver_badge, 6.0), &surface.solid_brush);
+            surface.solid_brush.SetColor(&p.card_border.to_d2d());
+            ctx.DrawRoundedRectangle(&rr(ver_badge, 6.0), &surface.solid_brush, 1.0, None);
             let ver_str = format!("v{}", current_app_version());
             self.draw_tabular_text(&ver_str, &self.formats.badge, ver_badge, p.text_primary);
 
@@ -2290,10 +2296,10 @@ impl SettingsState {
                     width: hero.width - 32.0,
                     height: 6.0,
                 };
-                self.surface.solid_brush.SetColor(&p.well_bg.to_d2d());
-                ctx.FillRoundedRectangle(&rr(track, 3.0), &self.surface.solid_brush);
+                surface.solid_brush.SetColor(&p.well_bg.to_d2d());
+                ctx.FillRoundedRectangle(&rr(track, 3.0), &surface.solid_brush);
                 let fill_w = (track.width * (percent.min(100) as f32 / 100.0)).max(6.0);
-                self.surface.solid_brush.SetColor(&p.accent.to_d2d());
+                surface.solid_brush.SetColor(&p.accent.to_d2d());
                 ctx.FillRoundedRectangle(
                     &rr(
                         RectF {
@@ -2304,14 +2310,17 @@ impl SettingsState {
                         },
                         3.0,
                     ),
-                    &self.surface.solid_brush,
+                    &surface.solid_brush,
                 );
             }
         }
     }
 
     fn draw_control(&self, idx: usize, ctrl: &SettingsControl, p: ThemePalette) {
-        let ctx = &self.surface.d2d_ctx;
+        let Some(surface) = self.surface.as_ref() else {
+            return;
+        };
+        let ctx = &surface.d2d_ctx;
         let hov = self.hovered_idx == Some(idx);
 
         unsafe {
@@ -2319,15 +2328,15 @@ impl SettingsState {
                 ControlKind::Close => {
                     // Ghost close button: 100% transparent at rest, subtle neutral fill on hover.
                     if hov {
-                        self.surface.solid_brush.SetColor(&p.hover_bg.to_d2d());
-                        ctx.FillRoundedRectangle(&rr(ctrl.rect, 7.0), &self.surface.solid_brush);
+                        surface.solid_brush.SetColor(&p.hover_bg.to_d2d());
+                        ctx.FillRoundedRectangle(&rr(ctrl.rect, 7.0), &surface.solid_brush);
                     }
                     let col = if hov { p.text_primary } else { p.text_muted };
                     let gpu = self.gpu.borrow();
                     draw_lucide_centered(
                         ctx,
                         &gpu,
-                        &self.surface.solid_brush,
+                        &surface.solid_brush,
                         LucideIcon::X,
                         ctrl.rect.x + ctrl.rect.width * 0.5,
                         ctrl.rect.y + ctrl.rect.height * 0.5,
@@ -2348,11 +2357,11 @@ impl SettingsState {
                         Rgba::from_hex(0xFFFFFF, 0.04)
                     };
                     if ctrl.active {
-                        self.surface.solid_brush.SetColor(&active_bg.to_d2d());
-                        ctx.FillRoundedRectangle(&rr(ctrl.rect, 8.0), &self.surface.solid_brush);
+                        surface.solid_brush.SetColor(&active_bg.to_d2d());
+                        ctx.FillRoundedRectangle(&rr(ctrl.rect, 8.0), &surface.solid_brush);
                     } else if hov {
-                        self.surface.solid_brush.SetColor(&subtle_hov.to_d2d());
-                        ctx.FillRoundedRectangle(&rr(ctrl.rect, 8.0), &self.surface.solid_brush);
+                        surface.solid_brush.SetColor(&subtle_hov.to_d2d());
+                        ctx.FillRoundedRectangle(&rr(ctrl.rect, 8.0), &surface.solid_brush);
                     }
                     let fg = if ctrl.active || hov {
                         p.text_primary
@@ -2371,7 +2380,7 @@ impl SettingsState {
                         draw_lucide_centered(
                             ctx,
                             &gpu,
-                            &self.surface.solid_brush,
+                            &surface.solid_brush,
                             icon,
                             ctrl.rect.x + 16.0,
                             ctrl.rect.y + ctrl.rect.height * 0.5,
@@ -2401,12 +2410,12 @@ impl SettingsState {
                         p.well_bg
                     };
                     let card_bdr = if ctrl.active { p.accent } else { p.card_border };
-                    self.surface.solid_brush.SetColor(&card_bg.to_d2d());
-                    ctx.FillRoundedRectangle(&rr(ctrl.rect, 10.0), &self.surface.solid_brush);
-                    self.surface.solid_brush.SetColor(&card_bdr.to_d2d());
+                    surface.solid_brush.SetColor(&card_bg.to_d2d());
+                    ctx.FillRoundedRectangle(&rr(ctrl.rect, 10.0), &surface.solid_brush);
+                    surface.solid_brush.SetColor(&card_bdr.to_d2d());
                     ctx.DrawRoundedRectangle(
                         &rr(ctrl.rect, 10.0),
-                        &self.surface.solid_brush,
+                        &surface.solid_brush,
                         if ctrl.active { 1.4 } else { 1.0 },
                         None,
                     );
@@ -2418,16 +2427,11 @@ impl SettingsState {
                         width: ctrl.rect.width - 12.0,
                         height: 28.0,
                     };
-                    self.surface.solid_brush.SetColor(&sw_bg.to_d2d());
-                    ctx.FillRoundedRectangle(&rr(swatch, 6.0), &self.surface.solid_brush);
-                    self.surface.solid_brush.SetColor(&sw_bdr.to_d2d());
-                    ctx.DrawRoundedRectangle(
-                        &rr(swatch, 6.0),
-                        &self.surface.solid_brush,
-                        1.0,
-                        None,
-                    );
-                    self.surface.solid_brush.SetColor(&sw_ink.to_d2d());
+                    surface.solid_brush.SetColor(&sw_bg.to_d2d());
+                    ctx.FillRoundedRectangle(&rr(swatch, 6.0), &surface.solid_brush);
+                    surface.solid_brush.SetColor(&sw_bdr.to_d2d());
+                    ctx.DrawRoundedRectangle(&rr(swatch, 6.0), &surface.solid_brush, 1.0, None);
+                    surface.solid_brush.SetColor(&sw_ink.to_d2d());
                     ctx.FillRoundedRectangle(
                         &rr(
                             RectF {
@@ -2438,9 +2442,9 @@ impl SettingsState {
                             },
                             1.75,
                         ),
-                        &self.surface.solid_brush,
+                        &surface.solid_brush,
                     );
-                    self.surface.solid_brush.SetColor(&p.accent.to_d2d());
+                    surface.solid_brush.SetColor(&p.accent.to_d2d());
                     ctx.FillEllipse(
                         &D2D1_ELLIPSE {
                             point: D2D_POINT_2F {
@@ -2450,7 +2454,7 @@ impl SettingsState {
                             radiusX: 3.2,
                             radiusY: 3.2,
                         },
-                        &self.surface.solid_brush,
+                        &surface.solid_brush,
                     );
 
                     if ctrl.active {
@@ -2458,7 +2462,7 @@ impl SettingsState {
                         draw_lucide_centered(
                             ctx,
                             &gpu,
-                            &self.surface.solid_brush,
+                            &surface.solid_brush,
                             LucideIcon::Check,
                             ctrl.rect.right() - 12.0,
                             ctrl.rect.bottom() - 12.0,
@@ -2486,13 +2490,13 @@ impl SettingsState {
                 }
                 ControlKind::AccentSwatch(preset) => {
                     if hov {
-                        self.surface.solid_brush.SetColor(&p.hover_bg.to_d2d());
-                        ctx.FillRoundedRectangle(&rr(ctrl.rect, 7.0), &self.surface.solid_brush);
+                        surface.solid_brush.SetColor(&p.hover_bg.to_d2d());
+                        ctx.FillRoundedRectangle(&rr(ctrl.rect, 7.0), &surface.solid_brush);
                     }
                     let dot_col = accent_swatch_rgba(preset);
                     let dot_cx = ctrl.rect.x + 15.0;
                     let dot_cy = ctrl.rect.y + ctrl.rect.height * 0.5;
-                    self.surface.solid_brush.SetColor(&dot_col.to_d2d());
+                    surface.solid_brush.SetColor(&dot_col.to_d2d());
                     ctx.FillEllipse(
                         &D2D1_ELLIPSE {
                             point: D2D_POINT_2F {
@@ -2502,7 +2506,7 @@ impl SettingsState {
                             radiusX: 7.0,
                             radiusY: 7.0,
                         },
-                        &self.surface.solid_brush,
+                        &surface.solid_brush,
                     );
                     if ctrl.active {
                         let ring_col = if p.is_light {
@@ -2510,7 +2514,7 @@ impl SettingsState {
                         } else {
                             Rgba::from_hex(0xFFFFFF, 0.65)
                         };
-                        self.surface.solid_brush.SetColor(&ring_col.to_d2d());
+                        surface.solid_brush.SetColor(&ring_col.to_d2d());
                         ctx.DrawEllipse(
                             &D2D1_ELLIPSE {
                                 point: D2D_POINT_2F {
@@ -2520,7 +2524,7 @@ impl SettingsState {
                                 radiusX: 9.5,
                                 radiusY: 9.5,
                             },
-                            &self.surface.solid_brush,
+                            &surface.solid_brush,
                             1.3,
                             None,
                         );
@@ -2553,9 +2557,9 @@ impl SettingsState {
                         } else {
                             Rgba::from_hex(0xFFFFFF, 0.14)
                         };
-                        self.surface.solid_brush.SetColor(&active_fill.to_d2d());
-                        ctx.FillRoundedRectangle(&rr(ctrl.rect, 5.0), &self.surface.solid_brush);
-                        self.surface.solid_brush.SetColor(&top_spec.to_d2d());
+                        surface.solid_brush.SetColor(&active_fill.to_d2d());
+                        ctx.FillRoundedRectangle(&rr(ctrl.rect, 5.0), &surface.solid_brush);
+                        surface.solid_brush.SetColor(&top_spec.to_d2d());
                         ctx.DrawLine(
                             D2D_POINT_2F {
                                 x: ctrl.rect.x + 5.0,
@@ -2565,13 +2569,13 @@ impl SettingsState {
                                 x: ctrl.rect.right() - 5.0,
                                 y: ctrl.rect.y + 0.5,
                             },
-                            &self.surface.solid_brush,
+                            &surface.solid_brush,
                             1.0,
                             None,
                         );
                     } else if hov {
-                        self.surface.solid_brush.SetColor(&p.hover_bg.to_d2d());
-                        ctx.FillRoundedRectangle(&rr(ctrl.rect, 5.0), &self.surface.solid_brush);
+                        surface.solid_brush.SetColor(&p.hover_bg.to_d2d());
+                        ctx.FillRoundedRectangle(&rr(ctrl.rect, 5.0), &surface.solid_brush);
                     }
                     self.draw_text(
                         ctrl.label,
@@ -2593,12 +2597,12 @@ impl SettingsState {
                         p.well_bg
                     };
                     let bdr = if ctrl.active { p.accent } else { p.card_border };
-                    self.surface.solid_brush.SetColor(&bg.to_d2d());
-                    ctx.FillRoundedRectangle(&rr(ctrl.rect, 10.0), &self.surface.solid_brush);
-                    self.surface.solid_brush.SetColor(&bdr.to_d2d());
+                    surface.solid_brush.SetColor(&bg.to_d2d());
+                    ctx.FillRoundedRectangle(&rr(ctrl.rect, 10.0), &surface.solid_brush);
+                    surface.solid_brush.SetColor(&bdr.to_d2d());
                     ctx.DrawRoundedRectangle(
                         &rr(ctrl.rect, 10.0),
-                        &self.surface.solid_brush,
+                        &surface.solid_brush,
                         if ctrl.active { 1.4 } else { 1.0 },
                         None,
                     );
@@ -2610,12 +2614,10 @@ impl SettingsState {
                         width: ctrl.rect.width - 28.0,
                         height: 46.0,
                     };
-                    self.surface
-                        .solid_brush
-                        .SetColor(&p.surface_bottom.to_d2d());
-                    ctx.FillRoundedRectangle(&rr(mon, 6.0), &self.surface.solid_brush);
-                    self.surface.solid_brush.SetColor(&p.border.to_d2d());
-                    ctx.DrawRoundedRectangle(&rr(mon, 6.0), &self.surface.solid_brush, 1.0, None);
+                    surface.solid_brush.SetColor(&p.surface_bottom.to_d2d());
+                    ctx.FillRoundedRectangle(&rr(mon, 6.0), &surface.solid_brush);
+                    surface.solid_brush.SetColor(&p.border.to_d2d());
+                    ctx.DrawRoundedRectangle(&rr(mon, 6.0), &surface.solid_brush, 1.0, None);
 
                     // Mini bar anchored at top or bottom of mini monitor.
                     let bar_y = match target_pos {
@@ -2627,7 +2629,7 @@ impl SettingsState {
                     } else {
                         p.text_secondary
                     };
-                    self.surface.solid_brush.SetColor(&bar_col.to_d2d());
+                    surface.solid_brush.SetColor(&bar_col.to_d2d());
                     ctx.FillRoundedRectangle(
                         &rr(
                             RectF {
@@ -2638,7 +2640,7 @@ impl SettingsState {
                             },
                             3.0,
                         ),
-                        &self.surface.solid_brush,
+                        &surface.solid_brush,
                     );
 
                     if ctrl.active {
@@ -2646,7 +2648,7 @@ impl SettingsState {
                         draw_lucide_centered(
                             ctx,
                             &gpu,
-                            &self.surface.solid_brush,
+                            &surface.solid_brush,
                             LucideIcon::Check,
                             ctrl.rect.right() - 16.0,
                             ctrl.rect.bottom() - 14.0,
@@ -2672,15 +2674,10 @@ impl SettingsState {
                 }
                 ControlKind::StepperBtn => {
                     let bg = if hov { p.hover_bg } else { p.well_bg };
-                    self.surface.solid_brush.SetColor(&bg.to_d2d());
-                    ctx.FillRoundedRectangle(&rr(ctrl.rect, 7.0), &self.surface.solid_brush);
-                    self.surface.solid_brush.SetColor(&p.card_border.to_d2d());
-                    ctx.DrawRoundedRectangle(
-                        &rr(ctrl.rect, 7.0),
-                        &self.surface.solid_brush,
-                        1.0,
-                        None,
-                    );
+                    surface.solid_brush.SetColor(&bg.to_d2d());
+                    ctx.FillRoundedRectangle(&rr(ctrl.rect, 7.0), &surface.solid_brush);
+                    surface.solid_brush.SetColor(&p.card_border.to_d2d());
+                    ctx.DrawRoundedRectangle(&rr(ctrl.rect, 7.0), &surface.solid_brush, 1.0, None);
                     self.draw_text(ctrl.label, &self.formats.pill, ctrl.rect, p.text_primary);
                 }
                 ControlKind::ScaleTrack => {
@@ -2695,12 +2692,10 @@ impl SettingsState {
                         width: ctrl.rect.width,
                         height: 6.0,
                     };
-                    self.surface
-                        .solid_brush
-                        .SetColor(&p.slider_track_bg.to_d2d());
-                    ctx.FillRoundedRectangle(&rr(track, 3.0), &self.surface.solid_brush);
+                    surface.solid_brush.SetColor(&p.slider_track_bg.to_d2d());
+                    ctx.FillRoundedRectangle(&rr(track, 3.0), &surface.solid_brush);
                     let fill_w = (track.width * ratio).max(6.0);
-                    self.surface.solid_brush.SetColor(&p.accent.to_d2d());
+                    surface.solid_brush.SetColor(&p.accent.to_d2d());
                     ctx.FillRoundedRectangle(
                         &rr(
                             RectF {
@@ -2711,23 +2706,23 @@ impl SettingsState {
                             },
                             3.0,
                         ),
-                        &self.surface.solid_brush,
+                        &surface.solid_brush,
                     );
                     let knob_x = track.x + track.width * ratio;
-                    self.surface.solid_brush.SetColor(&p.text_primary.to_d2d());
+                    surface.solid_brush.SetColor(&p.text_primary.to_d2d());
                     ctx.FillEllipse(
                         &D2D1_ELLIPSE {
                             point: D2D_POINT_2F { x: knob_x, y: cy },
                             radiusX: if hov { 6.5 } else { 5.5 },
                             radiusY: if hov { 6.5 } else { 5.5 },
                         },
-                        &self.surface.solid_brush,
+                        &surface.solid_brush,
                     );
                 }
                 ControlKind::ToggleRow => {
                     if hov {
-                        self.surface.solid_brush.SetColor(&p.hover_bg.to_d2d());
-                        ctx.FillRoundedRectangle(&rr(ctrl.rect, 7.0), &self.surface.solid_brush);
+                        surface.solid_brush.SetColor(&p.hover_bg.to_d2d());
+                        ctx.FillRoundedRectangle(&rr(ctrl.rect, 7.0), &surface.solid_brush);
                     }
                     self.draw_text(
                         ctrl.label,
@@ -2777,16 +2772,11 @@ impl SettingsState {
                     } else {
                         track_off
                     };
-                    self.surface.solid_brush.SetColor(&track_bg.to_d2d());
-                    ctx.FillRoundedRectangle(&rr(sw_r, 9.0), &self.surface.solid_brush);
+                    surface.solid_brush.SetColor(&track_bg.to_d2d());
+                    ctx.FillRoundedRectangle(&rr(sw_r, 9.0), &surface.solid_brush);
                     if !ctrl.active {
-                        self.surface.solid_brush.SetColor(&p.card_border.to_d2d());
-                        ctx.DrawRoundedRectangle(
-                            &rr(sw_r, 9.0),
-                            &self.surface.solid_brush,
-                            1.0,
-                            None,
-                        );
+                        surface.solid_brush.SetColor(&p.card_border.to_d2d());
+                        ctx.DrawRoundedRectangle(&rr(sw_r, 9.0), &surface.solid_brush, 1.0, None);
                     }
                     let knob_x = if ctrl.active {
                         sw_r.right() - 9.0
@@ -2806,12 +2796,12 @@ impl SettingsState {
                         radiusX: 7.0,
                         radiusY: 7.0,
                     };
-                    self.surface.solid_brush.SetColor(&knob_col.to_d2d());
-                    ctx.FillEllipse(&knob_ellipse, &self.surface.solid_brush);
-                    self.surface
+                    surface.solid_brush.SetColor(&knob_col.to_d2d());
+                    ctx.FillEllipse(&knob_ellipse, &surface.solid_brush);
+                    surface
                         .solid_brush
                         .SetColor(&Rgba::from_hex(0x000000, 0.12).to_d2d());
-                    ctx.DrawEllipse(&knob_ellipse, &self.surface.solid_brush, 0.75, None);
+                    ctx.DrawEllipse(&knob_ellipse, &surface.solid_brush, 0.75, None);
                 }
                 ControlKind::DestructiveRow => {
                     let row_bg = if ctrl.active {
@@ -2822,16 +2812,16 @@ impl SettingsState {
                         Rgba::from_hex(0x000000, 0.0)
                     };
                     if row_bg.a > 0.001 {
-                        self.surface.solid_brush.SetColor(&row_bg.to_d2d());
-                        ctx.FillRoundedRectangle(&rr(ctrl.rect, 7.0), &self.surface.solid_brush);
+                        surface.solid_brush.SetColor(&row_bg.to_d2d());
+                        ctx.FillRoundedRectangle(&rr(ctrl.rect, 7.0), &surface.solid_brush);
                     }
                     if ctrl.active {
-                        self.surface
+                        surface
                             .solid_brush
                             .SetColor(&p.semantic_crimson.with_alpha(0.55).to_d2d());
                         ctx.DrawRoundedRectangle(
                             &rr(ctrl.rect, 7.0),
-                            &self.surface.solid_brush,
+                            &surface.solid_brush,
                             1.0,
                             None,
                         );
@@ -2892,21 +2882,16 @@ impl SettingsState {
                     } else {
                         p.semantic_crimson
                     };
-                    self.surface.solid_brush.SetColor(&pill_bg.to_d2d());
-                    ctx.FillRoundedRectangle(&rr(pill_r, 6.0), &self.surface.solid_brush);
-                    self.surface.solid_brush.SetColor(&pill_bdr.to_d2d());
-                    ctx.DrawRoundedRectangle(
-                        &rr(pill_r, 6.0),
-                        &self.surface.solid_brush,
-                        1.0,
-                        None,
-                    );
+                    surface.solid_brush.SetColor(&pill_bg.to_d2d());
+                    ctx.FillRoundedRectangle(&rr(pill_r, 6.0), &surface.solid_brush);
+                    surface.solid_brush.SetColor(&pill_bdr.to_d2d());
+                    ctx.DrawRoundedRectangle(&rr(pill_r, 6.0), &surface.solid_brush, 1.0, None);
                     {
                         let gpu = self.gpu.borrow();
                         draw_lucide_centered(
                             ctx,
                             &gpu,
-                            &self.surface.solid_brush,
+                            &surface.solid_brush,
                             LucideIcon::Power,
                             pill_r.x + 14.0,
                             pill_r.y + pill_r.height * 0.5,
@@ -2935,16 +2920,16 @@ impl SettingsState {
                         Rgba::from_hex(0x000000, 0.0)
                     };
                     if row_bg.a > 0.001 {
-                        self.surface.solid_brush.SetColor(&row_bg.to_d2d());
-                        ctx.FillRoundedRectangle(&rr(ctrl.rect, 7.0), &self.surface.solid_brush);
+                        surface.solid_brush.SetColor(&row_bg.to_d2d());
+                        ctx.FillRoundedRectangle(&rr(ctrl.rect, 7.0), &surface.solid_brush);
                     }
                     if ctrl.active {
-                        self.surface
+                        surface
                             .solid_brush
                             .SetColor(&p.semantic_amber.with_alpha(0.55).to_d2d());
                         ctx.DrawRoundedRectangle(
                             &rr(ctrl.rect, 7.0),
-                            &self.surface.solid_brush,
+                            &surface.solid_brush,
                             1.0,
                             None,
                         );
@@ -3006,21 +2991,16 @@ impl SettingsState {
                     } else {
                         p.text_secondary
                     };
-                    self.surface.solid_brush.SetColor(&pill_bg.to_d2d());
-                    ctx.FillRoundedRectangle(&rr(pill_r, 6.0), &self.surface.solid_brush);
-                    self.surface.solid_brush.SetColor(&pill_bdr.to_d2d());
-                    ctx.DrawRoundedRectangle(
-                        &rr(pill_r, 6.0),
-                        &self.surface.solid_brush,
-                        1.0,
-                        None,
-                    );
+                    surface.solid_brush.SetColor(&pill_bg.to_d2d());
+                    ctx.FillRoundedRectangle(&rr(pill_r, 6.0), &surface.solid_brush);
+                    surface.solid_brush.SetColor(&pill_bdr.to_d2d());
+                    ctx.DrawRoundedRectangle(&rr(pill_r, 6.0), &surface.solid_brush, 1.0, None);
                     {
                         let gpu = self.gpu.borrow();
                         draw_lucide_centered(
                             ctx,
                             &gpu,
-                            &self.surface.solid_brush,
+                            &surface.solid_brush,
                             LucideIcon::RotateCw,
                             pill_r.x + 14.0,
                             pill_r.y + pill_r.height * 0.5,
@@ -3043,21 +3023,16 @@ impl SettingsState {
                 ControlKind::SecondaryButton => {
                     let bg = if hov { p.hover_bg } else { p.well_bg };
                     let fg = if hov { p.text_primary } else { p.text_body };
-                    self.surface.solid_brush.SetColor(&bg.to_d2d());
-                    ctx.FillRoundedRectangle(&rr(ctrl.rect, 8.0), &self.surface.solid_brush);
-                    self.surface.solid_brush.SetColor(&p.card_border.to_d2d());
-                    ctx.DrawRoundedRectangle(
-                        &rr(ctrl.rect, 8.0),
-                        &self.surface.solid_brush,
-                        1.0,
-                        None,
-                    );
+                    surface.solid_brush.SetColor(&bg.to_d2d());
+                    ctx.FillRoundedRectangle(&rr(ctrl.rect, 8.0), &surface.solid_brush);
+                    surface.solid_brush.SetColor(&p.card_border.to_d2d());
+                    ctx.DrawRoundedRectangle(&rr(ctrl.rect, 8.0), &surface.solid_brush, 1.0, None);
                     {
                         let gpu = self.gpu.borrow();
                         draw_lucide_centered(
                             ctx,
                             &gpu,
-                            &self.surface.solid_brush,
+                            &surface.solid_brush,
                             LucideIcon::Folder,
                             ctrl.rect.x + 18.0,
                             ctrl.rect.y + ctrl.rect.height * 0.5,
@@ -3096,8 +3071,8 @@ impl SettingsState {
                     } else {
                         p.text_secondary
                     };
-                    self.surface.solid_brush.SetColor(&bg.to_d2d());
-                    ctx.FillRoundedRectangle(&rr(ctrl.rect, 8.0), &self.surface.solid_brush);
+                    surface.solid_brush.SetColor(&bg.to_d2d());
+                    ctx.FillRoundedRectangle(&rr(ctrl.rect, 8.0), &surface.solid_brush);
                     let icon = match self.updater_status.phase {
                         UpdaterPhase::ReadyToInstall { .. } => LucideIcon::Check,
                         _ => LucideIcon::RefreshCw,
@@ -3107,7 +3082,7 @@ impl SettingsState {
                         draw_lucide_centered(
                             ctx,
                             &gpu,
-                            &self.surface.solid_brush,
+                            &surface.solid_brush,
                             icon,
                             ctrl.rect.x + 20.0,
                             ctrl.rect.y + ctrl.rect.height * 0.5,
@@ -3132,14 +3107,17 @@ impl SettingsState {
     }
 
     fn draw_text(&self, text: &str, fmt: &IDWriteTextFormat, rect: RectF, color: Rgba) {
+        let Some(surface) = self.surface.as_ref() else {
+            return;
+        };
         let wide: Vec<u16> = HSTRING::from(text).as_wide().to_vec();
         unsafe {
-            self.surface.solid_brush.SetColor(&color.to_d2d());
-            self.surface.d2d_ctx.DrawText(
+            surface.solid_brush.SetColor(&color.to_d2d());
+            surface.d2d_ctx.DrawText(
                 &wide,
                 fmt,
                 &to_d2d_rect(rect),
-                &self.surface.solid_brush,
+                &surface.solid_brush,
                 D2D1_DRAW_TEXT_OPTIONS_CLIP,
                 windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
             );
@@ -3147,6 +3125,9 @@ impl SettingsState {
     }
 
     fn draw_tabular_text(&self, text: &str, fmt: &IDWriteTextFormat, rect: RectF, color: Rgba) {
+        let Some(surface) = self.surface.as_ref() else {
+            return;
+        };
         if text.is_empty() || rect.width <= 1.0 || rect.height <= 1.0 {
             return;
         }
@@ -3166,14 +3147,14 @@ impl SettingsState {
                     length: wide.len() as u32,
                 },
             );
-            self.surface.solid_brush.SetColor(&color.to_d2d());
-            self.surface.d2d_ctx.DrawTextLayout(
+            surface.solid_brush.SetColor(&color.to_d2d());
+            surface.d2d_ctx.DrawTextLayout(
                 D2D_POINT_2F {
                     x: rect.x,
                     y: rect.y,
                 },
                 &layout,
-                &self.surface.solid_brush,
+                &surface.solid_brush,
                 D2D1_DRAW_TEXT_OPTIONS_CLIP,
             );
         }
@@ -3203,13 +3184,16 @@ impl SettingsHost {
             lpszClassName: SETTINGS_CLASS_NAME,
             ..Default::default()
         };
-        if unsafe { RegisterClassExW(&wc) } == 0 {
+        if unsafe { RegisterClassExW(&wc) } == 0
+            && unsafe { GetLastError() } != ERROR_CLASS_ALREADY_EXISTS
+        {
             return Err(String::from("RegisterClassExW(Settings) failed"));
         }
 
         let hide_taskbar = core.borrow().taskbar_settings().hide_taskbar;
-        let autostart_enabled = core.borrow().is_autostart_enabled();
-        let autostart_subtitle = core.borrow().autostart_status_note();
+        // Avoid synchronous schtasks.exe query on cold-boot; refreshed in refresh_live_state_before_open().
+        let autostart_enabled = false;
+        let autostart_subtitle = "Launch LimzShell automatically at sign-in";
         let updater_status = core.borrow().updater_status_snapshot();
         let (intercept_win, intercept_alt_tab) = core.borrow().hook_flags();
         let initial_layout = build_settings_layout(
@@ -3246,10 +3230,9 @@ impl SettingsHost {
         }
         .map_err(|e| format!("CreateWindowExW(Settings) failed: {e}"))?;
 
-        let (surface, formats) = {
+        let formats = {
             let dev = gpu.borrow();
-            let surf = dev.create_window_surface(hwnd, w_px, h_px, scale)?;
-            let fmts = SettingsFormats {
+            SettingsFormats {
                 brand_title: dev.build_text_format(
                     DWRITE_FONT_WEIGHT_SEMI_BOLD,
                     13.5,
@@ -3290,8 +3273,7 @@ impl SettingsHost {
                     12.0,
                     DWRITE_TEXT_ALIGNMENT_LEADING,
                 )?,
-            };
-            (surf, fmts)
+            }
         };
 
         let palette = ThemePalette::resolve(
@@ -3317,7 +3299,7 @@ impl SettingsHost {
             updater_status,
             palette,
             gpu,
-            surface,
+            surface: None,
             formats,
             core,
             layout: initial_layout,
@@ -3512,6 +3494,22 @@ unsafe extern "system" fn settings_wnd_proc(
             if wparam.0 == CORE_EVENT_UPDATER {
                 st.updater_status = st.core.borrow().updater_status_snapshot();
                 st.rebuild_controls();
+            }
+            LRESULT(0)
+        }
+        WM_DPICHANGED => {
+            let new_dpi = ((wparam.0 >> 16) & 0xFFFF) as u32;
+            if new_dpi > 0 {
+                st.scale = (new_dpi as f32 / 96.0).clamp(0.5, 4.0);
+                if st.visible {
+                    st.dirty = true;
+                }
+            }
+            LRESULT(0)
+        }
+        WM_DISPLAYCHANGE => {
+            if st.visible {
+                st.dirty = true;
             }
             LRESULT(0)
         }

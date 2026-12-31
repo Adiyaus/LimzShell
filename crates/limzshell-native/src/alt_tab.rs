@@ -12,7 +12,9 @@ use limzshell_core::services::preview::RawWindowPreviewBgra;
 use limzshell_core::services::switcher::step_switcher_index;
 use windows::core::{w, HSTRING, PCWSTR};
 use windows::Foundation::Numerics::Matrix3x2;
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Foundation::{
+    GetLastError, ERROR_CLASS_ALREADY_EXISTS, HWND, LPARAM, LRESULT, RECT, WPARAM,
+};
 use windows::Win32::Graphics::Direct2D::Common::{D2D1_COLOR_F, D2D_RECT_F};
 use windows::Win32::Graphics::Direct2D::{
     ID2D1Bitmap1, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE,
@@ -31,7 +33,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetWindowLongPtrW, LoadCursorW, PostMessageW,
     RegisterClassExW, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWLP_USERDATA, HWND_TOPMOST,
     IDC_ARROW, SWP_NOACTIVATE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNOACTIVATE, WM_CLOSE,
-    WM_DESTROY, WM_KEYDOWN, WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEMOVE, WNDCLASSEXW,
+    WM_DESTROY, WM_DPICHANGED, WM_KEYDOWN, WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEMOVE, WNDCLASSEXW,
     WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
@@ -43,7 +45,9 @@ use crate::bridge::{
 use crate::dock_graphics::{create_bitmap_from_pbgra, create_bitmap_from_rgba};
 use crate::dock_state::{CENTER_ALTTAB_BODY_HEIGHT, CENTER_ALTTAB_MAX_BODY_WIDTH};
 use crate::dock_window::{primary_monitor_rect_and_scale, EmbeddedBodySnapshot};
-use crate::gpu::{is_device_lost, SharedGraphicsDevice, WindowRenderSurface};
+use crate::gpu::{
+    ensure_lazy_window_surface, is_device_lost, SharedGraphicsDevice, WindowRenderSurface,
+};
 use crate::icons::{draw_lucide_centered, LucideIcon};
 use crate::layout::RectF;
 use crate::spring::{
@@ -56,6 +60,7 @@ use crate::window::{
 };
 
 const ALTTAB_CLASS_NAME: PCWSTR = w!("LimzShellNativeAltTab");
+const WM_DISPLAYCHANGE: u32 = 0x007E;
 const ALTTAB_WINDOW_TITLE: PCWSTR = w!("LimzShell AltTab Switcher");
 const ALTTAB_MAX_BODY_WIDTH_DIP: f32 = CENTER_ALTTAB_MAX_BODY_WIDTH;
 const ALTTAB_BODY_HEIGHT_DIP: f32 = CENTER_ALTTAB_BODY_HEIGHT;
@@ -179,7 +184,7 @@ struct AltTabState {
     scale: f32,
     palette: ThemePalette,
     gpu: Rc<RefCell<SharedGraphicsDevice>>,
-    surface: WindowRenderSurface,
+    surface: Option<WindowRenderSurface>,
     formats: AltTabFormats,
     core: Rc<RefCell<CoreBridge>>,
     windows: Vec<RunningApp>,
@@ -282,6 +287,9 @@ impl AltTabState {
 
     fn load_window_icons(&mut self) {
         self.icon_bitmaps.clear();
+        let Some(surface) = self.surface.as_ref() else {
+            return;
+        };
         let core = self.core.borrow();
         for win in &self.windows {
             let key = win
@@ -292,7 +300,7 @@ impl AltTabState {
             let hwnd = Some(HWND(win.hwnd as *mut c_void));
             if let Some(png) = core.get_app_icon_png_bytes(key, hwnd) {
                 if let Some((w, h, rgba)) = image_bytes_to_rgba(&png, 32) {
-                    if let Some(bmp) = create_bitmap_from_rgba(&self.surface.d2d_ctx, w, h, &rgba) {
+                    if let Some(bmp) = create_bitmap_from_rgba(&surface.d2d_ctx, w, h, &rgba) {
                         self.icon_bitmaps.insert(win.hwnd, bmp);
                     }
                 }
@@ -384,13 +392,18 @@ impl AltTabState {
         };
         let w_px = (ALTTAB_CANVAS_WIDTH_DIP * scale).round().max(1.0) as u32;
         let h_px = (ALTTAB_CANVAS_HEIGHT_DIP * scale).round().max(1.0) as u32;
-        if (self.scale - scale).abs() > 0.01
-            || self.surface.width_px != w_px
-            || self.surface.height_px != h_px
-        {
-            self.scale = scale;
-            let mut dev = self.gpu.borrow_mut();
-            let _ = self.surface.resize(&mut dev, w_px, h_px, scale);
+        self.scale = scale;
+        if ensure_lazy_window_surface(
+            &mut self.surface,
+            &self.gpu,
+            self.hwnd,
+            true,
+            w_px,
+            h_px,
+            scale,
+        ) {
+            self.preview_bitmaps.clear();
+            self.icon_bitmaps.clear();
         }
 
         self.load_window_icons();
@@ -527,12 +540,12 @@ impl AltTabState {
         if !self.morph.is_open_or_opening() {
             return;
         }
-        if let Some(bmp) = create_bitmap_from_pbgra(
-            &self.surface.d2d_ctx,
-            frame.width,
-            frame.height,
-            &frame.pbgra,
-        ) {
+        let Some(surface) = self.surface.as_ref() else {
+            return;
+        };
+        if let Some(bmp) =
+            create_bitmap_from_pbgra(&surface.d2d_ctx, frame.width, frame.height, &frame.pbgra)
+        {
             self.preview_bitmaps.insert(frame.hwnd, bmp);
             self.dirty = true;
         }
@@ -587,29 +600,39 @@ impl AltTabState {
             return false;
         }
         self.dirty = false;
-        if self.surface.generation != self.gpu.borrow().generation() {
-            let dev = self.gpu.borrow();
-            if let Ok(surf) = dev.create_window_surface(
-                self.hwnd,
-                self.surface.width_px,
-                self.surface.height_px,
-                self.scale,
-            ) {
-                self.surface = surf;
-            }
+        let w_px = (ALTTAB_CANVAS_WIDTH_DIP * self.scale).round().max(1.0) as u32;
+        let h_px = (ALTTAB_CANVAS_HEIGHT_DIP * self.scale).round().max(1.0) as u32;
+        if ensure_lazy_window_surface(
+            &mut self.surface,
+            &self.gpu,
+            self.hwnd,
+            true,
+            w_px,
+            h_px,
+            self.scale,
+        ) {
+            self.preview_bitmaps.clear();
+            self.icon_bitmaps.clear();
+        }
+        if self.surface.is_none() {
+            return false;
         }
         let res = self.draw_frame();
         if let Err(err) = res {
             if is_device_lost(err.code()) {
+                self.surface = None;
+                self.preview_bitmaps.clear();
+                self.icon_bitmaps.clear();
                 let _ = self.gpu.borrow_mut().recreate();
-                let dev = self.gpu.borrow();
-                if let Ok(surf) = dev.create_window_surface(
+                if ensure_lazy_window_surface(
+                    &mut self.surface,
+                    &self.gpu,
                     self.hwnd,
-                    self.surface.width_px,
-                    self.surface.height_px,
+                    true,
+                    w_px,
+                    h_px,
                     self.scale,
                 ) {
-                    self.surface = surf;
                     let _ = self.draw_frame();
                 }
             }
@@ -618,7 +641,10 @@ impl AltTabState {
     }
 
     fn draw_frame(&self) -> windows::core::Result<()> {
-        let ctx = &self.surface.d2d_ctx;
+        let Some(surface) = self.surface.as_ref() else {
+            return Ok(());
+        };
+        let ctx = &surface.d2d_ctx;
         let p = self.palette;
         let clip_rect = RectF {
             x: 0.0,
@@ -667,7 +693,7 @@ impl AltTabState {
             }
 
             ctx.EndDraw(None, None)?;
-            let hr = self.surface.swap_chain.Present(0, DXGI_PRESENT(0));
+            let hr = surface.swap_chain.Present(0, DXGI_PRESENT(0));
             if hr.is_err() {
                 return Err(windows::core::Error::from(hr));
             }
@@ -676,7 +702,10 @@ impl AltTabState {
     }
 
     fn draw_cards_interior(&self, p: ThemePalette) {
-        let ctx = &self.surface.d2d_ctx;
+        let Some(surface) = self.surface.as_ref() else {
+            return;
+        };
+        let ctx = &surface.d2d_ctx;
         let (avail_w, _) = self.active_viewport();
         let deck = self.deck_layout();
         if deck.cards.is_empty() {
@@ -715,22 +744,18 @@ impl AltTabState {
                 width: sample_card.width,
                 height: sample_card.height,
             };
-            self.surface
-                .solid_brush
-                .SetColor(&p.tile_active_bg.to_d2d());
-            ctx.FillRoundedRectangle(&rr(sel_r, 12.0), &self.surface.solid_brush);
-            self.surface
-                .solid_brush
-                .SetColor(&p.tile_active_border.to_d2d());
-            ctx.DrawRoundedRectangle(&rr(sel_r, 12.0), &self.surface.solid_brush, 1.0, None);
+            surface.solid_brush.SetColor(&p.tile_active_bg.to_d2d());
+            ctx.FillRoundedRectangle(&rr(sel_r, 12.0), &surface.solid_brush);
+            surface.solid_brush.SetColor(&p.tile_active_border.to_d2d());
+            ctx.DrawRoundedRectangle(&rr(sel_r, 12.0), &surface.solid_brush, 1.0, None);
             let sel_bar = RectF {
                 x: sel_r.x + 22.0,
                 y: sel_r.bottom() - 2.0,
                 width: (sel_r.width - 44.0).max(16.0),
                 height: 2.0,
             };
-            self.surface.solid_brush.SetColor(&p.accent.to_d2d());
-            ctx.FillRoundedRectangle(&rr(sel_bar, 1.0), &self.surface.solid_brush);
+            surface.solid_brush.SetColor(&p.accent.to_d2d());
+            ctx.FillRoundedRectangle(&rr(sel_bar, 1.0), &surface.solid_brush);
 
             for (abs_i, content_card) in deck.cards.into_iter().enumerate() {
                 let card = RectF {
@@ -749,10 +774,10 @@ impl AltTabState {
                     } else {
                         p.card_bg
                     };
-                    self.surface.solid_brush.SetColor(&bg.to_d2d());
-                    ctx.FillRoundedRectangle(&rr(card, 12.0), &self.surface.solid_brush);
-                    self.surface.solid_brush.SetColor(&p.card_border.to_d2d());
-                    ctx.DrawRoundedRectangle(&rr(card, 12.0), &self.surface.solid_brush, 1.0, None);
+                    surface.solid_brush.SetColor(&bg.to_d2d());
+                    ctx.FillRoundedRectangle(&rr(card, 12.0), &surface.solid_brush);
+                    surface.solid_brush.SetColor(&p.card_border.to_d2d());
+                    ctx.DrawRoundedRectangle(&rr(card, 12.0), &surface.solid_brush, 1.0, None);
                 }
 
                 // App icon (16x16) + truncated window title.
@@ -772,8 +797,8 @@ impl AltTabState {
                         None,
                     );
                 } else {
-                    self.surface.solid_brush.SetColor(&p.well_bg.to_d2d());
-                    ctx.FillRoundedRectangle(&rr(icon_r, 4.0), &self.surface.solid_brush);
+                    surface.solid_brush.SetColor(&p.well_bg.to_d2d());
+                    ctx.FillRoundedRectangle(&rr(icon_r, 4.0), &surface.solid_brush);
                     let initial: String = win
                         .title
                         .chars()
@@ -824,19 +849,19 @@ impl AltTabState {
                         radiusX: close_r.width * 0.5,
                         radiusY: close_r.height * 0.5,
                     };
-                    self.surface.solid_brush.SetColor(&close_bg.to_d2d());
-                    ctx.FillEllipse(&circle, &self.surface.solid_brush);
+                    surface.solid_brush.SetColor(&close_bg.to_d2d());
+                    ctx.FillEllipse(&circle, &surface.solid_brush);
                     if close_hov {
-                        self.surface
+                        surface
                             .solid_brush
                             .SetColor(&p.semantic_crimson.with_alpha(0.55).to_d2d());
-                        ctx.DrawEllipse(&circle, &self.surface.solid_brush, 1.0, None);
+                        ctx.DrawEllipse(&circle, &surface.solid_brush, 1.0, None);
                     }
                     let gpu = self.gpu.borrow();
                     draw_lucide_centered(
                         ctx,
                         &gpu,
-                        &self.surface.solid_brush,
+                        &surface.solid_brush,
                         LucideIcon::X,
                         cx,
                         cy,
@@ -853,8 +878,8 @@ impl AltTabState {
                     height: (card.height - 39.0).max(24.0),
                 };
                 let thumb_rr = rr(thumb_r, 6.0);
-                self.surface.solid_brush.SetColor(&p.well_bg.to_d2d());
-                ctx.FillRoundedRectangle(&thumb_rr, &self.surface.solid_brush);
+                surface.solid_brush.SetColor(&p.well_bg.to_d2d());
+                ctx.FillRoundedRectangle(&thumb_rr, &surface.solid_brush);
 
                 if let Some(bmp) = self.preview_bitmaps.get(&win.hwnd) {
                     if let Ok(clip) = self
@@ -894,21 +919,24 @@ impl AltTabState {
                     self.draw_text(badge, &self.formats.badge, thumb_r, p.text_secondary);
                 }
 
-                self.surface.solid_brush.SetColor(&p.divider.to_d2d());
-                ctx.DrawRoundedRectangle(&thumb_rr, &self.surface.solid_brush, 1.0, None);
+                surface.solid_brush.SetColor(&p.divider.to_d2d());
+                ctx.DrawRoundedRectangle(&thumb_rr, &surface.solid_brush, 1.0, None);
             }
         }
     }
 
     fn draw_text(&self, text: &str, fmt: &IDWriteTextFormat, rect: RectF, color: Rgba) {
+        let Some(surface) = self.surface.as_ref() else {
+            return;
+        };
         let wide: Vec<u16> = HSTRING::from(text).as_wide().to_vec();
         unsafe {
-            self.surface.solid_brush.SetColor(&color.to_d2d());
-            self.surface.d2d_ctx.DrawText(
+            surface.solid_brush.SetColor(&color.to_d2d());
+            surface.d2d_ctx.DrawText(
                 &wide,
                 fmt,
                 &to_d2d_rect(rect),
-                &self.surface.solid_brush,
+                &surface.solid_brush,
                 D2D1_DRAW_TEXT_OPTIONS_CLIP,
                 windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
             );
@@ -939,7 +967,9 @@ impl AltTabSwitcherHost {
             lpszClassName: ALTTAB_CLASS_NAME,
             ..Default::default()
         };
-        if unsafe { RegisterClassExW(&wc) } == 0 {
+        if unsafe { RegisterClassExW(&wc) } == 0
+            && unsafe { GetLastError() } != ERROR_CLASS_ALREADY_EXISTS
+        {
             return Err(String::from("RegisterClassExW(AltTab) failed"));
         }
 
@@ -965,10 +995,9 @@ impl AltTabSwitcherHost {
         }
         .map_err(|e| format!("CreateWindowExW(AltTab) failed: {e}"))?;
 
-        let (surface, formats) = {
+        let formats = {
             let dev = gpu.borrow();
-            let surf = dev.create_window_surface(hwnd, w_px, h_px, scale)?;
-            let fmts = AltTabFormats {
+            AltTabFormats {
                 header: dev.build_text_format(
                     DWRITE_FONT_WEIGHT_MEDIUM,
                     11.0,
@@ -989,8 +1018,7 @@ impl AltTabSwitcherHost {
                     11.0,
                     DWRITE_TEXT_ALIGNMENT_CENTER,
                 )?,
-            };
-            (surf, fmts)
+            }
         };
 
         core.borrow().register_alt_tab_hwnd(hwnd);
@@ -1005,7 +1033,7 @@ impl AltTabSwitcherHost {
             scale,
             palette,
             gpu,
-            surface,
+            surface: None,
             formats,
             core,
             windows: Vec::new(),
@@ -1212,6 +1240,22 @@ unsafe extern "system" fn alttab_wnd_proc(
                 .find(|(_, r)| r.contains(lx, ly))
             {
                 st.close_window_at(abs_i);
+            }
+            LRESULT(0)
+        }
+        WM_DPICHANGED => {
+            let new_dpi = ((wparam.0 >> 16) & 0xFFFF) as u32;
+            if new_dpi > 0 {
+                st.scale = (new_dpi as f32 / 96.0).clamp(0.5, 4.0);
+                if st.morph.is_visible() {
+                    st.dirty = true;
+                }
+            }
+            LRESULT(0)
+        }
+        WM_DISPLAYCHANGE => {
+            if st.morph.is_visible() {
+                st.dirty = true;
             }
             LRESULT(0)
         }

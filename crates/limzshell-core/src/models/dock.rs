@@ -1,10 +1,8 @@
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct RunningApp {
-    #[cfg_attr(feature = "ts-export", ts(type = "number"))]
     pub hwnd: isize,
     pub title: String,
     pub process_name: String,
@@ -16,10 +14,8 @@ pub struct RunningApp {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct WindowPreview {
-    #[cfg_attr(feature = "ts-export", ts(type = "number"))]
     pub hwnd: isize,
     pub title: String,
     pub is_minimized: bool,
@@ -27,7 +23,6 @@ pub struct WindowPreview {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct WindowsPinnedApp {
     pub id: String,
@@ -35,13 +30,11 @@ pub struct WindowsPinnedApp {
     pub name: String,
     pub launch_path: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "ts-export", ts(optional))]
     pub args: Option<String>,
     pub icon_base64: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct DockRect {
     pub x: f64,
@@ -51,10 +44,8 @@ pub struct DockRect {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct WindowInfo {
-    #[cfg_attr(feature = "ts-export", ts(type = "number"))]
     pub hwnd: isize,
     pub title: String,
     pub process_name: String,
@@ -65,7 +56,6 @@ pub struct WindowInfo {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub enum FullscreenMode {
     #[default]
@@ -75,7 +65,6 @@ pub enum FullscreenMode {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct EdgePeekEvent {
     pub peeking: bool,
@@ -84,20 +73,17 @@ pub struct EdgePeekEvent {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct FullscreenEvent {
     pub is_fullscreen: bool,
     #[serde(default)]
     pub mode: FullscreenMode,
     pub reason: Option<String>,
-    #[cfg_attr(feature = "ts-export", ts(type = "number | null"))]
     pub foreground_hwnd: Option<isize>,
     pub bypass_hooks: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 #[serde(rename_all = "lowercase")]
 pub enum MaximizedDockBehavior {
     #[default]
@@ -115,7 +101,6 @@ fn default_suppress_native_toasts() -> bool {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct TaskbarSettings {
     pub hide_taskbar: bool,
@@ -138,24 +123,20 @@ impl Default for TaskbarSettings {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct SwitcherOpenEvent {
     pub windows: Vec<RunningApp>,
-    #[cfg_attr(feature = "ts-export", ts(type = "number"))]
     pub initial_index: usize,
     pub reverse: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct SwitcherStepEvent {
     pub reverse: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct DockVisibilityEvent {
     pub auto_hidden: bool,
@@ -163,7 +144,6 @@ pub struct DockVisibilityEvent {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct EmergencyRestoreEvent {
     pub message: String,

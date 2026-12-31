@@ -1,20 +1,11 @@
-# Dependencies
-node_modules/
-.pnp
-.pnp.js
-
 # Build outputs
-dist/
-dist-ssr/
+crates/target/
 dist-v2/
 *.local
 
-# Rust / Tauri & Project-local Toolchain
+# Project-local toolchain & git worktrees
 .toolchain/
-src-tauri/target/
-src-tauri/bundle-bin/
-src-tauri/WixTools/
-src-tauri/gen/schemas/
+.worktrees/
 
 # Environment variables
 .env
@@ -22,9 +13,6 @@ src-tauri/gen/schemas/
 .env.*.local
 
 # Logs
-npm-debug.log*
-yarn-debug.log*
-pnpm-debug.log*
 *.log
 
 # OS & Editor artifacts

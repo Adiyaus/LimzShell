@@ -1,4 +1,4 @@
-# LimzShell Project-Local Environment Activator
+# LimzShell Project-Local Rust Toolchain Activator
 # Usage (dot-source): . .\use-env.ps1
 
 $ProjectRoot = $PSScriptRoot
@@ -11,11 +11,6 @@ function Prepend-PathOnce {
     if ($entries -notcontains $resolved) {
         $env:PATH = "$resolved;$env:PATH"
     }
-}
-
-$LocalNode = Join-Path $ProjectRoot ".toolchain\node"
-if (Test-Path $LocalNode) {
-    Prepend-PathOnce -Dir $LocalNode
 }
 
 $LocalRustup = Join-Path $ProjectRoot ".toolchain\rustup"
@@ -35,27 +30,15 @@ if ((Test-Path $LocalRustup) -and (Test-Path $LocalCargo)) {
     }
 }
 
-Write-Host "=== LimzShell Active Toolchain ===" -ForegroundColor Cyan
-if (Get-Command node -ErrorAction SilentlyContinue) {
-    Write-Host ("node  : {0} ({1})" -f (node -v), (Get-Command node).Source)
-} else {
-    Write-Host "node  : NOT FOUND" -ForegroundColor Red
-}
-
-if (Get-Command npm -ErrorAction SilentlyContinue) {
-    Write-Host ("npm   : {0} ({1})" -f (npm -v), (Get-Command npm).Source)
-} else {
-    Write-Host "npm   : NOT FOUND" -ForegroundColor Red
-}
-
+Write-Host "=== LimzShell Active Rust Toolchain ===" -ForegroundColor Cyan
 if (Get-Command rustc -ErrorAction SilentlyContinue) {
     Write-Host ("rustc : {0} ({1})" -f (rustc --version), (Get-Command rustc).Source)
 } else {
-    Write-Host "rustc : NOT FOUND" -ForegroundColor Yellow
+    Write-Host "rustc : NOT FOUND" -ForegroundColor Red
 }
 
 if (Get-Command cargo -ErrorAction SilentlyContinue) {
     Write-Host ("cargo : {0} ({1})" -f (cargo --version), (Get-Command cargo).Source)
 } else {
-    Write-Host "cargo : NOT FOUND" -ForegroundColor Yellow
+    Write-Host "cargo : NOT FOUND" -ForegroundColor Red
 }

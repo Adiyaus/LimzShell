@@ -71,7 +71,7 @@ pub enum ShellEvent {
     UpdateStatusUpdated(UpdaterStatus),
 }
 
-/// Host-provided sink receiving core domain events (Tauri IPC emitter or Win32 `PostMessageW`).
+/// Host-provided sink receiving core domain events (e.g., Win32 `PostMessageW`).
 pub trait ShellEventSink: Send + Sync + 'static {
     fn emit(&self, event: ShellEvent);
 }

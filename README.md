@@ -87,7 +87,7 @@ LimzShell v2 Native replaces the Windows 11 taskbar with a pure Rust desktop she
 ## Installation
 
 ### Download Installer or Portable ZIP (Recommended)
-1. Download **`LimzShell_2.0.5_x64-setup.exe`** (per-user NSIS installer, zero UAC) or **`LimzShell_2.0.5_x64_portable.zip`** from the [**Latest Release**](https://github.com/Adiyaus/LimzShell/releases/latest).
+1. Download **`LimzShell_2.1.0_x64-setup.exe`** (per-user NSIS installer, zero UAC) or **`LimzShell_2.1.0_x64_portable.zip`** from the [**Latest Release**](https://github.com/Adiyaus/LimzShell/releases/latest).
 2. Run the installer (or extract both `limzshell-native.exe` and `limzshell-watchdog.exe` from the portable ZIP into the same folder). *(If Windows SmartScreen appears on unsigned community builds, click **More info -> Run anyway**.)*
 
 ### Failsafe Recovery

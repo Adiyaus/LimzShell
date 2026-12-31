@@ -115,10 +115,16 @@ Section "LimzShell Core (Required)" SecCore
   WriteRegDWORD HKCU "${UNINSTALL_REG_KEY}" "NoRepair" 1
   WriteRegDWORD HKCU "${UNINSTALL_REG_KEY}" "EstimatedSize" "$0"
 
-  ; Refresh existing HKCU Run autostart entry on upgrade so moved installs stay valid
+  ; Refresh existing autostart entry on upgrade so moved installs stay valid
   ReadRegStr $0 HKCU "${AUTOSTART_REG_KEY}" "${APP_NAME}"
+  nsExec::ExecToStack 'schtasks /Query /TN LimzShellAutoStart'
+  Pop $1
+  Pop $2
   ${If} $0 != ""
-    WriteRegStr HKCU "${AUTOSTART_REG_KEY}" "${APP_NAME}" '"$INSTDIR\${APP_EXE}" --autostart'
+  ${OrIf} $1 == 0
+    nsExec::ExecToStack '"$INSTDIR\${APP_EXE}" --register-autostart'
+    Pop $3
+    Pop $4
   ${EndIf}
 SectionEnd
 
@@ -127,8 +133,9 @@ Section "Desktop Shortcut" SecDesktop
 SectionEnd
 
 Section "Start LimzShell with Windows" SecAutostart
-  WriteRegStr HKCU "${AUTOSTART_REG_KEY}" "${APP_NAME}" '"$INSTDIR\${APP_EXE}" --autostart'
-  DeleteRegValue HKCU "${STARTUP_APPROVED_REG_KEY}" "${APP_NAME}"
+  nsExec::ExecToStack '"$INSTDIR\${APP_EXE}" --register-autostart'
+  Pop $0
+  Pop $1
 SectionEnd
 
 !insertmacro MUI_FUNCTION_DESCRIPTION_BEGIN

@@ -13,7 +13,6 @@ use windows::Win32::Storage::FileSystem::{
     FindCloseChangeNotification, FindFirstChangeNotificationW, FindNextChangeNotification,
     FILE_NOTIFY_CHANGE_LAST_WRITE, FILE_NOTIFY_CHANGE_SIZE,
 };
-use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows::Win32::System::Threading::WaitForSingleObject;
 use windows::UI::Notifications::Management::{
@@ -667,9 +666,7 @@ pub fn merge_notifications_snapshot(
 }
 
 pub fn query_notification_access_status() -> NotificationAccessStatus {
-    unsafe {
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-    }
+    let _com = crate::services::hud::enter_com_mta();
     if let Ok(listener) = UserNotificationListener::Current() {
         if let Ok(status) = listener.GetAccessStatus() {
             if status == UserNotificationListenerAccessStatus::Allowed {
@@ -697,9 +694,7 @@ pub fn query_notification_access_status() -> NotificationAccessStatus {
 }
 
 fn read_winrt_user_notifications() -> Option<Vec<ShellNotification>> {
-    unsafe {
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-    }
+    let _com = crate::services::hud::enter_com_mta();
     let listener = UserNotificationListener::Current().ok()?;
     let status = listener.GetAccessStatus().ok()?;
     if status != UserNotificationListenerAccessStatus::Allowed {

@@ -1,4 +1,5 @@
 pub mod autostart;
+mod autostart_task;
 pub mod caffeine;
 pub mod diagnostics;
 pub mod flyout_cloak;

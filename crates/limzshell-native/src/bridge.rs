@@ -31,7 +31,7 @@ use limzshell_core::os::keyboard_hook::{
 use limzshell_core::os::privacy::{init_privacy_subsystem, shutdown_privacy_monitor};
 use limzshell_core::os::taskbar::{
     apply_native_work_area_reservation, hide_windows_taskbar_core, install_core_panic_restore_hook,
-    load_default_taskbar_settings, resolve_default_taskbar_settings_path,
+    is_hide_taskbar_active, load_default_taskbar_settings, resolve_default_taskbar_settings_path,
     restore_windows_taskbar_core, save_taskbar_settings_to_disk, TaskbarHideHookGuard,
 };
 use limzshell_core::services::apps::{
@@ -58,8 +58,9 @@ use limzshell_core::services::dropzone::{
     process_images_blocking, reveal_path_blocking, zip_files_blocking,
 };
 use limzshell_core::services::hud::{
-    drain_latest_brightness, read_brightness, read_volume_and_mute, set_brightness_blocking,
-    set_master_mute_blocking, set_master_volume_blocking, start_hud_watchers, stop_hud_watchers,
+    drain_latest_brightness, enter_com_mta, read_brightness, read_volume_and_mute,
+    set_brightness_blocking, set_master_mute_blocking, set_master_volume_blocking,
+    start_hud_watchers, stop_hud_watchers,
 };
 use limzshell_core::services::icon_cache::BoundedIconCache;
 use limzshell_core::services::media::{
@@ -325,6 +326,181 @@ enum StatsWatcherCmd {
     Stop,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum AudioWorkerCmd {
+    SetMasterVolume(u8),
+    SetMasterMute(bool),
+    SetAppVolume { session_id: String, percent: u8 },
+    SetAppMute { session_id: String, muted: bool },
+    RefreshSessions,
+    RefreshOutputs,
+    SetDefaultOutput(String),
+    Stop,
+}
+
+fn push_coalesced_audio_cmd(batch: &mut Vec<AudioWorkerCmd>, cmd: AudioWorkerCmd) -> bool {
+    match cmd {
+        AudioWorkerCmd::Stop => return true,
+        AudioWorkerCmd::SetMasterVolume(v) => {
+            batch.retain(|c| !matches!(c, AudioWorkerCmd::SetMasterVolume(_)));
+            batch.push(AudioWorkerCmd::SetMasterVolume(v));
+        }
+        AudioWorkerCmd::SetMasterMute(m) => {
+            batch.retain(|c| !matches!(c, AudioWorkerCmd::SetMasterMute(_)));
+            batch.push(AudioWorkerCmd::SetMasterMute(m));
+        }
+        AudioWorkerCmd::SetAppVolume {
+            session_id,
+            percent,
+        } => {
+            batch.retain(|c| {
+                !matches!(c, AudioWorkerCmd::SetAppVolume { session_id: s, .. } if *s == session_id)
+            });
+            batch.push(AudioWorkerCmd::SetAppVolume {
+                session_id,
+                percent,
+            });
+        }
+        AudioWorkerCmd::SetAppMute { session_id, muted } => {
+            batch.retain(|c| {
+                !matches!(c, AudioWorkerCmd::SetAppMute { session_id: s, .. } if *s == session_id)
+            });
+            batch.push(AudioWorkerCmd::SetAppMute { session_id, muted });
+        }
+        AudioWorkerCmd::RefreshSessions => {
+            if !batch
+                .iter()
+                .any(|c| matches!(c, AudioWorkerCmd::RefreshSessions))
+            {
+                batch.push(AudioWorkerCmd::RefreshSessions);
+            }
+        }
+        AudioWorkerCmd::RefreshOutputs => {
+            if !batch
+                .iter()
+                .any(|c| matches!(c, AudioWorkerCmd::RefreshOutputs))
+            {
+                batch.push(AudioWorkerCmd::RefreshOutputs);
+            }
+        }
+        AudioWorkerCmd::SetDefaultOutput(id) => {
+            batch.retain(|c| !matches!(c, AudioWorkerCmd::SetDefaultOutput(_)));
+            batch.push(AudioWorkerCmd::SetDefaultOutput(id));
+        }
+    }
+    false
+}
+
+fn coalesce_audio_cmds(
+    first: AudioWorkerCmd,
+    rx: &mpsc::Receiver<AudioWorkerCmd>,
+) -> (Vec<AudioWorkerCmd>, bool) {
+    let mut batch = Vec::with_capacity(4);
+    if push_coalesced_audio_cmd(&mut batch, first) {
+        return (batch, true);
+    }
+    while let Ok(next) = rx.try_recv() {
+        if push_coalesced_audio_cmd(&mut batch, next) {
+            return (batch, true);
+        }
+    }
+    (batch, false)
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum IoWorkerCmd {
+    CaptureDockPreview { hwnd: isize },
+    CaptureAltTabPreview { hwnd: isize, target_hwnd: isize },
+    RefreshNetworkAndMic,
+    ToggleWifi,
+    ToggleBluetooth,
+    ToggleMicMute,
+    RefreshWifiList { trigger_scan: bool },
+    ConnectWifi(String),
+    DisconnectWifi,
+    RefreshBtList(Vec<BatteryDevice>),
+    SaveLaunchStats(Vec<AppLaunchStat>),
+    Stop,
+}
+
+fn push_coalesced_io_cmd(batch: &mut Vec<IoWorkerCmd>, cmd: IoWorkerCmd) -> bool {
+    match cmd {
+        IoWorkerCmd::Stop => return true,
+        IoWorkerCmd::CaptureDockPreview { hwnd } => {
+            batch.retain(|c| !matches!(c, IoWorkerCmd::CaptureDockPreview { .. }));
+            batch.push(IoWorkerCmd::CaptureDockPreview { hwnd });
+        }
+        IoWorkerCmd::CaptureAltTabPreview { hwnd, target_hwnd } => {
+            batch.retain(|c| !matches!(c, IoWorkerCmd::CaptureAltTabPreview { .. }));
+            batch.push(IoWorkerCmd::CaptureAltTabPreview { hwnd, target_hwnd });
+        }
+        IoWorkerCmd::RefreshNetworkAndMic => {
+            if !batch
+                .iter()
+                .any(|c| matches!(c, IoWorkerCmd::RefreshNetworkAndMic))
+            {
+                batch.push(IoWorkerCmd::RefreshNetworkAndMic);
+            }
+        }
+        IoWorkerCmd::RefreshWifiList { trigger_scan } => {
+            let mut merged_scan = trigger_scan;
+            batch.retain(|c| {
+                if let IoWorkerCmd::RefreshWifiList { trigger_scan: prev } = c {
+                    merged_scan |= *prev;
+                    false
+                } else {
+                    true
+                }
+            });
+            batch.push(IoWorkerCmd::RefreshWifiList {
+                trigger_scan: merged_scan,
+            });
+        }
+        IoWorkerCmd::RefreshBtList(bats) => {
+            batch.retain(|c| !matches!(c, IoWorkerCmd::RefreshBtList(_)));
+            batch.push(IoWorkerCmd::RefreshBtList(bats));
+        }
+        IoWorkerCmd::SaveLaunchStats(stats) => {
+            batch.retain(|c| !matches!(c, IoWorkerCmd::SaveLaunchStats(_)));
+            batch.push(IoWorkerCmd::SaveLaunchStats(stats));
+        }
+        other => batch.push(other),
+    }
+    false
+}
+
+fn coalesce_io_cmds(
+    first: IoWorkerCmd,
+    rx: &mpsc::Receiver<IoWorkerCmd>,
+) -> (Vec<IoWorkerCmd>, bool) {
+    let mut batch = Vec::with_capacity(4);
+    if push_coalesced_io_cmd(&mut batch, first) {
+        return (batch, true);
+    }
+    while let Ok(next) = rx.try_recv() {
+        if push_coalesced_io_cmd(&mut batch, next) {
+            return (batch, true);
+        }
+    }
+    (batch, false)
+}
+
+fn emit_network_radio_snapshot(sink: &Arc<dyn ShellEventSink>) {
+    let (wifi_conn, wifi_en, bt_en, label) = read_network_and_radios_core();
+    let (vol, muted) = read_volume_and_mute();
+    let (b_ok, b_val) = read_brightness();
+    sink.emit(ShellEvent::NetworkRadioUpdated(QuickControlsState {
+        volume_percent: vol,
+        is_muted: muted,
+        brightness_supported: b_ok,
+        brightness_percent: b_val,
+        wifi_connected: wifi_conn,
+        wifi_enabled: wifi_en,
+        bluetooth_enabled: bt_en,
+        network_label: label,
+    }));
+}
+
 pub struct CoreBridge {
     top_pill_hwnd: Arc<AtomicIsize>,
     bottom_dock_hwnd: Arc<AtomicIsize>,
@@ -371,7 +547,9 @@ pub struct CoreBridge {
     stats_include_processes: Arc<AtomicBool>,
     stats_cmd_tx: Option<mpsc::Sender<StatsWatcherCmd>>,
     brightness_tx: Option<mpsc::Sender<Option<u8>>>,
-    notification_access: NotificationAccessStatus,
+    audio_tx: Option<mpsc::Sender<AudioWorkerCmd>>,
+    io_tx: Option<mpsc::Sender<IoWorkerCmd>>,
+    notification_access: Arc<Mutex<NotificationAccessStatus>>,
     taskbar_settings: TaskbarSettings,
     intercept_win_key: bool,
     intercept_alt_tab: bool,
@@ -386,7 +564,6 @@ impl CoreBridge {
         primary_scale: f32,
     ) -> Self {
         install_core_panic_restore_hook();
-        sync_autostart_path_if_enabled();
 
         let top_pill_hwnd = Arc::new(AtomicIsize::new(0));
         let bottom_dock_hwnd = Arc::new(AtomicIsize::new(0));
@@ -409,10 +586,8 @@ impl CoreBridge {
         let latest_stash = Arc::new(Mutex::new(Vec::new()));
         let latest_clipboard = Arc::new(Mutex::new(Vec::new()));
         let latest_hud = Arc::new(Mutex::new(None));
-        let initial_vol = read_volume_and_mute();
-        let latest_volume = Arc::new(Mutex::new(initial_vol));
-        let (bright_ok, bright_val) = read_brightness();
-        let latest_brightness = Arc::new(Mutex::new((bright_ok, bright_val.unwrap_or(100))));
+        let latest_volume = Arc::new(Mutex::new((50u8, false)));
+        let latest_brightness = Arc::new(Mutex::new((false, 100u8)));
         let latest_dock_apps = Arc::new(Mutex::new(Vec::new()));
         let latest_weather = Arc::new(Mutex::new(WeatherSnapshot::default()));
         let latest_stats = Arc::new(Mutex::new(SystemStats::default()));
@@ -421,10 +596,10 @@ impl CoreBridge {
         let latest_audio_sessions = Arc::new(Mutex::new(Vec::new()));
         let latest_audio_outputs = Arc::new(Mutex::new(Vec::new()));
         let latest_network = Arc::new(Mutex::new(QuickControlsState {
-            volume_percent: initial_vol.0,
-            is_muted: initial_vol.1,
-            brightness_supported: bright_ok,
-            brightness_percent: bright_val,
+            volume_percent: 50,
+            is_muted: false,
+            brightness_supported: false,
+            brightness_percent: None,
             wifi_connected: false,
             wifi_enabled: false,
             bluetooth_enabled: false,
@@ -432,7 +607,7 @@ impl CoreBridge {
         }));
         let latest_wifi_list = Arc::new(Mutex::new(Vec::new()));
         let latest_bt_list = Arc::new(Mutex::new(Vec::new()));
-        let latest_mic = Arc::new(Mutex::new(read_microphone_status_core()));
+        let latest_mic = Arc::new(Mutex::new(MicrophoneStatus::default()));
         let latest_updater = Arc::new(Mutex::new(UpdaterStatus::default()));
         let updater_busy = Arc::new(AtomicBool::new(false));
         let installed_apps = Arc::new(Mutex::new(Vec::new()));
@@ -445,7 +620,7 @@ impl CoreBridge {
         let battery_paused = Arc::new(AtomicBool::new(false));
         let stats_paused = Arc::new(AtomicBool::new(false));
         let stats_include_processes = Arc::new(AtomicBool::new(false));
-        let notification_access = query_notification_access_status();
+        let notification_access = Arc::new(Mutex::new(NotificationAccessStatus::Unavailable));
 
         let sink: Arc<dyn ShellEventSink> = Arc::new(NativeEventSink {
             top_pill_hwnd: Arc::clone(&top_pill_hwnd),
@@ -475,21 +650,91 @@ impl CoreBridge {
         });
 
         let taskbar_settings = load_default_taskbar_settings();
-        let taskbar_hook = if taskbar_settings.hide_taskbar {
+        let deferred_work_area = if taskbar_settings.hide_taskbar {
             hide_windows_taskbar_core();
-            if let Some(mon) = primary_monitor_rect {
-                let _ = apply_native_work_area_reservation(
+            primary_monitor_rect.map(|mon| {
+                (
                     mon,
                     primary_scale as f64,
-                    true,
                     taskbar_settings.maximized_behavior,
-                    config,
-                );
-            }
+                    config.clone(),
+                )
+            })
+        } else {
+            None
+        };
+        let taskbar_hook = if taskbar_settings.hide_taskbar {
             Some(TaskbarHideHookGuard::install_on_current_ui_thread())
         } else {
             None
         };
+
+        // Hydrate blocking OS/COM/WMI/WinRT queries and work-area broadcast off the UI thread.
+        {
+            let h_sink = Arc::clone(&sink);
+            let h_vol = Arc::clone(&latest_volume);
+            let h_bright = Arc::clone(&latest_brightness);
+            let h_mic = Arc::clone(&latest_mic);
+            let h_outputs = Arc::clone(&latest_audio_outputs);
+            let h_notif_access = Arc::clone(&notification_access);
+            let h_dock_hwnd = Arc::clone(&bottom_dock_hwnd);
+            let h_pill_hwnd = Arc::clone(&top_pill_hwnd);
+            let _ = std::thread::Builder::new()
+                .name(String::from("limzshell-init-hydrate"))
+                .spawn(move || {
+                    let _com = enter_com_mta();
+                    if let Some((mon, scale, behavior, cfg)) = deferred_work_area {
+                        if is_hide_taskbar_active() {
+                            let _ = apply_native_work_area_reservation(
+                                mon, scale, true, behavior, &cfg,
+                            );
+                        }
+                    }
+
+                    let (vol, muted) = read_volume_and_mute();
+                    if let Ok(mut g) = h_vol.lock() {
+                        *g = (vol, muted);
+                    }
+                    let (b_ok, b_val) = read_brightness();
+                    if let Ok(mut g) = h_bright.lock() {
+                        *g = (b_ok, b_val.unwrap_or(100));
+                    }
+                    NativeEventSink::post_to(&h_dock_hwnd, CORE_EVENT_HARDWARE_HUD);
+
+                    let (wifi_conn, wifi_en, bt_en, label) = read_network_and_radios_core();
+                    h_sink.emit(ShellEvent::NetworkRadioUpdated(QuickControlsState {
+                        volume_percent: vol,
+                        is_muted: muted,
+                        brightness_supported: b_ok,
+                        brightness_percent: b_val,
+                        wifi_connected: wifi_conn,
+                        wifi_enabled: wifi_en,
+                        bluetooth_enabled: bt_en,
+                        network_label: label,
+                    }));
+
+                    let mic = read_microphone_status_core();
+                    if let Ok(mut g) = h_mic.lock() {
+                        *g = mic;
+                    }
+                    NativeEventSink::post_to(&h_dock_hwnd, CORE_EVENT_MIC_STATUS);
+
+                    if let Ok(devices) = list_audio_output_devices_core() {
+                        if let Ok(mut g) = h_outputs.lock() {
+                            *g = devices;
+                        }
+                        NativeEventSink::post_to(&h_dock_hwnd, CORE_EVENT_AUDIO_OUTPUTS);
+                    }
+
+                    let access = query_notification_access_status();
+                    if let Ok(mut g) = h_notif_access.lock() {
+                        *g = access;
+                    }
+                    NativeEventSink::post_to(&h_pill_hwnd, CORE_EVENT_NOTIFICATIONS);
+
+                    sync_autostart_path_if_enabled();
+                });
+        }
 
         set_toast_suppression_enabled(config.suppress_native_toasts);
         set_hardware_osd_suppression_enabled(config.hardware_hud_enabled);
@@ -590,11 +835,218 @@ impl CoreBridge {
                 }
             });
 
+        // Bounded coalescing audio worker (CoreAudio MTA) for volume, mute, mixer, and outputs.
+        let (audio_tx, audio_rx) = mpsc::channel::<AudioWorkerCmd>();
+        {
+            let a_outputs = Arc::clone(&latest_audio_outputs);
+            let a_vol = Arc::clone(&latest_volume);
+            let a_sink = Arc::clone(&sink);
+            let a_dock_hwnd = Arc::clone(&bottom_dock_hwnd);
+            let _ = std::thread::Builder::new()
+                .name(String::from("limzshell-audio-worker"))
+                .spawn(move || {
+                    let _com = enter_com_mta();
+                    while let Ok(first) = audio_rx.recv() {
+                        let (batch, stop) = coalesce_audio_cmds(first, &audio_rx);
+                        if stop {
+                            break;
+                        }
+                        for cmd in batch {
+                            match cmd {
+                                AudioWorkerCmd::SetMasterVolume(level) => {
+                                    let _ = set_master_volume_blocking(level);
+                                }
+                                AudioWorkerCmd::SetMasterMute(muted) => {
+                                    let _ = set_master_mute_blocking(muted);
+                                }
+                                AudioWorkerCmd::SetAppVolume {
+                                    session_id,
+                                    percent,
+                                } => {
+                                    let _ = set_app_session_volume_core(&session_id, percent);
+                                }
+                                AudioWorkerCmd::SetAppMute { session_id, muted } => {
+                                    let _ = set_app_session_mute_core(&session_id, muted);
+                                }
+                                AudioWorkerCmd::RefreshSessions => {
+                                    if let Ok(sessions) = list_audio_sessions_core(None, false) {
+                                        a_sink.emit(ShellEvent::AudioSessionsUpdated(sessions));
+                                    }
+                                }
+                                AudioWorkerCmd::RefreshOutputs => {
+                                    if let Ok(devices) = list_audio_output_devices_core() {
+                                        if let Ok(mut guard) = a_outputs.lock() {
+                                            *guard = devices;
+                                        }
+                                        NativeEventSink::post_to(
+                                            &a_dock_hwnd,
+                                            CORE_EVENT_AUDIO_OUTPUTS,
+                                        );
+                                    }
+                                }
+                                AudioWorkerCmd::SetDefaultOutput(device_id) => {
+                                    let _ = set_default_audio_device_core(&device_id);
+                                    if let Ok(devices) = list_audio_output_devices_core() {
+                                        if let Ok(mut guard) = a_outputs.lock() {
+                                            *guard = devices;
+                                        }
+                                        NativeEventSink::post_to(
+                                            &a_dock_hwnd,
+                                            CORE_EVENT_AUDIO_OUTPUTS,
+                                        );
+                                    }
+                                    let vol = read_volume_and_mute();
+                                    if let Ok(mut guard) = a_vol.lock() {
+                                        *guard = vol;
+                                    }
+                                    NativeEventSink::post_to(&a_dock_hwnd, CORE_EVENT_HARDWARE_HUD);
+                                    if let Ok(sessions) = list_audio_sessions_core(None, false) {
+                                        a_sink.emit(ShellEvent::AudioSessionsUpdated(sessions));
+                                    }
+                                }
+                                AudioWorkerCmd::Stop => return,
+                            }
+                        }
+                    }
+                });
+        }
+
+        // Bounded coalescing I/O worker for previews, network/radio scans, mic toggle, and stats.
+        let (io_tx, io_rx) = mpsc::channel::<IoWorkerCmd>();
+        {
+            let io_sink = Arc::clone(&sink);
+            let io_preview = Arc::clone(&latest_preview);
+            let io_dock_hwnd = Arc::clone(&bottom_dock_hwnd);
+            let io_mic = Arc::clone(&latest_mic);
+            let io_wifi = Arc::clone(&latest_wifi_list);
+            let io_bt = Arc::clone(&latest_bt_list);
+            let _ = std::thread::Builder::new()
+                .name(String::from("limzshell-io-worker"))
+                .spawn(move || {
+                    let _com = enter_com_mta();
+                    while let Ok(first) = io_rx.recv() {
+                        let (batch, stop) = coalesce_io_cmds(first, &io_rx);
+                        if stop {
+                            break;
+                        }
+                        for cmd in batch {
+                            match cmd {
+                                IoWorkerCmd::CaptureDockPreview { hwnd } => {
+                                    if let Some(frame) =
+                                        capture_window_preview_pbgra(hwnd, 208, 114)
+                                    {
+                                        if let Ok(mut guard) = io_preview.lock() {
+                                            *guard = Some(frame);
+                                        }
+                                        NativeEventSink::post_to(
+                                            &io_dock_hwnd,
+                                            CORE_EVENT_PREVIEW_READY,
+                                        );
+                                    }
+                                }
+                                IoWorkerCmd::CaptureAltTabPreview { hwnd, target_hwnd } => {
+                                    if let Some(frame) =
+                                        capture_window_preview_pbgra(hwnd, 200, 120)
+                                    {
+                                        if let Ok(mut guard) = io_preview.lock() {
+                                            *guard = Some(frame);
+                                        }
+                                        if target_hwnd != 0 {
+                                            unsafe {
+                                                let _ = PostMessageW(
+                                                    HWND(target_hwnd as *mut core::ffi::c_void),
+                                                    WM_APP_CORE_EVENT,
+                                                    WPARAM(CORE_EVENT_PREVIEW_READY),
+                                                    LPARAM(0),
+                                                );
+                                            }
+                                        }
+                                    }
+                                }
+                                IoWorkerCmd::RefreshNetworkAndMic => {
+                                    emit_network_radio_snapshot(&io_sink);
+                                    let mic = read_microphone_status_core();
+                                    if let Ok(mut g) = io_mic.lock() {
+                                        *g = mic;
+                                    }
+                                    NativeEventSink::post_to(&io_dock_hwnd, CORE_EVENT_MIC_STATUS);
+                                }
+                                IoWorkerCmd::ToggleWifi => {
+                                    let _ = toggle_wifi_radio_core();
+                                    emit_network_radio_snapshot(&io_sink);
+                                }
+                                IoWorkerCmd::ToggleBluetooth => {
+                                    let _ = toggle_bluetooth_radio_core();
+                                    emit_network_radio_snapshot(&io_sink);
+                                }
+                                IoWorkerCmd::ToggleMicMute => {
+                                    let cur = read_microphone_status_core();
+                                    if cur.available {
+                                        if let Ok(next) = apply_microphone_mute_core(!cur.muted) {
+                                            if let Ok(mut g) = io_mic.lock() {
+                                                *g = next;
+                                            }
+                                            NativeEventSink::post_to(
+                                                &io_dock_hwnd,
+                                                CORE_EVENT_MIC_STATUS,
+                                            );
+                                        }
+                                    }
+                                }
+                                IoWorkerCmd::RefreshWifiList { trigger_scan } => {
+                                    let nets =
+                                        list_wifi_networks_core(trigger_scan).unwrap_or_default();
+                                    if let Ok(mut g) = io_wifi.lock() {
+                                        *g = nets;
+                                    }
+                                    NativeEventSink::post_to(&io_dock_hwnd, CORE_EVENT_WIFI_LIST);
+                                }
+                                IoWorkerCmd::ConnectWifi(ssid) => {
+                                    let _ = connect_wifi_core(&ssid);
+                                    let nets = list_wifi_networks_core(false).unwrap_or_default();
+                                    if let Ok(mut g) = io_wifi.lock() {
+                                        *g = nets;
+                                    }
+                                    NativeEventSink::post_to(&io_dock_hwnd, CORE_EVENT_WIFI_LIST);
+                                    emit_network_radio_snapshot(&io_sink);
+                                }
+                                IoWorkerCmd::DisconnectWifi => {
+                                    let _ = disconnect_wifi_core();
+                                    let nets = list_wifi_networks_core(false).unwrap_or_default();
+                                    if let Ok(mut g) = io_wifi.lock() {
+                                        *g = nets;
+                                    }
+                                    NativeEventSink::post_to(&io_dock_hwnd, CORE_EVENT_WIFI_LIST);
+                                    emit_network_radio_snapshot(&io_sink);
+                                }
+                                IoWorkerCmd::RefreshBtList(batteries) => {
+                                    let mut bat_map = std::collections::HashMap::new();
+                                    for b in batteries {
+                                        bat_map.insert(b.name.to_ascii_lowercase(), b.percentage);
+                                    }
+                                    let devs = list_bluetooth_devices_core(&bat_map);
+                                    if let Ok(mut g) = io_bt.lock() {
+                                        *g = devs;
+                                    }
+                                    NativeEventSink::post_to(&io_dock_hwnd, CORE_EVENT_BT_LIST);
+                                }
+                                IoWorkerCmd::SaveLaunchStats(snapshot) => {
+                                    if let Some(path) = resolve_default_launch_stats_path() {
+                                        let _ = save_stats_to_file_atomic(&path, &snapshot);
+                                    }
+                                }
+                                IoWorkerCmd::Stop => return,
+                            }
+                        }
+                    }
+                });
+        }
+
         let intercept_win_key = taskbar_settings.enable_custom_hooks;
         let intercept_alt_tab = taskbar_settings.enable_custom_hooks;
         let _ = install_keyboard_hook_core(Arc::clone(&sink), intercept_win_key, intercept_alt_tab);
 
-        let bridge = Self {
+        Self {
             top_pill_hwnd,
             bottom_dock_hwnd,
             win_search_hwnd,
@@ -640,16 +1092,15 @@ impl CoreBridge {
             stats_include_processes,
             stats_cmd_tx: Some(stats_cmd_tx),
             brightness_tx: Some(brightness_tx),
+            audio_tx: Some(audio_tx),
+            io_tx: Some(io_tx),
             notification_access,
             taskbar_settings,
             intercept_win_key,
             intercept_alt_tab,
             _taskbar_hook: taskbar_hook,
             shut_down: false,
-        };
-        bridge.refresh_network_and_mic_async();
-        bridge.refresh_audio_outputs_async();
-        bridge
+        }
     }
 
     pub fn sync_work_area_for_layout(
@@ -698,11 +1149,9 @@ impl CoreBridge {
                 guard.1 = false;
             }
         }
-        let _ = std::thread::Builder::new()
-            .name(String::from("limzshell-vol-set"))
-            .spawn(move || {
-                let _ = set_master_volume_blocking(clamped);
-            });
+        if let Some(ref tx) = self.audio_tx {
+            let _ = tx.send(AudioWorkerCmd::SetMasterVolume(clamped));
+        }
     }
 
     pub fn set_brightness_async(&self, percent: u8) {
@@ -949,71 +1398,39 @@ impl CoreBridge {
     }
 
     pub fn refresh_audio_outputs_async(&self) {
-        let slot = Arc::clone(&self.latest_audio_outputs);
-        let dock_hwnd = Arc::clone(&self.bottom_dock_hwnd);
-        let _ = std::thread::Builder::new()
-            .name(String::from("limzshell-audio-out-list"))
-            .spawn(move || {
-                if let Ok(devices) = list_audio_output_devices_core() {
-                    if let Ok(mut guard) = slot.lock() {
-                        *guard = devices;
-                    }
-                    NativeEventSink::post_to(&dock_hwnd, CORE_EVENT_AUDIO_OUTPUTS);
-                }
-            });
+        if let Some(ref tx) = self.audio_tx {
+            let _ = tx.send(AudioWorkerCmd::RefreshOutputs);
+        }
     }
 
     pub fn set_default_audio_output_async(&self, device_id: String) {
-        let slot = Arc::clone(&self.latest_audio_outputs);
-        let vol_slot = Arc::clone(&self.latest_volume);
-        let sink = Arc::clone(&self.sink);
-        let dock_hwnd = Arc::clone(&self.bottom_dock_hwnd);
-        let _ = std::thread::Builder::new()
-            .name(String::from("limzshell-audio-out-set"))
-            .spawn(move || {
-                let _ = set_default_audio_device_core(&device_id);
-                if let Ok(devices) = list_audio_output_devices_core() {
-                    if let Ok(mut guard) = slot.lock() {
-                        *guard = devices;
-                    }
-                    NativeEventSink::post_to(&dock_hwnd, CORE_EVENT_AUDIO_OUTPUTS);
-                }
-                let vol = read_volume_and_mute();
-                if let Ok(mut guard) = vol_slot.lock() {
-                    *guard = vol;
-                }
-                NativeEventSink::post_to(&dock_hwnd, CORE_EVENT_HARDWARE_HUD);
-                if let Ok(sessions) = list_audio_sessions_core(None, false) {
-                    sink.emit(ShellEvent::AudioSessionsUpdated(sessions));
-                }
-            });
+        if let Some(ref tx) = self.audio_tx {
+            let _ = tx.send(AudioWorkerCmd::SetDefaultOutput(device_id));
+        }
     }
 
     pub fn refresh_audio_sessions_async(&self) {
-        let sink = Arc::clone(&self.sink);
-        let _ = std::thread::Builder::new()
-            .name(String::from("limzshell-mixer-scan"))
-            .spawn(move || {
-                if let Ok(sessions) = list_audio_sessions_core(None, false) {
-                    sink.emit(ShellEvent::AudioSessionsUpdated(sessions));
-                }
-            });
+        if let Some(ref tx) = self.audio_tx {
+            let _ = tx.send(AudioWorkerCmd::RefreshSessions);
+        }
     }
 
     pub fn set_app_session_volume_async(&self, session_id: String, percent: u8) {
+        let clamped = percent.min(100);
         if let Ok(mut guard) = self.latest_audio_sessions.lock() {
             if let Some(s) = guard.iter_mut().find(|s| s.session_id == session_id) {
-                s.volume_percent = percent.min(100);
-                if percent > 0 {
+                s.volume_percent = clamped;
+                if clamped > 0 {
                     s.is_muted = false;
                 }
             }
         }
-        let _ = std::thread::Builder::new()
-            .name(String::from("limzshell-app-vol"))
-            .spawn(move || {
-                let _ = set_app_session_volume_core(&session_id, percent);
+        if let Some(ref tx) = self.audio_tx {
+            let _ = tx.send(AudioWorkerCmd::SetAppVolume {
+                session_id,
+                percent: clamped,
             });
+        }
     }
 
     pub fn set_app_session_mute_async(&self, session_id: String, muted: bool) {
@@ -1022,11 +1439,9 @@ impl CoreBridge {
                 s.is_muted = muted;
             }
         }
-        let _ = std::thread::Builder::new()
-            .name(String::from("limzshell-app-mute"))
-            .spawn(move || {
-                let _ = set_app_session_mute_core(&session_id, muted);
-            });
+        if let Some(ref tx) = self.audio_tx {
+            let _ = tx.send(AudioWorkerCmd::SetAppMute { session_id, muted });
+        }
     }
 
     pub fn network_radio_snapshot(&self) -> QuickControlsState {
@@ -1058,184 +1473,52 @@ impl CoreBridge {
     }
 
     pub fn refresh_network_and_mic_async(&self) {
-        let sink = Arc::clone(&self.sink);
-        let mic_slot = Arc::clone(&self.latest_mic);
-        let dock_hwnd = Arc::clone(&self.bottom_dock_hwnd);
-        let _ = std::thread::Builder::new()
-            .name(String::from("limzshell-radio-scan"))
-            .spawn(move || {
-                let (wifi_conn, wifi_en, bt_en, label) = read_network_and_radios_core();
-                let (vol, muted) = read_volume_and_mute();
-                let (b_ok, b_val) = read_brightness();
-                sink.emit(ShellEvent::NetworkRadioUpdated(QuickControlsState {
-                    volume_percent: vol,
-                    is_muted: muted,
-                    brightness_supported: b_ok,
-                    brightness_percent: b_val,
-                    wifi_connected: wifi_conn,
-                    wifi_enabled: wifi_en,
-                    bluetooth_enabled: bt_en,
-                    network_label: label,
-                }));
-                let mic = read_microphone_status_core();
-                if let Ok(mut g) = mic_slot.lock() {
-                    *g = mic;
-                }
-                NativeEventSink::post_to(&dock_hwnd, CORE_EVENT_MIC_STATUS);
-            });
+        if let Some(ref tx) = self.io_tx {
+            let _ = tx.send(IoWorkerCmd::RefreshNetworkAndMic);
+        }
     }
 
     pub fn toggle_wifi_radio_async(&self) {
-        let sink = Arc::clone(&self.sink);
-        let _ = std::thread::Builder::new()
-            .name(String::from("limzshell-wifi-toggle"))
-            .spawn(move || {
-                let _ = toggle_wifi_radio_core();
-                let (wifi_conn, wifi_en, bt_en, label) = read_network_and_radios_core();
-                let (vol, muted) = read_volume_and_mute();
-                let (b_ok, b_val) = read_brightness();
-                sink.emit(ShellEvent::NetworkRadioUpdated(QuickControlsState {
-                    volume_percent: vol,
-                    is_muted: muted,
-                    brightness_supported: b_ok,
-                    brightness_percent: b_val,
-                    wifi_connected: wifi_conn,
-                    wifi_enabled: wifi_en,
-                    bluetooth_enabled: bt_en,
-                    network_label: label,
-                }));
-            });
+        if let Some(ref tx) = self.io_tx {
+            let _ = tx.send(IoWorkerCmd::ToggleWifi);
+        }
     }
 
     pub fn toggle_bluetooth_radio_async(&self) {
-        let sink = Arc::clone(&self.sink);
-        let _ = std::thread::Builder::new()
-            .name(String::from("limzshell-bt-toggle"))
-            .spawn(move || {
-                let _ = toggle_bluetooth_radio_core();
-                let (wifi_conn, wifi_en, bt_en, label) = read_network_and_radios_core();
-                let (vol, muted) = read_volume_and_mute();
-                let (b_ok, b_val) = read_brightness();
-                sink.emit(ShellEvent::NetworkRadioUpdated(QuickControlsState {
-                    volume_percent: vol,
-                    is_muted: muted,
-                    brightness_supported: b_ok,
-                    brightness_percent: b_val,
-                    wifi_connected: wifi_conn,
-                    wifi_enabled: wifi_en,
-                    bluetooth_enabled: bt_en,
-                    network_label: label,
-                }));
-            });
+        if let Some(ref tx) = self.io_tx {
+            let _ = tx.send(IoWorkerCmd::ToggleBluetooth);
+        }
     }
 
     pub fn toggle_microphone_mute_async(&self) {
-        let mic_slot = Arc::clone(&self.latest_mic);
-        let dock_hwnd = Arc::clone(&self.bottom_dock_hwnd);
-        let _ = std::thread::Builder::new()
-            .name(String::from("limzshell-mic-toggle"))
-            .spawn(move || {
-                let cur = read_microphone_status_core();
-                if cur.available {
-                    if let Ok(next) = apply_microphone_mute_core(!cur.muted) {
-                        if let Ok(mut g) = mic_slot.lock() {
-                            *g = next;
-                        }
-                        NativeEventSink::post_to(&dock_hwnd, CORE_EVENT_MIC_STATUS);
-                    }
-                }
-            });
+        if let Some(ref tx) = self.io_tx {
+            let _ = tx.send(IoWorkerCmd::ToggleMicMute);
+        }
     }
 
     pub fn refresh_wifi_list_async(&self, trigger_scan: bool) {
-        let slot = Arc::clone(&self.latest_wifi_list);
-        let dock_hwnd = Arc::clone(&self.bottom_dock_hwnd);
-        let _ = std::thread::Builder::new()
-            .name(String::from("limzshell-wifi-list"))
-            .spawn(move || {
-                let nets = list_wifi_networks_core(trigger_scan).unwrap_or_default();
-                if let Ok(mut g) = slot.lock() {
-                    *g = nets;
-                }
-                NativeEventSink::post_to(&dock_hwnd, CORE_EVENT_WIFI_LIST);
-            });
+        if let Some(ref tx) = self.io_tx {
+            let _ = tx.send(IoWorkerCmd::RefreshWifiList { trigger_scan });
+        }
     }
 
     pub fn connect_wifi_async(&self, ssid: String) {
-        let sink = Arc::clone(&self.sink);
-        let slot = Arc::clone(&self.latest_wifi_list);
-        let dock_hwnd = Arc::clone(&self.bottom_dock_hwnd);
-        let _ = std::thread::Builder::new()
-            .name(String::from("limzshell-wifi-conn"))
-            .spawn(move || {
-                let _ = connect_wifi_core(&ssid);
-                let nets = list_wifi_networks_core(false).unwrap_or_default();
-                if let Ok(mut g) = slot.lock() {
-                    *g = nets;
-                }
-                NativeEventSink::post_to(&dock_hwnd, CORE_EVENT_WIFI_LIST);
-                let (wifi_conn, wifi_en, bt_en, label) = read_network_and_radios_core();
-                let (vol, muted) = read_volume_and_mute();
-                let (b_ok, b_val) = read_brightness();
-                sink.emit(ShellEvent::NetworkRadioUpdated(QuickControlsState {
-                    volume_percent: vol,
-                    is_muted: muted,
-                    brightness_supported: b_ok,
-                    brightness_percent: b_val,
-                    wifi_connected: wifi_conn,
-                    wifi_enabled: wifi_en,
-                    bluetooth_enabled: bt_en,
-                    network_label: label,
-                }));
-            });
+        if let Some(ref tx) = self.io_tx {
+            let _ = tx.send(IoWorkerCmd::ConnectWifi(ssid));
+        }
     }
 
     pub fn disconnect_wifi_async(&self) {
-        let sink = Arc::clone(&self.sink);
-        let slot = Arc::clone(&self.latest_wifi_list);
-        let dock_hwnd = Arc::clone(&self.bottom_dock_hwnd);
-        let _ = std::thread::Builder::new()
-            .name(String::from("limzshell-wifi-disc"))
-            .spawn(move || {
-                let _ = disconnect_wifi_core();
-                let nets = list_wifi_networks_core(false).unwrap_or_default();
-                if let Ok(mut g) = slot.lock() {
-                    *g = nets;
-                }
-                NativeEventSink::post_to(&dock_hwnd, CORE_EVENT_WIFI_LIST);
-                let (wifi_conn, wifi_en, bt_en, label) = read_network_and_radios_core();
-                let (vol, muted) = read_volume_and_mute();
-                let (b_ok, b_val) = read_brightness();
-                sink.emit(ShellEvent::NetworkRadioUpdated(QuickControlsState {
-                    volume_percent: vol,
-                    is_muted: muted,
-                    brightness_supported: b_ok,
-                    brightness_percent: b_val,
-                    wifi_connected: wifi_conn,
-                    wifi_enabled: wifi_en,
-                    bluetooth_enabled: bt_en,
-                    network_label: label,
-                }));
-            });
+        if let Some(ref tx) = self.io_tx {
+            let _ = tx.send(IoWorkerCmd::DisconnectWifi);
+        }
     }
 
     pub fn refresh_bt_list_async(&self) {
-        let slot = Arc::clone(&self.latest_bt_list);
-        let dock_hwnd = Arc::clone(&self.bottom_dock_hwnd);
         let batteries = self.battery_snapshot();
-        let _ = std::thread::Builder::new()
-            .name(String::from("limzshell-bt-list"))
-            .spawn(move || {
-                let mut bat_map = std::collections::HashMap::new();
-                for b in batteries {
-                    bat_map.insert(b.name.to_ascii_lowercase(), b.percentage);
-                }
-                let devs = list_bluetooth_devices_core(&bat_map);
-                if let Ok(mut g) = slot.lock() {
-                    *g = devs;
-                }
-                NativeEventSink::post_to(&dock_hwnd, CORE_EVENT_BT_LIST);
-            });
+        if let Some(ref tx) = self.io_tx {
+            let _ = tx.send(IoWorkerCmd::RefreshBtList(batteries));
+        }
     }
 
     pub fn execute_power_action_async(&self, action: PowerAction) {
@@ -1292,13 +1575,9 @@ impl CoreBridge {
         } else {
             return;
         };
-        let _ = std::thread::Builder::new()
-            .name(String::from("limzshell-stats-save"))
-            .spawn(move || {
-                if let Some(path) = resolve_default_launch_stats_path() {
-                    let _ = save_stats_to_file_atomic(&path, &snapshot);
-                }
-            });
+        if let Some(ref tx) = self.io_tx {
+            let _ = tx.send(IoWorkerCmd::SaveLaunchStats(snapshot));
+        }
     }
 
     pub fn get_installed_app_icon_png(&self, launch_path: &str) -> Option<Vec<u8>> {
@@ -1316,27 +1595,12 @@ impl CoreBridge {
     }
 
     pub fn request_alt_tab_preview_async(&self, hwnd: isize, target_hwnd: HWND) {
-        let preview_slot = Arc::clone(&self.latest_preview);
-        let raw_target = target_hwnd.0 as isize;
-        let _ = std::thread::Builder::new()
-            .name(String::from("limzshell-alttab-prev"))
-            .spawn(move || {
-                if let Some(frame) = capture_window_preview_pbgra(hwnd, 200, 120) {
-                    if let Ok(mut guard) = preview_slot.lock() {
-                        *guard = Some(frame);
-                    }
-                    if raw_target != 0 {
-                        unsafe {
-                            let _ = PostMessageW(
-                                HWND(raw_target as *mut core::ffi::c_void),
-                                WM_APP_CORE_EVENT,
-                                WPARAM(CORE_EVENT_PREVIEW_READY),
-                                LPARAM(0),
-                            );
-                        }
-                    }
-                }
+        if let Some(ref tx) = self.io_tx {
+            let _ = tx.send(IoWorkerCmd::CaptureAltTabPreview {
+                hwnd,
+                target_hwnd: target_hwnd.0 as isize,
             });
+        }
     }
 
     pub fn load_startup_customization() -> ShellCustomizationConfig {
@@ -1417,6 +1681,9 @@ impl CoreBridge {
 
     pub fn notification_access_status(&self) -> NotificationAccessStatus {
         self.notification_access
+            .lock()
+            .map(|guard| *guard)
+            .unwrap_or(NotificationAccessStatus::Unavailable)
     }
 
     pub fn media_snapshot(&self) -> MediaState {
@@ -1505,21 +1772,18 @@ impl CoreBridge {
     pub fn toggle_master_mute_async(&self) {
         let (_, muted) = self.volume_snapshot();
         let next_muted = !muted;
-        let _ = std::thread::Builder::new()
-            .name(String::from("limzshell-vol-mute"))
-            .spawn(move || {
-                let _ = set_master_mute_blocking(next_muted);
-            });
+        if let Ok(mut guard) = self.latest_volume.lock() {
+            guard.1 = next_muted;
+        }
+        if let Some(ref tx) = self.audio_tx {
+            let _ = tx.send(AudioWorkerCmd::SetMasterMute(next_muted));
+        }
     }
 
     pub fn adjust_master_volume_delta_async(&self, delta: i32) {
         let (level, _) = self.volume_snapshot();
         let next = (level as i32 + delta).clamp(0, 100) as u8;
-        let _ = std::thread::Builder::new()
-            .name(String::from("limzshell-vol-step"))
-            .spawn(move || {
-                let _ = set_master_volume_blocking(next);
-            });
+        self.set_master_volume_async(next);
     }
 
     pub fn dock_apps_snapshot(&self) -> Vec<RunningApp> {
@@ -1558,28 +1822,9 @@ impl CoreBridge {
     }
 
     pub fn request_window_preview_async(&self, hwnd: isize) {
-        let preview_slot = Arc::clone(&self.latest_preview);
-        let dock_hwnd = Arc::clone(&self.bottom_dock_hwnd);
-        let _ = std::thread::Builder::new()
-            .name(String::from("limzshell-preview-cap"))
-            .spawn(move || {
-                if let Some(frame) = capture_window_preview_pbgra(hwnd, 208, 114) {
-                    if let Ok(mut guard) = preview_slot.lock() {
-                        *guard = Some(frame);
-                    }
-                    let raw = dock_hwnd.load(Ordering::Acquire);
-                    if raw != 0 {
-                        unsafe {
-                            let _ = PostMessageW(
-                                HWND(raw as *mut core::ffi::c_void),
-                                WM_APP_CORE_EVENT,
-                                WPARAM(CORE_EVENT_PREVIEW_READY),
-                                LPARAM(0),
-                            );
-                        }
-                    }
-                }
-            });
+        if let Some(ref tx) = self.io_tx {
+            let _ = tx.send(IoWorkerCmd::CaptureDockPreview { hwnd });
+        }
     }
 
     pub fn launch_app_async(&self, launch_path: String, args: Option<String>) {
@@ -1850,6 +2095,12 @@ impl CoreBridge {
         if let Some(tx) = self.brightness_tx.take() {
             let _ = tx.send(None);
         }
+        if let Some(tx) = self.audio_tx.take() {
+            let _ = tx.send(AudioWorkerCmd::Stop);
+        }
+        if let Some(tx) = self.io_tx.take() {
+            let _ = tx.send(IoWorkerCmd::Stop);
+        }
         stop_fullscreen_watcher();
         stop_weather_watcher();
         stop_running_apps_watcher();
@@ -1942,5 +2193,80 @@ mod tests {
         }));
         assert!(stats_paused.load(Ordering::Acquire));
         assert!(latest_fullscreen.lock().unwrap().is_fullscreen);
+    }
+
+    #[test]
+    fn coalesce_audio_cmds_keeps_latest_slider_values_and_stops_cleanly() {
+        let (tx, rx) = mpsc::channel();
+        tx.send(AudioWorkerCmd::SetMasterVolume(20)).unwrap();
+        tx.send(AudioWorkerCmd::SetMasterVolume(45)).unwrap();
+        tx.send(AudioWorkerCmd::SetAppVolume {
+            session_id: String::from("chrome"),
+            percent: 30,
+        })
+        .unwrap();
+        tx.send(AudioWorkerCmd::SetAppVolume {
+            session_id: String::from("chrome"),
+            percent: 75,
+        })
+        .unwrap();
+        tx.send(AudioWorkerCmd::RefreshSessions).unwrap();
+        tx.send(AudioWorkerCmd::RefreshSessions).unwrap();
+
+        let first = rx.recv().unwrap();
+        let (batch, stopped) = coalesce_audio_cmds(first, &rx);
+        assert!(!stopped);
+        assert_eq!(
+            batch,
+            vec![
+                AudioWorkerCmd::SetMasterVolume(45),
+                AudioWorkerCmd::SetAppVolume {
+                    session_id: String::from("chrome"),
+                    percent: 75,
+                },
+                AudioWorkerCmd::RefreshSessions,
+            ]
+        );
+
+        tx.send(AudioWorkerCmd::SetMasterVolume(90)).unwrap();
+        tx.send(AudioWorkerCmd::Stop).unwrap();
+        let first_stop = rx.recv().unwrap();
+        let (_, stopped_now) = coalesce_audio_cmds(first_stop, &rx);
+        assert!(stopped_now);
+    }
+
+    #[test]
+    fn coalesce_io_cmds_keeps_latest_preview_and_preserves_wifi_scan_flag() {
+        let (tx, rx) = mpsc::channel();
+        tx.send(IoWorkerCmd::CaptureDockPreview { hwnd: 101 })
+            .unwrap();
+        tx.send(IoWorkerCmd::CaptureDockPreview { hwnd: 202 })
+            .unwrap();
+        tx.send(IoWorkerCmd::RefreshWifiList {
+            trigger_scan: false,
+        })
+        .unwrap();
+        tx.send(IoWorkerCmd::RefreshWifiList { trigger_scan: true })
+            .unwrap();
+        tx.send(IoWorkerCmd::RefreshWifiList {
+            trigger_scan: false,
+        })
+        .unwrap();
+
+        let first = rx.recv().unwrap();
+        let (batch, stopped) = coalesce_io_cmds(first, &rx);
+        assert!(!stopped);
+        assert_eq!(
+            batch,
+            vec![
+                IoWorkerCmd::CaptureDockPreview { hwnd: 202 },
+                IoWorkerCmd::RefreshWifiList { trigger_scan: true },
+            ]
+        );
+
+        tx.send(IoWorkerCmd::Stop).unwrap();
+        let first_stop = rx.recv().unwrap();
+        let (_, stopped_now) = coalesce_io_cmds(first_stop, &rx);
+        assert!(stopped_now);
     }
 }

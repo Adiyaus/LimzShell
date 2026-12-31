@@ -76,7 +76,7 @@ impl Drop for ComStaGuard {
 
 const AUTOSTART_READY_TIMEOUT: Duration = Duration::from_secs(30);
 const AUTOSTART_INIT_RETRY_BUDGET: Duration = Duration::from_secs(30);
-const AUTOSTART_SHELL_SETTLE_DELAY: Duration = Duration::from_millis(1500);
+const AUTOSTART_SHELL_POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 fn startup_log_path() -> Option<PathBuf> {
     let base = std::env::var_os("LOCALAPPDATA")?;
@@ -92,15 +92,19 @@ fn epoch_secs_now() -> u64 {
         .unwrap_or(0)
 }
 
-fn init_autostart_breadcrumb_log() {
+fn init_autostart_breadcrumb_log(boot_started: Instant) {
     let Some(path) = startup_log_path() else {
         return;
     };
     let ts = epoch_secs_now();
-    let _ = std::fs::write(path, format!("epoch={ts} stage=boot_enter\n"));
+    let elapsed_ms = boot_started.elapsed().as_millis();
+    let _ = std::fs::write(
+        path,
+        format!("epoch={ts} elapsed_ms={elapsed_ms} stage=boot_enter\n"),
+    );
 }
 
-fn log_autostart_breadcrumb(is_autostart: bool, stage: &str) {
+fn log_autostart_breadcrumb(is_autostart: bool, boot_started: Instant, stage: &str) {
     if !is_autostart {
         return;
     }
@@ -108,21 +112,24 @@ fn log_autostart_breadcrumb(is_autostart: bool, stage: &str) {
         return;
     };
     let ts = epoch_secs_now();
+    let elapsed_ms = boot_started.elapsed().as_millis();
     if let Ok(mut file) = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
         .open(path)
     {
-        let _ = writeln!(file, "epoch={ts} stage={stage}");
+        let _ = writeln!(file, "epoch={ts} elapsed_ms={elapsed_ms} stage={stage}");
     }
 }
 
-fn write_startup_error_log(is_autostart: bool, err: &str) {
+fn write_startup_error_log(is_autostart: bool, boot_started: Instant, err: &str) {
     let Some(path) = startup_log_path() else {
         return;
     };
     let ts = epoch_secs_now();
-    let line = format!("epoch={ts} error=limzshell-native fatal error: {err}\n");
+    let elapsed_ms = boot_started.elapsed().as_millis();
+    let line =
+        format!("epoch={ts} elapsed_ms={elapsed_ms} error=limzshell-native fatal error: {err}\n");
     if is_autostart {
         if let Ok(mut file) = std::fs::OpenOptions::new()
             .create(true)
@@ -140,11 +147,9 @@ fn wait_for_shell_ready_on_autostart() {
     let deadline = Instant::now() + AUTOSTART_READY_TIMEOUT;
     while Instant::now() < deadline {
         if unsafe { FindWindowW(w!("Shell_TrayWnd"), None) }.is_ok_and(|hwnd| !hwnd.0.is_null()) {
-            // Allow Explorer/DWM/Notification Area to settle after Shell_TrayWnd appears.
-            std::thread::sleep(AUTOSTART_SHELL_SETTLE_DELAY);
             return;
         }
-        std::thread::sleep(Duration::from_millis(250));
+        std::thread::sleep(AUTOSTART_SHELL_POLL_INTERVAL);
     }
 }
 
@@ -173,28 +178,44 @@ where
 }
 
 fn main() {
+    if std::env::args().any(|a| a == "--register-autostart") {
+        let code = match limzshell_core::os::autostart::set_autostart_enabled(true) {
+            Ok(true) => 0,
+            Ok(false) | Err(_) => 1,
+        };
+        std::process::exit(code);
+    }
+    if std::env::args().any(|a| a == "--unregister-autostart") {
+        let code = match limzshell_core::os::autostart::set_autostart_enabled(false) {
+            Ok(_) => 0,
+            Err(_) => 1,
+        };
+        std::process::exit(code);
+    }
+
+    let boot_started = Instant::now();
     let is_autostart = std::env::args().any(|a| a == "--autostart");
-    if let Err(err) = run(is_autostart) {
-        write_startup_error_log(is_autostart, &err);
+    if let Err(err) = run(is_autostart, boot_started) {
+        write_startup_error_log(is_autostart, boot_started, &err);
         eprintln!("limzshell-native fatal error: {err}");
     }
 }
 
-fn run(is_autostart: bool) -> Result<(), String> {
+fn run(is_autostart: bool, boot_started: Instant) -> Result<(), String> {
     if is_autostart {
-        init_autostart_breadcrumb_log();
+        init_autostart_breadcrumb_log(boot_started);
     }
     if let Ok(exe_path) = std::env::current_exe() {
         if let Some(parent) = exe_path.parent() {
             let _ = std::env::set_current_dir(parent);
         }
     }
-    log_autostart_breadcrumb(is_autostart, "cwd_set");
+    log_autostart_breadcrumb(is_autostart, boot_started, "cwd_set");
 
     let Some(single_instance) = SingleInstanceGuard::acquire_or_signal_existing()? else {
         return Ok(());
     };
-    log_autostart_breadcrumb(is_autostart, "single_instance_ok");
+    log_autostart_breadcrumb(is_autostart, boot_started, "single_instance_ok");
 
     let _log_guard = if std::env::args().any(|a| a == "--debug-log") {
         limzshell_core::os::diagnostics::init_logging()
@@ -206,7 +227,7 @@ fn run(is_autostart: bool) -> Result<(), String> {
     if is_autostart {
         // Early logon can run before Explorer/DWM finish initializing.
         wait_for_shell_ready_on_autostart();
-        log_autostart_breadcrumb(is_autostart, "shell_tray_ready");
+        log_autostart_breadcrumb(is_autostart, boot_started, "shell_tray_ready");
     }
 
     let mut live_config = CoreBridge::load_startup_customization();
@@ -217,7 +238,7 @@ fn run(is_autostart: bool) -> Result<(), String> {
     let gpu = Rc::new(RefCell::new(retry_if_autostart(is_autostart, || {
         SharedGraphicsDevice::new()
     })?));
-    log_autostart_breadcrumb(is_autostart, "gpu_ready");
+    log_autostart_breadcrumb(is_autostart, boot_started, "gpu_ready");
 
     let core = Rc::new(RefCell::new(CoreBridge::start(
         &live_config,
@@ -225,10 +246,10 @@ fn run(is_autostart: bool) -> Result<(), String> {
         primary_scale,
     )));
     let mut watchdog = WatchdogGuard::spawn_if_present();
-    log_autostart_breadcrumb(is_autostart, "core_ready");
+    log_autostart_breadcrumb(is_autostart, boot_started, "core_ready");
 
     let tray = retry_if_autostart(is_autostart, TrayHost::create)?;
-    log_autostart_breadcrumb(is_autostart, "tray_ready");
+    log_autostart_breadcrumb(is_autostart, boot_started, "tray_ready");
 
     let top_pill = retry_if_autostart(is_autostart, || {
         TopPillHost::create(Rc::clone(&gpu), Rc::clone(&core), live_config.clone())
@@ -245,11 +266,11 @@ fn run(is_autostart: bool) -> Result<(), String> {
     let settings = retry_if_autostart(is_autostart, || {
         SettingsHost::create(Rc::clone(&gpu), Rc::clone(&core), live_config.clone())
     })?;
-    log_autostart_breadcrumb(is_autostart, "windows_ready");
+    log_autostart_breadcrumb(is_autostart, boot_started, "windows_ready");
 
     sync_overlay_and_pill_lockstep(&top_pill, &bottom_dock, &win_search, &alt_tab, &settings);
     let _ = gpu.borrow().commit();
-    log_autostart_breadcrumb(is_autostart, "event_loop_enter");
+    log_autostart_breadcrumb(is_autostart, boot_started, "event_loop_enter");
 
     let mut msg = MSG::default();
     let mut was_animating = false;

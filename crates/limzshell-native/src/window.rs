@@ -16,7 +16,9 @@ use limzshell_core::services::dropzone::is_supported_dropzone_image_ext;
 use limzshell_core::services::media::{format_mm_ss, progress_ratio, MediaAction};
 use limzshell_core::services::updater::UpdaterPhase;
 use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::{BOOL, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Foundation::{
+    GetLastError, BOOL, ERROR_CLASS_ALREADY_EXISTS, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
+};
 use windows::Win32::Graphics::Dwm::{DwmGetCompositionTimingInfo, DWM_TIMING_INFO};
 use windows::Win32::Graphics::Gdi::{
     ClientToScreen, CombineRgn, CreateRectRgn, CreateRoundRectRgn, DeleteObject, GetMonitorInfoW,
@@ -1413,7 +1415,9 @@ impl TopPillHost {
             lpszClassName: CLASS_NAME,
             ..Default::default()
         };
-        if unsafe { RegisterClassExW(&wc) } == 0 {
+        if unsafe { RegisterClassExW(&wc) } == 0
+            && unsafe { GetLastError() } != ERROR_CLASS_ALREADY_EXISTS
+        {
             return Err(String::from("RegisterClassExW failed"));
         }
 

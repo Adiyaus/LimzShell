@@ -75,6 +75,90 @@ pub struct WindowRenderSurface {
     pub generation: u64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LazySurfaceAction {
+    None,
+    Create,
+    Recreate,
+    Resize,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn plan_lazy_surface_action(
+    has_surface: bool,
+    visible: bool,
+    surface_gen: u64,
+    device_gen: u64,
+    current_size: (u32, u32),
+    target_size: (u32, u32),
+    current_scale: f32,
+    target_scale: f32,
+) -> LazySurfaceAction {
+    if !visible {
+        return LazySurfaceAction::None;
+    }
+    if !has_surface {
+        return LazySurfaceAction::Create;
+    }
+    if surface_gen != device_gen {
+        return LazySurfaceAction::Recreate;
+    }
+    if current_size != target_size || (current_scale - target_scale).abs() > 0.01 {
+        return LazySurfaceAction::Resize;
+    }
+    LazySurfaceAction::None
+}
+
+/// Ensures an on-demand `WindowRenderSurface` exists and matches GPU generation/size/DPI.
+/// Returns `true` when created or recreated so callers can drop stale D2D bitmaps.
+pub fn ensure_lazy_window_surface(
+    surface: &mut Option<WindowRenderSurface>,
+    gpu: &std::cell::RefCell<SharedGraphicsDevice>,
+    hwnd: HWND,
+    visible: bool,
+    width_px: u32,
+    height_px: u32,
+    scale: f32,
+) -> bool {
+    let device_gen = gpu.borrow().generation();
+    let (has_surface, surf_gen, cur_size, cur_scale) = match surface.as_ref() {
+        Some(s) => (true, s.generation, (s.width_px, s.height_px), s.scale),
+        None => (false, 0, (0, 0), 0.0),
+    };
+    let action = plan_lazy_surface_action(
+        has_surface,
+        visible,
+        surf_gen,
+        device_gen,
+        cur_size,
+        (width_px.max(1), height_px.max(1)),
+        cur_scale,
+        scale,
+    );
+    match action {
+        LazySurfaceAction::None => false,
+        LazySurfaceAction::Create | LazySurfaceAction::Recreate => {
+            *surface = None;
+            if let Ok(surf) = gpu
+                .borrow()
+                .create_window_surface(hwnd, width_px, height_px, scale)
+            {
+                *surface = Some(surf);
+                true
+            } else {
+                false
+            }
+        }
+        LazySurfaceAction::Resize => {
+            if let Some(surf) = surface.as_mut() {
+                let mut dev = gpu.borrow_mut();
+                let _ = surf.resize(&mut dev, width_px, height_px, scale);
+            }
+            false
+        }
+    }
+}
+
 impl SharedGraphicsDevice {
     pub fn new() -> Result<Self, String> {
         Self::create_with_generation(1)
@@ -562,5 +646,44 @@ mod tests {
             assert!(hr.is_ok(), "Present after resize failed: {hr:?}");
             let _ = DestroyWindow(hwnd);
         }
+    }
+
+    #[test]
+    fn lazy_surface_action_stays_noop_while_hidden_and_creates_on_first_show() {
+        // Hidden at cold-boot (None) -> never allocate.
+        assert_eq!(
+            plan_lazy_surface_action(false, false, 0, 1, (0, 0), (600, 500), 1.0, 1.0),
+            LazySurfaceAction::None
+        );
+        // Hidden even if DPI or display changes -> still no-op.
+        assert_eq!(
+            plan_lazy_surface_action(false, false, 0, 2, (0, 0), (750, 625), 1.0, 1.25),
+            LazySurfaceAction::None
+        );
+        // First open (visible, None) -> allocate on-demand.
+        assert_eq!(
+            plan_lazy_surface_action(false, true, 0, 1, (0, 0), (600, 500), 1.0, 1.0),
+            LazySurfaceAction::Create
+        );
+        // Visible + matching surface -> no-op.
+        assert_eq!(
+            plan_lazy_surface_action(true, true, 1, 1, (600, 500), (600, 500), 1.0, 1.0),
+            LazySurfaceAction::None
+        );
+        // Visible + GPU generation changed (device lost / recreate) -> recreate.
+        assert_eq!(
+            plan_lazy_surface_action(true, true, 1, 2, (600, 500), (600, 500), 1.0, 1.0),
+            LazySurfaceAction::Recreate
+        );
+        // Visible + DPI or canvas size changed -> resize.
+        assert_eq!(
+            plan_lazy_surface_action(true, true, 1, 1, (600, 500), (750, 625), 1.0, 1.25),
+            LazySurfaceAction::Resize
+        );
+        // Hidden with existing surface -> no-op on display/DPI change until reopened.
+        assert_eq!(
+            plan_lazy_surface_action(true, false, 1, 2, (600, 500), (750, 625), 1.0, 1.25),
+            LazySurfaceAction::None
+        );
     }
 }

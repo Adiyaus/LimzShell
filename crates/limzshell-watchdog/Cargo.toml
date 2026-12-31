@@ -5,7 +5,6 @@ description = "Detached zero-CPU fail-safe watchdog for LimzShell v2.0 Native"
 edition = "2021"
 
 [dependencies]
-limzshell-core = { path = "../limzshell-core" }
 windows-core = { workspace = true }
 
 [dependencies.windows]

@@ -1,7 +1,4 @@
-use std::env;
-use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
@@ -10,15 +7,19 @@ use windows::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE, REG_BINARY, REG_OPTION_NON_VOLATILE, REG_SZ,
     REG_VALUE_TYPE,
 };
-use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 
+#[cfg(test)]
+use super::autostart_task::{
+    build_autostart_task_xml, decode_schtasks_output, encode_utf16_le_bom,
+    parse_task_command_and_enabled,
+};
+use super::autostart_task::{delete_autostart_task, query_autostart_task, register_autostart_task};
 use crate::os::wic::to_wide_null;
 
 const AUTOSTART_RUN_SUBKEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
 const AUTOSTART_APPROVED_SUBKEY: PCWSTR =
     w!("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run");
 const AUTOSTART_VALUE_NAME: PCWSTR = w!("LimzShell");
-const LEGACY_TASK_NAME: &str = "LimzShellAutoStart";
 const AUTOSTART_ARG: &str = "--autostart";
 const STARTUP_APPROVED_ENABLED_BYTES: [u8; 12] = [0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
 
@@ -352,24 +353,18 @@ fn delete_run_entry() -> Result<(), String> {
     Ok(())
 }
 
-/// Removes any legacy v1.7.x `LimzShellAutoStart` Scheduled Task so upgrades never double-launch.
-fn cleanup_legacy_scheduled_task() {
-    let schtasks = env::var_os("SystemRoot")
-        .map(|root| PathBuf::from(root).join("System32").join("schtasks.exe"))
-        .filter(|p| p.is_file())
-        .unwrap_or_else(|| PathBuf::from("schtasks.exe"));
-    let _ = Command::new(schtasks)
-        .args(["/Delete", "/TN", LEGACY_TASK_NAME, "/F"])
-        .creation_flags(CREATE_NO_WINDOW.0)
-        .output();
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AutostartState {
     Enabled,
     Disabled,
     DisabledByWindows,
     StalePath,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AutostartBackend {
+    ScheduledTask,
+    RegistryRun,
 }
 
 pub fn evaluate_autostart_state(
@@ -392,40 +387,96 @@ pub fn evaluate_autostart_state(
     AutostartState::Enabled
 }
 
+pub fn evaluate_hybrid_autostart_state(
+    task: Option<(&Path, bool)>,
+    run_command: Option<&str>,
+    run_approved: bool,
+    file_exists: impl Fn(&Path) -> bool,
+) -> (AutostartState, Option<AutostartBackend>) {
+    if let Some((task_exe, task_enabled)) = task {
+        if !file_exists(task_exe) {
+            return (
+                AutostartState::StalePath,
+                Some(AutostartBackend::ScheduledTask),
+            );
+        }
+        if !task_enabled {
+            return (
+                AutostartState::DisabledByWindows,
+                Some(AutostartBackend::ScheduledTask),
+            );
+        }
+        return (
+            AutostartState::Enabled,
+            Some(AutostartBackend::ScheduledTask),
+        );
+    }
+
+    let run_state = evaluate_autostart_state(run_command, run_approved, file_exists);
+    let backend = if run_state == AutostartState::Disabled {
+        None
+    } else {
+        Some(AutostartBackend::RegistryRun)
+    };
+    (run_state, backend)
+}
+
 pub fn autostart_status_note_for_state(state: AutostartState) -> &'static str {
-    match state {
-        AutostartState::Enabled => "Enabled at Windows sign-in with verified path",
-        AutostartState::Disabled => "Launch LimzShell automatically at sign-in",
-        AutostartState::DisabledByWindows => {
+    autostart_status_note_for_hybrid(state, Some(AutostartBackend::RegistryRun))
+}
+
+pub fn autostart_status_note_for_hybrid(
+    state: AutostartState,
+    backend: Option<AutostartBackend>,
+) -> &'static str {
+    match (state, backend) {
+        (AutostartState::Enabled, Some(AutostartBackend::ScheduledTask)) => {
+            "Instant sign-in via Task Scheduler (PT0S)"
+        }
+        (AutostartState::Enabled, _) => "Enabled at Windows sign-in (Run key fallback)",
+        (AutostartState::Disabled, _) => "Launch LimzShell automatically at sign-in",
+        (AutostartState::DisabledByWindows, Some(AutostartBackend::ScheduledTask)) => {
+            "Disabled in Task Scheduler; toggle on to re-enable"
+        }
+        (AutostartState::DisabledByWindows, _) => {
             "Blocked in Windows Startup Apps; toggle on to re-enable"
         }
-        AutostartState::StalePath => "Startup entry points to a missing path; toggle on to repair",
+        (AutostartState::StalePath, _) => {
+            "Startup entry points to a missing path; toggle on to repair"
+        }
     }
 }
 
-pub fn autostart_state() -> Result<AutostartState, String> {
-    let command = read_run_autostart_command()?;
-    let approved = is_autostart_approved_in_registry()?;
-    Ok(evaluate_autostart_state(
-        command.as_deref(),
-        approved,
+pub fn autostart_state_and_backend() -> Result<(AutostartState, Option<AutostartBackend>), String> {
+    let task = query_autostart_task().unwrap_or(None);
+    let run_cmd = read_run_autostart_command()?;
+    let run_approved = is_autostart_approved_in_registry()?;
+    Ok(evaluate_hybrid_autostart_state(
+        task.as_ref().map(|(p, en)| (p.as_path(), *en)),
+        run_cmd.as_deref(),
+        run_approved,
         |p| p.is_file(),
     ))
 }
 
+pub fn autostart_state() -> Result<AutostartState, String> {
+    Ok(autostart_state_and_backend()?.0)
+}
+
 pub fn autostart_status_note() -> &'static str {
-    match autostart_state() {
-        Ok(state) => autostart_status_note_for_state(state),
+    match autostart_state_and_backend() {
+        Ok((state, backend)) => autostart_status_note_for_hybrid(state, backend),
         Err(_) => "Could not read Windows startup status",
     }
 }
 
-/// Returns true if LimzShell is registered and approved to start with Windows via `HKCU\Run`.
+/// Returns true if LimzShell is enabled at sign-in via Task Scheduler or `HKCU\Run`.
 pub fn is_autostart_enabled() -> Result<bool, String> {
     Ok(autostart_state()? == AutostartState::Enabled)
 }
 
-/// Enables or disables zero-UAC Windows sign-in autostart via `HKCU\Run` with a quoted exe path.
+/// Enables or disables zero-UAC Windows sign-in autostart.
+/// Prefers per-user `LeastPrivilege` Task Scheduler (`PT0S`) and falls back to `HKCU\Run`.
 pub fn set_autostart_enabled(enabled: bool) -> Result<bool, String> {
     if enabled {
         let exe_path = std::env::current_exe()
@@ -437,23 +488,66 @@ pub fn set_autostart_enabled(enabled: bool) -> Result<bool, String> {
                 clean_exe.display()
             ));
         }
-        let command = format_autostart_command(&clean_exe);
-        write_run_autostart_command(&command)?;
-        set_startup_approved_enabled(true)?;
-        cleanup_legacy_scheduled_task();
-        return is_autostart_enabled();
+        match register_autostart_task(&clean_exe) {
+            Ok(()) => {
+                // Remove HKCU\Run so Task Scheduler and Run never double-launch.
+                let _ = delete_run_entry();
+                return Ok(true);
+            }
+            Err(task_err) => {
+                tracing::warn!(
+                    "Task Scheduler autostart unavailable, falling back to HKCU\\Run: {task_err}"
+                );
+                let command = format_autostart_command(&clean_exe);
+                write_run_autostart_command(&command)?;
+                set_startup_approved_enabled(true)?;
+                return is_autostart_enabled();
+            }
+        }
     }
 
+    let task_res = delete_autostart_task();
     delete_run_entry()?;
-    cleanup_legacy_scheduled_task();
+    if let Err(err) = task_res {
+        tracing::warn!("failed to remove Task Scheduler autostart entry: {err}");
+    }
     Ok(false)
 }
 
-/// Repairs the `HKCU\Run` executable path on production launch if the user moved or upgraded LimzShell.
+fn paths_equal_ci(a: &Path, b: &Path) -> bool {
+    clean_executable_path(a)
+        .to_string_lossy()
+        .eq_ignore_ascii_case(&clean_executable_path(b).to_string_lossy())
+}
+
+/// Repairs the active autostart path on production launch if LimzShell moved or upgraded.
+/// Runs off the UI thread; avoids writing when the existing entry already matches.
 pub fn sync_autostart_path_if_enabled() {
     if cfg!(debug_assertions) {
         return;
     }
+    let Ok(current_exe) = std::env::current_exe() else {
+        return;
+    };
+    let clean_exe = clean_executable_path(&current_exe);
+    if !clean_exe.is_file() {
+        return;
+    }
+
+    if let Ok(Some((task_exe, task_enabled))) = query_autostart_task() {
+        if task_enabled {
+            if !paths_equal_ci(&task_exe, &clean_exe) {
+                if let Err(err) = register_autostart_task(&clean_exe) {
+                    tracing::warn!("failed to repair Task Scheduler autostart path: {err}");
+                }
+            }
+            if matches!(read_run_autostart_command(), Ok(Some(_))) {
+                let _ = delete_run_entry();
+            }
+        }
+        return;
+    }
+
     let existing = match read_run_autostart_command() {
         Ok(Some(cmd)) => cmd,
         Ok(None) => return,
@@ -465,11 +559,9 @@ pub fn sync_autostart_path_if_enabled() {
     if !is_autostart_approved_in_registry().unwrap_or(false) {
         return;
     }
-    let Ok(current_exe) = std::env::current_exe() else {
-        return;
-    };
-    let clean_exe = clean_executable_path(&current_exe);
-    if !clean_exe.is_file() {
+    // Upgrade legacy HKCU\Run autostart to instant Task Scheduler; fall back to path sync.
+    if register_autostart_task(&clean_exe).is_ok() {
+        let _ = delete_run_entry();
         return;
     }
     let expected = format_autostart_command(&clean_exe);
@@ -478,7 +570,6 @@ pub fn sync_autostart_path_if_enabled() {
             tracing::warn!("failed to repair autostart Run entry: {err}");
         }
     }
-    cleanup_legacy_scheduled_task();
 }
 
 #[cfg(test)]
@@ -602,5 +693,111 @@ mod tests {
             autostart_status_note_for_state(AutostartState::DisabledByWindows)
                 .contains("Windows Startup Apps")
         );
+    }
+
+    #[test]
+    fn hybrid_autostart_task_xml_uses_pt0s_least_privilege_and_utf16_bom() {
+        let exe = Path::new(r#"\\?\C:\Apps\R&D <Test>'s "Shell"\limzshell-native.exe"#);
+        let xml = build_autostart_task_xml(exe, r#"DESKTOP\A&B<User>"#);
+
+        assert!(xml.contains("<Delay>PT0S</Delay>"));
+        assert!(xml.contains("<RunLevel>LeastPrivilege</RunLevel>"));
+        assert!(xml.contains("<LogonType>InteractiveToken</LogonType>"));
+        assert!(!xml.contains("HighestAvailable"));
+        assert!(xml.contains("<Priority>4</Priority>"));
+        assert!(xml.contains("<Arguments>--autostart</Arguments>"));
+        assert!(xml.contains(r#"<UserId>DESKTOP\A&amp;B&lt;User&gt;</UserId>"#));
+        assert!(xml.contains(
+            r#"<Command>C:\Apps\R&amp;D &lt;Test&gt;&apos;s &quot;Shell&quot;\limzshell-native.exe</Command>"#
+        ));
+
+        let bom = encode_utf16_le_bom(&xml);
+        assert_eq!(&bom[..2], &[0xFF, 0xFE]);
+        let decoded = decode_schtasks_output(&bom);
+        let (parsed_path, enabled) =
+            parse_task_command_and_enabled(&decoded).expect("should parse generated XML");
+        assert_eq!(
+            parsed_path,
+            PathBuf::from(r#"C:\Apps\R&D <Test>'s "Shell"\limzshell-native.exe"#)
+        );
+        assert!(enabled);
+    }
+
+    #[test]
+    fn evaluate_hybrid_autostart_prefers_task_scheduler_and_falls_back_to_run_key() {
+        let exe_ok = PathBuf::from(r"C:\Users\Dev\AppData\Local\LimzShell\limzshell-native.exe");
+        let run_cmd = r#""C:\Users\Dev\AppData\Local\LimzShell\limzshell-native.exe" --autostart"#;
+
+        assert_eq!(
+            evaluate_hybrid_autostart_state(Some((&exe_ok, true)), None, true, |_| true),
+            (
+                AutostartState::Enabled,
+                Some(AutostartBackend::ScheduledTask)
+            )
+        );
+        assert_eq!(
+            evaluate_hybrid_autostart_state(Some((&exe_ok, true)), Some(run_cmd), true, |_| true),
+            (
+                AutostartState::Enabled,
+                Some(AutostartBackend::ScheduledTask)
+            )
+        );
+        assert_eq!(
+            evaluate_hybrid_autostart_state(Some((&exe_ok, false)), None, true, |_| true),
+            (
+                AutostartState::DisabledByWindows,
+                Some(AutostartBackend::ScheduledTask)
+            )
+        );
+        assert_eq!(
+            evaluate_hybrid_autostart_state(Some((&exe_ok, true)), None, true, |_| false),
+            (
+                AutostartState::StalePath,
+                Some(AutostartBackend::ScheduledTask)
+            )
+        );
+        assert_eq!(
+            evaluate_hybrid_autostart_state(None, Some(run_cmd), true, |_| true),
+            (AutostartState::Enabled, Some(AutostartBackend::RegistryRun))
+        );
+        assert_eq!(
+            evaluate_hybrid_autostart_state(None, Some(run_cmd), false, |_| true),
+            (
+                AutostartState::DisabledByWindows,
+                Some(AutostartBackend::RegistryRun)
+            )
+        );
+        assert_eq!(
+            evaluate_hybrid_autostart_state(None, None, true, |_| true),
+            (AutostartState::Disabled, None)
+        );
+    }
+
+    #[test]
+    fn hybrid_autostart_status_notes_are_clean_and_em_dash_free() {
+        for (state, backend) in [
+            (
+                AutostartState::Enabled,
+                Some(AutostartBackend::ScheduledTask),
+            ),
+            (AutostartState::Enabled, Some(AutostartBackend::RegistryRun)),
+            (AutostartState::Disabled, None),
+            (
+                AutostartState::DisabledByWindows,
+                Some(AutostartBackend::ScheduledTask),
+            ),
+            (
+                AutostartState::DisabledByWindows,
+                Some(AutostartBackend::RegistryRun),
+            ),
+            (
+                AutostartState::StalePath,
+                Some(AutostartBackend::ScheduledTask),
+            ),
+        ] {
+            let note = autostart_status_note_for_hybrid(state, backend);
+            assert!(!note.trim().is_empty());
+            assert!(!note.contains('—'));
+        }
     }
 }

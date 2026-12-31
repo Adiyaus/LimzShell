@@ -16,7 +16,9 @@ use limzshell_core::services::search::{
 use limzshell_core::services::stash::copy_unicode_text_to_clipboard;
 use windows::core::{w, HSTRING, PCWSTR};
 use windows::Foundation::Numerics::Matrix3x2;
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Foundation::{
+    GetLastError, ERROR_CLASS_ALREADY_EXISTS, HWND, LPARAM, LRESULT, RECT, WPARAM,
+};
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT, D2D_POINT_2F, D2D_RECT_F,
     D2D_SIZE_U,
@@ -43,8 +45,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetForegroundWindow, GetWindowLongPtrW,
     KillTimer, LoadCursorW, RegisterClassExW, SetForegroundWindow, SetTimer, SetWindowLongPtrW,
     SetWindowPos, ShowWindow, GWLP_USERDATA, HWND_TOPMOST, IDC_ARROW, SWP_NOACTIVATE, SWP_NOSIZE,
-    SWP_SHOWWINDOW, SW_HIDE, SW_SHOW, WA_INACTIVE, WM_ACTIVATE, WM_CHAR, WM_DESTROY, WM_KEYDOWN,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_TIMER, WNDCLASSEXW,
+    SWP_SHOWWINDOW, SW_HIDE, SW_SHOW, WA_INACTIVE, WM_ACTIVATE, WM_CHAR, WM_DESTROY, WM_DPICHANGED,
+    WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_TIMER, WNDCLASSEXW,
     WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
@@ -53,7 +55,9 @@ use crate::bridge::{
 };
 use crate::dock_state::PendingPowerConfirm;
 use crate::dock_window::{primary_monitor_rect_and_scale, EmbeddedBodySnapshot};
-use crate::gpu::{is_device_lost, SharedGraphicsDevice, WindowRenderSurface};
+use crate::gpu::{
+    ensure_lazy_window_surface, is_device_lost, SharedGraphicsDevice, WindowRenderSurface,
+};
 use crate::icons::{draw_lucide_centered, LucideIcon};
 use crate::layout::RectF;
 use crate::spring::{
@@ -66,6 +70,7 @@ use crate::window::{
 };
 
 const SEARCH_CLASS_NAME: PCWSTR = w!("LimzShellNativeWinSearch");
+const WM_DISPLAYCHANGE: u32 = 0x007E;
 const SEARCH_WINDOW_TITLE: PCWSTR = w!("LimzShell WinSearch");
 const SEARCH_BODY_WIDTH_DIP: f32 = 604.0;
 const SEARCH_BODY_HEIGHT_DIP: f32 = 556.0;
@@ -554,7 +559,7 @@ struct WinSearchState {
     prev_foreground: Option<HWND>,
     palette: ThemePalette,
     gpu: Rc<RefCell<SharedGraphicsDevice>>,
-    surface: WindowRenderSurface,
+    surface: Option<WindowRenderSurface>,
     formats: SearchFormats,
     core: Rc<RefCell<CoreBridge>>,
     icon_bitmaps: HashMap<String, ID2D1Bitmap1>,
@@ -625,6 +630,9 @@ impl WinSearchState {
     }
 
     fn ensure_icon(&mut self, launch_path: &str) {
+        let Some(surface) = self.surface.as_ref() else {
+            return;
+        };
         let key = launch_path.trim().to_ascii_lowercase();
         if key.is_empty() || self.icon_bitmaps.contains_key(&key) {
             return;
@@ -636,7 +644,7 @@ impl WinSearchState {
         }
         if let Some(png) = self.core.borrow().get_installed_app_icon_png(launch_path) {
             if let Some((w, h, rgba)) = image_bytes_to_rgba(&png, 48) {
-                if let Some(bmp) = create_d2d_bitmap_rgba(&self.surface.d2d_ctx, w, h, &rgba) {
+                if let Some(bmp) = create_d2d_bitmap_rgba(&surface.d2d_ctx, w, h, &rgba) {
                     self.icon_bitmaps.insert(key, bmp);
                 }
             }
@@ -731,13 +739,17 @@ impl WinSearchState {
         };
         let w_px = (SEARCH_CANVAS_WIDTH_DIP * scale).round().max(1.0) as u32;
         let h_px = (SEARCH_CANVAS_HEIGHT_DIP * scale).round().max(1.0) as u32;
-        if (self.scale - scale).abs() > 0.01
-            || self.surface.width_px != w_px
-            || self.surface.height_px != h_px
-        {
-            self.scale = scale;
-            let mut dev = self.gpu.borrow_mut();
-            let _ = self.surface.resize(&mut dev, w_px, h_px, scale);
+        self.scale = scale;
+        if ensure_lazy_window_surface(
+            &mut self.surface,
+            &self.gpu,
+            self.hwnd,
+            true,
+            w_px,
+            h_px,
+            scale,
+        ) {
+            self.icon_bitmaps.clear();
         }
 
         let (win_x, win_y, center_x) = compute_dock_overlay_window_pos(
@@ -1063,30 +1075,38 @@ impl WinSearchState {
             }
         }
 
-        if self.surface.generation != self.gpu.borrow().generation() {
-            let dev = self.gpu.borrow();
-            if let Ok(surf) = dev.create_window_surface(
-                self.hwnd,
-                self.surface.width_px,
-                self.surface.height_px,
-                self.scale,
-            ) {
-                self.surface = surf;
-            }
+        let w_px = (SEARCH_CANVAS_WIDTH_DIP * self.scale).round().max(1.0) as u32;
+        let h_px = (SEARCH_CANVAS_HEIGHT_DIP * self.scale).round().max(1.0) as u32;
+        if ensure_lazy_window_surface(
+            &mut self.surface,
+            &self.gpu,
+            self.hwnd,
+            true,
+            w_px,
+            h_px,
+            self.scale,
+        ) {
+            self.icon_bitmaps.clear();
+        }
+        if self.surface.is_none() {
+            return false;
         }
 
         let res = self.draw_frame();
         if let Err(err) = res {
             if is_device_lost(err.code()) {
+                self.surface = None;
+                self.icon_bitmaps.clear();
                 let _ = self.gpu.borrow_mut().recreate();
-                let dev = self.gpu.borrow();
-                if let Ok(surf) = dev.create_window_surface(
+                if ensure_lazy_window_surface(
+                    &mut self.surface,
+                    &self.gpu,
                     self.hwnd,
-                    self.surface.width_px,
-                    self.surface.height_px,
+                    true,
+                    w_px,
+                    h_px,
                     self.scale,
                 ) {
-                    self.surface = surf;
                     let _ = self.draw_frame();
                 }
             }
@@ -1095,7 +1115,10 @@ impl WinSearchState {
     }
 
     fn draw_frame(&self) -> windows::core::Result<()> {
-        let ctx = &self.surface.d2d_ctx;
+        let Some(surface) = self.surface.as_ref() else {
+            return Ok(());
+        };
+        let ctx = &surface.d2d_ctx;
         let p = self.palette;
         let clip_rect = RectF {
             x: 0.0,
@@ -1143,7 +1166,7 @@ impl WinSearchState {
             }
 
             ctx.EndDraw(None, None)?;
-            let hr = self.surface.swap_chain.Present(0, DXGI_PRESENT(0));
+            let hr = surface.swap_chain.Present(0, DXGI_PRESENT(0));
             if hr.is_err() {
                 return Err(windows::core::Error::from(hr));
             }
@@ -1152,7 +1175,10 @@ impl WinSearchState {
     }
 
     fn draw_interior_content(&self, p: ThemePalette) {
-        let ctx = &self.surface.d2d_ctx;
+        let Some(surface) = self.surface.as_ref() else {
+            return;
+        };
+        let ctx = &surface.d2d_ctx;
         let (bx, by) = self.body_origin();
         let w = SEARCH_BODY_WIDTH_DIP;
         let h = SEARCH_BODY_HEIGHT_DIP;
@@ -1165,22 +1191,22 @@ impl WinSearchState {
                 width: w - 32.0,
                 height: 38.0,
             };
-            self.surface.solid_brush.SetColor(&p.input_bg.to_d2d());
-            ctx.FillRoundedRectangle(&rr(bar, 11.0), &self.surface.solid_brush);
+            surface.solid_brush.SetColor(&p.input_bg.to_d2d());
+            ctx.FillRoundedRectangle(&rr(bar, 11.0), &surface.solid_brush);
             let bar_border = if self.query.is_empty() {
                 p.input_border
             } else {
                 p.input_focus_border
             };
-            self.surface.solid_brush.SetColor(&bar_border.to_d2d());
-            ctx.DrawRoundedRectangle(&rr(bar, 11.0), &self.surface.solid_brush, 1.0, None);
+            surface.solid_brush.SetColor(&bar_border.to_d2d());
+            ctx.DrawRoundedRectangle(&rr(bar, 11.0), &surface.solid_brush, 1.0, None);
 
             {
                 let gpu = self.gpu.borrow();
                 draw_lucide_centered(
                     ctx,
                     &gpu,
-                    &self.surface.solid_brush,
+                    &surface.solid_brush,
                     LucideIcon::Search,
                     bar.x + 19.0,
                     bar.y + bar.height * 0.5,
@@ -1216,14 +1242,14 @@ impl WinSearchState {
                     height: 24.0,
                 };
                 if self.hovered == SearchHit::ClearBtn {
-                    self.surface.solid_brush.SetColor(&p.hover_bg.to_d2d());
-                    ctx.FillRoundedRectangle(&rr(clear_r, 6.0), &self.surface.solid_brush);
+                    surface.solid_brush.SetColor(&p.hover_bg.to_d2d());
+                    ctx.FillRoundedRectangle(&rr(clear_r, 6.0), &surface.solid_brush);
                 }
                 let gpu = self.gpu.borrow();
                 draw_lucide_centered(
                     ctx,
                     &gpu,
-                    &self.surface.solid_brush,
+                    &surface.solid_brush,
                     LucideIcon::X,
                     clear_r.x + clear_r.width * 0.5,
                     clear_r.y + clear_r.height * 0.5,
@@ -1240,7 +1266,7 @@ impl WinSearchState {
                 let prefix_chars = self.cursor_pos.min(self.query.chars().count());
                 let approx_x = input_text_r.x + (prefix_chars as f32) * 7.8;
                 let cx = approx_x.min(input_text_r.right() - 2.0);
-                self.surface.solid_brush.SetColor(&p.text_primary.to_d2d());
+                surface.solid_brush.SetColor(&p.text_primary.to_d2d());
                 ctx.DrawLine(
                     D2D_POINT_2F {
                         x: cx,
@@ -1250,13 +1276,13 @@ impl WinSearchState {
                         x: cx,
                         y: bar.bottom() - 9.0,
                     },
-                    &self.surface.solid_brush,
+                    &surface.solid_brush,
                     1.4,
                     None,
                 );
             }
 
-            self.surface.solid_brush.SetColor(&p.divider.to_d2d());
+            surface.solid_brush.SetColor(&p.divider.to_d2d());
             ctx.DrawLine(
                 D2D_POINT_2F {
                     x: bx + 16.0,
@@ -1266,7 +1292,7 @@ impl WinSearchState {
                     x: bx + w - 16.0,
                     y: by + 58.0,
                 },
-                &self.surface.solid_brush,
+                &surface.solid_brush,
                 1.0,
                 None,
             );
@@ -1297,8 +1323,8 @@ impl WinSearchState {
                         height: 62.0,
                     };
                     let bg = if hov { p.hover_bg } else { p.card_bg };
-                    self.surface.solid_brush.SetColor(&bg.to_d2d());
-                    ctx.FillRoundedRectangle(&rr(cell, 10.0), &self.surface.solid_brush);
+                    surface.solid_brush.SetColor(&bg.to_d2d());
+                    ctx.FillRoundedRectangle(&rr(cell, 10.0), &surface.solid_brush);
 
                     let icon_r = RectF {
                         x: cell.x + (cell.width - 32.0) * 0.5,
@@ -1371,7 +1397,7 @@ impl WinSearchState {
                                 },
                                 p.text_secondary,
                             );
-                            self.surface.solid_brush.SetColor(&p.divider.to_d2d());
+                            surface.solid_brush.SetColor(&p.divider.to_d2d());
                             ctx.DrawLine(
                                 D2D_POINT_2F {
                                     x: row_r.x + 24.0,
@@ -1381,7 +1407,7 @@ impl WinSearchState {
                                     x: row_r.right() - 4.0,
                                     y: row_r.y + row_r.height * 0.5,
                                 },
-                                &self.surface.solid_brush,
+                                &surface.solid_brush,
                                 1.0,
                                 None,
                             );
@@ -1395,11 +1421,8 @@ impl WinSearchState {
                             let is_hov = self.hovered == SearchHit::ListRow(vis_i);
                             if is_sel || is_hov {
                                 let bg = if is_sel { p.tile_active_bg } else { p.hover_bg };
-                                self.surface.solid_brush.SetColor(&bg.to_d2d());
-                                ctx.FillRoundedRectangle(
-                                    &rr(row_r, 8.0),
-                                    &self.surface.solid_brush,
-                                );
+                                surface.solid_brush.SetColor(&bg.to_d2d());
+                                ctx.FillRoundedRectangle(&rr(row_r, 8.0), &surface.solid_brush);
                             }
                             if is_sel {
                                 let bar_r = RectF {
@@ -1408,11 +1431,8 @@ impl WinSearchState {
                                     width: 2.5,
                                     height: 19.0,
                                 };
-                                self.surface.solid_brush.SetColor(&p.accent.to_d2d());
-                                ctx.FillRoundedRectangle(
-                                    &rr(bar_r, 1.25),
-                                    &self.surface.solid_brush,
-                                );
+                                surface.solid_brush.SetColor(&p.accent.to_d2d());
+                                ctx.FillRoundedRectangle(&rr(bar_r, 1.25), &surface.solid_brush);
                             }
                             let icon_r = RectF {
                                 x: row_r.x + 10.0,
@@ -1455,8 +1475,8 @@ impl WinSearchState {
                     let is_active_ch = active_az_letter == Some(*ch);
                     let is_hov_ch = self.hovered == SearchHit::AzLetter(i);
                     if is_hov_ch || is_active_ch {
-                        self.surface.solid_brush.SetColor(&active_pill_bg.to_d2d());
-                        ctx.FillRoundedRectangle(&rr(lr, 4.0), &self.surface.solid_brush);
+                        surface.solid_brush.SetColor(&active_pill_bg.to_d2d());
+                        ctx.FillRoundedRectangle(&rr(lr, 4.0), &surface.solid_brush);
                     }
                     let col = if is_hov_ch || is_active_ch {
                         p.text_primary
@@ -1486,15 +1506,10 @@ impl WinSearchState {
                         p.card_bg
                     };
                     let bdr = if is_sel { p.accent } else { p.card_border };
-                    self.surface.solid_brush.SetColor(&bg.to_d2d());
-                    ctx.FillRoundedRectangle(&rr(calc_r, 10.0), &self.surface.solid_brush);
-                    self.surface.solid_brush.SetColor(&bdr.to_d2d());
-                    ctx.DrawRoundedRectangle(
-                        &rr(calc_r, 10.0),
-                        &self.surface.solid_brush,
-                        1.0,
-                        None,
-                    );
+                    surface.solid_brush.SetColor(&bg.to_d2d());
+                    ctx.FillRoundedRectangle(&rr(calc_r, 10.0), &surface.solid_brush);
+                    surface.solid_brush.SetColor(&bdr.to_d2d());
+                    ctx.DrawRoundedRectangle(&rr(calc_r, 10.0), &surface.solid_brush, 1.0, None);
                     if is_sel {
                         let bar_r = RectF {
                             x: calc_r.x + 2.0,
@@ -1502,8 +1517,8 @@ impl WinSearchState {
                             width: 2.5,
                             height: 26.0,
                         };
-                        self.surface.solid_brush.SetColor(&p.accent.to_d2d());
-                        ctx.FillRoundedRectangle(&rr(bar_r, 1.25), &self.surface.solid_brush);
+                        surface.solid_brush.SetColor(&p.accent.to_d2d());
+                        ctx.FillRoundedRectangle(&rr(bar_r, 1.25), &surface.solid_brush);
                     }
                     self.draw_text(
                         &calc.display,
@@ -1572,8 +1587,8 @@ impl WinSearchState {
                         let is_hov = self.hovered == SearchHit::ListRow(vis_i);
                         if is_sel || is_hov {
                             let bg = if is_sel { p.tile_active_bg } else { p.hover_bg };
-                            self.surface.solid_brush.SetColor(&bg.to_d2d());
-                            ctx.FillRoundedRectangle(&rr(row_r, 8.0), &self.surface.solid_brush);
+                            surface.solid_brush.SetColor(&bg.to_d2d());
+                            ctx.FillRoundedRectangle(&rr(row_r, 8.0), &surface.solid_brush);
                         }
                         if is_sel {
                             let bar_r = RectF {
@@ -1582,8 +1597,8 @@ impl WinSearchState {
                                 width: 2.5,
                                 height: 20.0,
                             };
-                            self.surface.solid_brush.SetColor(&p.accent.to_d2d());
-                            ctx.FillRoundedRectangle(&rr(bar_r, 1.25), &self.surface.solid_brush);
+                            surface.solid_brush.SetColor(&p.accent.to_d2d());
+                            ctx.FillRoundedRectangle(&rr(bar_r, 1.25), &surface.solid_brush);
                         }
                         let icon_r = RectF {
                             x: row_r.x + 10.0,
@@ -1609,7 +1624,7 @@ impl WinSearchState {
 
             // Footer divider + subtle keycaps + non-truncating Power buttons.
             let foot_y = by + h - 38.0;
-            self.surface.solid_brush.SetColor(&p.divider.to_d2d());
+            surface.solid_brush.SetColor(&p.divider.to_d2d());
             ctx.DrawLine(
                 D2D_POINT_2F {
                     x: bx + 16.0,
@@ -1619,7 +1634,7 @@ impl WinSearchState {
                     x: bx + w - 16.0,
                     y: foot_y - 8.0,
                 },
-                &self.surface.solid_brush,
+                &surface.solid_brush,
                 1.0,
                 None,
             );
@@ -1631,10 +1646,10 @@ impl WinSearchState {
                 width: 38.0,
                 height: 20.0,
             };
-            self.surface.solid_brush.SetColor(&p.card_bg.to_d2d());
-            ctx.FillRoundedRectangle(&rr(enter_cap, 5.0), &self.surface.solid_brush);
-            self.surface.solid_brush.SetColor(&p.card_border.to_d2d());
-            ctx.DrawRoundedRectangle(&rr(enter_cap, 5.0), &self.surface.solid_brush, 1.0, None);
+            surface.solid_brush.SetColor(&p.card_bg.to_d2d());
+            ctx.FillRoundedRectangle(&rr(enter_cap, 5.0), &surface.solid_brush);
+            surface.solid_brush.SetColor(&p.card_border.to_d2d());
+            ctx.DrawRoundedRectangle(&rr(enter_cap, 5.0), &surface.solid_brush, 1.0, None);
             self.draw_text(
                 "Enter",
                 &self.formats.center_small,
@@ -1659,10 +1674,10 @@ impl WinSearchState {
                 width: 30.0,
                 height: 20.0,
             };
-            self.surface.solid_brush.SetColor(&p.card_bg.to_d2d());
-            ctx.FillRoundedRectangle(&rr(esc_cap, 5.0), &self.surface.solid_brush);
-            self.surface.solid_brush.SetColor(&p.card_border.to_d2d());
-            ctx.DrawRoundedRectangle(&rr(esc_cap, 5.0), &self.surface.solid_brush, 1.0, None);
+            surface.solid_brush.SetColor(&p.card_bg.to_d2d());
+            ctx.FillRoundedRectangle(&rr(esc_cap, 5.0), &surface.solid_brush);
+            surface.solid_brush.SetColor(&p.card_border.to_d2d());
+            ctx.DrawRoundedRectangle(&rr(esc_cap, 5.0), &surface.solid_brush, 1.0, None);
             self.draw_text("Esc", &self.formats.center_small, esc_cap, p.text_secondary);
             self.draw_text(
                 "Close",
@@ -1717,14 +1732,14 @@ impl WinSearchState {
                     } else {
                         p.card_border
                     };
-                    self.surface.solid_brush.SetColor(&bg.to_d2d());
-                    ctx.FillRoundedRectangle(&rr(r, 7.0), &self.surface.solid_brush);
-                    self.surface.solid_brush.SetColor(&bdr.to_d2d());
-                    ctx.DrawRoundedRectangle(&rr(r, 7.0), &self.surface.solid_brush, 1.0, None);
+                    surface.solid_brush.SetColor(&bg.to_d2d());
+                    ctx.FillRoundedRectangle(&rr(r, 7.0), &surface.solid_brush);
+                    surface.solid_brush.SetColor(&bdr.to_d2d());
+                    ctx.DrawRoundedRectangle(&rr(r, 7.0), &surface.solid_brush, 1.0, None);
                     draw_lucide_centered(
                         ctx,
                         &gpu,
-                        &self.surface.solid_brush,
+                        &surface.solid_brush,
                         icon,
                         r.x + 12.0,
                         r.y + r.height * 0.5,
@@ -1783,18 +1798,16 @@ impl WinSearchState {
                 } else {
                     soft
                 };
-                self.surface.solid_brush.SetColor(&yes_bg.to_d2d());
-                ctx.FillRoundedRectangle(&rr(yes_r, 7.0), &self.surface.solid_brush);
-                self.surface
+                surface.solid_brush.SetColor(&yes_bg.to_d2d());
+                ctx.FillRoundedRectangle(&rr(yes_r, 7.0), &surface.solid_brush);
+                surface
                     .solid_brush
                     .SetColor(&tone.with_alpha(0.50).to_d2d());
-                ctx.DrawRoundedRectangle(&rr(yes_r, 7.0), &self.surface.solid_brush, 1.0, None);
+                ctx.DrawRoundedRectangle(&rr(yes_r, 7.0), &surface.solid_brush, 1.0, None);
                 self.draw_text("Confirm", &self.formats.center_small, yes_r, tone);
 
-                self.surface
-                    .solid_brush
-                    .SetColor(&p.interactive_bg.to_d2d());
-                ctx.FillRoundedRectangle(&rr(cancel_r, 7.0), &self.surface.solid_brush);
+                surface.solid_brush.SetColor(&p.interactive_bg.to_d2d());
+                ctx.FillRoundedRectangle(&rr(cancel_r, 7.0), &surface.solid_brush);
                 self.draw_text(
                     "Cancel",
                     &self.formats.center_small,
@@ -1806,10 +1819,13 @@ impl WinSearchState {
     }
 
     fn draw_app_icon_or_monogram(&self, app: &InstalledApp, rect: RectF, p: ThemePalette) {
+        let Some(surface) = self.surface.as_ref() else {
+            return;
+        };
         let key = app.launch_path.trim().to_ascii_lowercase();
         if let Some(bmp) = self.icon_bitmaps.get(&key) {
             unsafe {
-                self.surface.d2d_ctx.DrawBitmap(
+                surface.d2d_ctx.DrawBitmap(
                     bmp,
                     Some(&to_d2d_rect(rect)),
                     1.0,
@@ -1820,10 +1836,10 @@ impl WinSearchState {
             }
         } else {
             unsafe {
-                self.surface.solid_brush.SetColor(&p.well_bg.to_d2d());
-                self.surface
+                surface.solid_brush.SetColor(&p.well_bg.to_d2d());
+                surface
                     .d2d_ctx
-                    .FillRoundedRectangle(&rr(rect, 6.0), &self.surface.solid_brush);
+                    .FillRoundedRectangle(&rr(rect, 6.0), &surface.solid_brush);
             }
             let init = app
                 .name
@@ -1836,14 +1852,17 @@ impl WinSearchState {
     }
 
     fn draw_text(&self, text: &str, fmt: &IDWriteTextFormat, rect: RectF, color: Rgba) {
+        let Some(surface) = self.surface.as_ref() else {
+            return;
+        };
         let wide: Vec<u16> = HSTRING::from(text).as_wide().to_vec();
         unsafe {
-            self.surface.solid_brush.SetColor(&color.to_d2d());
-            self.surface.d2d_ctx.DrawText(
+            surface.solid_brush.SetColor(&color.to_d2d());
+            surface.d2d_ctx.DrawText(
                 &wide,
                 fmt,
                 &to_d2d_rect(rect),
-                &self.surface.solid_brush,
+                &surface.solid_brush,
                 D2D1_DRAW_TEXT_OPTIONS_CLIP,
                 windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
             );
@@ -1874,7 +1893,9 @@ impl WinSearchHost {
             lpszClassName: SEARCH_CLASS_NAME,
             ..Default::default()
         };
-        if unsafe { RegisterClassExW(&wc) } == 0 {
+        if unsafe { RegisterClassExW(&wc) } == 0
+            && unsafe { GetLastError() } != ERROR_CLASS_ALREADY_EXISTS
+        {
             return Err(String::from("RegisterClassExW(WinSearch) failed"));
         }
 
@@ -1900,10 +1921,9 @@ impl WinSearchHost {
         }
         .map_err(|e| format!("CreateWindowExW(WinSearch) failed: {e}"))?;
 
-        let (surface, formats) = {
+        let formats = {
             let dev = gpu.borrow();
-            let surf = dev.create_window_surface(hwnd, w_px, h_px, scale)?;
-            let fmts = SearchFormats {
+            SearchFormats {
                 input: dev.build_text_format(
                     DWRITE_FONT_WEIGHT_NORMAL,
                     14.0,
@@ -1949,8 +1969,7 @@ impl WinSearchHost {
                     12.0,
                     DWRITE_TEXT_ALIGNMENT_CENTER,
                 )?,
-            };
-            (surf, fmts)
+            }
         };
 
         core.borrow().register_win_search_hwnd(hwnd);
@@ -1967,7 +1986,7 @@ impl WinSearchHost {
             prev_foreground: None,
             palette,
             gpu,
-            surface,
+            surface: None,
             formats,
             core,
             icon_bitmaps: HashMap::new(),
@@ -2297,6 +2316,22 @@ unsafe extern "system" fn search_wnd_proc(
                 st.scroll_offset = st.scroll_offset.saturating_sub(2);
             }
             st.dirty = true;
+            LRESULT(0)
+        }
+        WM_DPICHANGED => {
+            let new_dpi = ((wparam.0 >> 16) & 0xFFFF) as u32;
+            if new_dpi > 0 {
+                st.scale = (new_dpi as f32 / 96.0).clamp(0.5, 4.0);
+                if st.morph.is_visible() {
+                    st.dirty = true;
+                }
+            }
+            LRESULT(0)
+        }
+        WM_DISPLAYCHANGE => {
+            if st.morph.is_visible() {
+                st.dirty = true;
+            }
             LRESULT(0)
         }
         WM_DESTROY => LRESULT(0),

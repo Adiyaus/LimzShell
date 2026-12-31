@@ -44,11 +44,11 @@ The repository is a pure Rust workspace (`crates/Cargo.toml`) with three crates 
 
 `limzshell-native` owns five frameless Win32 windows sharing one `SharedGraphicsDevice` (`gpu.rs`) and driven by a single `DwmFlush()` pacing loop (`main.rs`):
 
-1. **`TopPillHost`** (`window.rs`, `graphics.rs`, `layout.rs`, `state_machine.rs`): Clock/date, SMTC media controls, Pomodoro timer, File Stash + Dropzone + Clipboard history, multi-device Battery monitor, Notification hub, passive privacy dots, and Hardware HUD banners.
-2. **`BottomDockHost`** (`dock_window.rs`, `dock_graphics.rs`, `dock_layout.rs`, `dock_state.rs`): 3-island dock (System Monitor + Open-Meteo Weather, App Dock + hover previews, Control Center + Audio Mixer + Wi-Fi/Bluetooth), supporting Floating, Attached Island, Full-Width Bar, and Top Floating Split layouts.
-3. **`WinSearchHost`** (`win_search.rs`): Solo `Win` app launcher, frequent apps, system commands, and Power menu.
-4. **`AltTabSwitcherHost`** (`alt_tab.rs`): `Alt+Tab` / `Alt+Shift+Tab` window switcher with live thumbnails.
-5. **`SettingsHost`** (`settings_window.rs`): General and Customization settings UI (`Ctrl+Alt+,` or System Tray).
+1. **`TopPillHost`** (`window/`, `graphics/`, `layout/`, `state_machine.rs`): Clock/date, SMTC media controls, Pomodoro timer, File Stash + Dropzone + Clipboard history, multi-device Battery monitor, Notification hub, passive privacy dots, and Hardware HUD banners.
+2. **`BottomDockHost`** (`dock_window/`, `dock_graphics/`, `dock_layout/`, `dock_state.rs`): 3-island dock (System Monitor + Open-Meteo Weather, App Dock + hover previews, Control Center + Audio Mixer + Wi-Fi/Bluetooth), supporting Floating, Attached Island, Full-Width Bar, and Top Floating Split layouts.
+3. **`WinSearchHost`** (`win_search/`): Solo `Win` app launcher, frequent apps, system commands, and Power menu.
+4. **`AltTabSwitcherHost`** (`alt_tab/`): `Alt+Tab` / `Alt+Shift+Tab` window switcher with live thumbnails.
+5. **`SettingsHost`** (`settings_window/`): General and Customization settings UI (`Ctrl+Alt+,` or System Tray).
 
 **GPU Surface Invariant:** `WinSearchHost`, `AltTabSwitcherHost`, and `SettingsHost` allocate their DirectComposition/Direct2D swapchain surfaces lazily on first reveal and keep idle GPU memory minimal when hidden.
 
@@ -58,10 +58,20 @@ The repository is a pure Rust workspace (`crates/Cargo.toml`) with three crates 
   - `lib.rs`, `events.rs`
   - `models/` -> `mod.rs`, `appearance.rs`, `controls.rs`, `dock.rs`, `media.rs`, `search.rs`, `stash.rs`, `system.rs`
   - `os/` -> `mod.rs`, `autostart.rs`, `autostart_task.rs`, `caffeine.rs`, `diagnostics.rs`, `fullscreen.rs`, `keyboard_hook.rs`, `privacy.rs`, `taskbar.rs`, `wic.rs`, `flyout_cloak/{mod.rs,matcher.rs,hook.rs}`
-  - `services/` -> `mod.rs`, `apps.rs`, `battery.rs`, `customization.rs`, `dropzone.rs`, `hud.rs`, `icon_cache.rs`, `media.rs`, `notifications.rs`, `preview.rs`, `search.rs`, `stash.rs`, `stats.rs`, `switcher.rs`, `updater.rs`, `weather.rs`, `controls/{mod.rs,audio.rs,connectivity.rs,power.rs}`
+  - `services/` -> `mod.rs`, `apps.rs`, `battery.rs`, `customization.rs`, `dropzone.rs`, `hud.rs`, `icon_cache.rs`, `media/{mod.rs,types.rs,thumbnail.rs,watcher.rs,tests.rs}`, `notifications.rs`, `preview.rs`, `search.rs`, `stash.rs`, `stats.rs`, `switcher.rs`, `updater.rs`, `weather.rs`, `controls/{mod.rs,audio.rs,connectivity.rs,power.rs}`
 - **`crates/limzshell-native/`**
   - `assets/icon.ico` (canonical v2 app & installer icon), `build.rs`, `limzshell-native.rc`, `limzshell-native.manifest`
-  - `src/` -> `main.rs`, `bridge.rs`, `gpu.rs`, `theme.rs`, `icons.rs`, `spring.rs`, `window.rs`, `graphics.rs`, `layout.rs`, `state_machine.rs`, `pomodoro.rs`, `drop_target.rs`, `dock_window.rs`, `dock_graphics.rs`, `dock_layout.rs`, `dock_state.rs`, `win_search.rs`, `alt_tab.rs`, `settings_window.rs`, `tray.rs`, `single_instance.rs`, `watchdog.rs`
+  - `src/` -> `main.rs`, `gpu.rs`, `theme.rs`, `icons.rs`, `spring.rs`, `state_machine.rs`, `pomodoro.rs`, `drop_target.rs`, `dock_state.rs`, `tray.rs`, `single_instance.rs`, `watchdog.rs`
+  - `src/bridge/` -> `mod.rs`, `sink.rs`, `workers.rs`, `audio.rs`, `network.rs`, `apps.rs`, `updater.rs`, `tests.rs`
+  - `src/settings_window/` -> `mod.rs`, `types.rs`, `layout.rs`, `render.rs`, `render_controls.rs`, `host.rs`, `wnd_proc.rs`, `tests.rs`
+  - `src/dock_layout/` -> `mod.rs`, `types.rs`, `metrics.rs`, `panels.rs`, `hit_test.rs`, `tests.rs`
+  - `src/dock_graphics/` -> `mod.rs`, `primitives.rs`, `resting.rs`, `left_panels.rs`, `right_panels.rs`, `right_subview.rs`
+  - `src/dock_window/` -> `mod.rs`, `monitor.rs`, `state.rs`, `sync.rs`, `host.rs`, `wnd_proc.rs`, `tests.rs`
+  - `src/layout/` -> `mod.rs`, `types.rs`, `idle.rs`, `tabs.rs`, `banners.rs`, `tests.rs`
+  - `src/graphics/` -> `mod.rs`, `primitives.rs`, `glyphs.rs`, `idle.rs`, `tabs.rs`, `tabs_lists.rs`, `banner.rs`, `tests.rs`
+  - `src/window/` -> `mod.rs`, `region.rs`, `state.rs`, `sync.rs`, `host.rs`, `wnd_proc.rs`, `actions.rs`, `tests.rs`
+  - `src/win_search/` -> `mod.rs`, `calc.rs`, `list.rs`, `state.rs`, `render.rs`, `host.rs`, `tests.rs`
+  - `src/alt_tab/` -> `mod.rs`, `layout.rs`, `render.rs`, `host.rs`, `tests.rs`
 - **`crates/limzshell-watchdog/src/`**
   - `main.rs`
 - **Packaging, Scripts & CI/CD**

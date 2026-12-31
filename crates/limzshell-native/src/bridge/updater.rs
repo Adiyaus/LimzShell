@@ -178,6 +178,9 @@ impl CoreBridge {
         }
         set_toast_suppression_enabled(config.suppress_native_toasts);
         set_hardware_osd_suppression_enabled(config.hardware_hud_enabled);
+        if let Ok(mut guard) = self.active_target_monitor.lock() {
+            *guard = Some(monitor);
+        }
 
         if hide_taskbar != self.taskbar_settings.hide_taskbar {
             self.taskbar_settings.hide_taskbar = hide_taskbar;

@@ -21,18 +21,19 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetWindowLongPtrW, KillTimer, LoadCursorW,
-    RegisterClassExW, SetWindowLongPtrW, ShowWindow, GWLP_USERDATA, IDC_ARROW, SW_HIDE,
-    WA_INACTIVE, WM_ACTIVATE, WM_CHAR, WM_DESTROY, WM_DPICHANGED, WM_KEYDOWN, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_TIMER, WNDCLASSEXW, WS_EX_NOREDIRECTIONBITMAP,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    RegisterClassExW, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWLP_USERDATA, HWND_TOPMOST,
+    IDC_ARROW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SW_HIDE, WA_INACTIVE, WM_ACTIVATE,
+    WM_CHAR, WM_DESTROY, WM_DPICHANGED, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+    WM_MOUSEWHEEL, WM_TIMER, WNDCLASSEXW, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_POPUP,
 };
 
 use crate::bridge::{
     CoreBridge, CORE_EVENT_INSTALLED_APPS, CORE_EVENT_WIN_SEARCH_TOGGLE, WM_APP_CORE_EVENT,
 };
 use crate::dock_state::PendingPowerConfirm;
-use crate::dock_window::{primary_monitor_rect_and_scale, EmbeddedBodySnapshot};
-use crate::gpu::SharedGraphicsDevice;
+use crate::dock_window::{resolve_target_monitor_rect_and_scale, EmbeddedBodySnapshot};
+use crate::gpu::{ensure_lazy_window_surface, SharedGraphicsDevice};
 use crate::spring::{DockCenterAnchorSnapshot, OverlayMorphState};
 use crate::theme::ThemePalette;
 use crate::window::decode_lparam_coords;
@@ -74,7 +75,7 @@ impl WinSearchHost {
             return Err(String::from("RegisterClassExW(WinSearch) failed"));
         }
 
-        let (_, scale) = primary_monitor_rect_and_scale();
+        let (_, scale) = resolve_target_monitor_rect_and_scale(&config.target_monitor_id);
         let w_px = (SEARCH_CANVAS_WIDTH_DIP * scale).round().max(1.0) as u32;
         let h_px = (SEARCH_CANVAS_HEIGHT_DIP * scale).round().max(1.0) as u32;
 
@@ -264,6 +265,48 @@ impl WinSearchHost {
 
     pub fn apply_customization_live(&self, config: &ShellCustomizationConfig) {
         self.apply_theme_live(config.surface_theme, config);
+    }
+
+    pub fn sync_target_monitor(&self, mon_rect: RECT, scale: f32) {
+        unsafe {
+            let st = &mut *self.state;
+            let next_scale = if scale.is_finite() && scale > 0.25 {
+                scale
+            } else {
+                1.0
+            };
+            st.anchor_monitor_rect = mon_rect;
+            st.scale = next_scale;
+            if st.surface.is_some() {
+                let w_px = (SEARCH_CANVAS_WIDTH_DIP * next_scale).round().max(1.0) as u32;
+                let h_px = (SEARCH_CANVAS_HEIGHT_DIP * next_scale).round().max(1.0) as u32;
+                let _ = SetWindowPos(
+                    st.hwnd,
+                    HWND_TOPMOST,
+                    0,
+                    0,
+                    w_px as i32,
+                    h_px as i32,
+                    SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOZORDER,
+                );
+                if ensure_lazy_window_surface(
+                    &mut st.surface,
+                    &st.gpu,
+                    st.hwnd,
+                    true,
+                    w_px,
+                    h_px,
+                    next_scale,
+                ) {
+                    st.icon_bitmaps.clear();
+                }
+                st.last_region_sig.clear();
+                if st.morph.is_visible() {
+                    st.sync_window_region();
+                    st.dirty = true;
+                }
+            }
+        }
     }
 }
 

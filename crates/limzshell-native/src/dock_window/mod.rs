@@ -7,7 +7,10 @@ mod tests;
 mod wnd_proc;
 
 pub use host::BottomDockHost;
-pub use monitor::primary_monitor_rect_and_scale;
+pub(crate) use monitor::{
+    enumerate_monitors, query_nominal_frame_dt_secs, query_reduced_motion,
+    resolve_target_monitor_rect_and_scale,
+};
 
 use std::time::Duration;
 

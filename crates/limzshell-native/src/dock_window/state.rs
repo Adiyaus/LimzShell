@@ -182,6 +182,7 @@ pub(super) struct BottomDockState {
     pub(super) pending_collapse_top_pill: bool,
     pub(super) pending_open_settings: bool,
     pub(super) pending_toggle_search: bool,
+    pub(super) pending_display_change: bool,
     pub(super) search_open: bool,
     pub(super) pin_drag_candidate: Option<(usize, f32)>,
     pub(super) active_pin_drag: Option<ActivePinDrag>,

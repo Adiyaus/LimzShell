@@ -120,6 +120,7 @@ pub struct CoreBridge {
     latest_weather: Arc<Mutex<WeatherSnapshot>>,
     latest_stats: Arc<Mutex<SystemStats>>,
     latest_fullscreen: Arc<Mutex<FullscreenEvent>>,
+    active_target_monitor: Arc<Mutex<Option<RectBounds>>>,
     latest_preview: Arc<Mutex<Option<RawWindowPreviewBgra>>>,
     latest_audio_sessions: Arc<Mutex<Vec<AudioSessionVolume>>>,
     latest_audio_outputs: Arc<Mutex<Vec<AudioOutputDevice>>>,
@@ -183,6 +184,7 @@ impl CoreBridge {
         let latest_weather = Arc::new(Mutex::new(WeatherSnapshot::default()));
         let latest_stats = Arc::new(Mutex::new(SystemStats::default()));
         let latest_fullscreen = Arc::new(Mutex::new(FullscreenEvent::default()));
+        let active_target_monitor = Arc::new(Mutex::new(primary_monitor_rect));
         let latest_preview = Arc::new(Mutex::new(None));
         let latest_audio_sessions = Arc::new(Mutex::new(Vec::new()));
         let latest_audio_outputs = Arc::new(Mutex::new(Vec::new()));
@@ -351,7 +353,11 @@ impl CoreBridge {
             config.weather_manual_city.clone(),
             Arc::clone(&sink),
         );
-        start_fullscreen_watcher(Arc::clone(&sink), Arc::new(move || primary_monitor_rect));
+        let fs_target_monitor = Arc::clone(&active_target_monitor);
+        start_fullscreen_watcher(
+            Arc::clone(&sink),
+            Arc::new(move || fs_target_monitor.lock().ok().and_then(|g| *g)),
+        );
 
         // Low-overhead system stats sampler (2s interval when visible, process table ONLY when flyout open).
         let (stats_cmd_tx, stats_cmd_rx) = mpsc::channel::<StatsWatcherCmd>();
@@ -665,6 +671,7 @@ impl CoreBridge {
             latest_weather,
             latest_stats,
             latest_fullscreen,
+            active_target_monitor,
             latest_preview,
             latest_audio_sessions,
             latest_audio_outputs,
@@ -710,6 +717,18 @@ impl CoreBridge {
             self.taskbar_settings.maximized_behavior,
             config,
         );
+    }
+
+    pub fn update_target_monitor(
+        &self,
+        config: &ShellCustomizationConfig,
+        monitor: RectBounds,
+        scale: f32,
+    ) {
+        if let Ok(mut guard) = self.active_target_monitor.lock() {
+            *guard = Some(monitor);
+        }
+        self.sync_work_area_for_layout(config, monitor, scale);
     }
 
     pub fn set_stats_process_detail_enabled(&self, enabled: bool) {

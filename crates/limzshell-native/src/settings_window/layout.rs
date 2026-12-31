@@ -1,10 +1,14 @@
+use std::borrow::Cow;
+
 use limzshell_core::models::{
-    AccentColorPreset, PomodoroChimeVolume, ShellAnimationStyle, ShellBorderStyle,
-    ShellCustomizationConfig, ShellShapeProfile, ShellSizePreset, SurfaceThemePreset,
+    sanitize_target_monitor_id, AccentColorPreset, MonitorInfo, PomodoroChimeVolume,
+    ShellAnimationStyle, ShellBorderStyle, ShellCustomizationConfig, ShellShapeProfile,
+    ShellSizePreset, SurfaceThemePreset, TARGET_MONITOR_PRIMARY,
 };
 use limzshell_core::services::updater::UpdaterPhase;
 
 use crate::dock_state::BarPosition;
+use crate::icons::LucideIcon;
 use crate::layout::RectF;
 
 use super::types::{
@@ -59,7 +63,7 @@ pub(super) fn push_segmented_row(
                 width: item_w,
                 height: well_h - pad * 2.0,
             },
-            label: lbl,
+            label: Cow::Borrowed(lbl),
             subtitle: None,
             active: *active,
             scroll_fixed: false,
@@ -91,10 +95,24 @@ pub(super) fn hit_test_layout_at(
     None
 }
 
+pub(super) fn resolve_target_monitor_action_id(
+    monitors: &[MonitorInfo],
+    choice_idx: usize,
+) -> String {
+    if choice_idx == 0 {
+        return String::from(TARGET_MONITOR_PRIMARY);
+    }
+    monitors
+        .get(choice_idx - 1)
+        .map(|m| sanitize_target_monitor_id(&m.id))
+        .unwrap_or_else(|| String::from(TARGET_MONITOR_PRIMARY))
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn build_settings_layout(
     tab: SettingsTab,
     config: &ShellCustomizationConfig,
+    monitors: &[MonitorInfo],
     hide_taskbar: bool,
     autostart_enabled: bool,
     autostart_subtitle: &'static str,
@@ -119,7 +137,7 @@ pub(super) fn build_settings_layout(
             width: 24.0,
             height: 24.0,
         },
-        label: "Close",
+        label: Cow::Borrowed("Close"),
         subtitle: None,
         active: false,
         scroll_fixed: true,
@@ -136,7 +154,7 @@ pub(super) fn build_settings_layout(
                 width: SIDEBAR_W - 20.0,
                 height: 32.0,
             },
-            label: lbl,
+            label: Cow::Borrowed(lbl),
             subtitle: None,
             active: tab == t,
             scroll_fixed: true,
@@ -188,7 +206,7 @@ pub(super) fn build_settings_layout(
                         width: sw_w,
                         height: 58.0,
                     },
-                    label: lbl,
+                    label: Cow::Borrowed(lbl),
                     subtitle: None,
                     active: config.surface_theme == preset,
                     scroll_fixed: false,
@@ -229,7 +247,7 @@ pub(super) fn build_settings_layout(
                         width: a_w,
                         height: 30.0,
                     },
-                    label: lbl,
+                    label: Cow::Borrowed(lbl),
                     subtitle: None,
                     active: config.accent_color == preset,
                     scroll_fixed: false,
@@ -334,12 +352,14 @@ pub(super) fn build_settings_layout(
                     width: CONTENT_W - 8.0,
                     height: ROW_H - 4.0,
                 },
-                label: if quit_armed {
+                label: Cow::Borrowed(if quit_armed {
                     "Click again to reset"
                 } else {
                     "Reset Appearance to Defaults"
-                },
-                subtitle: Some("Restore default theme, accent, geometry, and motion settings"),
+                }),
+                subtitle: Some(Cow::Borrowed(
+                    "Restore default theme, accent, geometry, and motion settings",
+                )),
                 active: quit_armed,
                 scroll_fixed: false,
                 kind: ControlKind::ResetRow,
@@ -397,7 +417,7 @@ pub(super) fn build_settings_layout(
                         width: mon_w,
                         height: 86.0,
                     },
-                    label: lbl,
+                    label: Cow::Borrowed(lbl),
                     subtitle: None,
                     active: pos == target_pos,
                     scroll_fixed: false,
@@ -466,7 +486,7 @@ pub(super) fn build_settings_layout(
                     width: btn_w,
                     height: btn_h,
                 },
-                label: "-",
+                label: Cow::Borrowed("-"),
                 subtitle: None,
                 active: false,
                 scroll_fixed: false,
@@ -482,7 +502,7 @@ pub(super) fn build_settings_layout(
                     width: track_w,
                     height: btn_h,
                 },
-                label: "Scale",
+                label: Cow::Borrowed("Scale"),
                 subtitle: None,
                 active: false,
                 scroll_fixed: false,
@@ -496,7 +516,7 @@ pub(super) fn build_settings_layout(
                     width: btn_w,
                     height: btn_h,
                 },
-                label: "+",
+                label: Cow::Borrowed("+"),
                 subtitle: None,
                 active: false,
                 scroll_fixed: false,
@@ -515,7 +535,97 @@ pub(super) fn build_settings_layout(
                 dividers,
                 wells,
             });
-            y += size_h;
+            y += size_h + 14.0;
+
+            // Group 3: Target Monitor selector.
+            y += EYEBROW_H + EYEBROW_GAP;
+            let mon_y = y;
+            let active_target = sanitize_target_monitor_id(&config.target_monitor_id);
+            let mut mon_divs = Vec::new();
+            let mon_rows = if monitors.len() <= 1 {
+                let single_sub = if let Some(mon) = monitors.first() {
+                    let scale_pct = (mon.scale_factor * 100.0).round() as u32;
+                    Cow::Owned(format!(
+                        "{}x{} · {}% · Single display detected",
+                        mon.width, mon.height, scale_pct
+                    ))
+                } else {
+                    Cow::Borrowed("Follows Windows primary display")
+                };
+                controls.push(SettingsControl {
+                    rect: RectF {
+                        x: CONTENT_X + 4.0,
+                        y: mon_y + 2.0,
+                        width: CONTENT_W - 8.0,
+                        height: ROW_H - 4.0,
+                    },
+                    label: Cow::Borrowed("Primary Display"),
+                    subtitle: Some(single_sub),
+                    active: true,
+                    scroll_fixed: false,
+                    kind: ControlKind::ChoiceRow(LucideIcon::Monitor),
+                    action: SettingsAction::TargetMonitor(0),
+                });
+                1usize
+            } else {
+                controls.push(SettingsControl {
+                    rect: RectF {
+                        x: CONTENT_X + 4.0,
+                        y: mon_y + 2.0,
+                        width: CONTENT_W - 8.0,
+                        height: ROW_H - 4.0,
+                    },
+                    label: Cow::Borrowed("Primary Display"),
+                    subtitle: Some(Cow::Borrowed("Follows Windows primary display")),
+                    active: active_target == TARGET_MONITOR_PRIMARY,
+                    scroll_fixed: false,
+                    kind: ControlKind::ChoiceRow(LucideIcon::Monitor),
+                    action: SettingsAction::TargetMonitor(0),
+                });
+                for (i, mon) in monitors.iter().enumerate() {
+                    let row_idx = i + 1;
+                    let ry = mon_y + (row_idx as f32) * ROW_H;
+                    mon_divs.push(ry);
+                    let label = if mon.is_primary {
+                        Cow::Owned(format!("{} (Primary)", mon.name))
+                    } else {
+                        Cow::Owned(mon.name.clone())
+                    };
+                    let scale_pct = (mon.scale_factor * 100.0).round() as u32;
+                    let subtitle = Cow::Owned(format!(
+                        "{}x{} · {}% · {}, {}",
+                        mon.width, mon.height, scale_pct, mon.x, mon.y
+                    ));
+                    controls.push(SettingsControl {
+                        rect: RectF {
+                            x: CONTENT_X + 4.0,
+                            y: ry + 2.0,
+                            width: CONTENT_W - 8.0,
+                            height: ROW_H - 4.0,
+                        },
+                        label,
+                        subtitle: Some(subtitle),
+                        active: active_target == mon.id,
+                        scroll_fixed: false,
+                        kind: ControlKind::ChoiceRow(LucideIcon::Monitor),
+                        action: SettingsAction::TargetMonitor(row_idx),
+                    });
+                }
+                monitors.len() + 1
+            };
+            let mon_h = (mon_rows as f32) * ROW_H;
+            cards.push(SectionCard {
+                rect: RectF {
+                    x: CONTENT_X,
+                    y: mon_y,
+                    width: CONTENT_W,
+                    height: mon_h,
+                },
+                eyebrow: Some("TARGET MONITOR"),
+                dividers: mon_divs,
+                wells: Vec::new(),
+            });
+            y += mon_h;
         }
         SettingsTab::Behavior => {
             // Group 1: SYSTEM & TASKBAR (`44 DIP` compact inset grouped rows).
@@ -560,8 +670,8 @@ pub(super) fn build_settings_layout(
                         width: CONTENT_W - 8.0,
                         height: ROW_H - 4.0,
                     },
-                    label: lbl,
-                    subtitle: Some(sub),
+                    label: Cow::Borrowed(lbl),
+                    subtitle: Some(Cow::Borrowed(sub)),
                     active: on,
                     scroll_fixed: false,
                     kind: ControlKind::ToggleRow,
@@ -624,8 +734,8 @@ pub(super) fn build_settings_layout(
                         width: CONTENT_W - 8.0,
                         height: ROW_H - 4.0,
                     },
-                    label: lbl,
-                    subtitle: Some(sub),
+                    label: Cow::Borrowed(lbl),
+                    subtitle: Some(Cow::Borrowed(sub)),
                     active: on,
                     scroll_fixed: false,
                     kind: ControlKind::ToggleRow,
@@ -701,8 +811,8 @@ pub(super) fn build_settings_layout(
                         width: CONTENT_W - 8.0,
                         height: ROW_H - 4.0,
                     },
-                    label: lbl,
-                    subtitle: Some(sub),
+                    label: Cow::Borrowed(lbl),
+                    subtitle: Some(Cow::Borrowed(sub)),
                     active: on,
                     scroll_fixed: false,
                     kind: ControlKind::ToggleRow,
@@ -772,12 +882,14 @@ pub(super) fn build_settings_layout(
                     width: CONTENT_W - 8.0,
                     height: ROW_H - 4.0,
                 },
-                label: if quit_armed {
+                label: Cow::Borrowed(if quit_armed {
                     "Click again to quit"
                 } else {
                     "Quit LimzShell"
-                },
-                subtitle: Some("Exit LimzShell and restore the Windows taskbar (Ctrl + Alt + Q)"),
+                }),
+                subtitle: Some(Cow::Borrowed(
+                    "Exit LimzShell and restore the Windows taskbar (Ctrl + Alt + Q)",
+                )),
                 active: quit_armed,
                 scroll_fixed: false,
                 kind: ControlKind::DestructiveRow,
@@ -829,7 +941,7 @@ pub(super) fn build_settings_layout(
                     width: 178.0,
                     height: 34.0,
                 },
-                label: btn_label,
+                label: Cow::Borrowed(btn_label),
                 subtitle: None,
                 active: btn_active,
                 scroll_fixed: false,
@@ -843,7 +955,7 @@ pub(super) fn build_settings_layout(
                     width: 152.0,
                     height: 34.0,
                 },
-                label: "Open Logs Folder",
+                label: Cow::Borrowed("Open Logs Folder"),
                 subtitle: None,
                 active: true,
                 scroll_fixed: false,

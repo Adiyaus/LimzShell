@@ -20,7 +20,7 @@ use crate::dock_state::{
 };
 use crate::theme::ThemePalette;
 
-use super::monitor::{compute_dock_window_bounds, monitor_rect_for_window};
+use super::monitor::{compute_dock_window_bounds, resolve_target_monitor_rect_and_scale};
 use super::state::{ActiveSliderDrag, BottomDockState};
 use super::{
     SLIDER_DISPATCH_MIN_INTERVAL, TIMER_IDLE_HIDE_ID, TIMER_PREVIEW_CLOSE_ID, TIMER_PREVIEW_OPEN_ID,
@@ -376,8 +376,16 @@ impl BottomDockState {
         self.dirty = true;
     }
 
-    pub(super) fn reposition_and_resize(&mut self) {
-        let mon_rect = monitor_rect_for_window(self.hwnd);
+    pub(super) fn reposition_to_monitor(
+        &mut self,
+        mon_rect: windows::Win32::Foundation::RECT,
+        scale: f32,
+    ) {
+        self.scale = if scale.is_finite() && scale > 0.25 {
+            scale
+        } else {
+            1.0
+        };
         let bar_pos = BarPosition::from_config(&self.config);
         let (x, y, w_px, h_px, logical_w) =
             compute_dock_window_bounds(mon_rect, self.scale, bar_pos);
@@ -397,10 +405,16 @@ impl BottomDockState {
         let _ = self.graphics.resize(w_px, h_px, self.scale);
         self.core
             .borrow()
-            .sync_work_area_for_layout(&self.config, mon_rect.into(), self.scale);
+            .update_target_monitor(&self.config, mon_rect.into(), self.scale);
         self.last_region_sig.clear();
         self.sync_morph_targets(true);
         self.recompute_layout();
+    }
+
+    pub(super) fn reposition_and_resize(&mut self) {
+        let (mon_rect, scale) =
+            resolve_target_monitor_rect_and_scale(&self.config.target_monitor_id);
+        self.reposition_to_monitor(mon_rect, scale);
     }
 
     pub(super) fn toggle_bar_position_live(&mut self) -> BarPosition {
@@ -419,13 +433,14 @@ impl BottomDockState {
             self.graphics.clear_preview_bitmap();
         }
         self.reposition_and_resize();
-        let mon_rect = monitor_rect_for_window(self.hwnd);
+        let (mon_rect, scale) =
+            resolve_target_monitor_rect_and_scale(&self.config.target_monitor_id);
         let hide_tb = self.core.borrow().taskbar_settings().hide_taskbar;
         self.core.borrow_mut().save_and_apply_customization(
             &self.config,
             hide_tb,
             mon_rect.into(),
-            self.scale,
+            scale,
         );
         next
     }

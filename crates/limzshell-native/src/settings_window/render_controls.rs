@@ -85,7 +85,7 @@ impl SettingsState {
                         );
                     }
                     self.draw_text(
-                        ctrl.label,
+                        ctrl.label.as_ref(),
                         &self.formats.nav,
                         RectF {
                             x: ctrl.rect.x + 32.0,
@@ -174,7 +174,7 @@ impl SettingsState {
                         height: 16.0,
                     };
                     self.draw_text(
-                        ctrl.label,
+                        ctrl.label.as_ref(),
                         &self.formats.badge,
                         lbl_r,
                         if ctrl.active || hov {
@@ -226,7 +226,7 @@ impl SettingsState {
                         );
                     }
                     self.draw_text(
-                        ctrl.label,
+                        ctrl.label.as_ref(),
                         &self.formats.pill,
                         RectF {
                             x: ctrl.rect.x + 26.0,
@@ -274,7 +274,7 @@ impl SettingsState {
                         ctx.FillRoundedRectangle(&rr(ctrl.rect, 5.0), &surface.solid_brush);
                     }
                     self.draw_text(
-                        ctrl.label,
+                        ctrl.label.as_ref(),
                         &self.formats.pill,
                         ctrl.rect,
                         if ctrl.active || hov {
@@ -353,7 +353,7 @@ impl SettingsState {
                         );
                     }
                     self.draw_text(
-                        ctrl.label,
+                        ctrl.label.as_ref(),
                         &self.formats.pill,
                         RectF {
                             x: ctrl.rect.x,
@@ -374,7 +374,12 @@ impl SettingsState {
                     ctx.FillRoundedRectangle(&rr(ctrl.rect, 7.0), &surface.solid_brush);
                     surface.solid_brush.SetColor(&p.card_border.to_d2d());
                     ctx.DrawRoundedRectangle(&rr(ctrl.rect, 7.0), &surface.solid_brush, 1.0, None);
-                    self.draw_text(ctrl.label, &self.formats.pill, ctrl.rect, p.text_primary);
+                    self.draw_text(
+                        ctrl.label.as_ref(),
+                        &self.formats.pill,
+                        ctrl.rect,
+                        p.text_primary,
+                    );
                 }
                 ControlKind::ScaleTrack => {
                     let ratio = ((self.config.bottom_dock_scale_percent.clamp(75, 115) as f32
@@ -421,7 +426,7 @@ impl SettingsState {
                         ctx.FillRoundedRectangle(&rr(ctrl.rect, 7.0), &surface.solid_brush);
                     }
                     self.draw_text(
-                        ctrl.label,
+                        ctrl.label.as_ref(),
                         &self.formats.row_label,
                         RectF {
                             x: ctrl.rect.x + 10.0,
@@ -431,7 +436,7 @@ impl SettingsState {
                         },
                         p.text_primary,
                     );
-                    if let Some(sub) = ctrl.subtitle {
+                    if let Some(sub) = ctrl.subtitle.as_deref() {
                         self.draw_text(
                             sub,
                             &self.formats.row_subtitle,
@@ -499,6 +504,85 @@ impl SettingsState {
                         .SetColor(&Rgba::from_hex(0x000000, 0.12).to_d2d());
                     ctx.DrawEllipse(&knob_ellipse, &surface.solid_brush, 0.75, None);
                 }
+                ControlKind::ChoiceRow(icon) => {
+                    if ctrl.active {
+                        surface.solid_brush.SetColor(&p.tile_active_bg.to_d2d());
+                        ctx.FillRoundedRectangle(&rr(ctrl.rect, 7.0), &surface.solid_brush);
+                        surface
+                            .solid_brush
+                            .SetColor(&p.accent.with_alpha(0.42).to_d2d());
+                        ctx.DrawRoundedRectangle(
+                            &rr(ctrl.rect, 7.0),
+                            &surface.solid_brush,
+                            1.0,
+                            None,
+                        );
+                    } else if hov {
+                        surface.solid_brush.SetColor(&p.hover_bg.to_d2d());
+                        ctx.FillRoundedRectangle(&rr(ctrl.rect, 7.0), &surface.solid_brush);
+                    }
+                    let icon_col = if ctrl.active {
+                        p.accent
+                    } else if hov {
+                        p.text_primary
+                    } else {
+                        p.text_secondary
+                    };
+                    {
+                        let gpu = self.gpu.borrow();
+                        draw_lucide_centered(
+                            ctx,
+                            &gpu,
+                            &surface.solid_brush,
+                            icon,
+                            ctrl.rect.x + 18.0,
+                            ctrl.rect.y + ctrl.rect.height * 0.5,
+                            14.0,
+                            icon_col,
+                        );
+                    }
+                    self.draw_text(
+                        ctrl.label.as_ref(),
+                        &self.formats.row_label,
+                        RectF {
+                            x: ctrl.rect.x + 34.0,
+                            y: ctrl.rect.y + 4.0,
+                            width: ctrl.rect.width - 70.0,
+                            height: 17.0,
+                        },
+                        if ctrl.active || hov {
+                            p.text_primary
+                        } else {
+                            p.text_body
+                        },
+                    );
+                    if let Some(sub) = ctrl.subtitle.as_deref() {
+                        self.draw_tabular_text(
+                            sub,
+                            &self.formats.row_subtitle,
+                            RectF {
+                                x: ctrl.rect.x + 34.0,
+                                y: ctrl.rect.y + 21.0,
+                                width: ctrl.rect.width - 70.0,
+                                height: 15.0,
+                            },
+                            p.text_muted,
+                        );
+                    }
+                    if ctrl.active {
+                        let gpu = self.gpu.borrow();
+                        draw_lucide_centered(
+                            ctx,
+                            &gpu,
+                            &surface.solid_brush,
+                            LucideIcon::Check,
+                            ctrl.rect.right() - 18.0,
+                            ctrl.rect.y + ctrl.rect.height * 0.5,
+                            13.0,
+                            p.accent,
+                        );
+                    }
+                }
                 ControlKind::DestructiveRow => {
                     let row_bg = if ctrl.active {
                         p.semantic_crimson.with_alpha(if hov { 0.22 } else { 0.16 })
@@ -528,7 +612,7 @@ impl SettingsState {
                         p.text_primary
                     };
                     self.draw_text(
-                        ctrl.label,
+                        ctrl.label.as_ref(),
                         &self.formats.row_label,
                         RectF {
                             x: ctrl.rect.x + 10.0,
@@ -538,7 +622,7 @@ impl SettingsState {
                         },
                         title_col,
                     );
-                    if let Some(sub) = ctrl.subtitle {
+                    if let Some(sub) = ctrl.subtitle.as_deref() {
                         self.draw_text(
                             sub,
                             &self.formats.row_subtitle,
@@ -636,7 +720,7 @@ impl SettingsState {
                         p.text_primary
                     };
                     self.draw_text(
-                        ctrl.label,
+                        ctrl.label.as_ref(),
                         &self.formats.row_label,
                         RectF {
                             x: ctrl.rect.x + 10.0,
@@ -646,7 +730,7 @@ impl SettingsState {
                         },
                         title_col,
                     );
-                    if let Some(sub) = ctrl.subtitle {
+                    if let Some(sub) = ctrl.subtitle.as_deref() {
                         self.draw_text(
                             sub,
                             &self.formats.row_subtitle,
@@ -741,7 +825,7 @@ impl SettingsState {
                         );
                     }
                     self.draw_text(
-                        ctrl.label,
+                        ctrl.label.as_ref(),
                         &self.formats.pill,
                         RectF {
                             x: ctrl.rect.x + 24.0,
@@ -787,7 +871,7 @@ impl SettingsState {
                         );
                     }
                     self.draw_text(
-                        ctrl.label,
+                        ctrl.label.as_ref(),
                         &self.formats.pill,
                         RectF {
                             x: ctrl.rect.x + 24.0,

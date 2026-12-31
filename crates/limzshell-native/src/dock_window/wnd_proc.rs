@@ -29,7 +29,7 @@ use crate::dock_state::{
 };
 use crate::window::decode_lparam_coords;
 
-use super::monitor::{query_nominal_frame_dt_secs, query_reduced_motion};
+use super::monitor::{clamp_dpi_scale, query_nominal_frame_dt_secs, query_reduced_motion};
 use super::state::{
     apply_idle_hide_timer_tick, resolve_dock_hover_action, ActivePinDrag, ActiveSliderDrag,
     BottomDockState, DockHoverAction,
@@ -959,7 +959,7 @@ pub(super) unsafe extern "system" fn dock_wnd_proc(
         WM_DPICHANGED => {
             let new_dpi = ((wparam.0 >> 16) & 0xFFFF) as u32;
             if new_dpi > 0 {
-                state.scale = new_dpi as f32 / 96.0;
+                state.scale = clamp_dpi_scale(new_dpi);
                 state.nominal_frame_dt = query_nominal_frame_dt_secs();
                 state.reposition_and_resize();
             }
@@ -967,7 +967,7 @@ pub(super) unsafe extern "system" fn dock_wnd_proc(
         }
         WM_DISPLAYCHANGE => {
             state.nominal_frame_dt = query_nominal_frame_dt_secs();
-            state.reposition_and_resize();
+            state.pending_display_change = true;
             LRESULT(0)
         }
         WM_SETTINGCHANGE => {

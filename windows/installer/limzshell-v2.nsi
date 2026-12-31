@@ -15,7 +15,7 @@ Unicode True
   !define BIN_DIR "..\..\crates\target\release"
 !endif
 !ifndef ICON_FILE
-  !define ICON_FILE "..\..\src-tauri\icons\icon.ico"
+  !define ICON_FILE "..\..\crates\limzshell-native\assets\icon.ico"
 !endif
 
 !define APP_NAME "LimzShell"

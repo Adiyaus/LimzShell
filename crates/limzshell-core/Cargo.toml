@@ -1,12 +1,8 @@
 [package]
 name = "limzshell-core"
 version = "2.0.5"
-description = "Shared Win32/WinRT backend core for LimzShell (Tauri v1.7+ and Native v2.0)"
+description = "Shared Win32/WinRT backend core for LimzShell v2 Native"
 edition = "2021"
-
-[features]
-default = []
-ts-export = ["dep:ts-rs"]
 
 [dependencies]
 base64 = "0.23"
@@ -16,7 +12,6 @@ sysinfo = "0.33"
 tracing = { workspace = true }
 tracing-appender = "0.2"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
-ts-rs = { version = "12", features = ["serde-compat"], optional = true }
 windows-core = { workspace = true }
 zip = { version = "2", default-features = false, features = ["deflate"] }
 

@@ -18,12 +18,6 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: "24"
-          cache: "npm"
-
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -32,63 +26,16 @@ jobs:
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
         with:
-          workspaces: "src-tauri -> target"
-
-      - name: Install npm dependencies
-        run: npm ci
-
-      - name: Check IPC TypeScript bindings sync
-        run: npm run check:ipc
-
-      - name: Lint and format check (Biome)
-        run: npm run lint
-
-      - name: Typecheck TypeScript
-        run: npx tsc --noEmit
-
-      - name: Build frontend bundle
-        run: npm run build
-
-      - name: Run frontend unit tests
-        run: npm test
-
-      - name: Check Rust formatting
-        run: cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
-
-      - name: Run Rust Clippy lints
-        run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
-
-      - name: Run Rust tests
-        run: cargo test --manifest-path src-tauri/Cargo.toml
-
-      - name: Verify Rust binary targets
-        run: cargo check --manifest-path src-tauri/Cargo.toml --bins
-
-  verify-v2:
-    runs-on: windows-latest
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Setup Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy, rustfmt
-
-      - name: Cache Rust v2 dependencies
-        uses: Swatinem/rust-cache@v2
-        with:
           workspaces: "crates -> target"
 
-      - name: Check Rust v2 formatting
+      - name: Check Rust formatting
         run: cargo fmt --manifest-path crates/Cargo.toml -- --check
 
-      - name: Run Rust v2 Clippy lints
+      - name: Run Rust Clippy lints
         run: cargo clippy --manifest-path crates/Cargo.toml --all-targets -- -D warnings
 
-      - name: Run Rust v2 tests
+      - name: Run Rust tests
         run: cargo test --manifest-path crates/Cargo.toml
 
-      - name: Verify Rust v2 binary targets
+      - name: Verify Rust binary targets
         run: cargo check --manifest-path crates/Cargo.toml --bins

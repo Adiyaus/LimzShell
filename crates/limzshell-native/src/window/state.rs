@@ -10,7 +10,7 @@ use limzshell_core::models::{
 };
 use limzshell_core::services::dropzone::is_supported_dropzone_image_ext;
 use limzshell_core::services::media::progress_ratio;
-use windows::Win32::Foundation::{HWND, POINT};
+use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -76,6 +76,7 @@ pub(super) struct ExpandedLayoutKey {
 pub(super) struct TopPillState {
     pub(super) hwnd: HWND,
     pub(super) scale: f32,
+    pub(super) target_monitor_rect: RECT,
     pub(super) config: ShellCustomizationConfig,
     pub(super) palette: ThemePalette,
     pub(super) reduced_motion: bool,
@@ -131,6 +132,7 @@ pub(super) struct TopPillState {
     pub(super) pending_dock_layout_cycle: bool,
     pub(super) pending_toggle_search: bool,
     pub(super) pending_toggle_settings: bool,
+    pub(super) pending_display_change: bool,
 }
 
 pub(super) fn collect_filtered_stash_entries<'a>(

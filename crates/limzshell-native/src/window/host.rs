@@ -7,11 +7,11 @@ use std::time::Instant;
 use limzshell_core::models::{
     MediaState, NotificationsState, ShellCustomizationConfig, SurfaceThemePreset,
 };
-use windows::Win32::Foundation::{GetLastError, ERROR_CLASS_ALREADY_EXISTS, HWND, POINT};
+use windows::Win32::Foundation::{GetLastError, ERROR_CLASS_ALREADY_EXISTS, HWND, POINT, RECT};
 use windows::Win32::Graphics::Gdi::ScreenToClient;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{
-    GetDpiForWindow, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+    SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     RegisterHotKey, UnregisterHotKey, MOD_ALT, MOD_CONTROL,
@@ -25,6 +25,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use crate::bridge::CoreBridge;
 use crate::dock_state::{dock_resting_height, BarPosition};
+use crate::dock_window::{
+    query_nominal_frame_dt_secs, query_reduced_motion, resolve_target_monitor_rect_and_scale,
+};
 use crate::drop_target::DropTargetGuard;
 use crate::gpu::SharedGraphicsDevice;
 use crate::graphics::GraphicsEngine;
@@ -41,10 +44,7 @@ use crate::state_machine::{
 };
 use crate::theme::ThemePalette;
 
-use super::region::{
-    compute_pill_window_bounds, monitor_rect_for_window, primary_monitor_rect_and_scale,
-    query_nominal_frame_dt_secs, query_reduced_motion, GpuTrimScheduler,
-};
+use super::region::{compute_pill_window_bounds, GpuTrimScheduler};
 use super::state::TopPillState;
 use super::wnd_proc::wnd_proc;
 use super::{
@@ -95,8 +95,8 @@ impl TopPillHost {
         }
 
         let bar_position = BarPosition::from_config(&config);
-        let (mon_rect, initial_scale) = primary_monitor_rect_and_scale();
-        let (x, y, w, h) = compute_pill_window_bounds(mon_rect, None, initial_scale, bar_position);
+        let (mon_rect, scale) = resolve_target_monitor_rect_and_scale(&config.target_monitor_id);
+        let (x, y, w, h) = compute_pill_window_bounds(mon_rect, None, scale, bar_position);
 
         let ex_style =
             WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
@@ -118,13 +118,6 @@ impl TopPillHost {
         }
         .map_err(|e| format!("CreateWindowExW failed: {e}"))?;
 
-        let actual_dpi = unsafe { GetDpiForWindow(hwnd) };
-        let scale = if actual_dpi > 0 {
-            actual_dpi as f32 / 96.0
-        } else {
-            initial_scale
-        };
-        let (x, y, w, h) = compute_pill_window_bounds(mon_rect, None, scale, bar_position);
         unsafe {
             let _ = SetWindowPos(hwnd, HWND_TOPMOST, x, y, w as i32, h as i32, SWP_NOACTIVATE);
         }
@@ -197,6 +190,7 @@ impl TopPillHost {
         let mut boxed = Box::new(TopPillState {
             hwnd,
             scale,
+            target_monitor_rect: mon_rect,
             config,
             palette,
             reduced_motion: query_reduced_motion(),
@@ -252,6 +246,7 @@ impl TopPillHost {
             pending_dock_layout_cycle: false,
             pending_toggle_search: false,
             pending_toggle_settings: false,
+            pending_display_change: false,
         });
 
         boxed.refresh_clock_strings();
@@ -343,6 +338,21 @@ impl TopPillHost {
             let val = st.pending_toggle_settings;
             st.pending_toggle_settings = false;
             val
+        }
+    }
+
+    pub fn take_pending_display_change(&self) -> bool {
+        unsafe {
+            let st = &mut *self.state;
+            let val = st.pending_display_change;
+            st.pending_display_change = false;
+            val
+        }
+    }
+
+    pub fn reposition_to_monitor(&self, mon_rect: RECT, scale: f32) {
+        unsafe {
+            (*self.state).reposition_to_monitor(mon_rect, scale);
         }
     }
 
@@ -448,7 +458,7 @@ impl TopPillHost {
                 st.idle_hidden = idle_hidden;
                 st.sync_window_region();
             }
-            let mon_rect = monitor_rect_for_window(st.hwnd);
+            let mon_rect = st.target_monitor_rect;
             let (x, base_y, _, _) =
                 compute_pill_window_bounds(mon_rect, Some(center_x_dip), st.scale, st.bar_position);
             let offset_px = (hide_offset_y_dip * st.scale).round() as i32;

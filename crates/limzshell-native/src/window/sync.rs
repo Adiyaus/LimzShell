@@ -3,6 +3,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use limzshell_core::events::HardwareHudKind;
 use limzshell_core::services::media::format_mm_ss;
 use limzshell_core::services::updater::UpdaterPhase;
+use windows::Win32::Foundation::RECT;
 use windows::Win32::UI::WindowsAndMessaging::{
     SetWindowPos, ShowWindow, HWND_TOPMOST, SWP_NOACTIVATE, SW_HIDE, SW_SHOWNOACTIVATE,
 };
@@ -16,7 +17,7 @@ use crate::state_machine::{
 };
 use crate::theme::{cycle_surface_theme, ThemePalette};
 
-use super::region::{compute_pill_window_bounds, monitor_rect_for_window};
+use super::region::compute_pill_window_bounds;
 use super::state::{collect_filtered_stash_entries, TopPillState};
 
 impl TopPillState {
@@ -188,8 +189,44 @@ impl TopPillState {
         }
     }
 
+    pub(super) fn reposition_to_monitor(&mut self, mon_rect: RECT, scale: f32) {
+        let next_scale = if scale.is_finite() && scale > 0.25 {
+            scale
+        } else {
+            1.0
+        };
+        let scale_changed = (self.scale - next_scale).abs() > 0.001;
+        self.target_monitor_rect = mon_rect;
+        self.scale = next_scale;
+        let (x, y, w, h) = compute_pill_window_bounds(
+            mon_rect,
+            self.pill_anchor_x_dip,
+            next_scale,
+            self.bar_position,
+        );
+        self.last_window_pos = Some((x, y));
+        unsafe {
+            let _ = SetWindowPos(
+                self.hwnd,
+                HWND_TOPMOST,
+                x,
+                y,
+                w as i32,
+                h as i32,
+                SWP_NOACTIVATE,
+            );
+        }
+        if scale_changed {
+            let _ = self.graphics.resize(w, h, next_scale);
+        }
+        self.last_region_sig.clear();
+        self.sync_window_region();
+        self.sync_click_outside_hook();
+        self.dirty = true;
+    }
+
     pub(super) fn reposition_window(&mut self) {
-        let mon_rect = monitor_rect_for_window(self.hwnd);
+        let mon_rect = self.target_monitor_rect;
         let (x, y, w, h) = compute_pill_window_bounds(
             mon_rect,
             self.pill_anchor_x_dip,
@@ -438,31 +475,9 @@ impl TopPillState {
         if new_dpi == 0 {
             return;
         }
-        let next_scale = new_dpi as f32 / 96.0;
-        self.scale = next_scale;
-        let mon_rect = monitor_rect_for_window(self.hwnd);
-        let (x, y, w, h) = compute_pill_window_bounds(
-            mon_rect,
-            self.pill_anchor_x_dip,
-            next_scale,
-            self.bar_position,
-        );
-        unsafe {
-            let _ = SetWindowPos(
-                self.hwnd,
-                HWND_TOPMOST,
-                x,
-                y,
-                w as i32,
-                h as i32,
-                SWP_NOACTIVATE,
-            );
-        }
-        let _ = self.graphics.resize(w, h, next_scale);
-        self.last_window_pos = Some((x, y));
-        self.sync_window_region();
-        self.sync_click_outside_hook();
-        self.dirty = true;
+        let next_scale = (new_dpi as f32 / 96.0).clamp(0.5, 4.0);
+        let mon_rect = self.target_monitor_rect;
+        self.reposition_to_monitor(mon_rect, next_scale);
         self.render_if_dirty();
     }
 }

@@ -7,10 +7,9 @@ use std::time::Instant;
 use limzshell_core::models::{
     MicrophoneStatus, QuickControlsState, ShellCustomizationConfig, SurfaceThemePreset,
 };
-use windows::Win32::Foundation::{GetLastError, ERROR_CLASS_ALREADY_EXISTS, HWND, POINT};
+use windows::Win32::Foundation::{GetLastError, ERROR_CLASS_ALREADY_EXISTS, HWND, POINT, RECT};
 use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DestroyWindow, KillTimer, LoadCursorW, RegisterClassExW, SetWindowLongPtrW,
     SetWindowPos, ShowWindow, GWLP_USERDATA, HWND_TOPMOST, IDC_ARROW, SWP_NOACTIVATE,
@@ -30,8 +29,8 @@ use crate::spring::DockCenterAnchorSnapshot;
 use crate::theme::ThemePalette;
 
 use super::monitor::{
-    compute_dock_window_bounds, monitor_rect_for_window, primary_monitor_rect_and_scale,
-    query_nominal_frame_dt_secs, query_reduced_motion,
+    compute_dock_window_bounds, monitor_rect_for_window, query_nominal_frame_dt_secs,
+    query_reduced_motion, resolve_target_monitor_rect_and_scale,
 };
 use super::state::{ActiveSliderDrag, BottomDockState};
 use super::wnd_proc::dock_wnd_proc;
@@ -77,9 +76,8 @@ impl BottomDockHost {
         }
 
         let bar_pos = BarPosition::from_config(&config);
-        let (mon_rect, initial_scale) = primary_monitor_rect_and_scale();
-        let (x, y, w_px, h_px, _logical_w) =
-            compute_dock_window_bounds(mon_rect, initial_scale, bar_pos);
+        let (mon_rect, scale) = resolve_target_monitor_rect_and_scale(&config.target_monitor_id);
+        let (x, y, w_px, h_px, logical_w) = compute_dock_window_bounds(mon_rect, scale, bar_pos);
 
         let ex_style =
             WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
@@ -101,13 +99,6 @@ impl BottomDockHost {
         }
         .map_err(|e| format!("CreateWindowExW(BottomDock) failed: {e}"))?;
 
-        let actual_dpi = unsafe { GetDpiForWindow(hwnd) };
-        let scale = if actual_dpi > 0 {
-            actual_dpi as f32 / 96.0
-        } else {
-            initial_scale
-        };
-        let (x, y, w_px, h_px, logical_w) = compute_dock_window_bounds(mon_rect, scale, bar_pos);
         unsafe {
             let _ = SetWindowPos(
                 hwnd,
@@ -211,6 +202,7 @@ impl BottomDockHost {
             pending_collapse_top_pill: false,
             pending_open_settings: false,
             pending_toggle_search: false,
+            pending_display_change: false,
             search_open: false,
             pin_drag_candidate: None,
             active_pin_drag: None,
@@ -347,6 +339,21 @@ impl BottomDockHost {
         }
     }
 
+    pub fn take_pending_display_change(&self) -> bool {
+        unsafe {
+            let st = &mut *self.state;
+            let val = st.pending_display_change;
+            st.pending_display_change = false;
+            val
+        }
+    }
+
+    pub fn reposition_to_monitor(&self, mon_rect: RECT, scale: f32) {
+        unsafe {
+            (*self.state).reposition_to_monitor(mon_rect, scale);
+        }
+    }
+
     pub fn set_search_open(&self, open: bool) {
         unsafe {
             let st = &mut *self.state;
@@ -477,12 +484,11 @@ impl BottomDockHost {
                 st.reposition_and_resize();
             } else {
                 if sizing_changed || idle_hide_changed {
-                    let mon_rect = monitor_rect_for_window(st.hwnd);
-                    st.core.borrow().sync_work_area_for_layout(
-                        &st.config,
-                        mon_rect.into(),
-                        st.scale,
-                    );
+                    let (mon_rect, scale) =
+                        resolve_target_monitor_rect_and_scale(&st.config.target_monitor_id);
+                    st.core
+                        .borrow()
+                        .sync_work_area_for_layout(&st.config, mon_rect.into(), scale);
                 }
                 st.sync_morph_targets(false);
                 st.recompute_layout();

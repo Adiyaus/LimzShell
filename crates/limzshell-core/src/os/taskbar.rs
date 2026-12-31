@@ -738,6 +738,22 @@ mod tests {
         assert_eq!(prev_b, Some(ORIG_WORK_1080));
         assert_eq!(reg.all_originals_for_restore().len(), 2);
         assert!(reg.serialize_originals().contains("0,0,1920,1032"));
+        assert!(reg.serialize_originals().contains("1920,0,3840,1040"));
+
+        // Switching back to monitor A restores monitor B's original work area and keeps A's recorded original.
+        let modified_a = RectBounds {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1000,
+        };
+        let (prev_back, orig_a_again) = reg.prepare_monitor_switch("0,0,1920,1080", modified_a);
+        assert_eq!(prev_back, Some(orig_b));
+        assert_eq!(orig_a_again, ORIG_WORK_1080);
+
+        // Staying on monitor A returns None for previous restore.
+        let (same_mon, _) = reg.prepare_monitor_switch("0,0,1920,1080", modified_a);
+        assert_eq!(same_mon, None);
     }
 
     #[test]

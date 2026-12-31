@@ -1,11 +1,11 @@
 use std::time::{Duration, Instant};
 
-use limzshell_core::models::ShellCustomizationConfig;
+use limzshell_core::models::{MonitorInfo, ShellCustomizationConfig, TARGET_MONITOR_PRIMARY};
 use limzshell_core::services::updater::UpdaterPhase;
 
 use crate::layout::RectF;
 
-use super::layout::{build_settings_layout, hit_test_layout_at};
+use super::layout::{build_settings_layout, hit_test_layout_at, resolve_target_monitor_action_id};
 use super::types::{
     ControlKind, QuitConfirmOutcome, QuitConfirmState, SettingsAction, SettingsTab,
 };
@@ -33,6 +33,7 @@ fn all_four_tabs_have_non_overlapping_controls_in_bounds_and_zero_dead_space() {
         let lay = build_settings_layout(
             tab,
             &cfg,
+            &[],
             true,
             false,
             "Launch LimzShell automatically at sign-in",
@@ -110,6 +111,7 @@ fn layout_tab_exposes_preview_bar_position_size_and_scale_without_legacy_modes()
     let lay = build_settings_layout(
         SettingsTab::Layout,
         &cfg,
+        &[],
         true,
         false,
         "Launch LimzShell automatically at sign-in",
@@ -124,12 +126,13 @@ fn layout_tab_exposes_preview_bar_position_size_and_scale_without_legacy_modes()
     let all_labels: Vec<&str> = lay
         .controls
         .iter()
-        .map(|c| c.label)
+        .map(|c| c.label.as_ref())
         .chain(lay.labels.iter().map(|t| t.text))
         .chain(lay.cards.iter().filter_map(|c| c.eyebrow))
         .collect();
 
     assert!(all_labels.contains(&"BAR POSITION"));
+    assert!(all_labels.contains(&"TARGET MONITOR"));
     assert!(all_labels.contains(&"Top"));
     assert!(all_labels.contains(&"Bottom"));
     assert!(all_labels.contains(&"Size Preset"));
@@ -149,6 +152,7 @@ fn appearance_and_behavior_and_updates_tabs_match_expected_structure() {
     let app = build_settings_layout(
         SettingsTab::Appearance,
         &cfg,
+        &[],
         true,
         false,
         "Launch LimzShell automatically at sign-in",
@@ -167,6 +171,7 @@ fn appearance_and_behavior_and_updates_tabs_match_expected_structure() {
     let beh = build_settings_layout(
         SettingsTab::Behavior,
         &cfg,
+        &[],
         true,
         false,
         "Launch LimzShell automatically at sign-in",
@@ -196,6 +201,7 @@ fn appearance_and_behavior_and_updates_tabs_match_expected_structure() {
     let beh_armed = build_settings_layout(
         SettingsTab::Behavior,
         &cfg,
+        &[],
         true,
         false,
         "Launch LimzShell automatically at sign-in",
@@ -214,6 +220,7 @@ fn appearance_and_behavior_and_updates_tabs_match_expected_structure() {
     let upd = build_settings_layout(
         SettingsTab::Updates,
         &cfg,
+        &[],
         true,
         false,
         "Launch LimzShell automatically at sign-in",
@@ -242,6 +249,7 @@ fn scroll_offset_hit_testing_maps_scrolled_behavior_controls_and_clips_header() 
     let lay = build_settings_layout(
         SettingsTab::Behavior,
         &cfg,
+        &[],
         true,
         false,
         "Launch LimzShell automatically at sign-in",
@@ -304,4 +312,98 @@ fn quit_confirm_state_machine_handles_two_step_timeout_and_reset() {
     assert!(qc.reset());
     assert!(!qc.is_armed(after_timeout));
     assert!(!qc.reset());
+}
+
+#[test]
+fn layout_tab_target_monitor_handles_single_and_multi_monitor_selection() {
+    let single = vec![MonitorInfo {
+        id: String::from("\\\\.\\DISPLAY1@0,0:1920x1080"),
+        name: String::from("Display 1"),
+        width: 1920,
+        height: 1080,
+        x: 0,
+        y: 0,
+        scale_factor: 1.0,
+        is_primary: true,
+    }];
+    let cfg_default = ShellCustomizationConfig::default();
+    let lay_single = build_settings_layout(
+        SettingsTab::Layout,
+        &cfg_default,
+        &single,
+        true,
+        false,
+        "Launch LimzShell automatically at sign-in",
+        true,
+        true,
+        false,
+        &UpdaterPhase::Idle,
+    );
+    let single_choices: Vec<_> = lay_single
+        .controls
+        .iter()
+        .filter(|c| matches!(c.action, SettingsAction::TargetMonitor(_)))
+        .collect();
+    assert_eq!(single_choices.len(), 1);
+    assert_eq!(single_choices[0].label.as_ref(), "Primary Display");
+    assert!(single_choices[0].active);
+
+    let dual = vec![
+        single[0].clone(),
+        MonitorInfo {
+            id: String::from("\\\\.\\DISPLAY2@1920,0:2560x1440"),
+            name: String::from("Display 2"),
+            width: 2560,
+            height: 1440,
+            x: 1920,
+            y: 0,
+            scale_factor: 1.25,
+            is_primary: false,
+        },
+    ];
+    let cfg_ext = ShellCustomizationConfig {
+        target_monitor_id: resolve_target_monitor_action_id(&dual, 2),
+        ..ShellCustomizationConfig::default()
+    };
+    assert_eq!(
+        cfg_ext.target_monitor_id,
+        "\\\\.\\DISPLAY2@1920,0:2560x1440"
+    );
+    assert_eq!(
+        resolve_target_monitor_action_id(&dual, 0),
+        TARGET_MONITOR_PRIMARY
+    );
+    assert_eq!(
+        resolve_target_monitor_action_id(&dual, 99),
+        TARGET_MONITOR_PRIMARY
+    );
+
+    let lay_dual = build_settings_layout(
+        SettingsTab::Layout,
+        &cfg_ext,
+        &dual,
+        true,
+        false,
+        "Launch LimzShell automatically at sign-in",
+        true,
+        true,
+        false,
+        &UpdaterPhase::Idle,
+    );
+    let dual_choices: Vec<_> = lay_dual
+        .controls
+        .iter()
+        .filter(|c| matches!(c.action, SettingsAction::TargetMonitor(_)))
+        .collect();
+    assert_eq!(dual_choices.len(), 3);
+    assert!(!dual_choices[0].active);
+    assert!(!dual_choices[1].active);
+    assert!(dual_choices[2].active);
+    assert_eq!(dual_choices[2].label.as_ref(), "Display 2");
+    for c in &dual_choices {
+        assert!(!c.label.contains('\u{2014}'));
+        if let Some(sub) = &c.subtitle {
+            assert!(!sub.contains('\u{2014}'));
+        }
+    }
 }

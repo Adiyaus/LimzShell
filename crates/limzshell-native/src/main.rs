@@ -44,7 +44,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use crate::alt_tab::AltTabSwitcherHost;
 use crate::bridge::CoreBridge;
 use crate::dock_state::{CenterDockExpandMode, DockExpandMode};
-use crate::dock_window::{primary_monitor_rect_and_scale, BottomDockHost};
+use crate::dock_window::{resolve_target_monitor_rect_and_scale, BottomDockHost};
 use crate::gpu::SharedGraphicsDevice;
 use crate::settings_window::SettingsHost;
 use crate::single_instance::SingleInstanceGuard;
@@ -231,8 +231,9 @@ fn run(is_autostart: bool, boot_started: Instant) -> Result<(), String> {
     }
 
     let mut live_config = CoreBridge::load_startup_customization();
-    let (primary_rect, primary_scale) = primary_monitor_rect_and_scale();
-    let primary_bounds: RectBounds = primary_rect.into();
+    let (target_rect, target_scale) =
+        resolve_target_monitor_rect_and_scale(&live_config.target_monitor_id);
+    let target_bounds: RectBounds = target_rect.into();
 
     // Single shared GPU device + single CoreBridge shared across all 5 native HWNDs.
     let gpu = Rc::new(RefCell::new(retry_if_autostart(is_autostart, || {
@@ -242,8 +243,8 @@ fn run(is_autostart: bool, boot_started: Instant) -> Result<(), String> {
 
     let core = Rc::new(RefCell::new(CoreBridge::start(
         &live_config,
-        Some(primary_bounds),
-        primary_scale,
+        Some(target_bounds),
+        target_scale,
     )));
     let mut watchdog = WatchdogGuard::spawn_if_present();
     log_autostart_breadcrumb(is_autostart, boot_started, "core_ready");
@@ -516,6 +517,29 @@ fn toggle_settings_embedded(
 }
 
 #[allow(clippy::too_many_arguments)]
+fn apply_target_monitor_to_all_hosts(
+    live_config: &ShellCustomizationConfig,
+    top_pill: &TopPillHost,
+    bottom_dock: &BottomDockHost,
+    win_search: &WinSearchHost,
+    alt_tab: &AltTabSwitcherHost,
+    settings: &SettingsHost,
+) {
+    let (target_rect, target_scale) =
+        resolve_target_monitor_rect_and_scale(&live_config.target_monitor_id);
+    bottom_dock.reposition_to_monitor(target_rect, target_scale);
+    top_pill.reposition_to_monitor(target_rect, target_scale);
+    win_search.sync_target_monitor(target_rect, target_scale);
+    alt_tab.sync_target_monitor(target_rect, target_scale);
+    settings.sync_target_monitor(
+        target_rect,
+        target_scale,
+        bottom_dock.settings_body_snapshot(),
+    );
+    sync_overlay_and_pill_lockstep(top_pill, bottom_dock, win_search, alt_tab, settings);
+}
+
+#[allow(clippy::too_many_arguments)]
 fn sync_cross_window_commands(
     live_config: &mut ShellCustomizationConfig,
     top_pill: &TopPillHost,
@@ -613,16 +637,42 @@ fn sync_cross_window_commands(
     if let Some(updated) = settings.take_pending_broadcast() {
         let dock_mode_changed =
             live_config.bottom_dock_layout_mode != updated.bottom_dock_layout_mode;
+        let monitor_changed = live_config.target_monitor_id != updated.target_monitor_id;
         if dock_mode_changed {
             win_search.force_hide_immediate();
             alt_tab.force_hide_immediate();
             settings.close_embedded();
+        } else if monitor_changed {
+            win_search.force_hide_immediate();
+            alt_tab.force_hide_immediate();
         }
         *live_config = updated.clone();
         top_pill.apply_customization_live(&updated);
         bottom_dock.apply_customization_live(&updated);
         win_search.apply_customization_live(&updated);
         alt_tab.apply_customization_live(&updated);
-        sync_overlay_and_pill_lockstep(top_pill, bottom_dock, win_search, alt_tab, settings);
+        if monitor_changed {
+            apply_target_monitor_to_all_hosts(
+                live_config,
+                top_pill,
+                bottom_dock,
+                win_search,
+                alt_tab,
+                settings,
+            );
+        } else {
+            sync_overlay_and_pill_lockstep(top_pill, bottom_dock, win_search, alt_tab, settings);
+        }
+    }
+    if bottom_dock.take_pending_display_change() || top_pill.take_pending_display_change() {
+        settings.refresh_monitors();
+        apply_target_monitor_to_all_hosts(
+            live_config,
+            top_pill,
+            bottom_dock,
+            win_search,
+            alt_tab,
+            settings,
+        );
     }
 }

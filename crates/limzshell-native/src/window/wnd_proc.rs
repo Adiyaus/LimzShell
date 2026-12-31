@@ -24,6 +24,7 @@ use crate::bridge::{
     CORE_EVENT_HARDWARE_HUD, CORE_EVENT_INCOMING_NOTIFICATION, CORE_EVENT_MEDIA,
     CORE_EVENT_NOTIFICATIONS, CORE_EVENT_STASH, CORE_EVENT_UPDATER, WM_APP_CORE_EVENT,
 };
+use crate::dock_window::{query_nominal_frame_dt_secs, query_reduced_motion};
 use crate::drop_target::{
     DROP_EVENT_DROPPED, DROP_EVENT_ENTER, DROP_EVENT_LEAVE, WM_APP_DROP_EVENT,
 };
@@ -32,7 +33,7 @@ use crate::pomodoro::stop_completion_chime;
 use crate::state_machine::{ActiveTab, TimerAction, TopPillMode};
 
 use super::actions::handle_click_target;
-use super::region::{decode_lparam_coords, query_nominal_frame_dt_secs, query_reduced_motion};
+use super::region::decode_lparam_coords;
 use super::state::TopPillState;
 use super::{
     HOTKEY_DOCK_LAYOUT_ID, HOTKEY_QUIT_ID, HOTKEY_SEARCH_ID, HOTKEY_SETTINGS_ID, HOTKEY_THEME_ID,
@@ -398,6 +399,7 @@ pub(super) unsafe extern "system" fn wnd_proc(
         }
         WM_DISPLAYCHANGE => {
             state.nominal_frame_dt = query_nominal_frame_dt_secs();
+            state.pending_display_change = true;
             LRESULT(0)
         }
         WM_POWERBROADCAST => {

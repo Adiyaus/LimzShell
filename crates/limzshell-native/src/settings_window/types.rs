@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::time::{Duration, Instant};
 
 use limzshell_core::models::{
@@ -95,6 +96,7 @@ pub(super) enum SettingsAction {
     Border(ShellBorderStyle),
     Anim(ShellAnimationStyle),
     BarPos(BarPosition),
+    TargetMonitor(usize),
     SizePreset(ShellSizePreset),
     ScaleDelta(i16),
     ScaleBar,
@@ -126,6 +128,7 @@ pub(super) enum ControlKind {
     StepperBtn,
     ScaleTrack,
     ToggleRow,
+    ChoiceRow(LucideIcon),
     DestructiveRow,
     ResetRow,
     PrimaryCta,
@@ -135,8 +138,8 @@ pub(super) enum ControlKind {
 #[derive(Debug, Clone)]
 pub(super) struct SettingsControl {
     pub(super) rect: RectF,
-    pub(super) label: &'static str,
-    pub(super) subtitle: Option<&'static str>,
+    pub(super) label: Cow<'static, str>,
+    pub(super) subtitle: Option<Cow<'static, str>>,
     pub(super) active: bool,
     pub(super) scroll_fixed: bool,
     pub(super) kind: ControlKind,

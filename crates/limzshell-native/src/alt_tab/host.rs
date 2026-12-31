@@ -23,9 +23,10 @@ use windows::Win32::UI::Input::KeyboardAndMouse::VK_DELETE;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetWindowLongPtrW, LoadCursorW, PostMessageW,
     RegisterClassExW, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWLP_USERDATA, HWND_TOPMOST,
-    IDC_ARROW, SWP_NOACTIVATE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNOACTIVATE, WM_CLOSE,
-    WM_DESTROY, WM_DPICHANGED, WM_KEYDOWN, WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEMOVE, WNDCLASSEXW,
-    WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    IDC_ARROW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE,
+    SW_SHOWNOACTIVATE, WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_KEYDOWN, WM_LBUTTONUP, WM_MBUTTONUP,
+    WM_MOUSEMOVE, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_POPUP,
 };
 
 use crate::bridge::{
@@ -34,7 +35,7 @@ use crate::bridge::{
     WM_APP_CORE_EVENT,
 };
 use crate::dock_graphics::{create_bitmap_from_pbgra, create_bitmap_from_rgba};
-use crate::dock_window::{primary_monitor_rect_and_scale, EmbeddedBodySnapshot};
+use crate::dock_window::{resolve_target_monitor_rect_and_scale, EmbeddedBodySnapshot};
 use crate::gpu::{ensure_lazy_window_surface, SharedGraphicsDevice, WindowRenderSurface};
 use crate::layout::RectF;
 use crate::spring::{
@@ -506,7 +507,7 @@ impl AltTabSwitcherHost {
             return Err(String::from("RegisterClassExW(AltTab) failed"));
         }
 
-        let (_, scale) = primary_monitor_rect_and_scale();
+        let (_, scale) = resolve_target_monitor_rect_and_scale(&config.target_monitor_id);
         let w_px = (ALTTAB_CANVAS_WIDTH_DIP * scale).round().max(1.0) as u32;
         let h_px = (ALTTAB_CANVAS_HEIGHT_DIP * scale).round().max(1.0) as u32;
 
@@ -658,6 +659,53 @@ impl AltTabSwitcherHost {
 
     pub fn apply_customization_live(&self, config: &ShellCustomizationConfig) {
         self.apply_theme_live(config.surface_theme, config);
+    }
+
+    pub fn sync_target_monitor(&self, mon_rect: RECT, scale: f32) {
+        unsafe {
+            let st = &mut *self.state;
+            let next_scale = if scale.is_finite() && scale > 0.25 {
+                scale
+            } else {
+                1.0
+            };
+            st.anchor_monitor_rect = mon_rect;
+            st.scale = next_scale;
+            if st.surface.is_some() {
+                let w_px = (ALTTAB_CANVAS_WIDTH_DIP * next_scale).round().max(1.0) as u32;
+                let h_px = (ALTTAB_CANVAS_HEIGHT_DIP * next_scale).round().max(1.0) as u32;
+                let _ = SetWindowPos(
+                    st.hwnd,
+                    HWND_TOPMOST,
+                    0,
+                    0,
+                    w_px as i32,
+                    h_px as i32,
+                    SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOZORDER,
+                );
+                if ensure_lazy_window_surface(
+                    &mut st.surface,
+                    &st.gpu,
+                    st.hwnd,
+                    true,
+                    w_px,
+                    h_px,
+                    next_scale,
+                ) {
+                    st.preview_bitmaps.clear();
+                    st.icon_bitmaps.clear();
+                    if st.morph.is_visible() {
+                        st.load_window_icons();
+                        st.request_nearby_previews();
+                    }
+                }
+                st.last_region_sig.clear();
+                if st.morph.is_visible() {
+                    st.sync_window_region();
+                    st.dirty = true;
+                }
+            }
+        }
     }
 }
 

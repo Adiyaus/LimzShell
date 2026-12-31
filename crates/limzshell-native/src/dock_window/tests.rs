@@ -1,11 +1,14 @@
-use super::monitor::compute_dock_window_bounds;
+use super::monitor::{
+    clamp_dpi_scale, compute_dock_window_bounds, format_monitor_id, select_target_monitor_index,
+    sort_resolved_monitors, ResolvedMonitor,
+};
 use super::state::{
     apply_idle_hide_timer_tick, effective_fullscreen_hidden_for, effective_hidden_for,
     resolve_dock_hover_action, DockHoverAction,
 };
 use crate::dock_layout::*;
 use crate::dock_state::*;
-use limzshell_core::models::ShellCustomizationConfig;
+use limzshell_core::models::{MonitorInfo, ShellCustomizationConfig, TARGET_MONITOR_PRIMARY};
 use windows::Win32::Foundation::RECT;
 
 use crate::dock_layout::dock_target_island_metrics;
@@ -397,4 +400,139 @@ fn top_bottom_top_cycle_and_left_right_expand_keeps_pill_and_center_in_lockstep(
         }
         assert!(!anim.is_active());
     }
+}
+
+#[test]
+fn monitor_id_formatting_and_dpi_clamping_are_deterministic() {
+    let right_rect = RECT {
+        left: 1920,
+        top: 0,
+        right: 3840,
+        bottom: 1080,
+    };
+    assert_eq!(
+        format_monitor_id("\\\\.\\DISPLAY2\0\0", right_rect),
+        "\\\\.\\DISPLAY2@1920,0:1920x1080"
+    );
+
+    let left_rect = RECT {
+        left: -2560,
+        top: -120,
+        right: 0,
+        bottom: 1320,
+    };
+    assert_eq!(
+        format_monitor_id("  \\\\.\\DISPLAY3  ", left_rect),
+        "\\\\.\\DISPLAY3@-2560,-120:2560x1440"
+    );
+
+    assert_eq!(clamp_dpi_scale(0), 1.0);
+    assert_eq!(clamp_dpi_scale(96), 1.0);
+    assert_eq!(clamp_dpi_scale(144), 1.5);
+    assert_eq!(clamp_dpi_scale(24), 0.5);
+    assert_eq!(clamp_dpi_scale(960), 4.0);
+}
+
+#[test]
+fn sort_resolved_monitors_orders_primary_first_then_left_and_top() {
+    let make = |id: &str, left: i32, top: i32, w: i32, h: i32, primary: bool| ResolvedMonitor {
+        info: MonitorInfo {
+            id: id.to_string(),
+            name: String::new(),
+            width: w as u32,
+            height: h as u32,
+            x: left,
+            y: top,
+            scale_factor: 1.0,
+            is_primary: primary,
+        },
+        rect: RECT {
+            left,
+            top,
+            right: left + w,
+            bottom: top + h,
+        },
+        work_rect: RECT {
+            left,
+            top,
+            right: left + w,
+            bottom: top + h - 40,
+        },
+        scale: 1.0,
+        hmonitor_raw: 0,
+    };
+
+    let mut list = vec![
+        make(
+            "\\\\.\\DISPLAY3@1920,0:1920x1080",
+            1920,
+            0,
+            1920,
+            1080,
+            false,
+        ),
+        make(
+            "\\\\.\\DISPLAY2@-1920,0:1920x1080",
+            -1920,
+            0,
+            1920,
+            1080,
+            false,
+        ),
+        make("\\\\.\\DISPLAY1@0,0:2560x1440", 0, 0, 2560, 1440, true),
+    ];
+    sort_resolved_monitors(&mut list);
+
+    assert!(list[0].info.is_primary);
+    assert_eq!(list[0].info.name, "Display 1");
+    assert_eq!(list[1].rect.left, -1920);
+    assert_eq!(list[1].info.name, "Display 2");
+    assert_eq!(list[2].rect.left, 1920);
+    assert_eq!(list[2].info.name, "Display 3");
+}
+
+#[test]
+fn select_target_monitor_index_handles_primary_exact_match_and_disconnect_fallback() {
+    assert_eq!(
+        select_target_monitor_index(&[], TARGET_MONITOR_PRIMARY),
+        None
+    );
+
+    let monitors = vec![
+        MonitorInfo {
+            id: String::from("\\\\.\\DISPLAY2@-1920,0:1920x1080"),
+            name: String::from("Display 2"),
+            width: 1920,
+            height: 1080,
+            x: -1920,
+            y: 0,
+            scale_factor: 1.0,
+            is_primary: false,
+        },
+        MonitorInfo {
+            id: String::from("\\\\.\\DISPLAY1@0,0:2560x1440"),
+            name: String::from("Display 1"),
+            width: 2560,
+            height: 1440,
+            x: 0,
+            y: 0,
+            scale_factor: 1.25,
+            is_primary: true,
+        },
+    ];
+
+    assert_eq!(
+        select_target_monitor_index(&monitors, TARGET_MONITOR_PRIMARY),
+        Some(1)
+    );
+    assert_eq!(select_target_monitor_index(&monitors, ""), Some(1));
+    assert_eq!(
+        select_target_monitor_index(&monitors, "\\\\.\\DISPLAY2@-1920,0:1920x1080"),
+        Some(0)
+    );
+    // Disconnected external monitor falls back safely to primary.
+    assert_eq!(
+        select_target_monitor_index(&monitors, "\\\\.\\DISPLAY9@3840,0:1920x1080"),
+        Some(1)
+    );
 }

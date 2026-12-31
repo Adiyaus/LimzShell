@@ -1,49 +1,51 @@
 <div align="center">
 
-<img src="https://raw.githubusercontent.com/Adiyaus/LimzShell/main/LimzShell-Icon.png" alt="LimzShell Icon" width="80" />
+<img src="[https://raw.githubusercontent.com/Adiyaus/LimzShell/main/LimzShell-Icon.png](https://raw.githubusercontent.com/Adiyaus/LimzShell/main/LimzShell-Icon.png)" alt="LimzShell Icon" width="84" />
 
 # LimzShell
 
 **A native Stealth Matte Obsidian desktop shell replacement for Windows 11.**  
-Built in pure Rust with Win32, WinRT, Direct2D, DirectComposition, and Taffy.
+Built in pure Rust with Win32, WinRT, Direct2D, DirectComposition, and Taffy — zero WebView2, zero Electron.
 
 [![Latest Release](https://img.shields.io/github/v/release/Adiyaus/LimzShell?style=flat-square&color=10b981&label=Release)](https://github.com/Adiyaus/LimzShell/releases/latest)
 [![CI Status](https://github.com/Adiyaus/LimzShell/actions/workflows/ci.yml/badge.svg)](https://github.com/Adiyaus/LimzShell/actions/workflows/ci.yml)
 [![MIT License](https://img.shields.io/badge/License-MIT-6366f1?style=flat-square)](LICENSE)
 ![Windows 11 x64](https://img.shields.io/badge/Platform-Windows%2011%20x64-0ea5e9?style=flat-square)
+![Pure Rust](https://img.shields.io/badge/Stack-Pure%20Rust-f97316?style=flat-square)
 
-[Preview](#preview) &bull; [Features](#features) &bull; [Installation](#installation) &bull; [Shortcuts](#shortcuts) &bull; [Privacy & Security](#privacy--security) &bull; [Architecture](#architecture) &bull; [Development](#development)
+[Preview](#preview) &bull; [What's New in v2.1.0](#whats-new-in-v210) &bull; [Features](#features) &bull; [Installation](#installation) &bull; [Shortcuts](#shortcuts) &bull; [Privacy & Security](#privacy--security) &bull; [Architecture](#architecture) &bull; [Development](#development)
 
 </div>
 
+---
 
 ## Preview
 
 <table>
   <tr>
     <td width="50%">
-      <img src="docs/screenshots/top-pill-idle.png" alt="LimzShell Top Pill: Idle State" />
+      <img src="docs/screenshots/top-pill-idle.png" alt="LimzShell Top Pill Idle State" />
       <br />
       <strong>Top Pill: Idle State</strong>
       <br />
-      <sub>Live clock, active media equalizer, and AC/battery status in a compact Stealth Matte Obsidian capsule.</sub>
+      <sub>Live clock, active media equalizer, circular battery ring, and privacy dots in a compact Stealth Matte Obsidian capsule.</sub>
     </td>
     <td width="50%">
-      <img src="docs/screenshots/top-pill-media.png" alt="LimzShell Top Pill: Expanded Hub" />
+      <img src="docs/screenshots/top-pill-media.png" alt="LimzShell Top Pill Expanded 5-Tab Hub" />
       <br />
       <strong>Top Pill: Expanded 5-Tab Hub</strong>
       <br />
-      <sub>Spring-animated morphing into Media controls, Pomodoro timer, File/Clipboard Stash, Battery details, and Notification Center.</sub>
+      <sub>120Hz spring-animated morphing into Media controls, Pomodoro timer, File/Clipboard Stash, Battery details, and Notification Center.</sub>
     </td>
   </tr>
   <tr>
     <td colspan="2">
       <br />
-      <img src="docs/screenshots/bottom-dock.png" alt="LimzShell Bottom Dock: 3-Island Layout" width="100%" />
+      <img src="docs/screenshots/bottom-dock.png" alt="LimzShell Modular Bar Layout" width="100%" />
       <br />
-      <strong>Bottom Dock: 3-Island Floating Layout</strong>
+      <strong>Modular Floating Bar (Top or Bottom)</strong>
       <br />
-      <sub><strong>Left:</strong> Real-time CPU, RAM &amp; Weather telemetry &nbsp;&bull;&nbsp; <strong>Center:</strong> Pinned/running apps, Win Search with Power Menu &amp; Alt+Tab Switcher &nbsp;&bull;&nbsp; <strong>Right:</strong> Control Center, Audio Mixer &amp; Settings.</sub>
+      <sub><strong>Left:</strong> System Monitor &amp; Weather/Calendar &nbsp;&bull;&nbsp; <strong>Center:</strong> Pinned/running apps, WinSearch with Quick Calc &amp; Power Menu, and Alt+Tab Switcher &nbsp;&bull;&nbsp; <strong>Right:</strong> Control Center, Audio Mixer &amp; In-Place Settings.</sub>
     </td>
   </tr>
 </table>
@@ -52,46 +54,59 @@ Built in pure Rust with Win32, WinRT, Direct2D, DirectComposition, and Taffy.
 
 ## Overview
 
-LimzShell v2 Native replaces the Windows 11 taskbar with a pure Rust desktop shell rendered directly on the GPU via Direct2D and DirectComposition (zero WebView2, zero Node.js runtime). Five native frameless HWNDs share a single graphics device and a single `DwmFlush()` pacing loop, while hidden overlays allocate their GPU surfaces lazily on first open.
+LimzShell replaces the native Windows 11 taskbar with a cohesive, ultra-responsive native shell engineered in **pure Rust**. Five native Direct2D / DirectComposition windows share a **single Direct3D 11 GPU device** driven by a unified VBlank-synchronized (`DwmFlush`) 120Hz spring loop, delivering crisp vector visuals, instant cold-boot startup, and minimal footprint (`~3.57 MB` shell binary + `156 KB` zero-CPU failsafe watchdog).
+
+---
+
+## What's New in `v2.1.0`
+
+- **Instant Cold-Boot & Hybrid Autostart:** Uses a per-user, non-admin Windows Scheduled Task (`LimzShellAutoStart` with `PT0S` logon delay) as primary startup to bypass `HKCU\Run` Explorer startup throttling, with automatic `HKCU\Run` fallback and anti double-launch cleanup. Includes `--register-autostart` / `--unregister-autostart` CLI flags shared with the NSIS installer.
+- **Paint-First, Async-Hydrate Startup Pipeline:** Removes the legacy 1500ms logon sleep, moves WMI brightness, CoreAudio, microphone, WinRT notification access, and autostart path sync off the UI thread onto a dedicated MTA hydration worker, adds `elapsed_ms` profiling to `%LOCALAPPDATA%\LimzShell\startup.log`, and lazily allocates DXGI swapchains for hidden overlays (`WinSearch`, `Alt+Tab`, `Settings`) only on first open.
+- **Full Multi-Monitor Support:** Choose **Primary Display** or any connected physical monitor live in **Settings -> Layout & Dock -> Target Monitor**. Deterministically enumerates displays (`EnumDisplayMonitors` + per-monitor DPI), atomically repositions all 5 native windows, updates live fullscreen targeting and multi-monitor `WorkAreaRegistry` reservations, and automatically recovers on display hot-plug/unplug (`WM_DISPLAYCHANGE`).
+- **Lean Runtime & Pure Rust v2 Workspace:** Consolidates ad-hoc background threads into bounded coalescing MTA workers (`limzshell-audio-worker`, `limzshell-io-worker`), hardens COM STA/MTA hygiene, removes unused `tokio` and `ts-rs` dependencies, shrinks `limzshell-watchdog.exe` to **156.5 KB**, archives legacy Tauri v1 under tag `legacy-v1`, and modularizes 11 large source files into focused submodules.
 
 ---
 
 ## Features
 
 ### Top Pill Hub
-- **Compact Idle Telemetry:** Live clock, date, animated media equalizer, Keep-Awake Caffeine indicator, passive Mic/Camera privacy dots, and charging/battery status.
-- **5-Tab Expandable Surface:** Morphs into **Media Controls** (with WinRT SMTC Seek Bar), **Pomodoro Timer**, **File Stash & Smart Dropzone / Clipboard History**, **Battery Telemetry**, and **Notification Alerts**.
-- **Smart Dropzone (100% Local):** Drop files or folders onto Top Pill to copy paths, compress into a collision-safe `.zip` archive, or convert and downscale images (`PNG`/`JPG`, `Orig`/`1920`/`1280`/`800`) via native Windows Imaging Component (WIC) with **Reveal** and **Copy Path** actions.
-- **Per-Monitor Fullscreen Auto-Hide:** Hides Top Pill during exclusive and borderless fullscreen games on the active target monitor without affecting overlays when fullscreen video plays on another display.
+- **Compact Idle Telemetry:** Tabular-width clock and date, animated media equalizer, circular battery progress ring, Keep-Awake Caffeine indicator, and passive Mic/Camera privacy dots.
+- **5-Tab Content-Adaptive Surface:** Morphs smoothly into **Media Controls** (WinRT SMTC multi-session ranking, seek bar, ambient album-art tinting), **Pomodoro Timer** (with completion chime), **File Stash & Clipboard History**, **Multi-Device Battery Monitor**, and **Notification Alerts**.
+- **Smart Dropzone (100% Local):** Drop files or folders onto the Top Pill to copy paths, create collision-safe `.zip` archives, or convert and downscale images (`PNG`/`JPG`, `Orig`/`1920`/`1280`/`800`) via native Windows Imaging Component (WIC) with instant **Reveal** and **Copy Path** actions.
+- **Hardware HUD Suppression:** Displays native-free volume, brightness, and mic mute banners in the Top Pill while suppressing duplicates whenever you adjust sliders directly inside the Control Center.
 
-### 3-Island Bottom Dock & Overlays
-- **Left Island (System & Weather):** Live CPU/RAM usage and local weather with automatic geolocation or manual city entry.
-- **Center Island (App Dock & Hover Previews):** Pinned and running apps with live focus indicators and hover window previews.
-- **WinSearch Launcher (`Win`):** Fast app launcher indexing Start Menu `.lnk`/`.url` entries, `shell:AppsFolder`, and Registry `App Paths`, paired with frequent-app ranking and an integrated **Lock**, **Sleep**, **Restart**, and **Shutdown** menu.
-- **Custom `Alt+Tab` Window Switcher:** Visual window switcher backed by a lock-free `WH_KEYBOARD_LL` keyboard hook.
-- **Right Island (Control Center & Settings):** Quick toggles, per-app WASAPI Audio Mixer, Wi-Fi/Bluetooth panels, Appearance & Layout customization, General settings, and Diagnostics export.
+### Modular 6-Slot Bar (Top or Bottom)
+Switch cleanly between **Top** and **Bottom** bar positioning from Settings or the System Tray (`Ctrl + Alt + D`), with 120Hz sibling displacement as islands expand and resting hover tooltips across capsules.
+- **System Monitor Island:** Live CPU/RAM telemetry, top-5 process sampling (active only while the panel is open), passive privacy dots, and a one-click **Task Manager** shortcut.
+- **Weather & Calendar Island:** Compact temperature + short date readout expanding into local weather (Auto geolocation or privacy-first Manual city) and an interactive monthly calendar.
+- **Center App Dock, WinSearch & Alt+Tab:**
+  - Drag-and-drop pin reordering persisted in `dock-pinned-apps.json`, live running window indicators, hover previews, and right-click context menus.
+  - **WinSearch (`Win`):** Click-or-hotkey launcher featuring **Frequently Used** apps, fuzzy search, an inline **Quick Calculator**, **A-Z Jump Rail**, and a semantic **Power Menu** (`Lock`, `Sleep`, `Restart`, `Shutdown`).
+  - **Unified `Alt + Tab` Switcher:** Spring-animated horizontal card deck with 16:10 live window previews and direct window closing via middle-click, hover `x`, or `Delete`.
+- **Control Center Island:** Wi-Fi and Bluetooth radio toggles with inline lists, WMI + DDC/CI brightness slider, active WASAPI audio output quick-switcher, per-app Audio Mixer, global microphone mute, and Keep-Awake Caffeine (`30m`, `1h`, `2h`, `Indefinite`).
+- **In-Place Settings:** Expands directly from the Settings capsule with a live 6-capsule mini-bar preview, **Target Monitor** selector, 5 surface themes (**Obsidian**, **Liquid Glass**, **Daylight Glass**, **Cyber HUD**, **Warm Studio**), accent presets, shape/border profiles, keyboard cheatsheet, two-step **Reset** / **Quit**, and built-in SHA-256 verified **GitHub Auto-Updater**.
 
-### Multi-Theme & Layout Customization
-- **5 Surface Themes:** Switch live between **Obsidian** (default Stealth Matte), **Liquid Glass**, **Daylight Glass**, **Cyber HUD**, and **Warm Studio**, paired with **Indigo**, **Emerald**, **Amber**, **Rose**, or **Ice** accents.
-- **Shape Profiles & Layout Modes:** Choose **Pill**, **Squircle**, or **Sharp** geometry, **Subtle** or **Crisp** borders, **Floating** or **Notch** Top Pill, and **Floating**, **Attached Island**, **Full-Width Bar**, or **Top Floating Split** dock layouts.
-- **Multi-Monitor & Idle Auto-Hide:** Target any connected display with automatic primary fallback, per-monitor work-area reservation, and independent idle auto-hide controls.
-
-### Native v2 Reliability & Startup
-- **Paint-First Cold Boot:** Surfaces paint immediately while background services hydrate asynchronously on bounded coalescing workers.
-- **Hybrid Instant Autostart:** Registers a per-user `LeastPrivilege` Windows Scheduled Task (`LimzShellAutoStart` with `PT0S` delay) to bypass `HKCU\Run` logon throttling, with automatic `HKCU\Run` fallback when Group Policy blocks Task Scheduler.
-- **SHA-256 Verified Updater:** Checks GitHub Releases, verifies installer hashes against `SHA256SUMS.txt`, and restores the Windows Taskbar, work areas, and keyboard hooks before launching the installer.
-- **Detached Watchdog & Panic Restore:** `limzshell-watchdog.exe` and the release `panic = "unwind"` hook ensure `Shell_TrayWnd`, `Shell_SecondaryTrayWnd`, and monitor work areas are restored if the shell ever exits unexpectedly.
+### Auto-Hide, Fullscreen & Failsafe Reliability
+- **Unified Idle Auto-Hide:** Synchronizes hiding across all bar capsules when idle, releases reserved monitor work area, and reveals via a subtle edge indicator strip.
+- **Per-Monitor Fullscreen Auto-Hide:** Completely hides the shell (with zero edge indicator) during exclusive or borderless fullscreen apps strictly on the active target monitor, while keeping overlays crisp when triggered over fullscreen video.
+- **Detached Watchdog & Panic Hook:** `limzshell-watchdog.exe` waits on the parent process handle at `0.00%` CPU (`WaitForSingleObject(..., INFINITE)`) and automatically restores the Windows taskbar, cloaked flyouts, and all modified monitor work areas if the shell ever terminates unexpectedly.
 
 ---
 
 ## Installation
 
-### Download Installer or Portable ZIP (Recommended)
-1. Download **`LimzShell_2.1.0_x64-setup.exe`** (per-user NSIS installer, zero UAC) or **`LimzShell_2.1.0_x64_portable.zip`** from the [**Latest Release**](https://github.com/Adiyaus/LimzShell/releases/latest).
-2. Run the installer (or extract both `limzshell-native.exe` and `limzshell-watchdog.exe` from the portable ZIP into the same folder). *(If Windows SmartScreen appears on unsigned community builds, click **More info -> Run anyway**.)*
+### Installer (Recommended, Zero UAC)
+1. Download **`LimzShell_2.1.0_x64-setup.exe`** from the [**Latest Release**](https://github.com/Adiyaus/LimzShell/releases/latest).
+2. Run the per-user NSIS installer (installs into `%LOCALAPPDATA%\LimzShell` without Administrator privileges).
+   *(If Windows SmartScreen appears on unsigned community builds, click **More info -> Run anyway**.)*
+3. Upgrading from an earlier version automatically closes running instances, replaces binaries, and refreshes the instant Windows logon startup task.
+
+### Portable ZIP
+1. Download and extract **`LimzShell_2.1.0_x64_portable.zip`** (keep `limzshell-native.exe` and `limzshell-watchdog.exe` in the same folder).
+2. Verify checksums against `SHA256SUMS.txt` if desired, then run `limzshell-native.exe`.
 
 ### Failsafe Recovery
-Press **`Ctrl + Alt + Shift + R`** at any time to immediately restore the native Windows 11 taskbar and shut down LimzShell cleanly. Use **`Ctrl + Alt + Q`** or **System Tray -> Restore Taskbar & Quit** for normal shutdown.
+Press **`Ctrl + Alt + Q`** or use **System Tray -> Restore Taskbar & Quit** at any time to immediately restore the native Windows 11 taskbar, monitor work areas, and exit cleanly.
 
 ---
 
@@ -99,35 +114,39 @@ Press **`Ctrl + Alt + Shift + R`** at any time to immediately restore the native
 
 | Shortcut | Action |
 | :--- | :--- |
-| `Win` *(solo tap)* | Toggle WinSearch launcher & Power Menu |
+| `Win` *(solo tap)* | Toggle WinSearch launcher, Quick Calculator & Power Menu |
 | `Win + <Key>` | Preserves native Windows combos (`Win+D`, `Win+E`, `Win+L`, `Win+Shift+S`, `Win+Tab`, etc.) |
-| `Alt + Tab` / `Alt + Shift + Tab` | Open and cycle LimzShell Window Switcher |
-| `Ctrl + Alt + ,` | Open Shell Settings |
-| `Esc` | Dismiss active Power menu -> close Search / active overlay |
-| `Ctrl + Alt + Q` | Restore native Windows taskbar & quit cleanly |
-| `Ctrl + Alt + Shift + R` | **Emergency Failsafe:** restore native Windows taskbar & exit immediately |
+| `Alt + Tab` / `Alt + Shift + Tab` | Open and cycle LimzShell horizontal Window Switcher (`Esc` cancels, `Delete` closes selected window) |
+| `Ctrl + Alt + P` | Toggle Top Pill panel |
+| `Ctrl + Alt + T` | Cycle all 5 surface themes |
+| `Ctrl + Alt + D` | Toggle bar position (`Top` / `Bottom`) |
+| `Ctrl + Alt + S` | Toggle WinSearch launcher (fallback) |
+| `Ctrl + Alt + ,` | Toggle embedded Settings |
+| `Ctrl + Alt + Q` | **Clean Exit / Failsafe** -> restore Windows taskbar & quit |
 
 ---
 
 ## Privacy & Security
 
-- **Execution Allowlist:** App launches and stash opens validate targets against indexed apps, pinned entries, and user-stashed paths in `limzshell-core`, rejecting UNC/traversal paths and unsafe script extensions.
-- **Manual Weather Mode:** Switch **Settings -> General -> Weather Location** to **Manual** to disable automatic geolocation and reverse-geocoding requests.
-- **Non-Admin Least Privilege:** Runs strictly at standard user privilege (`LeastPrivilege`) so launched apps never inherit Administrator rights and desktop drag-and-drop works normally across Windows UIPI boundaries.
-- **Local-Only Diagnostics & Clipboard Privacy:** Rolling `tracing` logs stay on your machine under `%LOCALAPPDATA%\LimzShell\logs`, redact `%USERPROFILE%`, and exclude clipboard contents. The `WM_CLIPBOARDUPDATE` watcher checks `ExcludeClipboardContentFromMonitorProcessing` and `CanIncludeInClipboardHistory == 0` so password manager copies stay out of clipboard history.
-- **Passive Privacy Monitor:** Mic and camera activity dots read `HKCU\...\CapabilityAccessManager\ConsentStore` passively without opening physical camera devices.
+- **Non-Admin Least Privilege:** Runs strictly as a standard user (`asInvoker` / `LeastPrivilege`) so launched apps never inherit Administrator rights and desktop drag-and-drop works normally across Windows UIPI boundaries.
+- **SHA-256 Verified Updater:** Checks GitHub Releases over WinHTTP HTTPS with a strict GitHub host allowlist and verifies downloaded installers against `SHA256SUMS.txt` before execution.
+- **Execution Allowlist:** App launches and stash opens validate targets strictly against indexed apps, pinned entries, and user-stashed paths in Rust.
+- **Manual Weather Mode:** Switch **Weather Location** to **Manual** to disable automatic geolocation requests.
+- **Local-Only Diagnostics & Clipboard Privacy:** Optional `--debug-log` rolling `tracing` logs stay strictly on disk under `%LOCALAPPDATA%\LimzShell\logs` (plus bounded cold-boot timings in `startup.log`). The `WM_CLIPBOARDUPDATE` listener skips password manager formats marked `ExcludeClipboardContentFromMonitorProcessing` or `CanIncludeInClipboardHistory = 0`.
 
 ---
 
 ## Architecture
 
-| Layer | Design Choice |
+LimzShell v2 is organized as a 3-crate pure Rust workspace under `crates/`:
+
+| Crate / Layer | Responsibility |
 | :--- | :--- |
-| **Workspace** | Pure Rust workspace (`crates/Cargo.toml`): `limzshell-core`, `limzshell-native`, and `limzshell-watchdog`. |
-| **Window Model** | 5 native Direct2D/DirectComposition HWNDs (`TopPillHost`, `BottomDockHost`, `WinSearchHost`, `AltTabSwitcherHost`, `SettingsHost`) sharing one `SharedGraphicsDevice` and single `DwmFlush()` loop, with lazy GPU surfaces for hidden overlays. |
-| **OS Integration** | Win32/WinRT core (`crates/limzshell-core/src/os/`) with lock-free `WH_KEYBOARD_LL`, per-monitor fullscreen detection, work-area reservation, and `WM_CLIPBOARDUPDATE` listener. |
-| **Packaging** | Per-user NSIS MUI2 installer (`windows/installer/limzshell-v2.nsi`) and portable ZIP with `SHA256SUMS.txt` generated by `scripts/build-v2-release.ps1` and `.github/workflows/release-v2.yml`. |
-| **Diagnostics** | Non-blocking daily rolling `tracing` logs in `%LOCALAPPDATA%\LimzShell\logs`, exportable via **Settings -> General -> Copy Diagnostics**. |
+| `crates/limzshell-core` | Shared Win32/WinRT services (SMTC media, WASAPI audio, Wi-Fi/BT connectivity, notifications, battery, weather, app indexer, stash/dropzone, SHA-256 updater) and OS primitives (hybrid `PT0S` autostart, multi-monitor `WorkAreaRegistry`, fullscreen detection, flyout cloaking, lock-free `WH_KEYBOARD_LL`). |
+| `crates/limzshell-native` | Native Win32/Direct2D/DirectComposition shell hosting 5 windows (`TopPillHost`, `BottomDockHost`, `WinSearchHost`, `AltTabSwitcherHost`, `SettingsHost`) on one `SharedGraphicsDevice`, Taffy layout engine, 52 custom vector Lucide icons, lazy overlay GPU surfaces, and bounded coalescing MTA workers (`CoreBridge`). |
+| `crates/limzshell-watchdog` | Standalone minimal Win32 failsafe process (`~156 KB`, zero `limzshell-core` dependency) that restores hidden taskbars, cloaked flyouts, and multi-monitor work areas on unexpected exit. |
+
+> **Looking for the legacy Tauri v1.7.x codebase?** It is preserved intact on git tag [`legacy-v1`](https://github.com/Adiyaus/LimzShell/tree/legacy-v1).
 
 ---
 
@@ -136,33 +155,30 @@ Press **`Ctrl + Alt + Shift + R`** at any time to immediately restore the native
 ### Prerequisites
 - **Windows 11 (x64)**
 - **Rust toolchain** (pinned via `rust-toolchain.toml`) + Visual Studio Build Tools (C++ / Windows SDK)
-- **NSIS (`makensis`)** *(optional, required only when building the `.exe` installer locally)*
+- *(Optional)* **NSIS** (`makensis`) for building local Windows installers
 
-### Run Locally
+### Build & Run Locally
 ```powershell
-# Optional: load project-local Rust toolchain if configured
+# Optional: activate project-local Rust toolchain if configured
 . .\use-env.ps1
 
-# Run the native shell in debug mode
+# Run in debug mode (or pass --debug-log for file tracing)
 cargo run --manifest-path crates/Cargo.toml -p limzshell-native
 ```
 
-### Verification & Production Build
+### Verification & Release Packaging
 ```powershell
-# Format, lint, test, and binary check
+# Quality gates (enforced in GitHub Actions CI)
 cargo fmt --manifest-path crates/Cargo.toml -- --check
 cargo clippy --manifest-path crates/Cargo.toml --all-targets -- -D warnings
 cargo test --manifest-path crates/Cargo.toml
 cargo check --manifest-path crates/Cargo.toml --bins
 
-# Build release binaries
-cargo build --release --manifest-path crates/Cargo.toml -p limzshell-native -p limzshell-watchdog
-
-# Package portable ZIP, NSIS installer (if makensis is installed), and SHA256SUMS.txt
+# Build release binaries + Portable ZIP + NSIS Installer + SHA256SUMS.txt
 .\scripts\build-v2-release.ps1
 ```
 
-Release artifacts are written to `dist-v2\` (`LimzShell_<version>_x64-setup.exe`, `LimzShell_<version>_x64_portable.zip`, and `SHA256SUMS.txt`).
+Release artifacts are generated in `dist-v2/`.
 
 ---
 

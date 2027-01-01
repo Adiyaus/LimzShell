@@ -1,7 +1,7 @@
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
-use super::CoreBridge;
+use super::{apply_effective_toast_suppression, CoreBridge};
 use limzshell_core::events::ShellEvent;
 use limzshell_core::models::{ShellCustomizationConfig, TaskbarSettings};
 use limzshell_core::os::autostart::{
@@ -9,9 +9,7 @@ use limzshell_core::os::autostart::{
     is_autostart_enabled as os_is_autostart_enabled,
     set_autostart_enabled as os_set_autostart_enabled,
 };
-use limzshell_core::os::flyout_cloak::{
-    set_hardware_osd_suppression_enabled, set_toast_suppression_enabled, RectBounds,
-};
+use limzshell_core::os::flyout_cloak::{set_hardware_osd_suppression_enabled, RectBounds};
 use limzshell_core::os::keyboard_hook::set_hook_interception_flags;
 use limzshell_core::os::keyboard_hook::set_switcher_active_core;
 use limzshell_core::os::taskbar::{
@@ -176,7 +174,13 @@ impl CoreBridge {
         if let Some(path) = resolve_default_customization_path() {
             let _ = save_customization_to_path(&path, config);
         }
-        set_toast_suppression_enabled(config.suppress_native_toasts);
+        self.suppress_native_toasts_pref
+            .store(config.suppress_native_toasts, Ordering::Release);
+        apply_effective_toast_suppression(
+            &self.suppress_native_toasts_pref,
+            &self.notification_access,
+            &self.toast_suppression_apply_lock,
+        );
         set_hardware_osd_suppression_enabled(config.hardware_hud_enabled);
         if let Ok(mut guard) = self.active_target_monitor.lock() {
             *guard = Some(monitor);

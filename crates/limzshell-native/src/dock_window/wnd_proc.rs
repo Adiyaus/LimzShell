@@ -974,10 +974,7 @@ pub(super) unsafe extern "system" fn dock_wnd_proc(
             state.reduced_motion = query_reduced_motion();
             LRESULT(0)
         }
-        WM_QUERYENDSESSION => {
-            state.core.borrow_mut().shutdown();
-            LRESULT(1)
-        }
+        WM_QUERYENDSESSION => LRESULT(1),
         WM_ENDSESSION => {
             if wparam.0 != 0 {
                 state.core.borrow_mut().shutdown();

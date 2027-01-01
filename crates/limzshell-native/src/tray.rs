@@ -32,6 +32,7 @@ const MENU_OPEN_SETTINGS: usize = 1001;
 const MENU_TOGGLE_BAR_POS: usize = 1002;
 const MENU_CHECK_UPDATES: usize = 1003;
 const MENU_RESTART: usize = 1005;
+// Installer (windows/installer/limzshell-v2.nsi) relies on TRAY_CLASS_NAME ("LimzShellNativeTray") and ID 1004 for graceful quit.
 const MENU_RESTORE_AND_QUIT: usize = 1004;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

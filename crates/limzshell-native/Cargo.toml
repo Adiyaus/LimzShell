@@ -1,6 +1,6 @@
 [package]
 name = "limzshell-native"
-version = "2.1.0"
+version = "2.1.1"
 description = "LimzShell v2.0 Native Win32/Direct2D/DirectComposition Shell"
 edition = "2021"
 

@@ -665,32 +665,68 @@ pub fn merge_notifications_snapshot(
     }
 }
 
-pub fn query_notification_access_status() -> NotificationAccessStatus {
+pub fn resolve_notification_access_status(
+    winrt_status: Option<UserNotificationListenerAccessStatus>,
+    wpn_db_exists: bool,
+) -> NotificationAccessStatus {
+    match winrt_status {
+        Some(UserNotificationListenerAccessStatus::Allowed) => NotificationAccessStatus::Allowed,
+        Some(UserNotificationListenerAccessStatus::Denied) => NotificationAccessStatus::Denied,
+        _ if wpn_db_exists => NotificationAccessStatus::DatabaseFallback,
+        _ => NotificationAccessStatus::Unavailable,
+    }
+}
+
+pub fn effective_toast_suppression_enabled(
+    suppress_native_toasts: bool,
+    access: NotificationAccessStatus,
+) -> bool {
+    suppress_native_toasts && access != NotificationAccessStatus::Denied
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NotificationAccessTransition {
+    pub access_changed: bool,
+    pub clear_windows_items: bool,
+    pub reload_windows_items: bool,
+    pub suppress_arrived_banner: bool,
+    pub effective_toast_suppression: bool,
+}
+
+pub fn evaluate_notification_access_transition(
+    previous: Option<NotificationAccessStatus>,
+    current: NotificationAccessStatus,
+    suppress_native_toasts_pref: bool,
+) -> NotificationAccessTransition {
+    let access_changed = previous != Some(current);
+    let effective_toast_suppression =
+        effective_toast_suppression_enabled(suppress_native_toasts_pref, current);
+    let clear_windows_items = access_changed && current == NotificationAccessStatus::Denied;
+    let reload_windows_items = previous == Some(NotificationAccessStatus::Denied)
+        && current != NotificationAccessStatus::Denied;
+    NotificationAccessTransition {
+        access_changed,
+        clear_windows_items,
+        reload_windows_items,
+        suppress_arrived_banner: reload_windows_items,
+        effective_toast_suppression,
+    }
+}
+
+fn query_winrt_access_status() -> Option<UserNotificationListenerAccessStatus> {
     let _com = crate::services::hud::enter_com_mta();
-    if let Ok(listener) = UserNotificationListener::Current() {
-        if let Ok(status) = listener.GetAccessStatus() {
-            if status == UserNotificationListenerAccessStatus::Allowed {
-                return NotificationAccessStatus::Allowed;
-            }
-            if status == UserNotificationListenerAccessStatus::Denied {
-                if default_wpn_dir()
-                    .map(|d| d.join("wpndatabase.db").is_file())
-                    .unwrap_or(false)
-                {
-                    return NotificationAccessStatus::DatabaseFallback;
-                }
-                return NotificationAccessStatus::Denied;
-            }
-        }
-    }
-    if default_wpn_dir()
+    UserNotificationListener::Current()
+        .ok()?
+        .GetAccessStatus()
+        .ok()
+}
+
+pub fn query_notification_access_status() -> NotificationAccessStatus {
+    let winrt_status = query_winrt_access_status();
+    let wpn_db_exists = default_wpn_dir()
         .map(|d| d.join("wpndatabase.db").is_file())
-        .unwrap_or(false)
-    {
-        NotificationAccessStatus::DatabaseFallback
-    } else {
-        NotificationAccessStatus::Unavailable
-    }
+        .unwrap_or(false);
+    resolve_notification_access_status(winrt_status, wpn_db_exists)
 }
 
 fn read_winrt_user_notifications() -> Option<Vec<ShellNotification>> {
@@ -913,15 +949,34 @@ fn default_wpn_dir() -> Option<PathBuf> {
     )
 }
 
-pub fn fetch_windows_notifications() -> Vec<ShellNotification> {
-    if let Some(winrt_items) = read_winrt_user_notifications() {
-        if !winrt_items.is_empty() {
-            return winrt_items;
+fn fetch_windows_notifications_for_status(
+    access: NotificationAccessStatus,
+    wpn_dir: Option<&Path>,
+) -> Vec<ShellNotification> {
+    match access {
+        NotificationAccessStatus::Denied | NotificationAccessStatus::Unavailable => Vec::new(),
+        NotificationAccessStatus::Allowed => {
+            if let Some(winrt_items) = read_winrt_user_notifications() {
+                if !winrt_items.is_empty() {
+                    return winrt_items;
+                }
+            }
+            wpn_dir.map(read_wpndatabase_from_dir).unwrap_or_default()
+        }
+        NotificationAccessStatus::DatabaseFallback => {
+            wpn_dir.map(read_wpndatabase_from_dir).unwrap_or_default()
         }
     }
-    default_wpn_dir()
-        .map(|dir| read_wpndatabase_from_dir(&dir))
-        .unwrap_or_default()
+}
+
+pub fn fetch_windows_notifications() -> Vec<ShellNotification> {
+    let wpn_dir = default_wpn_dir();
+    let wpn_db_exists = wpn_dir
+        .as_ref()
+        .map(|d| d.join("wpndatabase.db").is_file())
+        .unwrap_or(false);
+    let access = resolve_notification_access_status(query_winrt_access_status(), wpn_db_exists);
+    fetch_windows_notifications_for_status(access, wpn_dir.as_deref())
 }
 
 pub fn is_arrived_notification_eligible(
@@ -956,6 +1011,7 @@ fn read_wpn_mtime_stamp(dir: &Path) -> Option<(SystemTime, Option<SystemTime>)> 
 pub fn start_notification_watcher(
     state: Arc<NotificationsSharedState>,
     sink: Arc<dyn ShellEventSink>,
+    on_access_changed: Arc<dyn Fn(NotificationAccessStatus) + Send + Sync>,
 ) {
     NOTIF_WATCHER_STOP.store(false, Ordering::Release);
 
@@ -977,25 +1033,55 @@ pub fn start_notification_watcher(
                 .map(ChangeNotifyGuard)
             });
 
+            let mut last_access: Option<NotificationAccessStatus> = None;
             let mut last_stamp: Option<(SystemTime, Option<SystemTime>)> = None;
             let mut initial_done = false;
             let mut force_refresh = true;
 
             while !NOTIF_WATCHER_STOP.load(Ordering::Acquire) {
-                let current_stamp = wpn_dir.as_ref().and_then(|dir| read_wpn_mtime_stamp(dir));
-                if !initial_done || force_refresh || current_stamp != last_stamp {
+                let current_access = query_notification_access_status();
+                let transition =
+                    evaluate_notification_access_transition(last_access, current_access, false);
+                if transition.access_changed {
+                    last_access = Some(current_access);
+                    on_access_changed(current_access);
+                }
+
+                if transition.clear_windows_items {
                     initial_done = true;
                     force_refresh = false;
-                    last_stamp = current_stamp;
-                    let items = fetch_windows_notifications();
-                    let (snapshot, arrived) = state.sync_windows_items(items);
+                    let (snapshot, _) = state.sync_windows_items(Vec::new());
                     if let Some(snap) = snapshot {
                         sink.emit(ShellEvent::NotificationsUpdated(snap));
                     }
-                    if let Some(notif) = arrived {
-                        crate::os::flyout_cloak::record_toast_arrived_trigger();
-                        sink.emit(ShellEvent::IncomingNotification(notif));
+                } else if current_access != NotificationAccessStatus::Denied {
+                    let current_stamp = wpn_dir.as_ref().and_then(|dir| read_wpn_mtime_stamp(dir));
+                    if !initial_done
+                        || force_refresh
+                        || transition.reload_windows_items
+                        || current_stamp != last_stamp
+                    {
+                        initial_done = true;
+                        force_refresh = false;
+                        last_stamp = current_stamp;
+                        let items = fetch_windows_notifications_for_status(
+                            current_access,
+                            wpn_dir.as_deref(),
+                        );
+                        let (snapshot, arrived) = state.sync_windows_items(items);
+                        if let Some(snap) = snapshot {
+                            sink.emit(ShellEvent::NotificationsUpdated(snap));
+                        }
+                        if !transition.suppress_arrived_banner {
+                            if let Some(notif) = arrived {
+                                crate::os::flyout_cloak::record_toast_arrived_trigger();
+                                sink.emit(ShellEvent::IncomingNotification(notif));
+                            }
+                        }
                     }
+                } else {
+                    initial_done = true;
+                    force_refresh = false;
                 }
 
                 if let Some(ref guard) = change_guard {
@@ -1003,7 +1089,7 @@ pub fn start_notification_watcher(
                         unsafe { WaitForSingleObject(guard.0, WATCHER_POLL_INTERVAL_MS as u32) };
                     if wait == WAIT_OBJECT_0 {
                         force_refresh = true;
-                        if initial_done {
+                        if initial_done && current_access != NotificationAccessStatus::Denied {
                             crate::os::flyout_cloak::record_toast_arrived_trigger();
                         }
                         std::thread::sleep(Duration::from_millis(80));
@@ -1159,5 +1245,173 @@ mod tests {
         assert!(!is_arrived_notification_eligible(
             &notif, true, true, 4000, 0, &dismissed, false
         ));
+    }
+
+    #[test]
+    fn resolve_notification_access_status_honors_denied_and_keeps_non_denied_fallback() {
+        assert_eq!(
+            resolve_notification_access_status(
+                Some(UserNotificationListenerAccessStatus::Allowed),
+                false
+            ),
+            NotificationAccessStatus::Allowed
+        );
+        assert_eq!(
+            resolve_notification_access_status(
+                Some(UserNotificationListenerAccessStatus::Allowed),
+                true
+            ),
+            NotificationAccessStatus::Allowed
+        );
+
+        // Denied must never fall back to wpndatabase.db even when the file exists.
+        assert_eq!(
+            resolve_notification_access_status(
+                Some(UserNotificationListenerAccessStatus::Denied),
+                true
+            ),
+            NotificationAccessStatus::Denied
+        );
+        assert_eq!(
+            resolve_notification_access_status(
+                Some(UserNotificationListenerAccessStatus::Denied),
+                false
+            ),
+            NotificationAccessStatus::Denied
+        );
+
+        // Unspecified or listener creation failure keeps database fallback when available.
+        assert_eq!(
+            resolve_notification_access_status(
+                Some(UserNotificationListenerAccessStatus::Unspecified),
+                true
+            ),
+            NotificationAccessStatus::DatabaseFallback
+        );
+        assert_eq!(
+            resolve_notification_access_status(
+                Some(UserNotificationListenerAccessStatus::Unspecified),
+                false
+            ),
+            NotificationAccessStatus::Unavailable
+        );
+        assert_eq!(
+            resolve_notification_access_status(None, true),
+            NotificationAccessStatus::DatabaseFallback
+        );
+        assert_eq!(
+            resolve_notification_access_status(None, false),
+            NotificationAccessStatus::Unavailable
+        );
+    }
+
+    #[test]
+    fn effective_toast_suppression_enabled_disables_suppression_when_access_denied() {
+        let cases = [
+            (true, NotificationAccessStatus::Allowed, true),
+            (true, NotificationAccessStatus::DatabaseFallback, true),
+            (true, NotificationAccessStatus::Unavailable, true),
+            (true, NotificationAccessStatus::Denied, false),
+            (false, NotificationAccessStatus::Allowed, false),
+            (false, NotificationAccessStatus::DatabaseFallback, false),
+            (false, NotificationAccessStatus::Unavailable, false),
+            (false, NotificationAccessStatus::Denied, false),
+        ];
+        for (pref, access, expected) in cases {
+            assert_eq!(
+                effective_toast_suppression_enabled(pref, access),
+                expected,
+                "pref={pref}, access={access:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn evaluate_notification_access_transition_covers_denied_recovery_steady_and_pref_off() {
+        // Allowed -> Denied: clear Windows items, disable toast suppression.
+        let to_denied = evaluate_notification_access_transition(
+            Some(NotificationAccessStatus::Allowed),
+            NotificationAccessStatus::Denied,
+            true,
+        );
+        assert!(to_denied.access_changed);
+        assert!(to_denied.clear_windows_items);
+        assert!(!to_denied.reload_windows_items);
+        assert!(!to_denied.suppress_arrived_banner);
+        assert!(!to_denied.effective_toast_suppression);
+
+        // Denied -> Allowed: reload Windows items without old banners, restore suppression.
+        let to_allowed = evaluate_notification_access_transition(
+            Some(NotificationAccessStatus::Denied),
+            NotificationAccessStatus::Allowed,
+            true,
+        );
+        assert!(to_allowed.access_changed);
+        assert!(!to_allowed.clear_windows_items);
+        assert!(to_allowed.reload_windows_items);
+        assert!(to_allowed.suppress_arrived_banner);
+        assert!(to_allowed.effective_toast_suppression);
+
+        // Unchanged status: no repeated access-change event, no forced clear/reload.
+        let steady_allowed = evaluate_notification_access_transition(
+            Some(NotificationAccessStatus::Allowed),
+            NotificationAccessStatus::Allowed,
+            true,
+        );
+        assert!(!steady_allowed.access_changed);
+        assert!(!steady_allowed.clear_windows_items);
+        assert!(!steady_allowed.reload_windows_items);
+        assert!(steady_allowed.effective_toast_suppression);
+
+        let steady_denied = evaluate_notification_access_transition(
+            Some(NotificationAccessStatus::Denied),
+            NotificationAccessStatus::Denied,
+            true,
+        );
+        assert!(!steady_denied.access_changed);
+        assert!(!steady_denied.clear_windows_items);
+        assert!(!steady_denied.reload_windows_items);
+        assert!(!steady_denied.effective_toast_suppression);
+
+        // User suppression preference disabled: stays false even after Denied -> Allowed.
+        let pref_off_recovery = evaluate_notification_access_transition(
+            Some(NotificationAccessStatus::Denied),
+            NotificationAccessStatus::Allowed,
+            false,
+        );
+        assert!(pref_off_recovery.access_changed);
+        assert!(pref_off_recovery.reload_windows_items);
+        assert!(pref_off_recovery.suppress_arrived_banner);
+        assert!(!pref_off_recovery.effective_toast_suppression);
+    }
+
+    #[test]
+    fn clearing_windows_notifications_on_denied_preserves_internal_notifications() {
+        let shared = NotificationsSharedState::default();
+        let _ = shared
+            .push_internal(
+                Some(String::from("int-keep")),
+                String::from("LimzShell"),
+                String::from("Pomodoro"),
+                String::from("Break time"),
+                true,
+            )
+            .expect("push internal");
+        let _ = shared.sync_windows_items(vec![ShellNotification {
+            id: String::from("win-drop"),
+            app_name: String::from("Mail"),
+            title: String::from("New message"),
+            body: String::from("Hello"),
+            timestamp_ms: current_unix_ms() + 1000,
+            source: NotificationSource::Windows,
+            is_read: false,
+        }]);
+
+        let (snap_opt, arrived) = shared.sync_windows_items(Vec::new());
+        assert!(arrived.is_none());
+        let snap = snap_opt.expect("clearing windows items should emit updated snapshot");
+        assert_eq!(snap.items.len(), 1);
+        assert_eq!(snap.items[0].id, "int-keep");
+        assert_eq!(snap.items[0].source, NotificationSource::Internal);
     }
 }

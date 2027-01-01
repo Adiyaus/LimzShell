@@ -13,7 +13,7 @@ Built in pure Rust with Win32, WinRT, Direct2D, DirectComposition, and Taffy —
 ![Windows 11 x64](https://img.shields.io/badge/Platform-Windows%2011%20x64-0ea5e9?style=flat-square)
 ![Pure Rust](https://img.shields.io/badge/Stack-Pure%20Rust-f97316?style=flat-square)
 
-[Preview](#preview) &bull; [What's New in v2.1.0](#whats-new-in-v210) &bull; [Features](#features) &bull; [Installation](#installation) &bull; [Shortcuts](#shortcuts) &bull; [Privacy & Security](#privacy--security) &bull; [Architecture](#architecture) &bull; [Development](#development)
+[Preview](#preview) &bull; [What's New in v2.1.1](#whats-new-in-v211) &bull; [Features](#features) &bull; [Installation](#installation) &bull; [Shortcuts](#shortcuts) &bull; [Privacy & Security](#privacy--security) &bull; [Architecture](#architecture) &bull; [Development](#development)
 
 </div>
 
@@ -58,12 +58,13 @@ LimzShell replaces the native Windows 11 taskbar with a cohesive, ultra-responsi
 
 ---
 
-## What's New in `v2.1.0`
+## What's New in `v2.1.1`
 
-- **Instant Cold-Boot & Hybrid Autostart:** Uses a per-user, non-admin Windows Scheduled Task (`LimzShellAutoStart` with `PT0S` logon delay) as primary startup to bypass `HKCU\Run` Explorer startup throttling, with automatic `HKCU\Run` fallback and anti double-launch cleanup. Includes `--register-autostart` / `--unregister-autostart` CLI flags shared with the NSIS installer.
-- **Paint-First, Async-Hydrate Startup Pipeline:** Removes the legacy 1500ms logon sleep, moves WMI brightness, CoreAudio, microphone, WinRT notification access, and autostart path sync off the UI thread onto a dedicated MTA hydration worker, adds `elapsed_ms` profiling to `%LOCALAPPDATA%\LimzShell\startup.log`, and lazily allocates DXGI swapchains for hidden overlays (`WinSearch`, `Alt+Tab`, `Settings`) only on first open.
-- **Full Multi-Monitor Support:** Choose **Primary Display** or any connected physical monitor live in **Settings -> Layout & Dock -> Target Monitor**. Deterministically enumerates displays (`EnumDisplayMonitors` + per-monitor DPI), atomically repositions all 5 native windows, updates live fullscreen targeting and multi-monitor `WorkAreaRegistry` reservations, and automatically recovers on display hot-plug/unplug (`WM_DISPLAYCHANGE`).
-- **Lean Runtime & Pure Rust v2 Workspace:** Consolidates ad-hoc background threads into bounded coalescing MTA workers (`limzshell-audio-worker`, `limzshell-io-worker`), hardens COM STA/MTA hygiene, removes unused `tokio` and `ts-rs` dependencies, shrinks `limzshell-watchdog.exe` to **156.5 KB**, archives legacy Tauri v1 under tag `legacy-v1`, and modularizes 11 large source files into focused submodules.
+- **Strict Updater Checksums:** Aborts updates when the release SHA-256 checksum is missing or invalid.
+- **Notification Permission Respect:** Honors denied or revoked Windows notification access at runtime and stops suppressing native Windows toasts when access is denied.
+- **Top Pill Right-Click Fix:** Right-clicking the Top Pill no longer exits LimzShell.
+- **Session Shutdown Stability:** Canceling a Windows shutdown or restart no longer shuts down LimzShell services.
+- **Cleaner Installer Upgrades:** The NSIS installer requests a graceful exit from LimzShell and no longer closes apps launched from the dock.
 
 ---
 
@@ -96,13 +97,13 @@ Switch cleanly between **Top** and **Bottom** bar positioning from Settings or t
 ## Installation
 
 ### Installer (Recommended, Zero UAC)
-1. Download **`LimzShell_2.1.0_x64-setup.exe`** from the [**Latest Release**](https://github.com/Adiyaus/LimzShell/releases/latest).
+1. Download **`LimzShell_2.1.1_x64-setup.exe`** from the [**Latest Release**](https://github.com/Adiyaus/LimzShell/releases/latest).
 2. Run the per-user NSIS installer (installs into `%LOCALAPPDATA%\LimzShell` without Administrator privileges).
    *(If Windows SmartScreen appears on unsigned community builds, click **More info -> Run anyway**.)*
 3. Upgrading from an earlier version automatically closes running instances, replaces binaries, and refreshes the instant Windows logon startup task.
 
 ### Portable ZIP
-1. Download and extract **`LimzShell_2.1.0_x64_portable.zip`** (keep `limzshell-native.exe` and `limzshell-watchdog.exe` in the same folder).
+1. Download and extract **`LimzShell_2.1.1_x64_portable.zip`** (keep `limzshell-native.exe` and `limzshell-watchdog.exe` in the same folder).
 2. Verify checksums against `SHA256SUMS.txt` if desired, then run `limzshell-native.exe`.
 
 ### Failsafe Recovery

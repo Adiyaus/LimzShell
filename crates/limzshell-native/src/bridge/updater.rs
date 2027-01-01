@@ -22,6 +22,7 @@ use limzshell_core::os::taskbar::{
 use limzshell_core::services::customization::{
     resolve_default_customization_path, save_customization_to_path,
 };
+use limzshell_core::services::notifications::effective_toast_suppression_enabled;
 use limzshell_core::services::updater::{
     check_latest_release_blocking, current_app_version, download_and_verify_installer_blocking,
     launch_verified_installer, UpdaterPhase, UpdaterStatus,
@@ -176,7 +177,14 @@ impl CoreBridge {
         if let Some(path) = resolve_default_customization_path() {
             let _ = save_customization_to_path(&path, config);
         }
-        set_toast_suppression_enabled(config.suppress_native_toasts);
+        self.suppress_native_toasts_pref
+            .store(config.suppress_native_toasts, Ordering::Release);
+        if let Ok(access) = self.notification_access.lock() {
+            set_toast_suppression_enabled(effective_toast_suppression_enabled(
+                config.suppress_native_toasts,
+                *access,
+            ));
+        }
         set_hardware_osd_suppression_enabled(config.hardware_hud_enabled);
         if let Ok(mut guard) = self.active_target_monitor.lock() {
             *guard = Some(monitor);

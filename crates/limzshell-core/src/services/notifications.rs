@@ -665,32 +665,39 @@ pub fn merge_notifications_snapshot(
     }
 }
 
-pub fn query_notification_access_status() -> NotificationAccessStatus {
+pub fn resolve_notification_access_status(
+    winrt_status: Option<UserNotificationListenerAccessStatus>,
+    wpn_db_exists: bool,
+) -> NotificationAccessStatus {
+    match winrt_status {
+        Some(UserNotificationListenerAccessStatus::Allowed) => NotificationAccessStatus::Allowed,
+        Some(UserNotificationListenerAccessStatus::Denied) => NotificationAccessStatus::Denied,
+        _ if wpn_db_exists => NotificationAccessStatus::DatabaseFallback,
+        _ => NotificationAccessStatus::Unavailable,
+    }
+}
+
+pub fn effective_toast_suppression_enabled(
+    suppress_native_toasts: bool,
+    access: NotificationAccessStatus,
+) -> bool {
+    suppress_native_toasts && access != NotificationAccessStatus::Denied
+}
+
+fn query_winrt_access_status() -> Option<UserNotificationListenerAccessStatus> {
     let _com = crate::services::hud::enter_com_mta();
-    if let Ok(listener) = UserNotificationListener::Current() {
-        if let Ok(status) = listener.GetAccessStatus() {
-            if status == UserNotificationListenerAccessStatus::Allowed {
-                return NotificationAccessStatus::Allowed;
-            }
-            if status == UserNotificationListenerAccessStatus::Denied {
-                if default_wpn_dir()
-                    .map(|d| d.join("wpndatabase.db").is_file())
-                    .unwrap_or(false)
-                {
-                    return NotificationAccessStatus::DatabaseFallback;
-                }
-                return NotificationAccessStatus::Denied;
-            }
-        }
-    }
-    if default_wpn_dir()
+    UserNotificationListener::Current()
+        .ok()?
+        .GetAccessStatus()
+        .ok()
+}
+
+pub fn query_notification_access_status() -> NotificationAccessStatus {
+    let winrt_status = query_winrt_access_status();
+    let wpn_db_exists = default_wpn_dir()
         .map(|d| d.join("wpndatabase.db").is_file())
-        .unwrap_or(false)
-    {
-        NotificationAccessStatus::DatabaseFallback
-    } else {
-        NotificationAccessStatus::Unavailable
-    }
+        .unwrap_or(false);
+    resolve_notification_access_status(winrt_status, wpn_db_exists)
 }
 
 fn read_winrt_user_notifications() -> Option<Vec<ShellNotification>> {
@@ -914,14 +921,27 @@ fn default_wpn_dir() -> Option<PathBuf> {
 }
 
 pub fn fetch_windows_notifications() -> Vec<ShellNotification> {
-    if let Some(winrt_items) = read_winrt_user_notifications() {
-        if !winrt_items.is_empty() {
-            return winrt_items;
+    let wpn_dir = default_wpn_dir();
+    let wpn_db_exists = wpn_dir
+        .as_ref()
+        .map(|d| d.join("wpndatabase.db").is_file())
+        .unwrap_or(false);
+    match resolve_notification_access_status(query_winrt_access_status(), wpn_db_exists) {
+        NotificationAccessStatus::Denied | NotificationAccessStatus::Unavailable => Vec::new(),
+        NotificationAccessStatus::Allowed => {
+            if let Some(winrt_items) = read_winrt_user_notifications() {
+                if !winrt_items.is_empty() {
+                    return winrt_items;
+                }
+            }
+            wpn_dir
+                .map(|dir| read_wpndatabase_from_dir(&dir))
+                .unwrap_or_default()
         }
+        NotificationAccessStatus::DatabaseFallback => wpn_dir
+            .map(|dir| read_wpndatabase_from_dir(&dir))
+            .unwrap_or_default(),
     }
-    default_wpn_dir()
-        .map(|dir| read_wpndatabase_from_dir(&dir))
-        .unwrap_or_default()
 }
 
 pub fn is_arrived_notification_eligible(
@@ -1159,5 +1179,84 @@ mod tests {
         assert!(!is_arrived_notification_eligible(
             &notif, true, true, 4000, 0, &dismissed, false
         ));
+    }
+
+    #[test]
+    fn resolve_notification_access_status_honors_denied_and_keeps_non_denied_fallback() {
+        assert_eq!(
+            resolve_notification_access_status(
+                Some(UserNotificationListenerAccessStatus::Allowed),
+                false
+            ),
+            NotificationAccessStatus::Allowed
+        );
+        assert_eq!(
+            resolve_notification_access_status(
+                Some(UserNotificationListenerAccessStatus::Allowed),
+                true
+            ),
+            NotificationAccessStatus::Allowed
+        );
+
+        // Denied must never fall back to wpndatabase.db even when the file exists.
+        assert_eq!(
+            resolve_notification_access_status(
+                Some(UserNotificationListenerAccessStatus::Denied),
+                true
+            ),
+            NotificationAccessStatus::Denied
+        );
+        assert_eq!(
+            resolve_notification_access_status(
+                Some(UserNotificationListenerAccessStatus::Denied),
+                false
+            ),
+            NotificationAccessStatus::Denied
+        );
+
+        // Unspecified or listener creation failure keeps database fallback when available.
+        assert_eq!(
+            resolve_notification_access_status(
+                Some(UserNotificationListenerAccessStatus::Unspecified),
+                true
+            ),
+            NotificationAccessStatus::DatabaseFallback
+        );
+        assert_eq!(
+            resolve_notification_access_status(
+                Some(UserNotificationListenerAccessStatus::Unspecified),
+                false
+            ),
+            NotificationAccessStatus::Unavailable
+        );
+        assert_eq!(
+            resolve_notification_access_status(None, true),
+            NotificationAccessStatus::DatabaseFallback
+        );
+        assert_eq!(
+            resolve_notification_access_status(None, false),
+            NotificationAccessStatus::Unavailable
+        );
+    }
+
+    #[test]
+    fn effective_toast_suppression_enabled_disables_suppression_when_access_denied() {
+        let cases = [
+            (true, NotificationAccessStatus::Allowed, true),
+            (true, NotificationAccessStatus::DatabaseFallback, true),
+            (true, NotificationAccessStatus::Unavailable, true),
+            (true, NotificationAccessStatus::Denied, false),
+            (false, NotificationAccessStatus::Allowed, false),
+            (false, NotificationAccessStatus::DatabaseFallback, false),
+            (false, NotificationAccessStatus::Unavailable, false),
+            (false, NotificationAccessStatus::Denied, false),
+        ];
+        for (pref, access, expected) in cases {
+            assert_eq!(
+                effective_toast_suppression_enabled(pref, access),
+                expected,
+                "pref={pref}, access={access:?}"
+            );
+        }
     }
 }

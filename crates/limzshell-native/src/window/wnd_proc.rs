@@ -296,15 +296,7 @@ pub(super) unsafe extern "system" fn wnd_proc(
             }
             LRESULT(0)
         }
-        WM_RBUTTONUP => {
-            let (cx, cy) = decode_lparam_coords(lparam);
-            let target =
-                state.hit_test_client_logical(cx as f32 / state.scale, cy as f32 / state.scale);
-            if target != HitTarget::Outside {
-                PostQuitMessage(0);
-            }
-            LRESULT(0)
-        }
+        WM_RBUTTONUP => LRESULT(0),
         WM_MOUSEWHEEL | WM_MOUSEHWHEEL | WM_APP_PILL_WHEEL | WM_APP_PILL_HWHEEL => {
             let is_horizontal = matches!(msg, WM_MOUSEHWHEEL | WM_APP_PILL_HWHEEL);
             let wheel_delta = ((wparam.0 >> 16) & 0xFFFF) as u16 as i16;

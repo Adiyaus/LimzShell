@@ -62,9 +62,8 @@ use limzshell_core::services::hud::{
 use limzshell_core::services::icon_cache::BoundedIconCache;
 use limzshell_core::services::media::{start_media_watcher, MediaSharedState};
 use limzshell_core::services::notifications::{
-    effective_toast_suppression_enabled, query_notification_access_status,
-    start_notification_watcher, stop_notification_watcher, NotificationAccessStatus,
-    NotificationsSharedState,
+    effective_toast_suppression_enabled, start_notification_watcher, stop_notification_watcher,
+    NotificationAccessStatus, NotificationsSharedState,
 };
 use limzshell_core::services::preview::{capture_window_preview_pbgra, RawWindowPreviewBgra};
 use limzshell_core::services::search::{
@@ -92,6 +91,21 @@ use workers::{
 const NATIVE_ALBUM_ART_MAX_DIM: u32 = 112;
 const STATS_POLL_INTERVAL: Duration = Duration::from_secs(2);
 const BRIGHTNESS_WORKER_THROTTLE: Duration = Duration::from_millis(30);
+
+pub(super) fn apply_effective_toast_suppression(
+    suppress_pref: &AtomicBool,
+    notification_access: &Mutex<NotificationAccessStatus>,
+    apply_lock: &Mutex<()>,
+) {
+    // Serialize suppression updates without holding `notification_access` across Win32 calls.
+    let _serial = apply_lock.lock();
+    let pref = suppress_pref.load(Ordering::Acquire);
+    let access = notification_access
+        .lock()
+        .map(|g| *g)
+        .unwrap_or(NotificationAccessStatus::Unavailable);
+    set_toast_suppression_enabled(effective_toast_suppression_enabled(pref, access));
+}
 
 pub struct CoreBridge {
     top_pill_hwnd: Arc<AtomicIsize>,
@@ -144,6 +158,7 @@ pub struct CoreBridge {
     io_tx: Option<mpsc::Sender<IoWorkerCmd>>,
     notification_access: Arc<Mutex<NotificationAccessStatus>>,
     suppress_native_toasts_pref: Arc<AtomicBool>,
+    toast_suppression_apply_lock: Arc<Mutex<()>>,
     taskbar_settings: TaskbarSettings,
     intercept_win_key: bool,
     intercept_alt_tab: bool,
@@ -217,6 +232,7 @@ impl CoreBridge {
         let stats_include_processes = Arc::new(AtomicBool::new(false));
         let notification_access = Arc::new(Mutex::new(NotificationAccessStatus::Unavailable));
         let suppress_native_toasts_pref = Arc::new(AtomicBool::new(config.suppress_native_toasts));
+        let toast_suppression_apply_lock = Arc::new(Mutex::new(()));
 
         let sink: Arc<dyn ShellEventSink> = Arc::new(NativeEventSink {
             top_pill_hwnd: Arc::clone(&top_pill_hwnd),
@@ -272,10 +288,7 @@ impl CoreBridge {
             let h_bright = Arc::clone(&latest_brightness);
             let h_mic = Arc::clone(&latest_mic);
             let h_outputs = Arc::clone(&latest_audio_outputs);
-            let h_notif_access = Arc::clone(&notification_access);
-            let h_suppress_pref = Arc::clone(&suppress_native_toasts_pref);
             let h_dock_hwnd = Arc::clone(&bottom_dock_hwnd);
-            let h_pill_hwnd = Arc::clone(&top_pill_hwnd);
             let _ = std::thread::Builder::new()
                 .name(String::from("limzshell-init-hydrate"))
                 .spawn(move || {
@@ -323,26 +336,15 @@ impl CoreBridge {
                         NativeEventSink::post_to(&h_dock_hwnd, CORE_EVENT_AUDIO_OUTPUTS);
                     }
 
-                    let access = query_notification_access_status();
-                    if let Ok(mut g) = h_notif_access.lock() {
-                        *g = access;
-                        set_toast_suppression_enabled(effective_toast_suppression_enabled(
-                            h_suppress_pref.load(Ordering::Acquire),
-                            *g,
-                        ));
-                    }
-                    NativeEventSink::post_to(&h_pill_hwnd, CORE_EVENT_NOTIFICATIONS);
-
                     sync_autostart_path_if_enabled();
                 });
         }
 
-        if let Ok(access) = notification_access.lock() {
-            set_toast_suppression_enabled(effective_toast_suppression_enabled(
-                suppress_native_toasts_pref.load(Ordering::Acquire),
-                *access,
-            ));
-        }
+        apply_effective_toast_suppression(
+            &suppress_native_toasts_pref,
+            &notification_access,
+            &toast_suppression_apply_lock,
+        );
         set_hardware_osd_suppression_enabled(config.hardware_hud_enabled);
         start_flyout_cloak_watcher();
 
@@ -355,7 +357,21 @@ impl CoreBridge {
             Arc::new(move || paused_flag.load(Ordering::Acquire)),
         );
 
-        start_notification_watcher(Arc::clone(&notifications_shared), Arc::clone(&sink));
+        let w_notif_access = Arc::clone(&notification_access);
+        let w_suppress_pref = Arc::clone(&suppress_native_toasts_pref);
+        let w_apply_lock = Arc::clone(&toast_suppression_apply_lock);
+        let w_pill_hwnd = Arc::clone(&top_pill_hwnd);
+        start_notification_watcher(
+            Arc::clone(&notifications_shared),
+            Arc::clone(&sink),
+            Arc::new(move |access| {
+                if let Ok(mut g) = w_notif_access.lock() {
+                    *g = access;
+                }
+                apply_effective_toast_suppression(&w_suppress_pref, &w_notif_access, &w_apply_lock);
+                NativeEventSink::post_to(&w_pill_hwnd, CORE_EVENT_NOTIFICATIONS);
+            }),
+        );
         start_clipboard_watcher(Arc::clone(&clipboard_shared), Arc::clone(&sink), false);
         start_hud_watchers(Arc::clone(&sink));
         init_caffeine_subsystem(Arc::clone(&sink));
@@ -707,6 +723,7 @@ impl CoreBridge {
             io_tx: Some(io_tx),
             notification_access,
             suppress_native_toasts_pref,
+            toast_suppression_apply_lock,
             taskbar_settings,
             intercept_win_key,
             intercept_alt_tab,

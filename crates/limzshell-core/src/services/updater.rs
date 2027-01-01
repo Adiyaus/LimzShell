@@ -178,6 +178,20 @@ pub fn parse_sha256sums_for_file(content: &str, filename: &str) -> Option<String
     None
 }
 
+pub fn resolve_expected_sha256(
+    checksums_content: Option<&str>,
+    installer_name: &str,
+) -> Result<String, String> {
+    let content = checksums_content.ok_or_else(|| {
+        String::from("Release is missing SHA256SUMS.txt; update download aborted.")
+    })?;
+    parse_sha256sums_for_file(content, installer_name).ok_or_else(|| {
+        format!(
+            "SHA256SUMS.txt has no valid SHA-256 entry for {installer_name}; update download aborted."
+        )
+    })
+}
+
 pub fn parse_github_release_json(json: &Value) -> Result<ReleaseAssetInfo, String> {
     let tag_name = json
         .get("tag_name")
@@ -513,13 +527,14 @@ where
         .ok_or_else(|| String::from("Invalid installer filename."))?;
     let (host, port, path) = validate_github_download_url(installer_url)?;
 
-    let expected_sha256 = if let Some(cs_url) = checksums_url {
-        let cs_bytes = winhttp_get_bytes(cs_url, METADATA_TIMEOUT, MAX_CHECKSUM_BYTES)?;
-        let cs_text = String::from_utf8_lossy(&cs_bytes);
-        parse_sha256sums_for_file(&cs_text, &safe_name)
-    } else {
-        None
+    let checksums_text = match checksums_url.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(cs_url) => {
+            let cs_bytes = winhttp_get_bytes(cs_url, METADATA_TIMEOUT, MAX_CHECKSUM_BYTES)?;
+            Some(String::from_utf8_lossy(&cs_bytes).into_owned())
+        }
+        None => None,
     };
+    let expected_sha256 = resolve_expected_sha256(checksums_text.as_deref(), &safe_name)?;
 
     let update_dir = std::env::temp_dir().join("LimzShell-Update");
     fs::create_dir_all(&update_dir)
@@ -656,14 +671,12 @@ where
         return Err(err);
     }
 
-    if let Some(expected) = expected_sha256 {
-        let actual = hasher.finalize_hex();
-        if actual != expected {
-            let _ = fs::remove_file(&dest_path);
-            return Err(String::from(
-                "SHA-256 verification failed. Update download was aborted.",
-            ));
-        }
+    let actual = hasher.finalize_hex();
+    if actual != expected_sha256 {
+        let _ = fs::remove_file(&dest_path);
+        return Err(String::from(
+            "SHA-256 verification failed. Update download was aborted.",
+        ));
     }
 
     on_progress(100);
@@ -785,5 +798,41 @@ e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 *LimzShell_2.0.
         assert_eq!(info.version, "2.0.1");
         assert_eq!(info.installer_name, "LimzShell_2.0.1_x64-setup.exe");
         assert!(info.checksums_url.is_some());
+    }
+
+    #[test]
+    fn resolve_expected_sha256_fails_closed_unless_valid_entry_exists() {
+        let installer = "LimzShell_2.1.0_x64-setup.exe";
+        let valid_hash = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+
+        // Missing checksums (no URL / no content).
+        assert!(resolve_expected_sha256(None, installer).is_err());
+
+        // Empty checksums file.
+        assert!(resolve_expected_sha256(Some(""), installer).is_err());
+        assert!(resolve_expected_sha256(Some("   \n# comment only\n"), installer).is_err());
+
+        // Installer name not listed.
+        let other_only = format!("{valid_hash}  LimzShell_2.1.0_x64_portable.zip\n");
+        assert!(resolve_expected_sha256(Some(&other_only), installer).is_err());
+
+        // Invalid hash for installer (wrong length / non-hex).
+        let bad_hash_short = format!("deadbeef  {installer}\n");
+        assert!(resolve_expected_sha256(Some(&bad_hash_short), installer).is_err());
+        let bad_hash_nonhex = format!(
+            "zzzz16bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  {installer}\n"
+        );
+        assert!(resolve_expected_sha256(Some(&bad_hash_nonhex), installer).is_err());
+
+        // Valid hash (case-insensitive hex, normalized to lowercase).
+        let valid_sums = format!(
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 *LimzShell_2.1.0_x64_portable.zip\n\
+             {}  {installer}\n",
+            valid_hash.to_ascii_uppercase()
+        );
+        assert_eq!(
+            resolve_expected_sha256(Some(&valid_sums), installer),
+            Ok(valid_hash.to_string())
+        );
     }
 }

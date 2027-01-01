@@ -51,25 +51,58 @@ SetCompressor /SOLID lzma
 
 !insertmacro MUI_LANGUAGE "English"
 
-; Helper macro to gracefully stop running LimzShell processes and wait before file ops.
+; Helper macro to gracefully stop running LimzShell processes without killing child app trees.
 !macro StopLimzShellProcesses
-  nsExec::ExecToStack 'taskkill /IM limzshell-native.exe /T'
+  Push $0
+  Push $1
+  Push $2
+
+  ; Request graceful restore & quit from running LimzShell v2 tray window (WM_COMMAND=0x0111, MENU_RESTORE_AND_QUIT=1004).
+  System::Call 'user32::FindWindowW(w "LimzShellNativeTray", i 0) p .r0'
+  ${If} $0 != 0
+    System::Call 'user32::PostMessageW(p r0, i 0x0111, p 1004, p 0)'
+  ${EndIf}
+
+  ; Poll up to ~5s until limzshell-native.exe actually exits (tray window closing alone is not enough).
+  StrCpy $2 0
+  ${Do}
+    nsExec::ExecToStack 'cmd.exe /C tasklist /FI "IMAGENAME eq limzshell-native.exe" /NH | findstr /I /C:"limzshell-native.exe"'
+    Pop $0
+    Pop $1
+    ${If} $0 != 0
+      ${ExitDo}
+    ${EndIf}
+    IntOp $2 $2 + 1
+    ${If} $2 >= 20
+      ${ExitDo}
+    ${EndIf}
+    Sleep 250
+  ${Loop}
+
+  ; Fallback: force-stop only limzshell-native.exe (no /T), giving watchdog time to restore taskbar & work area.
+  ${If} $0 == 0
+    nsExec::ExecToStack 'taskkill /F /IM limzshell-native.exe'
+    Pop $0
+    Pop $1
+    Sleep 1200
+  ${EndIf}
+
+  ; Stop watchdog (if still alive) and legacy v1 limzshell.exe without /T process-tree kill.
+  nsExec::ExecToStack 'taskkill /F /IM limzshell-watchdog.exe'
   Pop $0
   Pop $1
-  nsExec::ExecToStack 'taskkill /IM limzshell.exe /T'
-  Pop $0
-  Pop $1
-  Sleep 800
-  nsExec::ExecToStack 'taskkill /F /IM limzshell-native.exe /T'
-  Pop $0
-  Pop $1
-  nsExec::ExecToStack 'taskkill /F /IM limzshell-watchdog.exe /T'
-  Pop $0
-  Pop $1
-  nsExec::ExecToStack 'taskkill /F /IM limzshell.exe /T'
+  nsExec::ExecToStack 'taskkill /IM limzshell.exe'
   Pop $0
   Pop $1
   Sleep 400
+  nsExec::ExecToStack 'taskkill /F /IM limzshell.exe'
+  Pop $0
+  Pop $1
+  Sleep 200
+
+  Pop $2
+  Pop $1
+  Pop $0
 !macroend
 
 ; Helper macro to ensure native Windows Taskbar windows are visible.

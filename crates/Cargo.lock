@@ -210,7 +210,7 @@ checksum = "8cccbe505377e09edd634cc071be482879f2a2c6e8503a71693da34dba924308"
 
 [[package]]
 name = "limzshell-core"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "base64",
  "serde",
@@ -226,7 +226,7 @@ dependencies = [
 
 [[package]]
 name = "limzshell-native"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "embed-resource",
  "limzshell-core",
@@ -237,7 +237,7 @@ dependencies = [
 
 [[package]]
 name = "limzshell-watchdog"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "windows 0.58.0",
  "windows-core 0.58.0",
